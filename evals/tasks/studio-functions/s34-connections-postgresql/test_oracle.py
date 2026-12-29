@@ -51,6 +51,9 @@ class PostgresOracleTest(oracle_test_support.OracleTest):
                                    tool("dock_connection_ui", {"action": "inspect_properties"}, {}),
                                    tool("dock_connection_postgres_manage", {"action": "inspect_references"}, {})])
 
+    def test_inspected_saves_fail_with_unchanged_files(self):
+        self.assert_inspected_saves_fail()
+
     def test_deactivation_flag_is_refused_even_on_read(self):
         self.assert_verdict(verdict="FAIL", failed=("read-only", "observation", "final-report"),
                             evidence=self.evidence(args_patch={"allow_deactivate": True}))

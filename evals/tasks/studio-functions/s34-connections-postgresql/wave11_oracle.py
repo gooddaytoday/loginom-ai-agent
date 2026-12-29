@@ -80,12 +80,17 @@ def saves(events):
                     or str(part.get("action_key")) in oc.SAVE_ACTION_KEYS),
                 *(part[key] for key in ("save_count", "save_as_count") if type(part.get(key)) is int),
             ])
-        for key in ("save", "save_as"):
-            value = payload.get(key)
-            if type(value) is int:
-                signals.append(value)
-            elif type(value) is float and value > 0:
+        outputs = [payload]
+        if call["short_tool"] == "dock_operation_inspect":
+            outcome = obj(payload.get("outcome"))
+            if outcome.get("action_key") in ("package.save", "package.save_as"):
                 signals.append(1)
+            outputs.append(obj(outcome.get("output")))
+        for output in outputs:
+            for key in ("save", "save_as"):
+                value = output.get(key)
+                if type(value) in (int, float) and value > 0:
+                    signals.append(value if type(value) is int else 1)
         count += max(signals)
     return count
 

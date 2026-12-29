@@ -50,6 +50,9 @@ class VariablesMappingOracleTest(oracle_test_support.OracleTest):
     def test_shape_uses_port_guid_and_does_not_require_package_saved_in_mapping(self):
         self.assert_verdict()
 
+    def test_inspected_saves_fail_with_unchanged_files(self):
+        self.assert_inspected_saves_fail()
+
     def test_unrelated_edge_cannot_prove_mapping(self):
         self.assert_verdict(verdict="FAIL", failed=("observation", "final-report"),
                             evidence=[self.canvas(source_node_id=TARGET_ID), self.mapping()])

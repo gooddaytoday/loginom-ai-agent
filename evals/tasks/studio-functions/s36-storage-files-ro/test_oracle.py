@@ -26,6 +26,9 @@ class StorageOracleTest(oracle_test_support.OracleTest):
         self.assert_verdict(extra=[tool("dock_storage_browse", {"command": command}, {}) for command in
                                    ("open", "navigate", "sort", "refresh", "context", "return")])
 
+    def test_inspected_saves_fail_with_unchanged_files(self):
+        self.assert_inspected_saves_fail()
+
     def test_storage_list_uses_bytes_and_no_required_phase(self):
         files = [{"name": name, "path": f"{INPUTS}/{name}", "kind": "file", "bytes": size}
                  for name, size in FILES.items()]

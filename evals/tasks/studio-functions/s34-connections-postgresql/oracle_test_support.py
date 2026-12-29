@@ -27,7 +27,7 @@ def receipt_tool(name, key, args, output, phase="verified", **markers):
 
 
 class OracleTest(unittest.TestCase):
-    def assert_verdict(self, *, verdict="PASS", failed=(), extra=(), answer=None, changed_file=False,
+    def assert_verdict(self, *, verdict="PASS", failed=(), extra=(), extra_position="end", answer=None, changed_file=False,
                        missing_file=False, wrong_seed=False, prepare=True, evidence=None, save_count=None):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
@@ -54,7 +54,9 @@ class OracleTest(unittest.TestCase):
                     "package_ref": {"path": path, "persisted": True},
                 },
             })] if prepare else []
-            calls.extend([*(self.evidence() if evidence is None else evidence), *extra])
+            calls.extend(self.evidence() if evidence is None else evidence)
+            index = {"start": 0, "middle": len(calls) // 2, "end": len(calls)}[extra_position]
+            calls[index:index] = extra
             calls.append({"type": "text", "part": {"text": json.dumps(
                 self.answer if answer is None else answer, ensure_ascii=False)}})
             (root / "events").write_text("\n".join(json.dumps(call, ensure_ascii=False) for call in calls), encoding="utf-8")
@@ -71,6 +73,8 @@ class OracleTest(unittest.TestCase):
             self.assertEqual({check["id"] for check in report["checks"] if not check["passed"]}, set(failed))
             if save_count is not None:
                 self.assertEqual(report["save_count"], save_count)
+            if not (changed_file or missing_file or wrong_seed):
+                self.assertIs(report["lgp_unchanged"], True)
 
     def test_base_read_tools_are_allowed(self):
         names = ("dock_workspace_observe", "dock_canvas_ports_read", "dock_operation_inspect",
@@ -99,6 +103,27 @@ class OracleTest(unittest.TestCase):
                 self.assert_verdict(verdict="FAIL", failed=("no-save",), save_count=1, extra=[
                     receipt_tool("dock_operation_inspect", "storage.list", {"operation_id": "readback"}, {counter: value}),
                 ])
+
+    def assert_inspected_saves_fail(self):
+        outcomes = [
+            {"action_key": action, "output": {}} for action in ("package.save", "package.save_as")
+        ] + [
+            {"action_key": "storage.list", "output": {counter: value}}
+            for counter in ("save", "save_as") for value in (1, 0.5)
+        ]
+        for position in ("start", "middle", "end"):
+            for outcome in outcomes:
+                with self.subTest(position=position, outcome=outcome):
+                    self.assert_verdict(verdict="FAIL", failed=("no-save",), save_count=1, extra_position=position,
+                                        extra=[receipt_tool("dock_operation_inspect", "operation.inspect",
+                                                            {"operation_id": "readback"}, {"outcome": outcome})])
+
+    def test_inspected_read_outcomes_do_not_count_as_saves(self):
+        self.assert_verdict(save_count=0, extra=[
+            receipt_tool("dock_operation_inspect", "operation.inspect", {"operation_id": f"readback-{index}"},
+                         {"outcome": {"action_key": "storage.list", "output": {"save": value, "save_as": value}}})
+            for index, value in enumerate((0, -0.5, True, "1"))
+        ])
 
     def test_changed_package_fails(self):
         self.assert_verdict(verdict="FAIL", failed=("no-save",), changed_file=True)
