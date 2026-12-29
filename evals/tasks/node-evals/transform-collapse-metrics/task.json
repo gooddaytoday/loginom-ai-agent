@@ -1,0 +1,27 @@
+{
+  "id": "transform-collapse-metrics",
+  "title": "Свёртка столбцов с сохранением числовых подтипов",
+  "prompt": "Импортируй metric-readings.csv в Loginom как UTF-8 CSV с запятой, заголовком, двойной кавычкой, десятичной точкой и маркером NULL ?. RowID, Count и Faults — целые поля, Drift — вещественное.\n\nВ одном нативном узле «Свёртка столбцов» оставь RowID информационным полем и транспонируй Faults, Count, Drift именно в этом порядке. Для каждой исходной строки выведи по одной строке на каждую ячейку метрики со значением. Пропускай NULL, сохраняй нули. Обходи исходные строки в их порядке. Выведи ровно RowID,Metric,Reading,Kind. Metric — техническое имя свёрнутого поля, Reading — его значение в Variant с исходным подтипом, Kind — нативный код типа исходного поля (4 для целого, 3 для вещественного).\n\nВыполни узел, прочитай все строки и подтипы значений Reading. Подключи к выходу 0 нативный текстовый экспорт. Скачай transform-collapse-metrics.result.csv в UTF-8 с техническими заголовками, запятой, двойной кавычкой и десятичной точкой. Сохрани пакет.",
+  "inputs": [
+    "inputs/metric-readings.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "transform-collapse-metrics.result.csv содержит шесть строк с полями RowID,Metric,Reading,Kind. Нули сохранены, ячейки NULL исключены, порядок исходных строк и метрик сохранён.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Нативная «Свёртка столбцов» переносит Faults, Count, Drift в строки в заданном порядке, оставляет RowID информационным и подаёт выход 0 на текстовый экспорт.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "transform-collapse-metrics.result.csv содержит шесть строк с полями RowID,Metric,Reading,Kind. Нули сохранены, ячейки NULL исключены, порядок исходных строк и метрик сохранён.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0
+}

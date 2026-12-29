@@ -1,0 +1,28 @@
+{
+  "id": "transform-replacement-map",
+  "title": "Точная замена по таблице соответствий",
+  "prompt": "Импортируй replacement-source.csv в Loginom как UTF-8 CSV с запятой, заголовком, двойной кавычкой и маркером NULL ?. RowID — целое, Code и Region — строки. Пустая строка в кавычках остаётся пустой строкой.\n\nПрочитай replacement-rules.csv в том же формате и перенеси пары Search → Replacement во внутреннюю таблицу точных замен одного нативного узла «Замена». Оба поля правил — строки, маркер ? в ключе означает NULL. Сравнивай исходный Code с ключом целиком и с учётом регистра. Применяй не более одной замены к каждой строке, сохраняй несовпавшие значения, количество и порядок исходных строк. Запиши замену в Code и сохрани логический признак Code_Replaced. Итоговый порядок полей: RowID,Code,Code_Replaced,Region.\n\nВыполни узел, прочитай весь результат и подключи к выходу 0 нативный текстовый экспорт. Скачай transform-replacement-map.result.csv в UTF-8 с техническими заголовками, запятой, двойной кавычкой, маркером NULL ? и представлениями True и False для логических значений. Сохрани пакет.",
+  "inputs": [
+    "inputs/replacement-source.csv",
+    "inputs/replacement-rules.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "transform-replacement-map.result.csv содержит семь строк с полями RowID,Code,Code_Replaced,Region. Каждая строка применяет не более одной точной замены. Несовпавшие значения, включая пустую строку, сохранены.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Нативная «Замена» хранит пары Search → Replacement во внутренней точной таблице, сравнивает Code с учётом регистра и подаёт выход 0 на текстовый экспорт.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "transform-replacement-map.result.csv содержит семь строк с полями RowID,Code,Code_Replaced,Region. Каждая строка применяет не более одной точной замены. Несовпавшие значения, включая пустую строку, сохранены.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0
+}

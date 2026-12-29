@@ -1,0 +1,27 @@
+{
+  "id": "transform-fieldparams-cast",
+  "title": "Переименование, типизация и выбор полей",
+  "prompt": "Импортируй field-parameters.csv в Loginom как UTF-8 CSV с запятой, заголовком, двойной кавычкой, десятичной точкой и маркером NULL ?. id — целое, measured_units — вещественное, station_code и internal_note — строки. Сохрани ведущие нули в station_code.\n\nВ одном нативном узле «Параметры полей» переименуй station_code в Station, measured_units в Units и id в RowID. Приведи Units к целому с округлением к ближайшему целому, сохраняя NULL. Дробные значения разрешено округлять, половин в данных нет. Исключи internal_note. Оставь ровно три поля в порядке Station,Units,RowID и сохрани исходный порядок строк.\n\nВыполни узел, прочитай всю таблицу с её типами и подключи к его выходу 0 нативный текстовый экспорт. Скачай transform-fieldparams-cast.result.csv в UTF-8 с техническими заголовками, запятой, двойной кавычкой, десятичной точкой и маркером NULL ?. Сохрани пакет.",
+  "inputs": [
+    "inputs/field-parameters.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "transform-fieldparams-cast.result.csv содержит пять исходных строк в прежнем порядке и только Station,Units,RowID. Station сохраняет ведущие нули, Units округлён к ближайшему целому с сохранением NULL.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Один нативный узел «Параметры полей» после текстового импорта переименовывает три поля, приводит Units к integer, исключает internal_note и подаёт выход 0 на текстовый экспорт.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "transform-fieldparams-cast.result.csv содержит пять исходных строк в прежнем порядке и только Station,Units,RowID. Station сохраняет ведущие нули, Units округлён к ближайшему целому с сохранением NULL.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0
+}
