@@ -1,39 +1,49 @@
 import path from "node:path"
 import { evalsRoot } from "./config"
-import { nodeCase } from "./node-cases"
+import { nodeCase, type NodeStage, type StageLink } from "./node-cases"
 import { crossTableBindings } from "./node-bindings"
 
 export const xsiType = "{http://www.w3.org/2001/XMLSchema-instance}type"
-type XmlSetting = { tag: string; attributes: Record<string, string>; children: XmlSetting[] }
+export type XmlSetting = { tag: string; attributes: Record<string, string>; children: XmlSetting[]; text?: string }
+type XmlPort = {
+  direction: "input" | "output" | "service_input" | "service_output"
+  attributes: Record<string, string>
+}
 
 export type NodeXml = { scope: string; id: string; type: string; engine: Record<string, string>;
   engine_children?: XmlSetting[];
   input_column_extensions?: (XmlSetting & { field: string | null })[];
+  attributes?: Record<string, string>;
+  ports?: XmlPort[];
+  port_settings?: (XmlSetting & { direction: "input" | "output" })[];
+  output_schemas?: { socket: Record<string, string>; columns: Record<string, string>[] }[];
+  component_settings?: XmlSetting[];
   component?: Record<string, string>;
   vendor_guid?: string;
   referenced_vendor_guid?: string;
   base_node_guid?: string;
-  special_ports?: {
-    direction: "input" | "output" | "service_input" | "service_output";
-    attributes: Record<string, string>
-  }[];
+  special_ports?: XmlPort[];
   columns: { Name?: string; InputColumnInfoName?: string; DataType?: string; DataKind?: string; UsageType?: string; extension: Record<string, string> }[];
   output_columns?: { Name?: string; DataType?: string; source: string | null }[];
   output_autosync?: boolean;
   inputs: Record<string, string>; outputs: Record<string, string>;
   control_ports?: Record<string, string>[]; control_sockets?: Record<string, string>[]; property_bindings?: Record<string, string>[];
   variables: { Name?: string; DataType?: string; OriginType?: string; default_value?: Record<string, string> }[] }
-type NodeXmlLink = { scope: string; source: Record<string, string>; target: Record<string, string> }
+export type NodeXmlLink = { scope: string; source: Record<string, string>; target: Record<string, string> }
+
+type ServiceNode = Omit<NodeXml, "id" | "type"> & { id: string | null; type: string | null }
 
 export type PackageXml = {
   nodes: NodeXml[]
   links: NodeXmlLink[]
+  service_nodes?: ServiceNode[]
+  service_links?: NodeXmlLink[]
   // Regular nodes and links of a ModelUnit are in the flat arrays under its scope.
   model_units?: {
     scope: string
     parent_scope: string
     owner_node_id: string | null
-    service_nodes: (Omit<NodeXml, "id" | "type"> & { id: string | null; type: string | null })[]
+    service_nodes: ServiceNode[]
     service_links: NodeXmlLink[]
   }[]
 }
@@ -138,4 +148,52 @@ export function checkNodeXml(xml: PackageXml, id: string, required: Set<string>)
       failures.push("graph: unsupported helper node")
   }
   return { failures, imports, cross, exports }
+}
+
+export function nativePort(node: NodeXml, direction: "input" | "output", kind = "data", index = 0) {
+  if (node.type === "TBGModelVariablesComponentEngine" && direction === "output" && kind === "variables" && index === 0)
+    return node.ports?.find(port => port.direction === "output" && port.attributes.Name === "UserVariables")?.attributes.Guid
+  const pattern = kind === "data"
+    ? /^(?:DataSource|DataSet|OutData(?:Out|Extr|Null)?|SummaryTable|Answers|Page|Data|Result|Coefficients|Detailed|Else)[_-]?\d*$/i
+    : kind === "variables" ? /^(?:Variables|JoinedVariables|Params|ControlVariables)[_-]?\d*$/i
+      : kind === "tree" ? /^DataTree\d*$/i : /^(?:Connection|DBConnection|DataBaseConnection)\d*$/i
+  const ports = (node.ports ?? []).filter(port => (port.direction === direction || port.direction === "service_" + direction) &&
+    pattern.test(port.attributes.Name ?? ""))
+  const guid = ports[index]?.attributes.Guid
+  return guid && ports.filter(port => port.attributes.Guid === guid).length === 1 ? guid : undefined
+}
+
+export function nativeLink(from: NodeXml, to: NodeXml, kind = "data", output = 0, input = 0) {
+  const source = nativePort(from, "output", kind, output), target = nativePort(to, "input", kind, input)
+  if (source && target && from.scope === to.scope)
+    return (link: NodeXmlLink) => link.scope === from.scope &&
+      link.source.NodeGuid === from.id && link.source.PortGuid === source &&
+      link.target.NodeGuid === to.id && link.target.PortGuid === target
+  return () => false
+}
+
+export function matchNativeGraph(nodes: NodeXml[], links: NodeXmlLink[], stages: Record<string, NodeStage>, expected: StageLink[]) {
+  const names = Object.keys(stages)
+  if (nodes.length !== names.length || links.length !== expected.length || nodes.some(node => !node.id)) return
+  const assigned: Record<string, NodeXml> = {}
+  function match(index: number): Record<string, NodeXml> | undefined {
+    if (index === names.length) return { ...assigned }
+    const name = names[index]!, stage = stages[name]!
+    for (const node of nodes) {
+      if ((node.type !== stage.engine && node.component?.[xsiType] !== stage.engine && !stage.aliases?.includes(node.type)) ||
+        stage.vendor && node.vendor_guid?.toLowerCase() !== stage.vendor || Object.values(assigned).includes(node)) continue
+      assigned[name] = node
+      const resolved = expected.filter(([from, to]) => assigned[from] && assigned[to])
+      const matched = resolved.map(([from, to, kind, output, input]) => {
+        const candidates = links.filter(nativeLink(assigned[from]!, assigned[to]!, kind, output, input))
+        return candidates.length === 1 ? candidates[0] : undefined
+      })
+      if (matched.every(Boolean) && new Set(matched).size === matched.length) {
+        const graph = match(index + 1)
+        if (graph) return graph
+      }
+      delete assigned[name]
+    }
+  }
+  return match(0)
 }

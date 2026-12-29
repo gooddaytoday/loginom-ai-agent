@@ -1,0 +1,4 @@
+RowID,MainCode,Amount,AttachedID,AttachedCode
+1,M1,1.25,10,A1
+2,M2,0,20,A2
+3,M3,-2.5,10,A1

@@ -1,0 +1,14 @@
+{
+  "task_id": "variables-to-table-columns",
+  "source_base": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+  "input_sources": {
+    "data/variables.json": "docs/node-development/nodes/variables-vartodata/fixtures/variables.json"
+  },
+  "sha256": {
+    "data/variables.json": "0973a07a61a2d92c2152485697a5b4aed5f98fb8413bdcabb1224fb94f2442a6",
+    "prompt.md": "e06eac2eed7dfd2b866f5d0e144f63ff774782203fce010dbeead4ac8fa70760",
+    "task.json": "bc31cd15c9bf5daadc5d145c28263ca6154997421b700cd4e15970169acf2172",
+    "oracle.py": "d3eda54f5ff8d3701c0acad8957d5ca6e7797e8beb5c9d5f56343005cb79f951",
+    "oracle.csv": "19fe4e7ff3b5f4ef207f25f61123339399f3fa06ef26ed7ce9219d28a51a248e"
+  }
+}

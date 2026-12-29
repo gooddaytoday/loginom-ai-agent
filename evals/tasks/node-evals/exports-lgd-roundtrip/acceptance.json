@@ -1,0 +1,19 @@
+{
+  "required_type_fragments": [
+    "TBGImportTextFile",
+    "TBGExportNative",
+    "TBGImportNative",
+    "TBGExportTextFile"
+  ],
+  "linked_nodes": false,
+  "path": {
+    "from": "TBGImportTextFile",
+    "to": "TBGExportNative"
+  },
+  "inputs": {
+    "type_fragment": "TBGImportTextFile",
+    "suffixes": [
+      "rows.csv"
+    ]
+  }
+}

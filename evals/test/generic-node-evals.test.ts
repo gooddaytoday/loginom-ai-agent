@@ -457,9 +457,70 @@ testCases("rejects a same-name export from a different XML directory", async f =
   await f.fail("export:")
 }, [wave4[1]!])
 
+testCases("requires a saved package path to verify the export directory", async f => {
+  const resultPath = path.join(f.attemptDir, "result.json")
+  const result = await Bun.file(resultPath).json()
+  for (const package_path of [null, undefined, ""]) {
+    await Bun.write(resultPath, JSON.stringify({ ...result, package_path }))
+    await f.fail("export:")
+    for (const cliPath of [undefined, "/user/fixture.lgp"])
+      expect(await validateNodeAttempt(f.taskDir, f.attemptDir, cliPath)).toMatchObject({
+        errors: [], failures: [expect.stringContaining("export:")],
+      })
+  }
+}, [wave4[1]!])
+
+testCases("rejects a CLI package path that conflicts with the saved path", async f => {
+  expect(await validateNodeAttempt(f.taskDir, f.attemptDir, "/user/fixture.lgp")).toEqual({ errors: [], failures: [] })
+  const foreign = `/foreign/${resultName}`
+  await f.pack(f.nodes.replace(exportPath, foreign))
+  await Bun.write(f.eventsPath, f.events().replaceAll(exportPath, foreign))
+  const command = Bun.spawn([process.execPath, "script/check-node-artifacts.ts", f.taskDir, f.attemptDir, "/foreign/fixture.lgp"],
+    { cwd: evalsRoot, stdout: "pipe" })
+  const output = await new Response(command.stdout).json()
+  expect(await command.exited).toBe(1)
+  expect(output).toMatchObject({ verdict: "FAIL", errors: [], failures: [expect.stringContaining("package_path")] })
+}, [wave4[1]!])
+
 testCases("rejects oracle-equivalent CSV bytes without a matching export receipt", async f => {
   await Bun.write(f.resultPath, "\uFEFF" + f.oracle)
   await f.fail("export:")
+}, [wave4[1]!])
+
+testCases("accepts explicit replacement only when the export receipt matches the result", async f => {
+  const lines = f.events().split("\n")
+  const exportEvent = JSON.parse(lines.pop()!)
+  const state = exportEvent.part.state
+  state.input.parameters.overwrite = "replace"
+  const receipt = JSON.parse(state.output)
+  const [file] = receipt.output.file_artifacts
+  file.freshness_basis = "explicit_replace_and_completed_native_execution"
+
+  async function writeReceipt(overrides = {}) {
+    receipt.output.file_artifacts = [{ ...file, ...overrides }]
+    state.output = JSON.stringify(receipt)
+    await Bun.write(f.eventsPath, [...lines, JSON.stringify(exportEvent)].join("\n"))
+  }
+
+  await writeReceipt()
+  expect(await f.validate()).toMatchObject({ verdict: "PASS", errors: [], failures: [] })
+  expect(await validateNodeAttempt(f.taskDir, f.attemptDir)).toEqual({ errors: [], failures: [] })
+
+  const differentBytes = f.oracle.replace("start", "other")
+  expect(differentBytes).not.toBe(f.oracle)
+  expect(Buffer.byteLength(differentBytes)).toBe(file.bytes)
+  for (const mismatch of [
+    { execution_id: "another-execution" },
+    { destination: `/foreign/${resultName}` },
+    { bytes: file.bytes + 1 },
+    { sha256: new Bun.CryptoHasher("sha256").update(differentBytes).digest("hex") },
+  ]) {
+    await writeReceipt(mismatch)
+    await f.fail("export:")
+    expect(await validateNodeAttempt(f.taskDir, f.attemptDir)).toMatchObject({
+      errors: [], failures: [expect.stringContaining("export:")],
+    })
+  }
 }, [wave4[1]!])
 
 testCases("rejects a same-name input from a different XML directory", async (f, id) => {

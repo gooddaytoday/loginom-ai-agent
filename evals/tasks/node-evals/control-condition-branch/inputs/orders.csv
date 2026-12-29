@@ -1,0 +1,5 @@
+OrderID,Region,Amount,Paid,Note
+34,West,7.25,true,"доставка, ""срочно"""
+19,East,?,false,
+34,East,-2.5,?,?
+27,?,0,true,проверка

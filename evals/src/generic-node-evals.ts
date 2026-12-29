@@ -1,10 +1,11 @@
 import path from "node:path"
-import { readNodeXml, xsiType, type NodeXml } from "./node-xml"
+import { isDeepStrictEqual } from "node:util"
+import { matchNativeGraph, nativePort, readNodeXml, xsiType, type NodeXml, type PackageXml, type XmlSetting } from "./node-xml"
 import { after, operationReceipts, readNodeEvents, type NodeCall } from "./node-events"
-import { genericNodeCases, type GenericNodeCase } from "./node-cases"
-import { checkOracle, compareCsv } from "./oracle"
+import { genericNodeCases, nativeNodeCases, type GenericNodeCase, type NativeNodeCase, type NodeStage } from "./node-cases"
+import { checkOracle, compareCsv, parseCsv } from "./oracle"
 
-export const genericNodeCaseIds: readonly string[] = Object.keys(genericNodeCases)
+export const genericNodeCaseIds: readonly string[] = [...Object.keys(genericNodeCases), ...Object.keys(nativeNodeCases)]
 export const genericNodeChecks = ["graph", "result"]
 
 type Acceptance = {
@@ -19,7 +20,7 @@ async function loadAcceptance(taskDir: string): Promise<Acceptance> {
   const types = acceptance?.required_type_fragments
   const route = acceptance?.path
   const inputs = acceptance?.inputs
-  if (!Array.isArray(types) || types.length < 3 || new Set(types).size !== types.length ||
+  if (!Array.isArray(types) || types.length < 2 || new Set(types).size !== types.length ||
     types.some(type => typeof type !== "string" || !type.trim()) ||
     typeof acceptance.linked_nodes !== "boolean" || !route || route.from === route.to ||
     !types.includes(route.from) || !types.includes(route.to) ||
@@ -51,6 +52,8 @@ function portKind(name: string | undefined) {
 }
 
 export async function validateGenericNodeArtifacts(taskDir: string, attemptDir: string, id: string, sessionId: string, packagePath?: string) {
+  if (Object.hasOwn(nativeNodeCases, id))
+    return validateNativeCase(taskDir, attemptDir, id, nativeNodeCases[id]!, sessionId, packagePath)
   const contract = Object.hasOwn(genericNodeCases, id) ? genericNodeCases[id] : undefined
   if (!contract) return { errors: [`unsupported node case: ${id}`], failures: [] }
   const acceptance = await loadAcceptance(taskDir)
@@ -237,7 +240,7 @@ export async function validateGenericNodeArtifacts(taskDir: string, attemptDir: 
       const exporter = appliedExecution(evidence?.nodes, resultNode?.id, "exports.text")
       const exportSource = upstream && nodes.get(upstream)
       if (!exporter || !proof || !exportAfter || !exportSource || !destination || !remoteFile(destination) ||
-        packagePath && path.posix.dirname(destination) !== path.posix.dirname(packagePath) ||
+        !remoteFile(packagePath) || path.posix.dirname(destination) !== path.posix.dirname(packagePath) ||
         !filename.endsWith(".result.csv") || !await resultFile.exists() ||
         !verifiedExport(exporter, exportAfter, proof.receipt.output.node, exportSource.id, destination, await resultFile.bytes()))
         failures.push("export: completed native export at the saved destination and matching fresh CSV bytes required")
@@ -270,7 +273,7 @@ function inputFileMatches(filename: string | undefined, suffix: string) {
   return base === suffix || base.endsWith(`-${suffix}`)
 }
 type Evidence = NodeCall["output"]
-const xmlTypes: Record<string, string> = { integer: "dtInteger", real: "dtFloat", boolean: "dtBoolean", datetime: "dtDateTime", string: "dtString" }
+const xmlTypes: Record<string, string> = { integer: "dtInteger", real: "dtFloat", boolean: "dtBoolean", datetime: "dtDateTime", string: "dtString", variant: "dtVariant" }
 const tools = new Set(["loginom_dock_node_apply", "loginom_dock_node_wait", "loginom_dock_node_resume",
   "loginom_dock_node_status", "loginom_dock_node_read"])
 const deliveryTool = "loginom_dock_artifact_deliver"
@@ -461,23 +464,30 @@ function verifiedInput(deliveries: Receipts, execution: Receipts[number], destin
       input?.kind !== undefined && input.kind !== "verified_delivery") ||
     typeof input?.upload_operation_id !== "string" || !input.upload_operation_id ||
     typeof input.artifact_id !== "string" || !input.artifact_id) return false
+  return verifiedDelivery(deliveries, execution, destination, bytes, input)
+}
+
+function verifiedDelivery(deliveries: Receipts, execution: Execution, destination: string, bytes: Uint8Array, input?: Evidence) {
+  const { request } = execution
   const transfer = deliveries.findLast(({ receipt }) =>
     after(request, receipt) && (receipt.output.outcome ?? receipt.output.output)?.destination === destination)
   if (!transfer) return false
   const output = transfer.receipt.output.outcome ?? transfer.receipt.output.output
   const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-  return transfer.request.input.artifact_id === input.artifact_id && output.upload_operation_id === input.upload_operation_id &&
+  return typeof transfer.request.input.artifact_id === "string" && !!transfer.request.input.artifact_id &&
+    typeof output.upload_operation_id === "string" && !!output.upload_operation_id &&
+    (!input || transfer.request.input.artifact_id === input.artifact_id && output.upload_operation_id === input.upload_operation_id) &&
     output.cleanup_complete === true && output.upload_completion_verified === true && output.bytes === bytes.length && output.sha256 === sha256 &&
-    (input.bytes === undefined || input.bytes === bytes.length) && (input.sha256 === undefined || input.sha256 === sha256)
+    (input?.bytes === undefined || input.bytes === bytes.length) && (input?.sha256 === undefined || input.sha256 === sha256)
 }
 
 function verifiedExport(exporter: Receipts[number], upstream: NodeCall, owner: Evidence, sourceId: string,
-  destination: string, bytes: Uint8Array) {
+  destination: string, bytes: Uint8Array, outputPort = 0) {
   const { request, receipt } = exporter
   const result = receipt.output, rb = result.configuration.readback
   const files = result.output?.file_artifacts, file = files?.[0]
   const inputs = request.input.inputs
-  const linked = Array.isArray(inputs) && inputs.length === 1 && inputs[0]?.input === 0 && inputs[0].output === 0 &&
+  const linked = Array.isArray(inputs) && inputs.length === 1 && inputs[0]?.input === 0 && inputs[0].output === outputPort &&
     sameNode(inputs[0].source, { ...owner, node_id: sourceId })
   return after(request, upstream) && sameNode(result.node, { ...owner, node_id: result.node.node_id }) &&
     (linked || request.input.target.kind === "existing" && Array.isArray(inputs) && inputs.length === 0) &&
@@ -486,7 +496,9 @@ function verifiedExport(exporter: Receipts[number], upstream: NodeCall, owner: E
     !rb.file_name_variable && !request.input.parameters?.file_name_variable &&
     result.output?.status === "complete" && result.output.execution_id === result.execution.execution_id &&
     Array.isArray(files) && files.length === 1 && file?.destination === destination &&
-    file.execution_id === result.execution.execution_id && file.freshness_basis === "native_absence_check_and_completed_execution" &&
+    file.execution_id === result.execution.execution_id &&
+    (file.freshness_basis === "native_absence_check_and_completed_execution" ||
+      file.freshness_basis === "explicit_replace_and_completed_native_execution") &&
     file.bytes === bytes.length && file.sha256 === new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
 }
 
@@ -507,15 +519,26 @@ function executionEvidence(raw: string, sessionId: string): ExecutionEvidence | 
 
 function appliedExecution(receipts: Receipts | undefined, id: string | undefined, type: string) {
   if (!id) return
-  const applied = receipts?.findLast(({ request, receipt }) => request.tool.endsWith("node_apply") &&
+  const pair = receipts?.findLast(({ request, receipt }) => request.tool.endsWith("node_apply") &&
     receipt.output.node?.node_id === id && receipt.output.configuration?.status === "applied")
-  if (!applied) return
+  if (pair && executionRequest(pair, id)?.target?.type === type) return pair
+}
+
+function matchingExecutions(receipts: Receipts | undefined, id: string | undefined) {
+  return (receipts ?? []).flatMap(pair => {
+    const input = executionRequest(pair, id)
+    return input ? [{ pair, input }] : []
+  })
+}
+
+function executionRequest(applied: Receipts[number], id: string | undefined) {
+  if (!id || !applied.request.tool.endsWith("node_apply")) return
   const request = applied.request.input, result = applied.receipt.output, node = result.node
-  if (request.target?.type === type && request.finish === "execute" &&
+  if (node?.node_id === id && result.configuration?.status === "applied" && request.finish === "execute" &&
     request.document_id === node.document_id && request.workflow_ref?.workflow_id === node.workflow_id &&
-    (request.target.kind === "new" || request.target.kind === "existing" && sameNode(node, request.target.ref)) &&
+    (request.target?.kind === "new" || request.target?.kind === "existing" && sameNode(node, request.target.ref)) &&
     sameNode(node, result.configuration.readback?.node) && result.execution?.status === "completed" &&
-    typeof result.execution.execution_id === "string" && result.execution.execution_id.trim()) return applied
+    typeof result.execution.execution_id === "string" && result.execution.execution_id.trim()) return request
 }
 
 function readProof(evidence: ExecutionEvidence | undefined, contract: NativeOperation, target: NodeXml, tables: TableRead[], source?: NodeXml) {
@@ -611,4 +634,691 @@ function windowOrigin(field: Evidence, diff: boolean) {
   const suffix = offset === 0 ? "" : `_${offset < 0 ? "H" : "F"}_${Math.abs(offset)}`
   return Number.isInteger(offset) && (diff ? ["RowID", "Value"] : ["Month", "Sales", "Price"]).includes(field.source_field) &&
     field.name === field.source_field + suffix
+}
+
+type Execution = Receipts[number]
+type Stages = Record<string, NodeXml>
+
+async function validateNativeCase(taskDir: string, attemptDir: string, id: string, spec: NativeNodeCase, sessionId: string, packagePath?: string) {
+  const acceptance = await loadAcceptance(taskDir)
+  const types = spec.acceptance.types ?? [...new Set(Object.values(spec.stages).map(stage => stage.engine))]
+  if (acceptance.linked_nodes === !!spec.acceptance.unlinked ||
+    acceptance.path.from !== spec.acceptance.from || acceptance.path.to !== spec.acceptance.to ||
+    types.length !== acceptance.required_type_fragments.length ||
+    !types.every(type => acceptance.required_type_fragments.includes(type)) ||
+    !sameList(acceptance.inputs?.suffixes ?? [], spec.input ? [spec.input.file] : []))
+    throw Error("acceptance.json differs from native case")
+
+  const artifactDir = path.join(attemptDir, "artifact")
+  const fail = (...failures: string[]) => ({ errors: [], failures })
+  if (!await Bun.file(path.join(artifactDir, "package.lgp")).exists()) return fail("missing artifact/package.lgp")
+  const xml = await readNodeXml(artifactDir, true)
+  if ("invalid" in xml) return fail(`package: ${xml.invalid}`)
+  const nestedScopes = new Set((xml.model_units ?? []).map(unit => unit.scope))
+  const rootNodes = xml.nodes.filter(node => !nestedScopes.has(node.scope))
+  const rootLinks = xml.links.filter(link => !nestedScopes.has(link.scope))
+  const serviceLinks = xml.service_links ?? []
+  const linkedServices = (xml.service_nodes ?? []).flatMap(node => node.id && node.type &&
+    [...rootLinks, ...serviceLinks].some(link => link.scope === node.scope &&
+      (link.source.NodeGuid === node.id || link.target.NodeGuid === node.id)) ? [{ ...node, id: node.id, type: node.type }] : [])
+  const stages = matchNativeGraph([...rootNodes, ...linkedServices], [...rootLinks, ...serviceLinks], spec.stages, spec.links)
+  if (!stages || new Set(Object.values(stages).map(node => node.scope)).size !== 1)
+    return fail("graph: native classes, scopes or port links differ")
+  if (!validateModelUnits(id, xml, stages)) return fail("graph: invalid model boundary or loop body")
+
+  const eventsFile = Bun.file(path.join(attemptDir, "events.jsonl"))
+  const evidence = await eventsFile.exists() ? executionEvidence(await eventsFile.text(), sessionId) : undefined
+  if (!evidence) return fail("events: matching native settings, completed execution and full typed read required")
+  const runs: Record<string, Execution> = {}
+  for (const [role, stage] of Object.entries(spec.stages)) {
+    if (!stage.type || stage.type === "variables.user") continue
+    const node = stages[role]!
+    const run = appliedExecution(evidence.nodes, node.id, stage.type)
+    if (!run || run.request.input.mode !== stage.mode || !observedSettings(run, stage))
+      return fail(`events: completed native ${role} (${stage.type}) execution and settings required`)
+    runs[role] = run
+  }
+  const main = stages.columns ? "columns" : "target"
+  const mainRun = runs[main]!
+  if (!Object.values(runs).every(run => sameNode(run.receipt.output.node, { ...mainRun.receipt.output.node, node_id: run.receipt.output.node.node_id })))
+    return fail("events: native executions must belong to one document and workflow")
+  for (const [from, to, kind, output, input] of spec.links) {
+    // The Detailed export occurs during the first execution. The database reference does not execute.
+    if (!runs[from] || !runs[to] || to === "detailed") continue
+    if (!linkedExecution(runs[from]!, runs[to]!, kind, output, input))
+      return fail(`events: execution is not linked to the saved ${from} → ${to} route`)
+  }
+  if (spec.input) {
+    const source = stages.source ?? stages.target!, run = runs.source ?? runs.target!
+    if (!await checkNativeInput(taskDir, source, run, evidence, spec.input))
+      return fail("inputs: saved source, file delivery or import settings differ")
+  }
+
+  const oracle = await Bun.file(path.join(taskDir, "oracle.csv")).text()
+  const mainRead = tableReceipt(evidence, mainRun, stages[main]!, spec.fields, oracle, spec.port ?? 0, spec.realTolerances)
+  if (!mainRead) return fail("events: complete, ordered native read on the saved output port required")
+  const context = { id, taskDir, artifactDir, packagePath, stages, runs, evidence, spec, oracle, mainRead }
+  try {
+    if (!await verifyCaseSettings(context)) return fail("events/XML: case settings or required execution sequence differ")
+  } catch {
+    return fail("events/XML: incomplete or malformed case evidence")
+  }
+  if (!await nativeTextExport(context, "result", mainRun, mainRead, spec.port ?? 0))
+    return fail("export: completed native export at the saved destination and matching fresh CSV bytes required")
+  const csv = await checkOracle({ dir: taskDir, oracle: "oracle.csv", oracleTolerance: 0 }, artifactDir,
+    { columns: spec.fields, ordered: true, delimiter: ",", realTolerances: spec.realTolerances })
+  return fail(...(csv.passed ? [] : [`result: ${csv.error}`]))
+}
+
+type NativeContext = {
+  id: string
+  taskDir: string
+  artifactDir: string
+  packagePath?: string
+  stages: Stages
+  runs: Record<string, Execution>
+  evidence: ExecutionEvidence
+  spec: NativeNodeCase
+  oracle: string
+  mainRead: Execution
+}
+
+function readback(run: Execution | undefined): Evidence {
+  return run?.receipt.output.configuration?.readback ?? {}
+}
+
+function observedSettings(run: Execution, stage: NodeStage) {
+  const rb = readback(run)
+  if (stage.type === "programming.javascript")
+    return rb.scope === "observed_after_verified_finish" && rb.values_are === "independent_owned_source_readback"
+  if (["variables.user", "variables.column_union"].includes(stage.type))
+    return rb.scope === "observed_after_verified_finish" && rb.values_are === "observed_ui_values" ||
+      stage.type === "variables.user" && rb.values_are === "independent_owned_user_variables" && rb.scope === "observed_after_verified_finish"
+  return rb.scope === "observed_before_verified_finish" && rb.values_are === "observed_ui_values"
+}
+
+function linkedExecution(upstream: Execution, downstream: Execution, kind = "data", output = 0, input = 0) {
+  if (!after(downstream.request, upstream.receipt)) return false
+  // Existing targets can execute using their persisted links. New ones must name each source.
+  const request = downstream.request.input, links = kind === "variables" ? request.variable_inputs : request.inputs
+  if (kind === "connection") return true
+  return Array.isArray(links) && links.some(link => link.input === input && link.output === output &&
+    sameNode(link.source, upstream.receipt.output.node)) ||
+    request.target.kind === "existing" && (links === undefined || Array.isArray(links) && !links.length)
+}
+
+function boundReads(evidence: ExecutionEvidence, run: Execution) {
+  const { output: applied } = run.receipt
+  return [run, ...evidence.nodes.filter(({ request, receipt }) => request.tool.endsWith("node_read") &&
+    request.input.source_operation_id === run.request.input.operation_id && after(request, run.receipt) &&
+    sameNode(applied.node, receipt.output.node) && receipt.output.execution?.status === "completed" &&
+    receipt.output.execution.execution_id === applied.execution.execution_id)]
+}
+
+function tableReceipt(evidence: ExecutionEvidence, run: Execution, node: NodeXml, columns: NativeNodeCase["fields"],
+  oracle: string, index = 0, realTolerances?: Record<string, number>) {
+  const guid = nativePort(node, "output", "data", index)
+  if (!guid) return
+  return boundReads(evidence, run).find(({ request, receipt }) => {
+    try {
+      if (!(request.input.read?.ports ?? []).includes(index)) return false
+      const execution = receipt.output.execution.execution_id, output = receipt.output.output
+      const ports: Evidence[] = output?.ports?.filter((item: Evidence) => item.port === index) ?? []
+      const port = ports[0]
+      if (output?.status !== "complete" || output.execution_id !== execution || ports.length !== 1 ||
+        !port || port.port_guid !== guid || port.fresh !== true || port.execution_id !== execution ||
+        port.precision?.numbers_verified !== true || port.precision.limitations?.some((reason: string) =>
+          port.exact_table?.complete !== true || !["no_server_snapshot", "unobserved_aba_risk"].includes(reason)) ||
+        port.sample_complete !== true || !Array.isArray(port.sample) || port.sample.length !== port.row_count || port.sample_rows !== port.row_count) return false
+      const names = Object.keys(columns)
+      if (!Array.isArray(port.schema) || port.schema.length !== names.length ||
+        names.some((name, i) => port.schema[i]?.name !== name || port.schema[i].index !== i ||
+          port.schema[i].type !== (columns[name] === "json" ? "string" : columns[name]))) return false
+      const xmlFields = node.output_schemas?.find(schema => schema.socket.Guid === guid)?.columns ??
+        (index === 0 ? node.output_columns : undefined)
+      if (xmlFields?.length && (xmlFields.length !== names.length || names.some((name, i) =>
+        xmlFields[i]?.Name !== name || xmlFields[i]?.DataType !== xmlTypes[columns[name] === "json" ? "string" : columns[name]!])))
+        return false
+      const rows = port.sample.map((row: Evidence[], i: number) => {
+        if (!Array.isArray(row) || row.length !== names.length) throw Error("incomplete row")
+        return row.map((cell, j) => {
+          const field = columns[names[j]!]!
+          const type = field === "variant" ? i === 0 ? "real" : "string" : field === "json" ? "string" : field
+          return nativeCell(cell, field === "json" ? "string" : field, type)
+        })
+      })
+      return compareCsv(oracle, csvText([names, ...rows]), 0, { columns, ordered: true, delimiter: ",", realTolerances }).passed
+    } catch {
+      return false
+    }
+  })
+}
+
+function nativeCell(cell: Evidence, columnType: string, valueType: string) {
+  if (cell.type !== columnType || columnType === "variant" && cell.cell_type !== valueType) throw Error("cell type")
+  if (cell.is_null === true && cell.value === null) return "?"
+  const value = cell.value
+  if (cell.is_null !== false || value == null || value === "?") throw Error("invalid cell")
+  if (valueType === "boolean" && typeof value === "boolean") return value ? "True" : "False"
+  if (valueType === "integer" && (Number.isSafeInteger(value) || typeof value === "string" && /^-?\d+$/.test(value))) return String(value)
+  if (valueType === "real" && (Number.isFinite(value) || cell.precision === "exact_native" &&
+    typeof value === "string" && value === cell.decimal && Number.isFinite(Number(value)))) return String(value)
+  if (["string", "datetime"].includes(valueType) && typeof value === "string") return value
+  throw Error("invalid typed value")
+}
+
+function csvText(rows: string[][]) {
+  return rows.map(row => row.map(cell => `"${cell.replaceAll('"', '""')}"`).join(",")).join("\n")
+}
+
+async function checkNativeInput(taskDir: string, source: NodeXml, run: Execution, evidence: ExecutionEvidence, input: NonNullable<NativeNodeCase["input"]>) {
+  const filename = source.engine.FileName, rb = readback(run)
+  if (!remoteFile(filename) || !inputFileMatches(filename, input.file)) return false
+  const bytes = await Bun.file(path.join(taskDir, "inputs", input.file)).bytes()
+  if (!input.fields) {
+    return rb.kind === "excel_import" && rb.source?.source_path === filename &&
+      rb.source.sheet === "Sales 2026" && rb.source.sheet_method === "По имени" && rb.source.header_rows === 1 && rb.source.whole_sheet === true &&
+      verifiedDelivery(evidence.deliveries, run, filename, bytes, run.request.input.parameters?.source)
+  }
+  return csvSettings(source) && (source.engine.ValueNull ?? "?") === "?" &&
+    source.columns.length === Object.keys(input.fields).length && Object.entries(input.fields).every(([name, type], i) => {
+      const col = source.columns[i]
+      return col?.Name === name && col.DataType === xmlTypes[type] && col.UsageType === "utActive"
+    }) && verifiedInput(evidence.deliveries, run, filename, bytes, false)
+}
+
+function attemptFile(destination: string | undefined, packagePath: string | undefined, suffix: string): destination is string {
+  return remoteFile(destination) && remoteFile(packagePath) && packagePath.endsWith(".lgp") &&
+    destination === packagePath.slice(0, -4) + suffix
+}
+
+async function nativeTextExport(ctx: NativeContext, role: string, upstream: Execution, read: Execution, port: number, suffix = ".result.csv") {
+  const node = ctx.stages[role]!, run = ctx.runs[role]!, destination = node.engine.FileName
+  if (!csvSettings(node) || node.engine.CaptionType !== "ctUseColumnNames" || (node.engine.ValueNull ?? "?") !== "?" ||
+    !attemptFile(destination, ctx.packagePath, suffix)) return false
+  const file = Bun.file(path.join(ctx.artifactDir, "results", path.posix.basename(destination)))
+  return await file.exists() && verifiedExport(run, read.receipt, upstream.receipt.output.node,
+    upstream.receipt.output.node.node_id, destination, await file.bytes(), port) &&
+    (suffix === ".result.csv" || compareCsv(ctx.oracle, await file.text(), 0, {
+      columns: ctx.spec.fields, ordered: true, delimiter: ",", realTolerances: ctx.spec.realTolerances,
+    }).passed)
+}
+
+function validateModelUnits(id: string, xml: PackageXml, stages: Stages) {
+  const variable = id === "control-supernode-vars", loop = id === "control-loop-collect"
+  const units = xml.model_units ?? []
+  if (!variable && !loop) return units.length === 0
+  const body = stages[variable ? "target" : "body"]!, unit = units[0]
+  if (units.length !== 1 || !unit || unit.owner_node_id !== body.id || unit.parent_scope !== body.scope) return false
+  if (loop) {
+    const target = stages.target!
+    if (!target.referenced_vendor_guid || target.base_node_guid !== body.id ||
+      target.component?.LoopKind !== "lkGroupProcessing" ||
+      target.component.GroupDataSourceSocketGuid !== nativePort(body, "input")) return false
+  }
+  const boundary = unit.service_nodes.flatMap(node => node.id && node.type && ["TBGModelInputComponent", "TBGModelOutputComponent"].includes(node.type) ? [{ ...node, id: node.id, type: node.type }] : [])
+  const inner = matchNativeGraph([...xml.nodes.filter(node => node.scope === unit.scope), ...boundary],
+    [...xml.links.filter(link => link.scope === unit.scope), ...unit.service_links], {
+      in: { engine: "TBGModelInputComponent", type: "", mode: "" },
+      out: { engine: "TBGModelOutputComponent", type: "", mode: "" },
+      calculator: { engine: "TBGCalcData", type: "", mode: "" },
+      ...(variable ? { columns: { engine: "TBGVariablesToDataEngine", type: "", mode: "" } } : {}),
+    }, variable ? [["in", "columns", "variables"], ["in", "calculator", "variables"], ["columns", "calculator"], ["calculator", "out"]]
+      : [["in", "calculator"], ["calculator", "out"]])
+  if (!inner) return false
+  const kind = variable ? "variables" : "data"
+  const input = nativePort(body, "input", kind), output = nativePort(body, "output")
+  return !!input && !!output && input === nativePort(inner.in!, "output", kind) &&
+    output === nativePort(inner.out!, "input") &&
+    (!variable || inner.columns?.engine.ResultTableKind === "vdtrColumns") &&
+    oneEngineItem(inner.calculator!, "Expressions", item => item.Name === (variable ? "Skip" : "LastIndex") &&
+      item.DataType === "dtInteger" && whitespaceFree(item.Expression) === (variable ? "Var.Page*Var.Limit" : "Skip+Limit-1"))
+}
+
+function whitespaceFree(input: unknown) {
+  return typeof input === "string" ? input.replace(/\s/g, "") : undefined
+}
+
+async function verifyCaseSettings(ctx: NativeContext) {
+  const { id, stages, runs, evidence, spec } = ctx
+  const target = stages.target!, rb = readback(runs.target)
+  switch (id) {
+    case "imports-excel-sheet":
+      // The exact sheet and complete output are checked at the input and read.
+      return rb.source.sheet_method === "По имени" && (!target.engine.SheetName || target.engine.SheetName === "Sales 2026")
+    case "programming-python-calc":
+    case "programming-javascript-calc": {
+      const language = id === "programming-python-calc" ? "python" : "javascript"
+      const code = target.engine.Code ?? target.engine_children?.find(child => child.tag === "Code")?.text
+      const hash = language === "python" ? rb.source_sha256 : rb.source?.sha256
+      const columns: Evidence[] = rb.columns
+      return rb.kind === language && rb.schema_mode === "declared" && typeof code === "string" && !!code.trim() &&
+        hash === new Bun.CryptoHasher("sha256").update(code.replace(/\r\n?/g, "\n")).digest("hex") &&
+        Array.isArray(columns) && columns.length === Object.keys(spec.fields).length &&
+        Object.entries(spec.fields).every(([name, type], i) => columns[i]?.name === name && columns[i]?.type === type)
+    }
+    case "research-autocorrelation-lags":
+      return target.engine.LagCount === "8" && target.engine.DomainCalc === "dcTime" &&
+        rb.kind === "auto_correlation" && rb.field === "X" && rb.domain === "time" &&
+        rb.lag_count === 8 && rb.pacf === false && rb.output_port === 0
+    case "research-quality-metrics":
+      return target.engine.MaxNullsPercent === "50" && rb.kind === "quality" && rb.mode === "profile" &&
+        isDeepStrictEqual(rb.fields?.map((field: Evidence) => [field.name, field.type, field.data_kind]),
+          [["Value", "integer", "Непрерывный"], ["Note", "string", "Дискретный"]])
+    case "preprocessing-smoothing-ma": {
+      const [field, ...extra] = (target.input_column_extensions ?? []).filter(ext => ext.attributes[xsiType] === "TBGSmoothingDefExtension")
+      return rb.kind === "smoothing" && rb.smoothing?.length === 1 && rb.output_port === 0 &&
+        rb.smoothing[0]?.field === "X" && rb.smoothing[0].family === "daubechies" && rb.smoothing[0].order === 1 &&
+        rb.smoothing[0].depth === 1 && rb.smoothing[0].boundary === "symmetric" && field?.field === "X" && !extra.length
+    }
+    case "datamining-linregression-fit":
+      return rb.kind === "lin_regression" && rb.mode === "enter" && rb.intercept === true && rb.normalization === "none" &&
+        rb.target_field === "Y" && sameList(rb.input_fields, ["X"]) && rb.regularization === undefined &&
+        trainedOnInput(rb, runs.target!.receipt.output.execution.execution_id, stages.source)
+    case "preprocessing-coarseclasses-apply":
+      return verifyCoarseClasses(ctx)
+    case "trees-to-table-flat":
+    case "trees-to-json-compact":
+      return verifyTree(ctx)
+    case "variables-calculator-expr":
+    case "variables-replace-subset":
+    case "variables-from-table-row":
+    case "variables-colunion-multi":
+      return verifyVariables(ctx)
+    case "exports-lgd-roundtrip":
+      return verifyLgd(ctx)
+    case "exports-excel-numeric":
+      return verifyWorkbook(ctx)
+    case "imports-database-sqlite":
+      return verifySqlite(ctx)
+    case "control-supernode-vars": {
+      const params = await Bun.file(path.join(ctx.taskDir, "inputs/params.json")).json()
+      return rb.kind === "supernode" && rb.boundary?.input?.kind === "variables" && rb.boundary.input.name === "Params" &&
+        rb.boundary.input.label === "Параметры" && rb.boundary.input.port_guid === nativePort(target, "input", "variables") &&
+        rb.boundary.output?.kind === "table" && rb.boundary.output.name === "Answers" && rb.boundary.output.label === "Ответы" &&
+        isDeepStrictEqual(rb.boundary.input.definitions?.map((field: Evidence, i: number) =>
+          [field.index, field.name, field.label, field.type, field.value, field.is_null]),
+          params.map((param: Evidence, i: number) => [i, param.name, param.name, param.type, param.value, false])) &&
+        new Set(rb.boundary.input.definitions.map((field: Evidence) => field.id)).size === params.length
+    }
+    case "control-loop-collect":
+      return rb.kind === "loop" && rb.mode === "group_rows" && rb.group_size === 1 &&
+        rb.parallel === false && rb.iteration_identifiers === false && rb.ignore_errors === false && rb.save_configuration === false &&
+        rb.input_port?.guid === nativePort(target, "input") && rb.body?.ref?.node_id === stages.body?.id &&
+        sameNode(rb.body?.ref, { ...runs.target!.receipt.output.node, node_id: stages.body?.id })
+    case "control-condition-branch":
+      return verifyCondition(ctx)
+    default:
+      return false
+  }
+}
+
+async function verifyCoarseClasses(ctx: NativeContext) {
+  const { runs, stages, evidence, taskDir } = ctx
+  const applied = runs.target!, source = stages.source!, rb = readback(applied)
+  const previous = matchingExecutions(evidence.nodes, source.id).map(item => item.pair).find(run => {
+    const filename = readback(run).source?.source_path
+    return remoteFile(filename) && inputFileMatches(filename, "train.csv") && sameNode(run.receipt.output.node, runs.source!.receipt.output.node)
+  })
+  const trained = matchingExecutions(evidence.nodes, stages.target!.id).find(({ pair, input }) =>
+    input.target.type === "preprocessing.coarse_classes" && input.mode === "internal" && previous &&
+    sameNode(pair.receipt.output.node, applied.receipt.output.node) && linkedExecution(previous, pair) &&
+    after(runs.source!.request, pair.receipt))
+  if (!previous || !trained) return false
+  const training = readback(trained.pair), expected = training.training
+  const settings = (rb: Evidence) => rb.kind === "coarse_classes" && rb.input_field === "Segment" &&
+    rb.target_field === "Target" && rb.event_value === "yes" && rb.partition === "automatic" &&
+    rb.min_class_percent === 5 && rb.max_classes === 2 && rb.uniformity_percent === 0 && rb.state === "materialized"
+  return settings(rb) && settings(training) && expected?.status === "trained" && rb.training?.status === "not_requested" &&
+    trainedOnInput(training, trained.pair.receipt.output.execution.execution_id, source) &&
+    expected.model?.state === "materialized" && Array.isArray(training.classes) && training.classes.length === 2 &&
+    isDeepStrictEqual(expected.model.classes, training.classes) && isDeepStrictEqual(rb.classes, training.classes) &&
+    rb.total_iv === expected.model.total_iv && rb.total_iv === training.total_iv &&
+    verifiedInput(evidence.deliveries, previous, readback(previous).source.source_path,
+      await Bun.file(path.join(taskDir, "inputs/train.csv")).bytes(), false)
+}
+
+async function verifyTree(ctx: NativeContext) {
+  const { id, runs, stages, evidence } = ctx
+  const origin = runs.tree!, guid = nativePort(stages.tree!, "output", "tree")
+  const rb = readback(origin), target = readback(runs.target)
+  if (rb.kind !== "json_to_tree" || rb.json_field !== "Document" || rb.auto_structure !== true || rb.root_mode !== "auto" ||
+    stages.tree!.engine.BuildTreeAuto !== "true" || !guid) return false
+  const jsonOutput = id === "trees-to-json-compact"
+  const rootFields: Record<string, string> = jsonOutput ? { batch: "integer", approved: "boolean" } : { id: "integer", active: "boolean" }
+  const itemFields: Record<string, string> = jsonOutput
+    ? { code: "string", weight: "real", ok: "boolean", note: "string" }
+    : { sku: "string", qty: "integer", price: "real", note: "string" }
+  const [[, document] = []] = await fixtureRows(ctx.taskDir, "documents.csv")
+  if (!document) return false
+  // Bun supplies the JSON token for primitive values. Read integers from that token,
+  // since the reviver's JS Number may already have rounded an Int64.
+  const expected = JSON.parse(document, (_key: string, value: unknown, context?: { source?: string }) =>
+    typeof value === "number" && /^-?\d+$/.test(context?.source ?? "") ? context?.source : value)
+  const read = boundReads(evidence, origin).find(({ request, receipt }) => {
+    const output = receipt.output.output, execution = receipt.output.execution.execution_id
+    const ports: Evidence[] = output?.ports?.filter((p: Evidence) => p.port === 0) ?? []
+    const port = ports[0], tree = port?.tree
+    return request.input.read?.ports?.includes(0) && output?.status === "complete" && output.execution_id === execution &&
+      ports.length === 1 && port?.port_guid === guid && port.port_kind === "tree" && port.fresh === true &&
+      port.execution_id === execution && port.sample_complete === true && tree?.complete === true &&
+      nativeTreeMatches(tree, expected, rootFields, itemFields)
+  })
+  if (!read || !after(runs.target!.request, read.receipt)) return false
+  if (jsonOutput) return target.kind === "tree_to_json" && target.exclude_root === true &&
+    target.pretty === false && target.keys === "names" && target.multi_row === false && target.datetime === "iso8601"
+  return target.kind === "tree_to_table" && target.repeat_parents === false && target.composite_names === false &&
+    target.composite_labels === false && sameList(target.global_index_paths ?? [], []) &&
+    sameList(target.selected_paths, ["/id", "/active", "/items/sku", "/items/qty", "/items/price", "/items/note"])
+}
+
+function nativeTreeMatches(tree: Evidence, document: Evidence, rootFields: Record<string, string>, itemFields: Record<string, string>) {
+  const schema: Evidence[] = tree.schema, instances: Evidence[] = tree.instances
+  if (!Array.isArray(schema) || !Array.isArray(instances) || tree.node_count !== instances.length ||
+    schema.length !== 2 + Object.keys(rootFields).length + Object.keys(itemFields).length) return false
+  const arrayIndex = Object.keys(rootFields).length + 1
+  const definitions: [string, string, number | null, boolean][] = [
+    ["", "object", null, false],
+    ...Object.entries(rootFields).map(([field, type]): [string, string, number, boolean] => [`/${field}`, type, 0, false]),
+    ["/items", "object", 0, true],
+    ...Object.entries(itemFields).map(([field, type]): [string, string, number, boolean] => [`/items/${field}`, type, arrayIndex, false]),
+  ]
+  if (definitions.some(([path, type, parent, array], i) => {
+    const node = schema[i]
+    return !node || node.index !== i || node.path !== path || node.type !== type || node.parent !== parent ||
+      node.is_array !== array || node.is_container !== (type === "object") ||
+      !sameList(node.children, definitions.flatMap((definition, index) => definition[2] === i ? [index] : []))
+  })) return false
+  const expected: { path: string; type: string; schema: number; parent: number | null; value?: unknown }[] = [
+    { path: "", type: "object", schema: 0, parent: null },
+    ...Object.entries(rootFields).map(([name, type], index) => ({
+      path: `/${name}`, type, schema: index + 1, parent: 0, value: document[name],
+    })),
+    { path: "/items", type: "array", schema: arrayIndex, parent: 0 },
+  ]
+  for (const [i, item] of document.items.entries()) {
+    const path = `/items/${i}`, parent = expected.length
+    expected.push({ path, type: "object", schema: arrayIndex, parent: arrayIndex })
+    for (const [j, [name, type]] of Object.entries(itemFields).entries())
+      expected.push({ path: `${path}/${name}`, type, schema: j + arrayIndex + 1, parent, value: item[name] ?? null })
+  }
+  return instances.length === expected.length && expected.every((item, i) => {
+    const node = instances[i]
+    if (!node || node.index !== i || node.parent !== item.parent || node.path !== item.path ||
+      node.type !== item.type || node.schema_index !== item.schema) return false
+    if (item.type === "object" || item.type === "array")
+      return sameList(node.children, expected.flatMap((child, j) => child.parent === i ? [j] : []))
+    if (item.value === null) return node.is_null === true && node.value === null
+    if (node.is_null !== false) return false
+    if (item.type === "integer") return (Number.isSafeInteger(node.value) || typeof node.value === "string" && /^-?\d+$/.test(node.value)) &&
+      String(node.value) === String(item.value)
+    if (item.type === "real") return (typeof node.value === "number" || typeof node.value === "string" && node.precision === "exact_native") &&
+      Number(node.value) === Number(item.value)
+    return node.value === item.value
+  })
+}
+
+function variableReceipt(evidence: ExecutionEvidence, run: Execution, node: NodeXml, fields: NativeNodeCase["fields"],
+  oracle: string, labels?: string[]) {
+  const guid = nativePort(node, "output", "variables")
+  if (!guid) return
+  const names = Object.keys(fields)
+  return boundReads(evidence, run).find(({ request, receipt }) => {
+    try {
+      const execution = receipt.output.execution.execution_id, output = receipt.output.output
+      if (!request.input.read?.variable_ports?.includes(0) || output?.status !== "complete" || output.execution_id !== execution) return false
+      const ports: Evidence[] = output.variable_ports?.filter((p: Evidence) => p.port === 0) ?? []
+      const port = ports[0], definitions: Evidence[] = port?.variables
+      if (ports.length !== 1 || port?.port_guid !== guid || port.kind !== "variables" || port.source !== "execution" ||
+        port.execution_id !== execution || port.fresh !== true || port.complete !== true || port.count !== names.length ||
+        port.completeness?.loaded !== true || port.completeness.count !== names.length ||
+        port.completeness.store_count !== names.length || port.completeness.unique_ids !== names.length ||
+        !Array.isArray(definitions) || definitions.length !== names.length ||
+        definitions.some((v, i) => (typeof v.id !== "number" && (typeof v.id !== "string" || !v.id.trim())) ||
+          v.index !== i || v.name !== names[i] || v.type !== fields[v.name] || typeof v.label !== "string" ||
+          labels !== undefined && v.label !== labels[i]) || new Set(definitions.map(v => v.id)).size !== names.length) return false
+      const values = definitions.map(v => nativeCell(v.cell, v.type, v.type))
+      return compareCsv(oracle, csvText([names, values]), 0, { columns: fields, ordered: true, delimiter: "," }).passed
+    } catch {
+      return false
+    }
+  })
+}
+
+async function fixtureRows(taskDir: string, name: string) {
+  const parsed = parseCsv(await Bun.file(path.join(taskDir, "inputs", name)).text(), ",")
+  if ("error" in parsed) throw Error(`Invalid fixture ${name}`)
+  return parsed.rows.slice(1)
+}
+
+type VariableExpression = { name: string; type: string; formula?: string; intermediate?: boolean }
+function variableExpressions(node: NodeXml, run: Execution, expected: VariableExpression[]) {
+  const saved = engineItems(node, "Expressions"), rb = readback(run), actual: Evidence[] = rb.expressions
+  return rb.kind === "variables_calculator" && rb.syntax_validation === "accepted_by_loginom_next" &&
+    Array.isArray(actual) && actual.length === expected.length && saved.length === expected.length &&
+    expected.every(({ name, type, formula, intermediate }, i) => {
+      const field = actual[i], xml = saved[i]
+      return field?.index === i && field.name === name && field.label === name && field.type === type &&
+        field.intermediate === !!intermediate && typeof field.formula === "string" && !!field.formula.trim() &&
+        (formula === undefined || formulaMatches(field.formula, formula)) &&
+        xml?.Name === name && xml.DataType === xmlTypes[type] && (xml.DisplayName ?? xml.Name) === name &&
+        (xml.Intermediate === "true" || xml.IsIntermediate === "true") === !!intermediate &&
+        formulaMatches(xml.Expression, field.formula)
+    })
+}
+
+function formulaMatches(actual: unknown, expected: string) {
+  const tokens = (formula: string) => formula.match(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s]/gu) ?? []
+  return typeof actual === "string" && sameList(tokens(actual), tokens(expected))
+}
+
+async function verifyVariables(ctx: NativeContext) {
+  const { id, taskDir, stages, runs, evidence, spec, oracle } = ctx
+  const role = stages.target ? "target" : "source"
+  const producer = stages[role]!, run = runs[role]!, rb = readback(run)
+  const columns = stages.columns!, conversion = readback(runs.columns)
+  const input = conversion.variable_input
+  const labels = id === "variables-calculator-expr" || id === "variables-replace-subset" ? Object.keys(spec.fields)
+    : id === "variables-colunion-multi" ? ["a0", "title", "empty", "a0", "title", "ratio", "a1", "zero", "flag", "missing"] : undefined
+  const read = variableReceipt(evidence, run, producer, spec.fields, oracle, labels)
+  if (columns.engine.ResultTableKind !== "vdtrColumns" || conversion.kind !== "variables_to_table" ||
+    input?.kind !== "variables" || input.input !== 0 || input.output !== 0 ||
+    input.source_port_guid !== nativePort(producer, "output", "variables") ||
+    input.target_port_guid !== nativePort(columns, "input", "variables") ||
+    !sameNode(input.source, run.receipt.output.node) || !read || !after(runs.columns!.request, read.receipt)) return false
+  if (id === "variables-calculator-expr") {
+    const [[units, rate, label] = []] = await fixtureRows(taskDir, "calculator-values.csv")
+    return variableExpressions(producer, run, [
+      { name: "base", type: "integer", formula: `2 * ${units} + 3`, intermediate: true },
+      { name: "remainder", type: "integer", formula: "Expr.base - 19" },
+      { name: "amount", type: "real", formula: `Expr.base * ${rate}` },
+      { name: "title", type: "string", formula: `${JSON.stringify(label)} + " итог"` },
+      { name: "below_limit", type: "boolean", formula: "Expr.base < 20" },
+    ])
+  }
+  if (id === "variables-from-table-row") {
+    return rb.kind === "variables_from_table" && rb.port_kind === "variables" && rb.output_port === 0 &&
+      isDeepStrictEqual(rb.fields?.map((field: Evidence) => [field.name, field.type, field.aggregations]),
+        Object.entries(spec.fields).map(([name, type]) => [name, type, ["first"]]))
+  }
+  if (id === "variables-replace-subset") {
+    const [valuesFile, rulesFile] = await Promise.all([
+      fixtureRows(taskDir, "replace-values.csv"), fixtureRows(taskDir, "replace-rules.csv"),
+    ])
+    if (!verifyVariableLiterals(ctx, "source", valuesFile)) return false
+    const rules: Evidence[] = rb.rules
+    return rb.kind === "variables_replace" && rules?.length === 2 &&
+      ["Status", "Count"].every(name => {
+        const rule = rules.find(r => r.variable?.name === name)
+        const cast = (value: string | undefined) => name === "Count" ? Number(value) : value
+        return rule?.variable.kind === "input_variable" && rule.type === spec.fields[name] && rule.other === "keep" &&
+          (name === "Count" ? rule.precision === undefined || rule.precision === 0 : rule.case_sensitive === true) &&
+          !(rule.regex_pairs?.length) &&
+          isDeepStrictEqual(rule.pairs?.map((pair: Evidence) => [pair.from, pair.to]),
+            rulesFile.filter(([field]) => field === name).map(([, from, to]) => [cast(from), cast(to)]))
+      })
+  }
+  if (rb.kind !== "variables_column_union" || rb.mapping !== "automatic" || rb.input_count !== 3 ||
+    !variableUnionLinks(rb, stages, runs, ["source", "second", "third"])) return false
+  for (const role of ["source", "second", "third"]) {
+    if (!verifyVariableLiterals(ctx, role, await fixtureRows(taskDir, spec.stages[role]!.inputFile!))) return false
+  }
+  const names = Object.keys(spec.fields).slice(0, 6)
+  const expected = parseCsv(oracle, ",")
+  if ("error" in expected) return false
+  const firstFields = Object.fromEntries(names.map(name => [name, spec.fields[name]!]))
+  const firstOracle = csvText(expected.rows.map(row => row.slice(0, names.length)))
+  const previous = matchingExecutions(evidence.nodes, producer.id).map(item => item.pair).find(first => {
+    const rb = readback(first)
+    return after(run.request, first.receipt) && sameNode(first.receipt.output.node, run.receipt.output.node) &&
+      first.request.input.target.type === "variables.column_union" && first.request.input.mode === "append_variables" &&
+      rb.kind === "variables_column_union" && rb.mapping === "automatic" && rb.input_count === 2 &&
+      variableUnionLinks(rb, stages, runs, ["source", "second"]) &&
+      boundReads(evidence, first).some(read => after(run.request, read.receipt)) &&
+      !!variableReceipt(evidence, first, producer, firstFields, firstOracle, ["a0", "title", "empty", "a0", "title", "ratio"])
+  })
+  return !!previous
+}
+
+function verifyVariableLiterals(ctx: NativeContext, role: string, rows: string[][]) {
+  const node = ctx.stages[role]!, run = ctx.runs[role]!
+  const fields = Object.fromEntries(rows.map(([name, type]) => [name, type]))
+  return variableExpressions(node, run, rows.map(([name, type]) => ({ name: name!, type: type! }))) &&
+    !!variableReceipt(ctx.evidence, run, node, fields,
+      csvText([Object.keys(fields), rows.map(row => row[2]!)]), Object.keys(fields))
+}
+
+function variableUnionLinks(rb: Evidence, stages: Stages, runs: Record<string, Execution>, roles: string[]) {
+  return rb.inputs?.length === roles.length && roles.every((role, i) => {
+    const input = rb.inputs[i]
+    return input?.kind === "variables" && input.input === i && input.output === 0 &&
+      input.source_port_guid === nativePort(stages[role]!, "output", "variables") &&
+      input.target_port_guid === nativePort(stages.target!, "input", "variables", i) &&
+      sameNode(input.source, runs[role]?.receipt.output.node)
+  })
+}
+
+function createdFile(run: Execution, destination: string, bytes: Uint8Array) {
+  const result = run.receipt.output, output = result.output, execution = result.execution.execution_id
+  const files = output?.file_artifacts, file = files?.[0]
+  return output?.status === "complete" && output.execution_id === execution && Array.isArray(files) && files.length === 1 &&
+    file?.destination === destination && file.execution_id === execution && file.bytes === bytes.length && bytes.length > 0 &&
+    file.freshness_basis === "native_absence_check_and_completed_execution" &&
+    file.sha256 === new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+}
+
+async function verifyLgd(ctx: NativeContext) {
+  const { stages, runs, packagePath, artifactDir } = ctx
+  const destination = stages.nativeExport!.engine.FileName, source = stages.target!
+  const exporter = runs.nativeExport!, importer = runs.target!, exported = readback(exporter), imported = readback(importer)
+  if (!attemptFile(destination, packagePath, ".roundtrip.lgd") || source.engine.FileName !== destination ||
+    source.engine.UseChecksum !== "true" || !after(importer.request, exporter.receipt) ||
+    exported.kind !== "lgd_export" || exported.destination !== destination || exported.settings?.compression !== 2 ||
+    exported.settings.checksum !== 1 || imported.kind !== "lgd_import" || imported.source?.source_path !== destination ||
+    imported.source.checksum !== true || imported.source.compression !== "LZ4" || imported.source.written_checksum !== "Сжатых данных" ||
+    imported.source.connection !== "Локальное" || imported.source.source_variable) return false
+  const saved = Bun.file(path.join(artifactDir, "results", path.posix.basename(destination)))
+  if (!await saved.exists() || !createdFile(exporter, destination, await saved.bytes())) return false
+  // A later upload could replace the exported bytes before the import.
+  return !ctx.evidence.deliveries.some(({ receipt }) => after(receipt, exporter.receipt) &&
+    (receipt.output.outcome ?? receipt.output.output)?.destination === destination)
+}
+
+async function verifyWorkbook(ctx: NativeContext) {
+  const { stages, runs, mainRead, packagePath, artifactDir, taskDir } = ctx
+  const sort = readback(runs.target)
+  if (sort.kind !== "sorting" || sort.comparison?.mode !== "binary" || sort.keys?.length !== 1 ||
+    sort.keys[0].name !== "Code" || sort.keys[0].direction !== "ASC" || sort.keys[0].type !== "string" ||
+    sort.keys[0].case_sensitive !== true || !oneEngineItem(stages.target!, "SortingColumns",
+      item => item.Name === "Code" && (item.SortDirection ?? "sdAsc") === "sdAsc")) return false
+  const destination = stages.workbook!.engine.FileName, exported = readback(runs.workbook)
+  if (!attemptFile(destination, packagePath, ".numeric.xlsx") || exported.kind !== "excel_export" ||
+    exported.destination !== destination || exported.settings?.destination !== destination ||
+    exported.settings.sheet_name !== "Данные" || exported.settings.file_type !== 1 || exported.settings.header !== 1 ||
+    exported.settings.number_format !== 1 || exported.settings.decimal_count !== 2 || exported.settings.divide_thousands !== true ||
+    Object.keys(exported.bindings ?? {}).length ||
+    !after(runs.workbook!.request, mainRead.receipt)) return false
+  const file = Bun.file(path.join(artifactDir, "results", path.posix.basename(destination)))
+  if (!await file.exists() || file.size > 2 * 1024 * 1024 || !createdFile(runs.workbook!, destination, await file.bytes())) return false
+  const python = Bun.spawn(["python3", "-B", path.join(taskDir, "oracle.py"), file.name!],
+    { stdin: "ignore", stdout: "pipe", stderr: "ignore" })
+  const [output, status] = await Promise.all([new Response(python.stdout).text(), python.exited])
+  return status === 0 && output === ctx.oracle
+}
+
+async function verifySqlite(ctx: NativeContext) {
+  const { stages, runs, taskDir, evidence } = ctx
+  const run = runs.target!, node = stages.target!, connection = stages.connection!, rb = readback(run)
+  const filename = rb.database_path
+  if (rb.kind !== "database_import" || rb.mode !== "sql" || rb.connection?.reference_node_id !== connection.id ||
+    rb.connection?.database_path !== filename || !remoteFile(filename) || !inputFileMatches(filename, "people.db")) return false
+  const query = (sql: unknown) => typeof sql === "string" ? sql.trim().replace(/;$/, "").replace(/["\x60]/g, "")
+    .replace(/\s+/g, " ").replace(/\s*,\s*/g, ",").replace(/\s*=\s*/g, "=").toLowerCase() : undefined
+  const canonical = query(rb.sql)
+  const allowed = ["select amount,id,label from people where active=1 or active is null order by id desc",
+    "select amount,id,label from people where active is null or active=1 order by id desc"]
+  const saved = node.engine.SQL ?? node.engine.SQLText ?? node.engine_children?.find(child => ["SQL", "SQLText"].includes(child.tag))?.text
+  return !!canonical && allowed.includes(canonical) && query(saved) === canonical &&
+    verifiedDelivery(evidence.deliveries, run, filename, await Bun.file(path.join(taskDir, "inputs/people.db")).bytes())
+}
+
+function configuredMode(evidence: ExecutionEvidence, node: NodeXml, before: NodeCall, mode: number, afterRead?: NodeCall) {
+  return evidence.nodes.findLast(({ request, receipt }) => {
+    const rb = receipt.output.configuration?.readback, values: Evidence[] = rb?.variables ?? []
+    return request.tool.endsWith("node_apply") && request.input.target?.type === "variables.user" &&
+      request.input.target.kind === "existing" && request.input.finish === "done" && request.input.mode === "values" &&
+      request.input.target.ref?.node_id === node.id && sameNode(receipt.output.node, request.input.target.ref) &&
+      sameNode(receipt.output.node, rb?.node) && rb?.kind === "user_variables" && rb.values_are === "independent_owned_user_variables" &&
+      receipt.output.configuration.status === "applied" && values.some(field =>
+        field.name === "Mode" && field.type === "integer" && field.cell?.is_null === false && String(field.cell.value) === String(mode)) &&
+      sameList(rb.changed, ["Mode"]) && !(rb.removed?.length) &&
+      after(before, receipt) && (!afterRead || after(request, afterRead))
+  })
+}
+
+async function verifyCondition(ctx: NativeContext) {
+  const { stages, runs, evidence, mainRead, spec, oracle } = ctx
+  const target = stages.target!, variables = stages.variables!, current = runs.target!, rb = readback(current)
+  const signature = (rb: Evidence) => rb.kind === "control_condition" && rb.mode === "variable_branch" &&
+    rb.pass_to_output === true && rb.debug_mode === false && rb.branches?.length === 2 &&
+    rb.branches[0].name === "Detailed" && rb.branches[0].output_port === 0 &&
+    rb.branches[0].conditions?.length === 1 && rb.branches[0].conditions[0].variable === "Mode" &&
+    rb.branches[0].conditions[0].relation === "=" && rb.branches[0].conditions[0].value === 1 &&
+    rb.branches[1].name === "Иначе" && rb.branches[1].output_port === 1 && rb.branches[1].conditions === null
+  const activity = (read: Execution, active: number) => isDeepStrictEqual(
+    read.receipt.output.output?.branch_activity?.map((row: Evidence) => [row.port, row.executed]), [[0, active === 0], [1, active === 1]])
+  if (!signature(rb) || !activity(mainRead, 1) || current.request.input.target.kind !== "existing" ||
+    Object.keys(current.request.input.parameters ?? {}).length || current.request.input.inputs?.length ||
+    current.request.input.variable_inputs?.length) return false
+  const owner = current.receipt.output.node
+  const first = matchingExecutions(evidence.nodes, target.id).map(item => item.pair).find(run =>
+    run.request.input.target.type === "control.condition" && run.request.input.mode === "variable_branch" &&
+    sameNode(run.receipt.output.node, owner) && after(current.request, run.receipt) &&
+    run.receipt.output.execution.execution_id !== current.receipt.output.execution.execution_id &&
+    signature(readback(run)))
+  if (!first || !linkedExecution(runs.source!, first)) return false
+  if (!savedMode(variables, 0)) return false
+  const firstRead = tableReceipt(evidence, first, target, spec.fields, oracle)
+  const detailed = runs.detailed!
+  if (!firstRead || !activity(firstRead, 0) || !after(detailed.request, firstRead.receipt)) return false
+  const one = configuredMode(evidence, variables, first.request, 1)
+  const zero = configuredMode(evidence, variables, current.request, 0, detailed.receipt)
+  if (!one || !zero || !sameNode(one.receipt.output.node, zero.receipt.output.node) ||
+    !sameNode(zero.receipt.output.node, { ...owner, node_id: variables.id }) ||
+    !linkedExecution(one, first, "variables", 4)) return false
+  return nativeTextExport(ctx, "detailed", first, firstRead, 0, ".detailed.csv")
+}
+
+function xmlDescendants(settings: readonly XmlSetting[]): XmlSetting[] {
+  return settings.flatMap(node => [node, ...xmlDescendants(node.children)])
+}
+
+function savedMode(node: NodeXml, value: number) {
+  const definitions = xmlDescendants((node.port_settings ?? []).filter(port => port.direction === "output" &&
+    port.attributes.Name === "UserVariables")).filter(item => item.tag === "Item" && item.attributes.Name === "Mode")
+  const definition = definitions[0]
+  const defaultValue = definition?.children.find(item => item.tag === "DefaultValue")?.attributes.Value ??
+    definition?.attributes.Value
+  return definitions.length === 1 && definition?.attributes.DataType === "dtInteger" &&
+    typeof defaultValue === "string" && defaultValue === String(value)
 }

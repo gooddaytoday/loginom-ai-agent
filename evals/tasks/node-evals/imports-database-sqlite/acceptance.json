@@ -1,0 +1,12 @@
+{
+  "required_type_fragments": [
+    "TBGReferenceNodeComponent",
+    "TBGImport",
+    "TBGExportTextFile"
+  ],
+  "linked_nodes": true,
+  "path": {
+    "from": "TBGReferenceNodeComponent",
+    "to": "TBGExportTextFile"
+  }
+}

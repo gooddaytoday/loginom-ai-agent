@@ -13,7 +13,7 @@ XSI_TYPE = "{http://www.w3.org/2001/XMLSchema-instance}type"
 
 
 class InspectNodePackageTest(unittest.TestCase):
-    def inspect(self, contents):
+    def inspect(self, contents, *, settings=False):
         xml = f'<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">{contents}</Unit>'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -25,7 +25,8 @@ class InspectNodePackageTest(unittest.TestCase):
             with zipfile.ZipFile(package, "w") as archive:
                 archive.write(unit, UNIT)
             result = subprocess.run(
-                [sys.executable, "-B", str(INSPECTOR), str(package), str(unpacked)],
+                [sys.executable, "-B", str(INSPECTOR), str(package), str(unpacked),
+                 *(["--settings"] if settings else [])],
                 capture_output=True, check=True, text=True,
             )
         return json.loads(result.stdout)
@@ -61,6 +62,34 @@ class InspectNodePackageTest(unittest.TestCase):
         self.assertEqual(custom["vendor_guid"], "custom-vendor")
         self.assertEqual(custom["engine"], {XSI_TYPE: "TBGCustomModelComponentEngine", "Mode": "Strict"})
         self.assertNotIn("base_node_guid", custom)
+
+    def test_reads_typed_ports_and_service_links_with_settings(self):
+        result = self.inspect("""
+          <WorkFlow>
+            <Nodes><Item Guid="node"><OutputPorts>
+              <Item Name="DataSource" Guid="port0"/><Item Name="Coefficients" Guid="port1"/>
+            </OutputPorts><Component><Engine xsi:type="TBGNode"><Code>return 1</Code></Engine>
+              <OutputSockets><Item Name="Coefficients" Guid="port1">
+                <Socket><DataSource><ColumnDefs><Item Name="Y" DataType="dtFloat"/></ColumnDefs>
+                </DataSource></Socket>
+              </Item></OutputSockets>
+            </Component></Item></Nodes>
+            <ServiceNodes><Item Guid="builtin"><Component xsi:type="TBGModelVariablesComponentEngine"/>
+              <OutputPorts><Item Name="UserVariables" Guid="mode"/></OutputPorts>
+            </Item></ServiceNodes>
+            <ServiceLinks><Item>
+              <SourcePort NodeGuid="builtin" PortGuid="mode"/>
+              <TargetPort NodeGuid="node" PortGuid="vars"/>
+            </Item></ServiceLinks>
+          </WorkFlow>
+        """, settings=True)
+        node, = result["nodes"]
+        self.assertEqual([port["attributes"]["Guid"] for port in node["ports"]], ["port0", "port1"])
+        self.assertEqual(node["output_schemas"][0]["columns"], [{"Name": "Y", "DataType": "dtFloat"}])
+        self.assertEqual(node["engine_children"][0]["text"], "return 1")
+        self.assertEqual(result["service_nodes"][0]["id"], "builtin")
+        self.assertEqual(result["service_links"][0]["source"], {"NodeGuid": "builtin", "PortGuid": "mode"})
+        self.assertEqual(result["links"], [])
 
     def test_reads_nested_graphs_and_boundary_links_by_scope(self):
         result = self.inspect("""

@@ -1,0 +1,14 @@
+{
+  "task_id": "sliding-window-lag",
+  "source_base": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+  "input_sources": {
+    "data/sales.csv": "docs/node-development/nodes/transform-slidingwindow/acceptance/data/sales.csv"
+  },
+  "sha256": {
+    "data/sales.csv": "f47b55ec2c0b6f6eaa31989a08be369e16330052ddde9675a7cc579d57fa1926",
+    "prompt.md": "350dc722f15bf6b0bfb636c24dce27be094ae8eb59afb757288ff3c200716fc8",
+    "task.json": "7cd4ae025755241206e486603685c40335c88f3e93af06458afe03386317e7c9",
+    "oracle.py": "91590b6d7a9ca242e4711ceddd5fbd6005abe242f0fd5bc4f91366d434facf4e",
+    "oracle.csv": "dfc4e911a666fa04366cd25bce2f718a10c6e82aa0e3896cdbc6f27e43cb6b1f"
+  }
+}
