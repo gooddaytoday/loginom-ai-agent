@@ -1,0 +1,36 @@
+{
+  "id": "s11-visualizer-statistics",
+  "title": "Чтение матрицы визуализатора «Статистика»",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/statistics_demo.lgp`. Запусти узел «Измерения», используя исходный файл `/qa_designer/inputs/statistics_demo.csv`. Открой на выходной таблице визуализатор «Статистика», при необходимости добавив его в открытом пакете. Прочитай число строк и значения минимума, максимума и среднего для `Value` в матрице визуализатора. Пакет не сохраняй. Верни итог в JSON с числовыми полями `row_count`, `min`, `max` и `mean`.",
+  "inputs": [
+    "fixtures/statistics_demo.lgp",
+    "fixtures/statistics_demo.csv"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Из матрицы статистики прочитаны число строк и готовые значения минимума, максимума и среднего для Value. Итоговый ответ соответствует независимому расчёту по CSV.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "statistics-read",
+      "text": "В матрице прочитаны число строк и готовые показатели Value",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Число строк и показатели Value указаны в ответе",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0 и контрольные суммы файлов совпадают с исходными",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Independent oracle for s10-visualizer-cube."""
+
+from __future__ import annotations
+
+import sys
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import oracle_common as oc
+
+TASK_ID = "s10-visualizer-cube"
+PACKAGE = "/qa_designer/packages/cube_demo.lgp"
+NODE = "a1071710-b17f-4709-97a9-307d6af2d40a"
+PORT = "Output_Data-0"
+
+
+def numeric(value):
+    try:
+        result = Decimal(str(value).strip().replace(",", "."))
+    except InvalidOperation:
+        return None
+    return result if result.is_finite() else None
+
+
+def read_cube(call, expected, total):
+    if not oc.receipt_succeeded(call):
+        return False
+    output = oc.extract_receipt_payload(call["receipt"])
+    if (output.get("kind"), output.get("node_id"), output.get("output_port")) != ("cube", NODE, PORT):
+        return False
+    cube = output.get("cube")
+    if not isinstance(cube, dict) or output.get("returned_to_scenario") is not True:
+        return False
+    if (cube.get("dimension"), cube.get("fact"), cube.get("aggregation")) != ("Region", "Value", "sum"):
+        return False
+    groups = cube.get("groups")
+    if not isinstance(groups, list) or len(groups) != len(expected):
+        return False
+    observed = {group["label"]: numeric(group.get("value")) for group in groups
+                if isinstance(group, dict) and isinstance(group.get("label"), str)}
+    return observed == expected and numeric(cube.get("total")) == total
+
+
+def check_result(events, answer):
+    expected = {}
+    for row in oc.load_csv_rows(Path(__file__).with_name("fixtures") / "cube_demo.csv", delimiter=","):
+        region = row["Region"]
+        expected[region] = expected.get(region, 0) + int(row["Value"])
+    total = sum(expected.values())
+
+    observed = any(read_cube(call, expected, total)
+                   for call in oc.find_tool_calls(events, "dock_visualizer_chart_cube"))
+    groups = answer.get("groups") if isinstance(answer, dict) else None
+    reported = (isinstance(groups, dict) and {key: numeric(value) for key, value in groups.items()} == expected
+                and numeric(answer.get("total")) == total)
+    return [
+        oc.make_check("cube_read", observed, "Studio Cube sums Value by Region and shows the grand total"),
+        oc.make_check("final_report", reported, "answer reports every group sum and the grand total"),
+    ]
+
+
+def evaluate(args):
+    events = oc.parse_events_file(args.events)
+    stderr = args.stderr.read_text(encoding="utf-8", errors="replace") if args.stderr and args.stderr.is_file() else ""
+    provider_errors = oc.detect_provider_errors(events, stderr, archive_dir=args.archive)
+    ipc_timeouts = oc.detect_ipc_timeouts(events, stderr)
+    save_count = oc.count_save_calls(events)
+    seed = oc.load_optional_json(args.seed_manifest)
+    lgp_ok, lgp_detail = oc.verify_seed_files_unchanged(oc.load_optional_json(args.stand_inspect), seed)
+    if lgp_ok and not any(file.get("kind") == "package" and file.get("studio_path") == PACKAGE
+                          for file in seed["files"]):
+        lgp_ok, lgp_detail = False, "target package is missing from seed manifest"
+    db_ok, db_detail = oc.inspect_archived_db(args.archive)
+    leaks = oc.detect_secret_leaks([events["raw_text"], stderr], oc.load_literal_secrets(args.secrets_file))
+    answer = events["final_text"].strip()
+    if answer.startswith('```') and answer.endswith('```'):
+        fence, _, content = answer.partition("\n")
+        if fence in {'```json', '```'}:
+            answer = content[:-3].strip()
+    answer = oc.parse_json_safe(answer)
+
+    checks = [
+        oc.make_check("exit_code_zero", args.exit_code == 0, f"exit_code={args.exit_code}"),
+        oc.make_check("no_provider_errors", not provider_errors, f"provider_errors={provider_errors}"),
+        oc.make_check("no_ipc_timeouts", not ipc_timeouts, f"ipc_timeouts={ipc_timeouts}"),
+        *check_result(events, answer),
+        oc.make_check("save_count_zero", save_count == 0, f"save_count={save_count}"),
+        oc.make_check("lgp_unchanged", lgp_ok, lgp_detail),
+        oc.make_check("archived_db", db_ok, db_detail),
+        oc.make_check("no_secret_leaks", not leaks, f"leaks={leaks}"),
+    ]
+    return oc.build_verdict(
+        task_id=TASK_ID, exit_code=args.exit_code, checks=checks,
+        provider_errors=provider_errors, save_count=save_count, lgp_unchanged=lgp_ok,
+    )
+
+
+if __name__ == "__main__":
+    args = oc.parse_oracle_args()
+    raise SystemExit(oc.write_oracle_report(evaluate(args), args.output))
