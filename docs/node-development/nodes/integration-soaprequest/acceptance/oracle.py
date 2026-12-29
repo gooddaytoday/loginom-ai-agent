@@ -135,6 +135,17 @@ def body_payload(xml):
     return body[0]
 
 
+def xsd_int(field):
+    value = (field.text or "").strip(" \t\r\n")
+    sign = value[:1]
+    digits = value[1:] if sign in ("+", "-") else value
+    require(len(field) == 0 and digits.isascii() and digits.isdecimal(), "invalid SOAP xs:int")
+    digits = digits.lstrip("0") or "0"
+    limit = "2147483648" if sign == "-" else "2147483647"
+    require((len(digits), digits) <= (len(limit), limit), "SOAP xs:int out of range")
+    return -int(digits) if sign == "-" else int(digits)
+
+
 def check_ledger(path, case, audit):
     records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     calls = audit["cases"][case]
@@ -148,19 +159,27 @@ def check_ledger(path, case, audit):
         require(record["action"] == audit["action"], "different SOAPAction")
         request = body_payload(record["envelope"])
         require(request.tag == ns + audit["operation"]
-                and all(item.tag == ns + "Items" and len(item) == 0 for item in request)
-                and [int(item.text or "") for item in request] == call["Items"], "different SOAP request Items")
+                and all(item.tag == ns + "Items" for item in request)
+                and [xsd_int(item) for item in request] == call["Items"], "different SOAP request Items")
         require(record["http_status"] == call["http_status"], "different HTTP status")
         response = body_payload(record["response_envelope"])
         if "fault" in call:
-            detail = response.find(f"detail/{ns}ItemFault")
-            require(response.tag == f"{{{SOAP11}}}Fault" and detail is not None
-                    and [field.tag for field in detail] == [ns + "rejectedItem", ns + "reason"]
-                    and int(detail[0].text or "") == call["fault"]["rejectedItem"]
-                    and detail[1].text == call["fault"]["reason"], "different SOAP fault")
+            require(response.tag == f"{{{SOAP11}}}Fault", "expected SOAP Fault")
+            for name in ("faultcode", "faultstring"):
+                fields = response.findall(name)
+                require(len(fields) == 1 and len(fields[0]) == 0 and (fields[0].text or "").strip(" \t\r\n"),
+                        f"invalid SOAP Fault {name}")
+            details = response.findall("detail")
+            require(len(details) == 1 and [field.tag for field in details[0]] == [ns + "ItemFault"],
+                    "expected SOAP Fault ItemFault detail")
+            item_fault = details[0][0]
+            require([field.tag for field in item_fault] == [ns + "rejectedItem", ns + "reason"]
+                    and xsd_int(item_fault[0]) == call["fault"]["rejectedItem"]
+                    and len(item_fault[1]) == 0 and item_fault[1].text == call["fault"]["reason"],
+                    "different SOAP fault")
         else:
             require(response.tag == ns + "SumResponse" and [field.tag for field in response] == [ns + "total"]
-                    and int(response[0].text or "") == call["response"]["total"], "different SOAP result")
+                    and xsd_int(response[0]) == call["response"]["total"], "different SOAP result")
 
 
 def json_text(value, *, sort_keys=False):

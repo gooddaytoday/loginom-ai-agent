@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import time
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
@@ -23,6 +24,21 @@ ET.register_namespace("soap", SOAP[1:-1])
 ET.register_namespace("m", SUM[1:-1])
 
 
+def parse_item(text):
+    match = re.fullmatch(r"([+-]?)([0-9]+)", (text or "").strip(" \t\r\n"))
+    if match is None:
+        raise ValueError("expected xs:int Items")
+    sign, digits = match.groups()
+    # Strip leading zeros before applying the range and Python's conversion limit.
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > 10:
+        raise ValueError("Items outside xs:int range")
+    item = int(sign + digits)
+    if not -(2**31) <= item < 2**31:
+        raise ValueError("Items outside xs:int range")
+    return item
+
+
 def reply(request_xml, action, route="/soap"):
     if action != ACTION or "<!" in request_xml:
         raise ValueError("invalid test SOAP request")
@@ -32,9 +48,7 @@ def reply(request_xml, action, route="/soap"):
         raise ValueError("expected SOAP 1.1 Sum operation")
     if any(field.tag != SUM + "Items" or len(field) for field in body[0]):
         raise ValueError("expected repeated Items")
-    items = [int(field.text or "") for field in body[0]]
-    if any(not -(2**31) <= item < 2**31 for item in items):
-        raise ValueError("expected xs:int Items")
+    items = [parse_item(field.text) for field in body[0]]
 
     if route == "/malformed":
         return 200, '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
