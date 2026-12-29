@@ -598,7 +598,7 @@ test('create ignores a targets warning from an earlier Apply',async()=>{
 function definitionFixture({
   nested=false,innerModule=false,warning,deletion,usedCount,box='msgbox',recreate=false,paletteCommand,
   referringReadback=false,menuId='mn',twoVendors=false,asyncGuid=false,asyncRadios=false,asyncReload=false,
-  externalPalette=false,siblingPalette=false,displayName='Definition',editorPrefix,editorGuid,
+  externalPalette=false,siblingPalette=false,displayName='Definition',editorPrefix,editorGuid,deleteLineBreak=false,renderDeleteQuestion,reuseDeleteOpening=false,paletteText=displayName,deleteTarget,afterDeleteAnswer,
 }={}) {
   const f=createStudioFixture({documentId:'doc',workflowId:'wf'});
   const model=f.controller.FController;
@@ -614,11 +614,18 @@ function definitionFixture({
 
   const item={VendorGuid:'vendor',DisplayName:displayName,Visibility:3,Description:'Original',
     Vendor:{Targets:1,BaseComponent:{ParentNode:{Guid:'base'}}}};
-  if (usedCount!==undefined) item.Vendor.GetDerivedNodesList=async()=>({Count:Promise.resolve(usedCount)});
-  const items=externalPalette?[]:[item];
-  model.FModelUnit={Vendors:{get Count(){return items.length;},Items:index=>items[index]}};
+  if (usedCount!==undefined) item.Vendor.GetDerivedNodesList=async()=>({
+    Count:typeof usedCount==='function'?await usedCount():Promise.resolve(usedCount),
+  });
+  const items=externalPalette?[]:[item], paletteItems=[];
+  let readback;
+  model.FModelUnit={Vendors:{get Count(){
+    if (readback) readback.local++;
+    return items.length;
+  },Items:index=>items[index]}};
   const canvas=f.addElement(f.document.body,'div',{tid:prefix+';ModelForm;cmpDiagram'});
   model.FDiagram={FmxGraph:{container:canvas}};
+  model.FView={el:{dom:canvas}};
   const root=f.addElement(f.document.body,'div',{tid:prefix+';VendorsListForm'});
   root.style.display='none';
   const records=[{data:{Title:item.DisplayName,Data:item,Deletable:false}}];
@@ -639,7 +646,9 @@ function definitionFixture({
     }),
   }});
   const button=(parent,tid,click)=>{
-    f.addElement(parent,'button',{tid,ext:{}}).click=click;
+    const element=f.addElement(parent,'button',{tid,ext:{}});
+    element.click=click;
+    return element;
   };
   button(root,'title_0',()=>{selected=[records[0]];});
   if (twoVendors) button(root,'title_1',()=>{selected=[records[1]];});
@@ -697,14 +706,26 @@ function definitionFixture({
     button(editor,'btnCancel',()=>{editorEvents.push(['cancel']);editor.remove();});
   };
   button(root,'btnSetup',()=>openEditor('VendorsListForm'));
+  const openMessageBox=()=>{
+    const dialog=f.addElement(f.document.body,'div',{className:'x-window x-message-box',ext:{modal:true}});
+    f.globals.Ext.Msg=Object.assign(f.components.get(dialog.id),{cfg:{fn(){}}});
+    return dialog;
+  };
+  const oldDialog=reuseDeleteOpening ? openMessageBox() : null;
+  if (oldDialog) oldDialog.style.display='none';
   const refuseDelete=()=>{
-    const notice=f.addElement(f.document.body,'div',{className:'x-window',ext:{modal:true}});
+    const notice=openMessageBox();
     f.addElement(notice,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Компонент используется узлами.'});
     button(notice,'msgbox;tlb;ok',()=>notice.remove());
+  };
+  const readAfterAnswer=()=>{
+    readback={local:0,palette:0};
+    afterDeleteAnswer?.({items,paletteItems,item});
   };
   const remove=()=>{
     items.pop();
     records.pop();
+    paletteItems.length=0;
   };
   let deleteClicks=0, deleteConfirmations=0, deleteDeclines=0;
   const deleteButton=f.addElement(root,'button',{tid:'btnDelete',ext:{
@@ -720,42 +741,65 @@ function definitionFixture({
         ext:{$className:'Ext.window.Toast',close:()=>toast.remove()}});
       return;
     }
-    const dialog=f.addElement(f.document.body,'div',{className:'x-window',ext:{modal:true}});
-    root.className='bg-mask-message';
+    const dialog=oldDialog??openMessageBox();
+    dialog.style.display='';
+    const viewRoot=paletteCommand==='mniDeleteDerivedVendor' && f.controller.FController===model ? canvas : root;
+    viewRoot.className='bg-mask-message';
     const notice=deletion==='used-prompt'
       ? 'В открытых пакетах найдено 3 узлов, которые ссылаются на данный компонент.'
       : deletion==='public' ? 'Данный компонент имеет модификатор доступа Открытый и может использоваться в других пакетах.'
         : 'На данный компонент не ссылается ни одного узла.';
-    const target=deletion==='foreign-prompt'?'Other definition':item.DisplayName;
-    f.addElement(dialog,'div',{tid:box+';cnt;cnt;cmp',
-      text:notice+'\nВы действительно хотите удалить компонент "'+target+'"?'});
-    button(dialog,box+';tlb;no',()=>{
+    const target=deleteTarget??(deletion==='foreign-prompt'?'Other definition':item.DisplayName);
+    const question='Вы действительно хотите удалить компонент "'+target+'"?';
+    const renderText=()=>{
+      const container=f.addElement(dialog,'div',{tid:box+';cnt;cnt',text:notice+(deleteLineBreak?'':'\n')+question});
+      const message=f.addElement(container,'div',{tid:box+';cnt;cnt;cmp',text:container.textContent});
+      if (deleteLineBreak) {
+        const br=f.addElement(message,'br');
+        message.childNodes=[{nodeType:3,textContent:notice},br,{nodeType:3,textContent:question}];
+      }
+      return message;
+    };
+    const renderNo=(parent=dialog)=>button(parent,box+';tlb;no',()=>{
       deleteDeclines++;
-      root.className='';
+      viewRoot.className='';
       dialog.remove();
+      readAfterAnswer();
     });
-    button(dialog,box+';tlb;yes',()=>{
+    const renderYes=()=>button(dialog,box+';tlb;yes',()=>{
       deleteConfirmations++;
-      root.className='';
+      viewRoot.className='';
       dialog.remove();
       if (deletion==='after-confirm') return refuseDelete();
       remove();
+      readAfterAnswer();
     });
+    const yes=renderYes();
+    if (renderDeleteQuestion)
+      renderDeleteQuestion({renderText,renderNo,renderYes,yes,addElement:f.addElement,body:f.document.body,msg:f.globals.Ext.Msg});
+    else {
+      renderText();
+      renderNo();
+    }
   };
 
   let pointer, recreated=false;
   if (recreate || paletteCommand) {
     if (recreate) item.Vendor.BaseComponent=null;
-    const record={data:{vendorGuid:item.VendorGuid}};
+    const record={data:{vendorGuid:item.VendorGuid,text:paletteText}};
+    paletteItems.push(record);
     const row=f.addElement(f.document.body,'div',{tid:'palette-row'});
     row.rect={x:170,y:100,width:120,height:28};
     const mask=f.addElement(f.document.body,'div',{className:'x-mask x-border-box'});
     mask.rect={x:400,y:400,width:100,height:40};
-    model.IsDerivedVendorTreeNode=value=>value===record;
+    model.IsDerivedVendorTreeNode=value=>paletteItems.includes(value);
     const section={collapsed:false,expand(){}};
     let paletteSelection=[];
     const view={animate:true,getNode:()=>positioned && items.length?row:null,getRecord:el=>el===row?record:null};
-    const treeRoot={cascadeBy:visit=>{if (items.length) visit(record);}};
+    const treeRoot={cascadeBy:visit=>{
+      if (readback) readback.palette++;
+      paletteItems.forEach(visit);
+    }};
     let expanded=false, positioned=false;
     const branch={
       parentNode:treeRoot,isExpanded:()=>expanded,
@@ -860,6 +904,7 @@ function definitionFixture({
     execute:code=>runInNewContext(code)({evaluate:async expr=>structuredClone(await scope.eval(expr)),mouse:{click:pointer}}),
   });
   return {run:(change,operationId)=>runtime.runStudioOp(op,request(change,operationId)),nav,vendors,workflow:f.workflow,item,items,editorEvents,
+    get readback(){return readback;},
     get deleteDeclines(){return deleteDeclines;},
     get selectedVendorIds(){return selected.map(row=>row.data.Data.VendorGuid);},
     paletteState:()=>[model.Items.pnlVendorsAccordeon.collapsed,model.Items.pnlDerivedVendorsContainer.collapsed,
@@ -952,6 +997,163 @@ test('PAL-114 declines palette deletion and confirms list deletion for an empty 
   assert.equal(f.deleteConfirmations,1);
   assert.deepEqual(f.items,[]);
   assert.deepEqual(f.nav,[f.vendors,f.workflow]);
+});
+
+test('PAL-128 declines an empty-name question separated by a DOM br',async()=>{
+  const f=definitionFixture({displayName:Promise.resolve(''),paletteText:'',deleteTarget:'',
+    paletteCommand:'mniDeleteDerivedVendor',usedCount:0,deleteLineBreak:true});
+  const result=await f.run({kind:'delete_vendor',vendor_id:'vendor',via:'palette',confirm_delete:false});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.cancelled,true);
+  assert.equal(result.effect_possible,false);
+  assert.equal(f.deleteClicks,1);
+  assert.equal(f.deleteDeclines,1);
+  assert.equal(f.deleteConfirmations,0);
+  assert.deepEqual(f.items,[f.item]);
+});
+
+test('PAL-128 waits for the text and then No before answering the palette question',async()=>{
+  const counts=[];
+  const f=definitionFixture({paletteCommand:'mniDeleteDerivedVendor',usedCount:0,renderDeleteQuestion({renderText,renderNo}){
+    setTimeout(()=>{
+      counts.push([f.deleteDeclines,f.deleteConfirmations]);
+      renderText();
+    },60);
+    setTimeout(()=>{
+      counts.push([f.deleteDeclines,f.deleteConfirmations]);
+      renderNo();
+    },130);
+  }});
+  const result=await f.run({kind:'delete_vendor',vendor_id:'vendor',via:'palette',confirm_delete:false});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.cancelled,true);
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(counts,[[0,0],[0,0]]);
+  assert.equal(f.deleteClicks,1);
+  assert.equal(f.deleteDeclines,1);
+  assert.equal(f.deleteConfirmations,0);
+  assert.deepEqual(f.items,[f.item]);
+});
+
+test('PAL-128 leaves a reused Ext.Msg opening with the previous config untouched',async()=>{
+  const f=definitionFixture({paletteCommand:'mniDeleteDerivedVendor',reuseDeleteOpening:true});
+  const result=await f.run({kind:'delete_vendor',vendor_id:'vendor',via:'palette',confirm_delete:false});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.effect_possible,true);
+  assert.equal(f.deleteClicks,1);
+  assert.equal(f.deleteDeclines,0);
+  assert.equal(f.deleteConfirmations,0);
+  assert.deepEqual(f.items,[f.item]);
+});
+
+test('PAL-128 refuses an unknown or stale palette label for the GUID',async t=>{
+  for (const [label,displayName,paletteText,deleteTarget] of [
+    ['unknown',Promise.resolve(undefined),'',''],
+    ['stale','New definition','Old definition','New definition'],
+  ]) {
+    await t.test(label,async()=>{
+      const f=definitionFixture({paletteCommand:'mniDeleteDerivedVendor',displayName,paletteText,deleteTarget});
+      const result=await f.run({kind:'delete_vendor',vendor_id:'vendor',via:'palette',confirm_delete:false});
+      assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+      assert.equal(result.effect_possible,false);
+      assert.equal(f.deleteClicks,0);
+      assert.equal(f.deleteDeclines,0);
+      assert.equal(f.deleteConfirmations,0);
+      assert.deepEqual(f.items,[f.item]);
+    });
+  }
+});
+
+test('PAL-128 does not answer for a label that only matches after whitespace normalization',async()=>{
+  const f=definitionFixture({paletteCommand:'mniDeleteDerivedVendor',displayName:'Definition  A',deleteTarget:'Definition A'});
+  const result=await f.run({kind:'delete_vendor',vendor_id:'vendor',via:'palette',confirm_delete:false});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.effect_possible,true);
+  assert.equal(f.deleteClicks,1);
+  assert.equal(f.deleteDeclines,0);
+  assert.equal(f.deleteConfirmations,0);
+});
+
+test('PAL-128 leaves foreign and duplicate confirmation controls untouched',{concurrency:true},async t=>{
+  await Promise.all(['foreign No','duplicate No','duplicate Yes'].map(scenario=>t.test(scenario,async()=>{
+    const f=definitionFixture({paletteCommand:'mniDeleteDerivedVendor',
+      renderDeleteQuestion({renderText,renderNo,renderYes,addElement,body}){
+        renderText();
+        if (scenario==='foreign No') {
+          renderNo(addElement(body,'div',{className:'x-window',ext:{modal:true}}));
+        } else {
+          renderNo();
+          if (scenario==='duplicate No') renderNo();
+          else renderYes();
+        }
+      },
+    });
+    const result=await f.run({kind:'delete_vendor',vendor_id:'vendor',via:'palette',confirm_delete:false});
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.effect_possible,true);
+    assert.equal(f.deleteClicks,1);
+    assert.equal(f.deleteDeclines,0);
+    assert.equal(f.deleteConfirmations,0);
+  })));
+});
+
+test('palette deletion leaves a confirmation changed during an asynchronous check untouched',{concurrency:true},async t=>{
+  await Promise.all(['cfg','text','Yes','No'].map(scenario=>t.test(scenario,async()=>{
+    let swap, swapped=false;
+    const f=definitionFixture({paletteCommand:'mniDeleteDerivedVendor',async usedCount(){
+      if (swap) {
+        await Promise.resolve();
+        swap();
+        swapped=true;
+      }
+      return 0;
+    },renderDeleteQuestion({renderText,renderNo,renderYes,yes,msg}){
+      const text=renderText(), no=renderNo();
+      swap={
+        cfg:()=>{msg.cfg={...msg.cfg};},
+        text:()=>{text.textContent='Предупреждение. '+text.textContent;},
+        Yes:()=>{yes.remove();renderYes();},
+        No:()=>{no.remove();renderNo();},
+      }[scenario];
+    }});
+    const result=await f.run({kind:'delete_vendor',vendor_id:'vendor',via:'palette',confirm_delete:true});
+    assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+    assert.equal(result.error.code,'DERIVED_VENDOR_DIALOG_UNVERIFIED');
+    assert.equal(result.effect_possible,true);
+    assert.equal(swapped,true);
+    assert.equal(f.deleteClicks,1);
+    assert.equal(f.deleteDeclines,0);
+    assert.equal(f.deleteConfirmations,0);
+    assert.deepEqual(f.items,[f.item]);
+  })));
+});
+
+test('palette deletion rereads both GUID sources after either answer',async t=>{
+  for (const confirm_delete of [false,true]) {
+    for (const mismatch of ['none','palette','local']) {
+      await t.test(`${confirm_delete?'Yes':'No'}, mismatch: ${mismatch}`,async()=>{
+        const f=definitionFixture({paletteCommand:'mniDeleteDerivedVendor',usedCount:0,
+          afterDeleteAnswer({items,paletteItems,item}){
+            const source=mismatch==='local'?items:paletteItems;
+            if (mismatch==='none') return;
+            if (confirm_delete) source.push(mismatch==='local'?item:{data:{vendorGuid:item.VendorGuid}});
+            else if (mismatch==='local') source[0]={VendorGuid:'other'};
+            else source[0]={data:{vendorGuid:'other'}};
+          },
+        });
+        const result=await f.run({kind:'delete_vendor',vendor_id:'vendor',via:'palette',confirm_delete});
+        assert.equal(result.status,mismatch==='none'?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result));
+        assert.equal(result.effect_possible,confirm_delete || mismatch!=='none');
+        if (mismatch==='none') assert.equal(result.output.deleted,confirm_delete);
+        else assert.equal(result.error.code,'DERIVED_VENDOR_DELETE_UNVERIFIED');
+        assert.equal(f.deleteClicks,1);
+        assert.equal(f.deleteConfirmations,Number(confirm_delete));
+        assert.equal(f.deleteDeclines,Number(!confirm_delete));
+        assert.ok(f.readback.local>0,'fresh local GUID read');
+        assert.ok(f.readback.palette>0,'fresh palette GUID read');
+      });
+    }
+  }
 });
 
 test('PAL-114 leaves a deletion question for another definition untouched',async t=>{

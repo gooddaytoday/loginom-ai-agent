@@ -1206,16 +1206,23 @@ async function manageInStudio(api) {
   }
   if (change.kind!=='list' && !item) refuse('DERIVED_VENDOR_READONLY');
   if (change.kind==='delete_vendor' && change.via==='palette') {
-    const title=await item.DisplayName;
+    const readTitle=async()=>{
+      const record=paletteRecord();
+      const current=await findItem(await localVendors(),change.vendor_id);
+      const title=await current?.DisplayName;
+      if (typeof title!=='string' || record!==paletteRecord() || record.data.text!==title)
+        refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+      return title;
+    };
     await wait(()=>ready(),'DERIVED_PALETTE_ITEM_UNAVAILABLE');
-    return await deleteVendor(async()=>{
+    return await deleteVendor(async send=>{
       const {control,menu}=await paletteCommand('mniDeleteDerivedVendor');
-      click(control,{menu,effect:true});
+      send(control,{menu,effect:true});
     },()=>{
       const store=panel.getStore();
       if (!store.getRoot() || store.isLoading?.()) return null;
       return palette().filter(record=>normalize(record.data.vendorGuid)===normalize(change.vendor_id)).length;
-    },title);
+    },readTitle);
   }
   if (change.kind==='configure' && change.cancel) {
     const readVendor=async()=>{
@@ -1275,13 +1282,13 @@ async function manageInStudio(api) {
   const old=byId(change.vendor_id);
   if (!old) refuse('DERIVED_VENDOR_READONLY');
   if (change.kind==='delete_vendor') {
-    return await deleteVendor(()=>{
+    return await deleteVendor(send=>{
       select(old);
       const button=deleteButton();
       if (!button) refuse('DERIVED_CONTROL_UNAVAILABLE');
       if (unavailable(button)) refuse('DERIVED_VENDOR_PROTECTED');
-      click(button);
-    },async()=> (await rows()).values.filter(row=>row.guid===normalize(change.vendor_id)).length,old.row.data.Title);
+      send(button);
+    },async()=> (await rows()).values.filter(row=>row.guid===normalize(change.vendor_id)).length,()=>old.row.data.Title);
   }
 
   return await configure(()=>{
@@ -1337,8 +1344,9 @@ async function manageInStudio(api) {
     return {root,rows,values,selection,deleteButton,select};
   }
 
-  async function deleteVendor(open,rowCount,title) {
+  async function deleteVendor(open,rowCount,readTitle) {
     const inPalette=change.via==='palette';
+    const title=await readTitle();
     const vendor=await derivedVendor(item);
     const safeToConfirm=async()=>inPalette ? (await usageCount(vendor))===0 : !await vendorInUse(vendor);
     if (change.confirm_delete && !await safeToConfirm()) refuse('DERIVED_VENDOR_PROTECTED');
@@ -1348,72 +1356,112 @@ async function manageInStudio(api) {
     ];
     const earlierErrors=new Map(errorToasts().map(el=>[el,ui.text(el)]));
     const newError=()=>errorToasts().find(el=>earlierErrors.get(el)!==ui.text(el));
-    const verifyPresence=async expected=>ready() && (await rowCount())===(expected?1:0)
-      && Boolean(await findItem(await localVendors(),change.vendor_id))===expected;
-    const decline=async alert=>{
+    const verifyPresence=async expected=>{
+      if (!ready()) return false;
+      const localItem=await findItem(await localVendors(),change.vendor_id);
+      const count=await rowCount();
+      guard();
+      return ready() && count===(expected?1:0) && Boolean(localItem)===expected;
+    };
+    const rootSelector='.x-message-box,.x-window,[role="dialog"]';
+    const parts=tid=>ui.all('[data-tid]').filter(el=>
+      el.getAttribute('data-tid')?.replace(/^msgbox-\d+(?=;)/,'msgbox')==='msgbox;'+tid);
+    const inBox=(elements,box)=>elements.length===1 && elements[0].closest(rootSelector)===box ? elements[0] : null;
+    const messageElement=box=>{
+      const inner=parts('cnt;cnt;cmp'), outer=parts('cnt;cnt');
+      if (outer.length>1) return null;
+      const element=inBox(inner.length ? inner : outer,box);
+      return element && (!inner.length || !outer.length || outer[0].contains(element)) ? element : null;
+    };
+    const message=element=>{
+      if (![...element.children].some(child=>child.tagName==='BR')) return element.textContent;
+      // Ext.Msg uses a BR between the reference notice and the question.
+      return [...element.childNodes].map(node=>node.tagName==='BR'?'\n':node.textContent).join('');
+    };
+    const newOpening=previousCfg=>{
+      const cmp=globalThis.Ext?.Msg, box=cmp?.el?.dom, cfg=cmp?.cfg;
+      return ui.visible(box) && ui.native(box)===cmp && cfg!==previousCfg
+        && typeof cfg==='object' && typeof cfg?.fn==='function' ? {box,cfg} : null;
+    };
+    const stillOpen=({box,cfg})=>{
+      const cmp=globalThis.Ext?.Msg;
+      return ui.visible(box) && ui.native(box)===cmp && cmp.cfg===cfg && typeof cfg.fn==='function' && ready(box);
+    };
+    const question=opening=>{
+      if (!opening || !stillOpen(opening)) return null;
+      const {box}=opening;
+      const element=messageElement(box), yes=inBox(parts('tlb;yes'),box), no=inBox(parts('tlb;no'),box);
+      if (!element || unavailable(yes) || unavailable(no)) return null;
+      const raw=message(element), content=raw.trim();
+      const match=/(?:^|\s)Вы действительно хотите удалить компонент "(.*)"\?$/is.exec(content);
+      if (!match || match[1]!==title) return null;
+      const text=content.replace(/\s+/g,' ');
+      return {opening,element,text,raw,usageText:content.slice(0,match.index).replace(/\s+/g,' '),yes,no};
+    };
+    const protectedNotice=opening=>{
+      if (inPalette || !opening || !stillOpen(opening) || parts('tlb;yes').length) return null;
+      const element=messageElement(opening.box), ok=inBox(parts('tlb;ok'),opening.box);
+      return element && !unavailable(ok) && /^Компонент используется узлами\.$/i.test(ui.text(element)) ? ok : null;
+    };
+    const answer=async(prompt,confirm)=>{
+      if (await readTitle()!==title) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+      const current=question(prompt.opening);
+      if (!current || current.element!==prompt.element || current.text!==prompt.text || current.raw!==prompt.raw
+        || current.yes!==prompt.yes || current.no!==prompt.no) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+      click(confirm?prompt.yes:prompt.no,{modal:prompt.opening.box,effect:confirm});
+    };
+    const decline=async ({prompt,opening,ok}={})=>{
       const toast=newError();
-      if (toast && toast!==alert) {
+      if (toast) {
         const native=ui.native(toast);
         if (native?.$className==='Ext.window.Toast') native.close?.();
-        await wait(()=>!ui.visible(toast) || ready(alert),'DERIVED_VENDOR_DIALOG_UNVERIFIED');
+        await wait(()=>!ui.visible(toast) || ready(opening?.box??prompt?.opening.box),'DERIVED_VENDOR_DIALOG_UNVERIFIED');
       }
-      if (alert) {
-        const dismiss=matching('msgbox;tlb;no',alert)??matching('msgbox;tlb;cancel',alert)
-          ??(!matching('msgbox;tlb;yes',alert) ? matching('msgbox;tlb;ok',alert) : null);
-        if (!dismiss) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
-        await close(alert,dismiss);
+      if (prompt) await answer(prompt,false);
+      if (ok) {
+        if (protectedNotice(opening)!==ok) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+        click(ok,{modal:opening.box});
       }
       await wait(()=>verifyPresence(true),'DERIVED_VENDOR_DELETE_UNVERIFIED');
-      entry.effect=false;
+      if (change.confirm_delete || prompt) entry.effect=false;
       refuse('DERIVED_VENDOR_PROTECTED');
     };
-    const messageElement=box=>matching('msgbox;cnt;cnt;cmp',box)??matching('msgbox;cnt;cnt',box);
-    const message=box=>ui.text(messageElement(box));
-    const dialog=()=>matching('msgbox')??messageElement()?.closest('.x-message-box,.x-window,[role="dialog"]');
-    const questionTargetsVendor=text=>typeof title==='string'
-      && /(?:^| )Вы действительно хотите удалить компонент "(.*)"\?$/i.exec(text)?.[1]===title.replace(/\s+/g,' ');
-    const protectedNotice=box=>!inPalette && box && !matching('msgbox;tlb;yes',box)
-      && matching('msgbox;tlb;ok',box) && /^Компонент используется узлами\.$/i.test(message(box));
-    await open();
-    const prompt=await wait(()=>{
-      const box=dialog();
-      const yes=box && matching('msgbox;tlb;yes',box);
-      if (yes && (!questionTargetsVendor(message(box)) || !matching('msgbox;tlb;no',box)))
-        refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
-      if ((yes || protectedNotice(box)) && ready(box)) {
-        entry.dialogs.add(box);
-        return {box};
-      }
-      return newError() ? {} : null;
-    },'DERIVED_DIALOG_UNAVAILABLE');
-    const confirm=prompt.box;
-    const yes=confirm && matching('msgbox;tlb;yes',confirm);
-    if (!yes || newError()) await decline(confirm);
-    const confirmation_text=message(confirm);
-    if (!questionTargetsVendor(confirmation_text)) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+    let previousCfg;
+    await open((control,options)=>{
+      previousCfg=globalThis.Ext?.Msg?.cfg;
+      click(control,options);
+    });
+    // Only the explicit answer may dismiss this opening, including on failure.
+    let opening;
+    const observed=await wait(()=>{
+      opening??=newOpening(previousCfg);
+      const prompt=question(opening), ok=protectedNotice(opening);
+      if (prompt || ok || newError()) return {prompt,opening,ok};
+      return null;
+    },'DERIVED_VENDOR_DIALOG_UNVERIFIED');
+    const {prompt}=observed;
+    if (!prompt || newError()) await decline(observed);
+    const confirmation_text=prompt.text;
+    const {box:confirm,cfg}=prompt.opening;
     if (!change.confirm_delete) {
-      await close(confirm,matching('msgbox;tlb;no',confirm));
-      await wait(()=>verifyPresence(true),'DERIVED_VENDOR_DELETE_UNVERIFIED');
+      await answer(prompt,false);
+      await wait(()=>!ui.visible(confirm) && verifyPresence(true),'DERIVED_VENDOR_DELETE_UNVERIFIED');
       entry.effect=false;
       return {vendor_id:change.vendor_id,deleted:false,cancelled:true,confirmation_text};
     }
-    const usageText=confirmation_text.split(/Вы действительно хотите удалить компонент/i,1)[0];
+    const {usageText}=prompt;
     const reportsUsage=/В открытых пакетах найдено\s+\d+\s+узл/i.test(usageText)
       || /ссыла(?:ется|ются|ющ)/i.test(usageText.replace(/не ссылается ни одного узла/i,''));
-    if (reportsUsage || !await safeToConfirm()) await decline(confirm);
-    if (message(confirm)!==confirmation_text) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
-    click(yes,{modal:confirm,effect:true});
+    if (reportsUsage || !await safeToConfirm()) await decline({prompt});
+    await answer(prompt,true);
     const result=await wait(async()=>{
-      const box=inPalette ? null : dialog();
-      if (protectedNotice(box) && ready(box)) {
-        entry.dialogs.add(box);
-        return {refused:true,box};
-      }
-      if (newError()) return {refused:true};
+      const opening=inPalette ? null : newOpening(cfg);
+      const ok=protectedNotice(opening);
+      if (ok || newError()) return {refused:true,opening,ok};
       if (!ui.visible(confirm) && await verifyPresence(false)) return {refused:false};
       return null;
     },'DERIVED_VENDOR_DELETE_UNVERIFIED');
-    if (result.refused) await decline(result.box);
+    if (result.refused) await decline(result);
     return {vendor_id:change.vendor_id,deleted:true,confirmation_text};
   }
 
