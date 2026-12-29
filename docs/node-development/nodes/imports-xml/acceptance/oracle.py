@@ -3,6 +3,7 @@
 
 import argparse
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -81,12 +82,58 @@ def expected_output(source):
     }
 
 
+def changed_fixture(entries, manifest_path):
+    node = HERE.parent
+    data = HERE / "data"
+    if data.is_symlink():
+        raise ValueError("fixture directories must be local")
+    inputs = {}
+    for directory in (data, manifest_path.parent):
+        for path in directory.iterdir():
+            if path != manifest_path:
+                inputs[path.relative_to(node).as_posix()] = path
+
+    required = {"acceptance/data/orders.xml", "acceptance/data/schema.xsd"}
+    if not isinstance(entries, list) or not required <= inputs.keys():
+        raise ValueError("missing fixture inventory")
+    paths = [entry["path"] for entry in entries]
+    if len(paths) != len(inputs) or set(paths) != inputs.keys():
+        raise ValueError("manifest must list each fixture exactly once")
+
+    for entry in entries:
+        name = entry["path"]
+        path = inputs[name]
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("fixtures must be regular files")
+        content = path.read_bytes()
+        size = entry["bytes"]
+        if type(size) is not int or len(content) != size or sha256(content).hexdigest() != entry["sha256"]:
+            return name
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--xml", type=Path, default=HERE / "data/orders.xml")
     parser.add_argument("--expected", type=Path, default=HERE / "expected.json")
     args = parser.parse_args()
+    if args.check:
+        # Verify the bundled inputs before parsing the default XML.
+        manifest_path = HERE.parent / "fixtures/manifest.json"
+        try:
+            if manifest_path.parent.is_symlink() or manifest_path.is_symlink() or not manifest_path.is_file():
+                raise ValueError("manifest must be a local regular file")
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest_columns = manifest["reference_output"]["columns"]
+            changed = changed_fixture(manifest["files"], manifest_path)
+        except (OSError, ValueError, KeyError, TypeError):
+            print("IMPORTS_XML_ORACLE_MANIFEST_INVALID", file=sys.stderr)
+            return 2
+        if changed is not None:
+            print(f"IMPORTS_XML_ORACLE_MANIFEST_MISMATCH: {changed}", file=sys.stderr)
+            return 1
+
     try:
         computed = expected_output(args.xml)
     except (OSError, ElementTree.ParseError, ValueError):
@@ -106,13 +153,6 @@ def main():
         print("IMPORTS_XML_ORACLE_MISMATCH", file=sys.stderr)
         return 1
 
-    manifest_path = HERE.parent / "fixtures/manifest.json"
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        manifest_columns = manifest["reference_output"]["columns"]
-    except (OSError, ValueError, KeyError, TypeError):
-        print("IMPORTS_XML_ORACLE_MANIFEST_INVALID", file=sys.stderr)
-        return 2
     if computed["outputs"][0]["columns"] != manifest_columns:
         print("IMPORTS_XML_ORACLE_MANIFEST_MISMATCH", file=sys.stderr)
         return 1
