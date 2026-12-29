@@ -84,9 +84,17 @@ export function inspectorCells(rt, state, {tree, element}, {root, records}, para
   const leaf = record => record.data?.leaf === true || record.data?.expandable === false || record.isLeaf?.() === true;
   const expanded = record => record.isExpanded?.() === true && record.childNodes?.length > 0;
   const collapsed = record => record.isExpanded?.() === false && !records.some(child => child.parentNode === record);
-  const menuResult = menu_command && (target === root
-    ? records.slice(1).every(record => leaf(record) || (menu_command === 'expand' ? expanded(record) : collapsed(record)))
-    : leaf(target) || (menu_command === 'expand' ? expanded(target) : collapsed(target)));
+  const menuResult = menu_command === 'expand'
+    ? (target === root ? records : [target]).every(record => {
+      if (record.isLoading?.() === true) return false;
+      // Studio can mark the inspector root as non-expandable while it has branches.
+      const isLeaf = record === root ? record.data?.leaf === true || record.isLeaf?.() === true : leaf(record);
+      return isLeaf || expanded(record) || (record !== target && record.parentNode !== target &&
+        record.data?.loaded === false && record.isExpanded?.() === false && record.childNodes?.length === 0);
+    })
+    : menu_command && (target === root
+      ? records.slice(1).every(record => leaf(record) || collapsed(record))
+      : leaf(target) || collapsed(target));
   return {
     start:rt.hitPoint(targetCell(firstRow, firstColumn)), end:rt.hitPoint(targetCell(lastRow, lastColumn)),
     size, focused, menuResult,

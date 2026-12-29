@@ -664,6 +664,12 @@ test('PI-08/62 measures the right panel after dragging while the actual locked c
 function inspectorMenuFixture() {
   const fixture = inspectorFixture();
   const {run, document, page, tree, root, components, addElement} = fixture;
+  root.isExpanded = () => true;
+  root.childNodes = [];
+  const setRecords = records => {
+    root.childNodes = records.filter(record => record.parentNode === root);
+    fixture.setRecords(records);
+  };
   const header = tree.querySelectorAll('[data-tid="' + tree.getAttribute('data-tid') + ';headercontainer;DisplayValue"]')[0];
   header.id = 'value-column';
   components.set(header.id, {id:header.id, el:{dom:header}});
@@ -685,10 +691,10 @@ function inspectorMenuFixture() {
     cell.classList.add('x-grid-cell-selected');
     menu.style.display = '';
   };
-  const runMenu = command => run('inspector_ui', {
-    action:'menu', node_id:'calc', cell:{path:[], column:'value'}, ...(command && {menu_command:command}),
+  const runMenu = (command, path = []) => run('inspector_ui', {
+    action:'menu', node_id:'calc', cell:{path, column:'value'}, ...(command && {menu_command:command}),
   });
-  return {...fixture, cell, menu, openMenu, runMenu, dismissals:() => dismissals};
+  return {...fixture, setRecords, cell, menu, openMenu, runMenu, dismissals:() => dismissals};
 }
 
 test('PI-50 opens and dismisses the owned inspector menu for the requested value cell', async () => {
@@ -740,10 +746,178 @@ test('PI-52 dismisses a persistent inspector menu only after the tree command ta
   }
 });
 
+function sortingInspectorMenuFixture() {
+  const fixture = inspectorMenuFixture();
+  const {root, setRecords} = fixture;
+  Object.assign(root.data, {text:'Сортировка', leaf:false, expandable:false, loaded:true});
+  root.isLeaf = () => false;
+  const portGroup = (text, labels) => {
+    const group = {
+      data:{text, leaf:false, expandable:true, loaded:false}, parentNode:root,
+      isExpanded:() => group.data.loaded, isLoading:() => false, childNodes:[],
+    };
+    const ports = labels.map(label => ({
+      data:{text:label, leaf:false, expandable:true, loaded:false}, parentNode:group,
+      isExpanded() { return this.data.loaded; }, isLoading:() => false, childNodes:[],
+    }));
+    return {group, ports};
+  };
+  const {group:inputs, ports:inputPorts} = portGroup('Входные порты', ['Входной источник данных', 'Управляющие переменные']);
+  const {group:outputs, ports:outputPorts} = portGroup('Выходные порты', ['Выходной набор данных']);
+  const leaf = (text, parentNode = root) => ({data:{text, leaf:true}, parentNode});
+  const first = ['Кэшировать все данные', 'Сравнивать с учётом локали', 'Максимальное количество потоков'].map(text => leaf(text));
+  const last = ['Логировать количество строк', 'Локаль', 'Бинарное сравнение строковых уникальных значений'].map(text => leaf(text));
+  root.isLoading = () => false;
+  setRecords([root, ...first, inputs, outputs, ...last]);
+  const showPorts = ({deep = false} = {}) => {
+    inputs.data.loaded = outputs.data.loaded = true;
+    inputs.childNodes = inputPorts;
+    outputs.childNodes = outputPorts;
+    if (deep) {
+      for (const port of [...inputPorts, ...outputPorts]) {
+        port.data.loaded = true;
+        port.childNodes = [leaf('Автоматическая синхронизация', port)];
+      }
+      outputPorts[0].childNodes.push(leaf('Тип создания производных столбцов', outputPorts[0]));
+    }
+    const portRows = ports => ports.flatMap(port => [port, ...port.childNodes]);
+    setRecords([root, ...first, inputs, ...portRows(inputPorts), outputs, ...portRows(outputPorts), ...last]);
+  };
+  return {...fixture, showPorts};
+}
+
+test('PI-52 rejects a no-op root expand with two unloaded direct branches', async () => {
+  const {page, store, menu, openMenu, runMenu} = sortingInspectorMenuFixture();
+  let commandClicks = 0;
+  page.mouse = {click:async (x, _y, options) => {
+    if (options?.button === 'right') return openMenu();
+    assert.ok(x >= 150 && x < 300);
+    commandClicks++;
+    menu.remove();
+  }};
+  const result = await runMenu('expand');
+  assert.equal(store.getCount(), 9);
+  assert.equal(commandClicks, 1);
+  assert.equal(menu.isConnected, false);
+  assert.equal(result.status, 'AMBIGUOUS', result.error?.message);
+});
+
+test('PI-52 confirms one root expand from 9 to 12 rows with three unloaded port branches', async () => {
+  const {page, store, menu, openMenu, runMenu, showPorts} = sortingInspectorMenuFixture();
+  assert.equal(store.getCount(), 9);
+  let commandClicks = 0;
+  page.mouse = {click:async (x, _y, options) => {
+    if (options?.button === 'right') return openMenu();
+    assert.ok(x >= 150 && x < 300);
+    commandClicks++;
+    showPorts();
+    menu.remove();
+  }};
+  const result = await runMenu('expand');
+  assert.equal(store.getCount(), 12);
+  assert.equal(commandClicks, 1);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+});
+
+test('PI-52 confirms root expand when all branches open and 16 rows are visible', async () => {
+  const {page, store, menu, openMenu, runMenu, showPorts} = sortingInspectorMenuFixture();
+  assert.equal(store.getCount(), 9);
+  page.mouse = {click:async (x, _y, options) => {
+    if (options?.button === 'right') return openMenu();
+    assert.ok(x >= 150 && x < 300);
+    showPorts({deep:true});
+    menu.remove();
+  }};
+  const result = await runMenu('expand');
+  assert.equal(store.getCount(), 16);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+});
+
+test('PI-52 confirms expand of a selected branch that reveals an unloaded child', async () => {
+  const {page, root, tree, cell, components, store, setRecords, menu, openMenu, runMenu} = inspectorMenuFixture();
+  let expanded = false;
+  const branch = {
+    data:{text:'Входные порты', expandable:true, loaded:true}, parentNode:root, childNodes:[],
+    isExpanded:() => expanded,
+  };
+  const child = {
+    data:{text:'Входной источник данных', expandable:true, loaded:false}, parentNode:branch,
+    isExpanded:() => false, isLoading:() => false, childNodes:[],
+  };
+  setRecords([root, branch]);
+  components.get(tree.id).getView = () => ({
+    getNode:record => record === branch && cell.parentElement, getRecord:() => branch,
+  });
+  page.mouse = {click:async (x, _y, options) => {
+    if (options?.button === 'right') return openMenu();
+    assert.ok(x >= 150 && x < 300);
+    expanded = true;
+    branch.childNodes = [child];
+    setRecords([root, branch, child]);
+    menu.remove();
+  }};
+  const result = await runMenu('expand', [branch.data.text]);
+  assert.equal(store.getCount(), 3);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+});
+
+test('PI-52 requires loaded branches to expand and waits while a branch is loading', async t => {
+  for (const [mode, data] of [
+    ['loaded', {loaded:true}],
+    ['load state missing', {}],
+    ['loading', {loaded:false}],
+  ]) {
+    await t.test(mode, async () => {
+      const {page, root, setRecords, menu, openMenu, runMenu, expire} = inspectorMenuFixture();
+      let loading = false;
+      const branch = {
+        data:{text:'Входные порты', ...data}, parentNode:root, childNodes:[],
+        isExpanded:() => false, isLoading:() => loading,
+      };
+      setRecords([root, branch]);
+      page.mouse = {click:async (_x, _y, options) => {
+        if (options?.button === 'right') return openMenu();
+        loading = mode === 'loading';
+        menu.remove();
+      }};
+      let waits = 0;
+      page.waitForTimeout = async () => { waits++; expire(); };
+      assert.equal((await runMenu('expand')).status, 'AMBIGUOUS');
+      assert.equal(waits, 1);
+    });
+  }
+});
+
+test('PI-52 requires the expand target itself to open even if it is unloaded', async t => {
+  for (const atRoot of [true, false]) {
+    await t.test(atRoot ? 'root' : 'branch', async () => {
+      const {page, root, tree, cell, components, setRecords, menu, openMenu, runMenu} = inspectorMenuFixture();
+      const branch = {data:{text:'Входные порты'}, parentNode:root, childNodes:[]};
+      const target = atRoot ? root : branch;
+      Object.assign(target.data, {leaf:false, expandable:!atRoot, loaded:false});
+      target.isExpanded = () => false;
+      target.isLoading = () => false;
+      if (!atRoot) {
+        setRecords([root, branch]);
+        components.get(tree.id).getView = () => ({
+          getNode:record => record === branch && cell.parentElement, getRecord:() => branch,
+        });
+      }
+      page.mouse = {click:async (_x, _y, options) => {
+        if (options?.button === 'right') return openMenu();
+        menu.remove();
+      }};
+      const result = await runMenu('expand', atRoot ? [] : [branch.data.text]);
+      assert.equal(result.status, 'AMBIGUOUS', result.error?.message);
+    });
+  }
+});
+
 test('PI-52 requires a confirmed tree result and a clean inspector after the command', async t => {
-  for (const [mode, applied, expectedDismissals] of [
+  for (const [mode, applied, expectedDismissals, command = 'expand'] of [
     ['no result with menu open', false, 0],
     ['no result with menu closed', false, 0],
+    ['branch remains open after collapse', false, 0, 'collapse'],
     ['different menu ID', true, 0],
     ['different menu data-tid', true, 0],
     ['menu stays open after hide', true, 1],
@@ -751,11 +925,11 @@ test('PI-52 requires a confirmed tree result and a clean inspector after the com
   ]) {
     await t.test(mode, async () => {
       const {page, document, components, addElement, root, setRecords, menu, openMenu, runMenu} = inspectorMenuFixture();
-      let expanded = false;
+      let expanded = command === 'collapse';
       const branch = {data:{text:'Сортировки'}, parentNode:root, isExpanded:() => expanded};
       const field = {data:{text:'Поле', leaf:true}, parentNode:branch};
       branch.childNodes = [field];
-      setRecords([root, branch]);
+      setRecords(expanded ? [root, branch, field] : [root, branch]);
       let foreignDismissals = 0;
       const component = components.get(menu.id);
       const hide = component.hide;
@@ -771,7 +945,7 @@ test('PI-52 requires a confirmed tree result and a clean inspector after the com
       };
       page.mouse = {click:async (_x, _y, options) => {
         if (options?.button === 'right') return openMenu();
-        expanded = applied;
+        if (applied) expanded = command === 'expand';
         if (expanded) setRecords([root, branch, field]);
         if (mode === 'no result with menu closed' || mode === 'different menu ID') menu.remove();
         if (mode === 'different menu ID') addElement(document.body, 'div', {
@@ -779,7 +953,7 @@ test('PI-52 requires a confirmed tree result and a clean inspector after the com
         });
         if (mode === 'different menu data-tid') menu.setAttribute('data-tid', 'mnOther');
       }};
-      const result = await runMenu('expand');
+      const result = await runMenu(command);
       assert.equal(result.status, 'AMBIGUOUS');
       assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
       assert.equal(dismissals, expectedDismissals);
