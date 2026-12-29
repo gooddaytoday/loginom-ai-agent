@@ -15,7 +15,7 @@ compatibility: Loginom AI Agent Linux Desktop and standalone CLI; Loginom 7.4.2,
 Reply in the same language as the user's message.
 Look for task files only in the working directory and at exact paths from the request.
 In the CLI, `glob`, `read`, and `list` outside the working directory are rejected and terminate the run.
-The skill's `Base directory for this skill` (from SkillTool or `--command`) is whitelisted for reading skill references (`references/studio/index-*.md`, `references/nodes/*.md`).
+SkillTool or `--command` gives the whitelisted `Base directory for this skill` for reading `references/studio/index-*.md` and `references/nodes/*.md`.
 Export destinations are server paths.
 
 Compute and verify totals in Loginom. `loginom_file_profile` checks whether a file is eligible for upload.
@@ -25,10 +25,11 @@ Use Loginom tools to wait. See [action boundaries](references/workflow.md#гра
 
 If the user explicitly asks to upload the complete attachment first, deliver it before sampling. Reuse its receipt.
 
-Recover pending operations first. If unprepared, wait for `loginom_dock_prepare` (`prepared:true`) and use its context.
+If an operation is pending, follow recovery first. If unprepared, wait for `loginom_dock_prepare` (`prepared:true`) and use its context.
 On `LOGINOM_CONFIG_REQUIRED`/`state=unconfigured`, ask the user to open «Loginom» settings, enter the address, username, and password, and retry. Do not search for configuration or keys. See [setup](references/browser.md#подключение-не-настроено).
 
-Without successful preparation in this runtime, continue a saved package via `open_package` with the exact path from the request or confirmed Save.
+To continue a saved package without successful preparation in the current runtime, start
+with `open_package` and the exact path from the request or the confirmed Save.
 For local/attached `.lgp`, `open_package` with `local_package_path` opens a copy. Use confirmed `workspace.package_ref.path`. If opening fails after upload, use `next_step` with server path and original `operation_id`.
 Use `existing_workflow` only with a reference issued by this runtime. Do not reuse one from chat history.
 
@@ -38,7 +39,7 @@ Follow [file delivery](references/studio/index-storage.md#file-delivery). Report
 
 ## Studio Operations
 
-Copy paths literally. Resolve paths in `SKILL.md` and the resource list from the `Base directory for this skill`. Resolve reference links from their file's directory.
+Copy paths literally. Resolve paths in `SKILL.md` and the resource list from `Base directory for this skill`, and reference links from their file's directory.
 The resource list samples at most 10 files. Follow table paths even if unlisted.
 
 Read the matching domain index before Studio `dock_*` calls.
