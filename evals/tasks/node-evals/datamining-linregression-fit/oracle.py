@@ -19,7 +19,9 @@ def fit(points):
 
 
 def decimal_text(value):
-    with localcontext(prec=17, rounding=ROUND_HALF_EVEN):
+    with localcontext() as ctx:
+        ctx.prec = 17
+        ctx.rounding = ROUND_HALF_EVEN
         result = Decimal(value.numerator) / Decimal(value.denominator)
         return format(result.normalize(), "f")
 
