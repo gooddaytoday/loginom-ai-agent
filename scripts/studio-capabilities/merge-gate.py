@@ -778,7 +778,9 @@ def _decode_js_escape(text, n, pos):
             return close + 1, ""
     if nxt == "u" and pos + 5 <= n and re.fullmatch(r"[0-9a-fA-F]{4}", text[pos + 1:pos + 5]):
         return pos + 5, chr(int(text[pos + 1:pos + 5], 16))
-    return pos + 1, {"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt)
+    if nxt == "0" and not (pos + 1 < n and text[pos + 1].isdigit()):
+        return pos + 1, "\0"
+    return pos + 1, {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", "v": "\v"}.get(nxt, nxt)
 
 
 def _match_js_regex(text, n, start):
@@ -825,18 +827,58 @@ def _extract_imports_from_tokens(tokens):
             if (nxt_kind, nxt_val) in JS_MEMBER_OPS_TOKS:
                 continue
             if (nxt_kind, nxt_val) == ("PUNCT", "("):
-                arg = i + 2
-                while arg < n and tokens[arg] == ("PUNCT", "("):
-                    arg += 1
-                if arg + 1 < n and tokens[arg][0] == "STRING" and tokens[arg + 1] in (("PUNCT", ")"), ("PUNCT", ","), ("PUNCT", "+")):
-                    add(tokens[arg][1])
-                elif (
-                    arg < n
-                    and tokens[arg][0] == "TEMPLATE_HEAD"
-                    and tokens[arg][1].startswith(("./", "../"))
-                    and ("?" in tokens[arg][1] or "#" in tokens[arg][1])
-                ):
-                    add(tokens[arg][1])
+                arg_tokens = []
+                depth = 0
+                k = i + 2
+                while k < n:
+                    tk = tokens[k]
+                    if tk in (("PUNCT", "("), ("PUNCT", "["), ("PUNCT", "{")):
+                        depth += 1
+                    elif tk in (("PUNCT", ")"), ("PUNCT", "]"), ("PUNCT", "}")):
+                        if depth == 0 and tk == ("PUNCT", ")"):
+                            break
+                        depth = max(0, depth - 1)
+                    elif depth == 0 and tk == ("PUNCT", ","):
+                        break
+                    arg_tokens.append(tk)
+                    k += 1
+                while len(arg_tokens) >= 2 and arg_tokens[0] == ("PUNCT", "(") and arg_tokens[-1] == ("PUNCT", ")"):
+                    d = 0
+                    wraps_all = True
+                    last_comma = -1
+                    for idx, tk in enumerate(arg_tokens):
+                        if tk in (("PUNCT", "("), ("PUNCT", "["), ("PUNCT", "{")):
+                            d += 1
+                        elif tk in (("PUNCT", ")"), ("PUNCT", "]"), ("PUNCT", "}")):
+                            d -= 1
+                            if d == 0 and idx < len(arg_tokens) - 1:
+                                wraps_all = False
+                                break
+                        elif d == 1 and tk == ("PUNCT", ","):
+                            last_comma = idx
+                    if not wraps_all or d != 0:
+                        break
+                    arg_tokens = arg_tokens[last_comma + 1:-1] if last_comma >= 0 else arg_tokens[1:-1]
+                if arg_tokens:
+                    if arg_tokens[0][0] == "STRING" and (len(arg_tokens) == 1 or arg_tokens[1] == ("PUNCT", "+")):
+                        add(arg_tokens[0][1])
+                    elif (
+                        arg_tokens[0][0] == "TEMPLATE_HEAD"
+                        and arg_tokens[0][1].startswith(("./", "../"))
+                        and ("?" in arg_tokens[0][1] or "#" in arg_tokens[0][1])
+                    ):
+                        add(arg_tokens[0][1])
+                    else:
+                        tpl_skip = 0
+                        for tk_kind, tk_val in arg_tokens:
+                            if tk_kind == "TEMPLATE_HEAD":
+                                if tpl_skip == 0 and tk_val.startswith(("./", "../")) and ("?" in tk_val or "#" in tk_val):
+                                    add(tk_val)
+                                tpl_skip += 1
+                            elif tk_kind == "TEMPLATE_TAIL":
+                                tpl_skip = max(0, tpl_skip - 1)
+                            elif tpl_skip == 0 and tk_kind == "STRING":
+                                add(tk_val)
                 continue
             if nxt_kind == "STRING":
                 add(nxt_val)
@@ -1099,25 +1141,24 @@ def _client_closure(seeds, commit, alt_commit=None, alt_paths=frozenset()):
         for rel in _direct_client_imports(cache[path]):
             cleaned = rel.strip(WHATWG_URL_STRIP).translate({9: None, 10: None, 13: None}).replace("\\", "/")
             raw_path = urlsplit(cleaned).path
-            if not raw_path or raw_path.startswith("/") or re.search(r"%2[fF]|%5[cC]", raw_path):
+            if not raw_path or raw_path.startswith("/"):
                 continue
-            segments = path.split("/")[:-1]
+            raw_segments = path.split("/")[:-1]
             for seg in raw_path.split("/"):
                 low = seg.lower()
                 if low in (".", "%2e"):
                     continue
                 if low in ("..", ".%2e", "%2e.", "%2e%2e"):
-                    if segments:
-                        segments.pop()
+                    if raw_segments:
+                        raw_segments.pop()
                     continue
-                decoded_seg = unquote(seg)
-                if "\x00" in decoded_seg or "/" in decoded_seg or "\\" in decoded_seg:
-                    segments = None
-                    break
-                segments.append(decoded_seg)
-            if not segments:
+                raw_segments.append(seg)
+            if any(re.search(r"%2[fF]|%5[cC]", s) for s in raw_segments):
                 continue
-            target = "/".join(s for s in segments if s)
+            decoded_segments = [unquote(s) for s in raw_segments]
+            if any("\x00" in s or "/" in s or "\\" in s for s in decoded_segments):
+                continue
+            target = "/".join(s for s in decoded_segments if s)
             if not target.startswith(CLIENT_LIB):
                 continue
             seen.add(target)

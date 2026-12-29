@@ -3103,6 +3103,10 @@ class MergeGateTest(unittest.TestCase):
             ("postfix_inc_div", "let x = 1; x++ / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
             ("class_extends_regex", "class R extends /'/.constructor {} import './helper.mjs';\n", ["./helper.mjs"]),
             ("paren_dynamic_import", "await import(('./helper.mjs'));\n", ["./helper.mjs"]),
+            ("paren_comma_dynamic_import", "await import(('./decoy.mjs', './helper.mjs'));\n", ["./helper.mjs"]),
+            ("nested_paren_comma_dynamic_import", "await import((('./a.mjs', './b.mjs'), './helper.mjs'));\n", ["./helper.mjs"]),
+            ("paren_comma_nested_import", "await import((await import('./a.mjs'), './helper.mjs'));\n", ["./helper.mjs", "./a.mjs"]),
+            ("dynamic_import_with_options", "await import('./helper.mjs', { with: { type: 'json' } });\n", ["./helper.mjs"]),
         )
         for label, src, expected in edge_cases:
             with self.subTest(edge=label):
@@ -3137,6 +3141,13 @@ class MergeGateTest(unittest.TestCase):
             ("trailing_space", "import './helper.mjs ';\n", "helper.mjs"),
             ("embedded_tab", "import './hel\\tper.mjs';\n", "helper.mjs"),
             ("percent_dotdot", "import './sub/%2e%2e/helper.mjs';\n", "helper.mjs"),
+            ("popped_percent_2f", "import './bad%2f/../helper.mjs';\n", "helper.mjs"),
+            ("popped_percent_5c", "import './bad%5C/../helper.mjs';\n", "helper.mjs"),
+            ("popped_percent_00", "import './bad%00/../helper.mjs';\n", "helper.mjs"),
+            ("trailing_vtab_escape", "import './helper.mjs\\v';\n", "helper.mjs"),
+            ("trailing_nul_escape", "import './helper.mjs\\0';\n", "helper.mjs"),
+            ("trailing_bs_escape", "import './helper.mjs\\b';\n", "helper.mjs"),
+            ("trailing_ff_escape", "import './helper.mjs\\f';\n", "helper.mjs"),
         ):
             target_file = STUDIO_OPS + target_rel
             git("checkout", "-q", "--detach", url_base)
