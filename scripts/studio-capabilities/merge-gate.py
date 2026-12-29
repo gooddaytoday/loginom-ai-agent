@@ -56,13 +56,20 @@ MANIFEST_KEYS = frozenset({"module", "symbol", "tool", "action_key"})
 JS_REGEX_PREFIX_KEYWORDS = frozenset({
     "return", "typeof", "case", "in", "throw", "new", "void",
     "delete", "yield", "await", "else", "do", "instanceof", "export", "default",
+    "break", "continue", "debugger",
 })
 JS_OBJ_PREFIX_KEYWORDS = frozenset({
-    "return", "typeof", "case", "in", "throw", "new", "void", "delete", "yield", "await", "instanceof",
+    "return", "typeof", "case", "in", "throw", "new", "void",
+    "delete", "yield", "await", "instanceof", "extends",
 })
 JS_OBJ_PREFIX_PUNCT = frozenset("=([,?+-*/%!~&|^<>")
 JS_REGEX_PREFIX_PUNCT = frozenset("([{,;:=!?&|^~+-*%<>/")
 JS_MEMBER_OPS_TOKS = frozenset({("PUNCT", "."), ("PUNCT", "?.")})
+JS_FOR_OF_NON_LHS_KEYWORDS = JS_REGEX_PREFIX_KEYWORDS | frozenset({
+    "let", "const", "var", "function", "class", "if", "while", "for",
+    "switch", "try", "catch", "finally", "with", "import", "extends",
+    "this", "super", "true", "false", "null",
+})
 MARKDOWN_LINK = re.compile(r'\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)')
 EXTERNAL_SCHEME = re.compile(r"^(?:https?:|viking:|mailto:|#)", re.I)
 DOCK_TOKEN = re.compile(r"(?:loginom_)?(dock_[a-z0-9_]+)(\*(?!\*))?")
@@ -763,20 +770,43 @@ def verify_merged_registry_structure(target_base, head, pr_changes, upstream_cha
 def _scan_js_tokens(text):
     n = len(text)
     i = 0
-    stack = [{"kind": "root", "paren_ctx": None, "ternary": 0, "for_rhs_or_classic": False}]
+    stack = [{"kind": "root", "paren_ctx": None, "ternary": 0, "for_rhs_or_classic": False, "fn_class_expr": False}]
     colon_was_expr = False
     regex_allowed = True
     prev_tok = None
     prev_prev_tok = None
+    prev_was_for_of = False
+    prev_was_async_expr = False
 
     def push_frame(kind, paren_ctx=None):
-        stack.append({"kind": kind, "paren_ctx": paren_ctx, "ternary": 0, "for_rhs_or_classic": False})
+        stack.append({"kind": kind, "paren_ctx": paren_ctx, "ternary": 0, "for_rhs_or_classic": False, "fn_class_expr": False})
 
-    def emit(tok):
-        nonlocal prev_tok, prev_prev_tok
+    def emit(tok, *, for_of=False, async_expr=False):
+        nonlocal prev_tok, prev_prev_tok, prev_was_for_of, prev_was_async_expr
         prev_prev_tok = prev_tok
         prev_tok = tok
+        prev_was_for_of = for_of
+        prev_was_async_expr = async_expr
         return tok
+
+    def is_expr_prefix(*, allow_export_default=False, allow_arrow=False):
+        if prev_tok is None:
+            return False
+        return (
+            prev_tok[0] in ("TEMPLATE_HEAD", "TEMPLATE_MIDDLE")
+            or (
+                prev_tok[0] == "PUNCT"
+                and (
+                    prev_tok[1] in JS_OBJ_PREFIX_PUNCT
+                    or prev_tok[1] in ("...", "??")
+                    or (allow_arrow and prev_tok[1] == "=>")
+                    or (prev_tok[1] == ":" and colon_was_expr)
+                )
+            )
+            or prev_was_for_of
+            or (prev_tok[0] == "IDENT" and prev_tok[1] in JS_OBJ_PREFIX_KEYWORDS and prev_prev_tok not in JS_MEMBER_OPS_TOKS)
+            or (allow_export_default and prev_tok == ("IDENT", "default") and prev_prev_tok == ("IDENT", "export"))
+        )
 
     def decode_escape(pos):
         nxt = text[pos]
@@ -845,8 +875,13 @@ def _scan_js_tokens(text):
                     break
                 buf.append(c)
                 i += 1
+            is_root_module_spec = (
+                stack[-1]["kind"] == "root"
+                and prev_tok in (("IDENT", "import"), ("IDENT", "from"))
+                and prev_prev_tok not in JS_MEMBER_OPS_TOKS
+            )
             yield emit(("STRING", "".join(buf)))
-            regex_allowed = False
+            regex_allowed = is_root_module_spec
             continue
         if ch == "`":
             i, chunk, end_kind = read_template_chunk(i + 1)
@@ -890,7 +925,9 @@ def _scan_js_tokens(text):
                 j += 1
             ident = text[i:j]
             before_tok = prev_tok
+            before_prev_tok = prev_prev_tok
             is_member = before_tok in JS_MEMBER_OPS_TOKS
+            before_is_member = before_prev_tok == ("PUNCT", ".")
             top = stack[-1]
             is_for_of_kw = (
                 ident == "of"
@@ -900,13 +937,35 @@ def _scan_js_tokens(text):
                 and not top["for_rhs_or_classic"]
                 and (
                     before_tok in (("PUNCT", "]"), ("PUNCT", "}"), ("PUNCT", ")"))
-                    or (before_tok is not None and before_tok[0] == "IDENT" and before_tok[1] not in ("let", "const", "var", "await"))
+                    or (
+                        before_tok is not None
+                        and before_tok[0] == "IDENT"
+                        and (before_is_member or before_tok[1] not in JS_FOR_OF_NON_LHS_KEYWORDS)
+                    )
                 )
             )
             if not is_member and top["kind"] == "paren" and top["paren_ctx"] == "for" and (is_for_of_kw or ident == "in"):
                 top["for_rhs_or_classic"] = True
-            yield emit(("IDENT", ident))
-            regex_allowed = ((ident in JS_REGEX_PREFIX_KEYWORDS) or is_for_of_kw) and not is_member
+            async_expr = (
+                ident == "async"
+                and not is_member
+                and is_expr_prefix(allow_export_default=False, allow_arrow=True)
+            )
+            if not is_member:
+                if ident == "class" and is_expr_prefix(allow_export_default=False, allow_arrow=True):
+                    top["fn_class_expr"] = True
+                elif ident == "function" and (
+                    is_expr_prefix(allow_export_default=False, allow_arrow=True)
+                    or (before_tok == ("IDENT", "async") and prev_was_async_expr)
+                ):
+                    top["fn_class_expr"] = True
+            after_jump_label = (
+                not is_member
+                and before_tok in (("IDENT", "break"), ("IDENT", "continue"))
+                and before_prev_tok not in JS_MEMBER_OPS_TOKS
+            )
+            yield emit(("IDENT", ident), for_of=is_for_of_kw, async_expr=async_expr)
+            regex_allowed = ((ident in JS_REGEX_PREFIX_KEYWORDS) or is_for_of_kw or after_jump_label) and not is_member
             i = j
             continue
         if ch.isdigit():
@@ -923,6 +982,7 @@ def _scan_js_tokens(text):
             i += 3
             continue
         if text[i:i + 2] == "=>":
+            stack[-1]["fn_class_expr"] = False
             yield emit(("PUNCT", "=>"))
             regex_allowed = True
             i += 2
@@ -987,23 +1047,13 @@ def _scan_js_tokens(text):
             i += 1
             continue
         if ch == "{":
-            is_obj = (
-                prev_tok is not None
-                and (
-                    prev_tok[0] in ("TEMPLATE_HEAD", "TEMPLATE_MIDDLE")
-                    or (
-                        prev_tok[0] == "PUNCT"
-                        and (
-                            prev_tok[1] in JS_OBJ_PREFIX_PUNCT
-                            or prev_tok[1] in ("...", "??")
-                            or (prev_tok[1] == ":" and colon_was_expr)
-                        )
-                    )
-                    or (prev_tok[0] == "IDENT" and prev_tok[1] in JS_OBJ_PREFIX_KEYWORDS and prev_prev_tok not in JS_MEMBER_OPS_TOKS)
-                    or (prev_tok == ("IDENT", "default") and prev_prev_tok == ("IDENT", "export"))
-                )
-            )
-            push_frame("obj" if is_obj else "block")
+            if not is_expr_prefix(allow_export_default=False) and stack[-1]["fn_class_expr"]:
+                stack[-1]["fn_class_expr"] = False
+                push_frame("expr_block")
+            elif is_expr_prefix(allow_export_default=True):
+                push_frame("obj")
+            else:
+                push_frame("block")
             yield emit(("PUNCT", ch))
             regex_allowed = True
             i += 1
@@ -1019,15 +1069,16 @@ def _scan_js_tokens(text):
                     yield emit(("TEMPLATE_MIDDLE", chunk))
                     regex_allowed = True
                 continue
-            bctx = stack.pop()["kind"] if len(stack) > 1 and stack[-1]["kind"] in ("obj", "block") else "block"
+            bctx = stack.pop()["kind"] if len(stack) > 1 and stack[-1]["kind"] in ("obj", "block", "expr_block") else "block"
             yield emit(("PUNCT", ch))
             regex_allowed = bctx == "block"
             i += 1
             continue
         if ch in ("=", ";", ",") and stack[-1]["kind"] == "paren" and stack[-1]["paren_ctx"] == "for":
             stack[-1]["for_rhs_or_classic"] = True
-        if ch == ";" and stack[-1]["kind"] in ("root", "block"):
+        if ch == ";" and stack[-1]["kind"] in ("root", "block", "expr_block"):
             stack[-1]["ternary"] = 0
+            stack[-1]["fn_class_expr"] = False
         yield emit(("PUNCT", ch))
         regex_allowed = ch in JS_REGEX_PREFIX_PUNCT
         i += 1

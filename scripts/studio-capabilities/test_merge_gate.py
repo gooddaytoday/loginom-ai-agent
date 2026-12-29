@@ -3075,6 +3075,19 @@ class MergeGateTest(unittest.TestCase):
             ("obj_ternary_then_label_block", "const o = { k: true ? 1 : 2 }; lbl: {}\n/'/.test('x'); await import('./helper.mjs');\n", ["./helper.mjs"]),
             ("switch_case_ternary_then_block", "switch (x) { case a ? b : c: {} /'/.test('x'); await import('./helper.mjs'); }\n", ["./helper.mjs"]),
             ("switch_case_obj_div", "switch (3) { case {valueOf: () => 6} / (await import('./helper.mjs')).x: break; }\n", ["./helper.mjs"]),
+            ("for_obj_await_of_regex", "const obj = {}; const text = \"'\"; for (obj.await of /['\"]/.exec(text) ?? []) await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("for_typeof_of_div", "const of = 6; for (typeof of / (await import('./helper.mjs')).x; ; ) break;\n", ["./helper.mjs"]),
+            ("for_of_obj_div", "for (const x of {valueOf: () => 6} / (await import('./helper.mjs')).x > 1 ? [1] : []) {}\n", ["./helper.mjs"]),
+            ("fn_expr_div", "const f = function() {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("async_gen_expr_div", "const f = async function*() {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("arrow_fn_expr_div", "const g = () => function() {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("class_expr_div", "const C = class extends Base {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("new_class_expr_div", "const c = new class {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("fn_expr_inner_label_block", "const f = function() { lbl: {} /'/.test('x'); await import('./helper.mjs'); };\n", ["./helper.mjs"]),
+            ("export_def_fn_regex", "export default function() {}\n/'/.test('x'); await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("import_asi_regex", "import './a.mjs'\n/'/.test('x'); import './helper.mjs';\n", ["./a.mjs", "./helper.mjs"]),
+            ("break_lbl_asi_regex", "lbl: while (false) { break lbl\n/'/.test('x'); await import('./helper.mjs'); }\n", ["./helper.mjs"]),
+            ("arrow_asi_regex", "const f = () => {}\n/'/.test('x'); await import('./helper.mjs');\n", ["./helper.mjs"]),
         )
         for label, src, expected in edge_cases:
             with self.subTest(edge=label):
