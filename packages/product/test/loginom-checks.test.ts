@@ -19,28 +19,27 @@ const checked = await Promise.all(
     .filter((step) => /^packages\/[^/]+$/.test(step["working-directory"] ?? "") && /\bbun (run )?test\b/.test(step.run ?? ""))
     .map(async (step) => ({
       name: (Bun.JSONC.parse(await text(`${step["working-directory"]}/package.json`)) as { name: string }).name,
-      migrationOnly: step.if?.includes("github.ref == 'refs/heads/oc2-migration'") ?? false,
-      condition: step.if,
     })),
 )
-const shared = checked.filter((step) => !step.migrationOnly).map((step) => step.name).sort()
+// `check-test.yml` tests the app client too, on the runner's own Node; its step here uses the pinned one.
+const both = "@opencode/client"
+const names = checked.map((step) => step.name).sort()
+const shared = names.filter((name) => name !== both)
 
 describe("loginom-checks (test.yml)", () => {
-  test("runs on pushes to and pull requests targeting oc2-migration", () => {
-    expect(checks.on.push?.branches).toContain("oc2-migration")
-    expect(checks.on.pull_request?.branches).toEqual(["oc2-migration", "loginom"])
+  test("runs on pushes to and pull requests targeting loginom", () => {
+    expect(checks.on.push?.branches).toEqual(["loginom"])
+    expect(checks.on.pull_request?.branches).toEqual(["loginom"])
   })
 
-  test("runs the five product packages on the shared branches", () => {
+  test("runs the five product packages", () => {
     expect(shared).toEqual(
       ["@loginom-ai-agent/dashboard", "@loginom-ai-agent/loginom-agent", "@loginom-ai-agent/loginom-host", "@loginom-ai-agent/product", "@opencode/cli"],
     )
   })
 
-  test("also runs the app client on pushes to and pull requests targeting oc2-migration", () => {
-    const migrationOnly = checked.filter((step) => step.migrationOnly)
-    expect(migrationOnly.map((step) => step.name)).toEqual(["@opencode/client"])
-    expect(migrationOnly[0]?.condition).toContain("|| github.base_ref == 'oc2-migration'")
+  test("also runs the app client", () => {
+    expect(names).toContain(both)
   })
 })
 
@@ -51,7 +50,7 @@ describe("check-test.yml exclusions", () => {
     expect(commands).toHaveLength(2)
   })
 
-  test("each unit run leaves out the packages test.yml runs on the shared branches", () => {
+  test("each unit run leaves out the packages test.yml runs", () => {
     for (const command of commands) {
       const excluded = [...command.matchAll(/--filter='!([^']+)'/g)].map((match) => match[1]!)
       expect(excluded.sort()).toEqual(shared)

@@ -4,10 +4,9 @@ name: loginom-checks
 # check-test.yml leaves these packages out of `turbo test` (guarded by packages/product/test/loginom-checks.test.ts).
 on:
   push:
-    # The orchestrator publishes oc2-migration to the fork; its first real run happens here.
-    branches: [oc2-migration, loginom]
+    branches: [loginom]
   pull_request:
-    branches: [oc2-migration, loginom]
+    branches: [loginom]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
@@ -87,12 +86,12 @@ jobs:
         run: xvfb-run -a env GITHUB_ACTIONS=false bun run test
 
       - name: Test app client
-        if: ${{ (github.ref == 'refs/heads/oc2-migration' || github.base_ref == 'oc2-migration') && !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: packages/client
         run: bun run test
 
       - name: Typecheck app e2e
-        if: ${{ (github.base_ref == 'oc2-migration' || (github.event_name == 'push' && github.ref_name == 'oc2-migration')) && !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: packages/app
         run: bun run typecheck:e2e
 

@@ -10,10 +10,10 @@
 
 ## Кандидат выпуска v2: `loginom-release.yml` (B5.2b)
 
-Выше описан выпуск 0.1.x через `release.yml`; для ветки переноса `oc2-migration` кандидат собирает
+Выше описан выпуск 0.1.x через `release.yml`; с версии 0.5.0 кандидат собирает
 [loginom-release.yml](../../../.github/workflows/loginom-release.yml). `release.yml` upstream выключен и не правится.
 
-- Запуск: `workflow_dispatch` (кандидат любого ref с каналом `dev` или `beta`), push в `oc2-migration` при изменении самого workflow, трёх платформенных
+- Запуск: `workflow_dispatch` (кандидат любого ref с каналом `dev` или `beta`), push в `loginom` при изменении самого workflow, трёх платформенных
   workflow или `packages/desktop/scripts/release/**`. Канал `prod` требует push тега `v<версия packages/desktop/package.json>`.
   Доставка в GitHub Releases и зеркало S3 выполняется отдельно по команде владельца.
 - `plan` читает версию Desktop; `linux`, `windows`, `macos` вызывают `loginom-linux.yml`, `loginom-windows.yml`,
@@ -109,7 +109,7 @@ Native CI и offline smoke не заменяют установленную GUI-
 - `e2e`: Node 24.15 и отдельный Playwright browser cache; отчёты выгружаются в workflow artifacts.
 - [typecheck.yml](../../../.github/workflows/typecheck.yml): push/PR для `dev`/`main`, dispatch. Локально проверки типов и тесты запускать из каталогов пакетов.
 
-[Loginom e2e](../../../.github/workflows/loginom-e2e.yml) запускается на готовых к ревью PR в `oc2-migration`, а также на push в `oc2-migration` и `ci-gate-e2e`. Полный проект `chromium` делится на `1/3`, `2/3`, `3/3`; jobs `Browser (chromium-1)`, `Browser (chromium-2)` и `Browser (chromium-3)` используют по два workers, без повторов и с лимитом 35 минут на job. Целевое время каждой job с учётом подготовки — не более 21 минуты (40% запаса).
+[Loginom e2e](../../../.github/workflows/loginom-e2e.yml) запускается на готовых к ревью PR в `loginom`, а также на push в `loginom` и `ci-gate-e2e`. Полный проект `chromium` делится на `1/3`, `2/3`, `3/3`; jobs `Browser (chromium-1)`, `Browser (chromium-2)` и `Browser (chromium-3)` используют по два workers, без повторов и с лимитом 35 минут на job. Целевое время каждой job с учётом подготовки — не более 21 минуты (40% запаса).
 
 Подготовка Bun для шардов идёт на раннере через общий `setup-bun`: кеш зависимостей восстанавливается на PR и push, сохраняется только вне PR при промахе. Только сами тесты запускаются в закреплённом по digest образе Playwright на Ubuntu 24.04 с готовыми браузером и системными зависимостями, без `apt` на шардах. При обновлении `@playwright/test` в `bun.lock` обновляйте тег и digest образа на ту же версию. `Browser (gate)`, `Browser (gate-b)`, `Browser (chromium-touch-scroll)` и `Desktop (Electron)` остаются отдельными jobs. Существующие имена checks не меняются; если защита ветки требует все Chromium-шарды, в неё надо добавить `Browser (chromium-3)`.
 

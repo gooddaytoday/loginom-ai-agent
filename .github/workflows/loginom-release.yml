@@ -4,7 +4,7 @@ name: Loginom release candidate
 # payload out of each installer, writes the release manifest from it, verifies every installer and CLI archive against
 # the manifest, proves the G5 resource checks go red when a file is missing, and writes SHA256SUMS.txt.
 #
-# Candidate: workflow_dispatch on any ref, or a push to oc2-migration that touches this workflow or the release scripts.
+# Candidate: workflow_dispatch on any ref, or a push to loginom that touches this workflow or the release scripts.
 # Release: a push of a v* tag (the tag must be v<version of packages/desktop/package.json>).
 # The release environment supplies native Windows and macOS signing and WSL metadata signing for tags only.
 #
@@ -19,7 +19,7 @@ on:
         options: [dev, beta]
         default: dev
   push:
-    branches: [oc2-migration]
+    branches: [loginom]
     tags: ["v*"]
     paths:
       - .github/workflows/loginom-release.yml

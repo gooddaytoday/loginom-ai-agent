@@ -29,14 +29,14 @@ const macSigningSecrets = [
 ]
 
 describe("loginom-release workflow", () => {
-  test("runs as a candidate on dispatch and on the migration branch, and as a release on a v* tag", () => {
+  test("runs as a candidate on dispatch and on the main branch, and as a release on a v* tag", () => {
     expect(Object.keys(doc.on).sort()).toEqual(["push", "workflow_dispatch"])
     expect(doc.on.workflow_dispatch.inputs.channel).toMatchObject({
       type: "choice",
       options: ["dev", "beta"],
       default: "dev",
     })
-    expect(doc.on.push.branches).toEqual(["oc2-migration"])
+    expect(doc.on.push.branches).toEqual(["loginom"])
     expect(doc.on.push.tags).toEqual(["v*"])
     expect(doc.on.push.paths).toEqual(
       expect.arrayContaining([".github/workflows/loginom-release.yml", "packages/desktop/scripts/release/**"]),

@@ -22,10 +22,8 @@ on:
       - "!packages/process-daemon/*.md"
       - "!packages/process-daemon/src/ghostty/tests.rs"
       - "!packages/process-daemon/tests/**"
-  # Stage B: the workflow is not on the default branch yet, so workflow_dispatch cannot reach it; B5.2b calls it from
-  # loginom-release.yml instead.
   push:
-    branches: [oc2-migration]
+    branches: [loginom]
     paths:
       - packages/process-daemon/**
       - .github/actions/setup-rust-pty/**

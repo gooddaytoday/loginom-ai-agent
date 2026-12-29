@@ -1,7 +1,7 @@
 name: Loginom Windows candidate
 
 on:
-  # Run with `gh workflow run loginom-windows.yml --ref oc2-migration`; release workflows call it through workflow_call.
+  # Run with `gh workflow run loginom-windows.yml --ref <branch>`; release workflows call it through workflow_call.
   workflow_call:
     inputs:
       version:
