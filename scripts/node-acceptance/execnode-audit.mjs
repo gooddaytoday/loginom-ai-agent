@@ -95,6 +95,7 @@ export function verifyWarmExecNode(expected,events){
   const op=operations.get(id);
   if(!op)continue;
   if(phase==='node_target_checkpoint'&&event.target_state?.completed===true)op.graph=event.target_state.final_graph;
+  if(phase==='node_phase_prepared'&&receipt?.phase==='finish'&&op.request.finish==='execute')op.executePrepared=true;
   if(phase==='node_phase_completed'&&receipt?.status==='verified'){
    if(receipt.phase==='finish')op.finish=receipt.value;
    if(receipt.phase==='execute')op.execution=receipt.value;
@@ -110,6 +111,8 @@ export function verifyWarmExecNode(expected,events){
   ||request.finish!=='execute'),'BASE_EXECUTION_REQUESTED');
  const runs=checkpoints.filter(({op})=>op.request.target?.type==='control.exec_node'&&op.finish?.execution_started===true);
  requireWarm(runs.length===2,'TWO_EXECUTIONS_REQUIRED');
+ requireWarm([...operations.values()].every(op=>op.request.target?.type==='imports.text'
+  ||!(op.executePrepared||op.finish?.execution_started===true)||runs.some(run=>run.op===op)),'UNAUDITED_EXECUTE');
  const stages=[{file:spec.initial.input,rows:spec.initial.rows},{file:spec.replacement_input,rows:output.rows}];
  const proofs=runs.map(({op,result},i)=>{
   const {graph,execution,finish,request}=op;

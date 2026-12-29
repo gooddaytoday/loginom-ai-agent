@@ -205,3 +205,12 @@ class RunCheckExecNodeTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'WARM_EXECNODE_'):
                 verify(events + [dict(operation_id='base-execute', phase='node_apply_prepared',
                                        request=dict(target=dict(type='transform.calculator'), finish='execute'))])
+
+            # A further Execute can launch a dependency before the read fails.
+            # The two successful round receipts cannot clear that attempt.
+            with self.assertRaisesRegex(AssertionError, 'WARM_EXECNODE_UNAUDITED_EXECUTE'):
+                verify(events + [
+                    dict(operation_id='unsettled', phase='node_apply_prepared', request=dict(
+                        target=dict(type='control.exec_node', kind='existing', ref=ref('exec')), finish='execute')),
+                    dict(operation_id='unsettled', phase='node_phase_prepared', receipt=dict(phase='finish')),
+                ])
