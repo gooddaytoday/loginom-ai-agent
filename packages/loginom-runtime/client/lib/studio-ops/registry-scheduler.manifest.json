@@ -6,6 +6,12 @@
     "action_key": "scheduler.jobs"
   },
   {
+    "module": "./scheduler-preview-limits.mjs",
+    "symbol": "schedulerPreviewLimitsOp",
+    "tool": "dock_scheduler_preview_limits",
+    "action_key": "scheduler.preview_limits"
+  },
+  {
     "module": "./scheduler-sessions.mjs",
     "symbol": "schedulerRunOp",
     "tool": "dock_scheduler_run",
