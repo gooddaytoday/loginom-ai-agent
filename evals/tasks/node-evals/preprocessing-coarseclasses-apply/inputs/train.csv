@@ -1,0 +1,13 @@
+RowID,Segment,Target,Note
+1,A,yes,train
+2,B,no,train
+3,A,yes,train
+4,B,no,train
+5,A,no,train
+6,B,no,train
+7,A,yes,train
+8,B,yes,train
+9,A,yes,train
+10,B,no,train
+11,A,no,train
+12,B,no,train
