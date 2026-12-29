@@ -78,7 +78,10 @@ NODE_RUNTIME_LIB_ONLY_RE = re.compile(
     r")$"
 )
 NODE_RUNTIME_TEST_ONLY_RE = re.compile(
-    r"^packages/loginom-runtime/client/test/(?:imports|exports|warehouse)-[^/]+\.test\.mjs$"
+    r"^packages/loginom-runtime/client/test/(?:"
+    r"(?:imports|exports|warehouse)-[^/]+"
+    r"|(?:control-condition|supernode)(?:-[^/]+)?"
+    r")\.test\.mjs$"
 )
 EXTERNAL_WRITE_HANDLER_RE = re.compile(
     CLIENT_LIB + r"(?:"
