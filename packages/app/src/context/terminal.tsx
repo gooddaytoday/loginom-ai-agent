@@ -1,6 +1,6 @@
 import { createStore, produce } from "solid-js/store"
 import { createSimpleContext } from "@opencode-ai/ui/context"
-import { batch, createEffect, createMemo, createRoot, on, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, createRenderEffect, createRoot, on, onCleanup } from "solid-js"
 import { useParams } from "@solidjs/router"
 import { useSDK, type DirectorySDK } from "./sdk"
 import type { Platform } from "./platform"
@@ -8,6 +8,7 @@ import { useServerSDK } from "./server-sdk"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { defaultTitle, titleNumber } from "./terminal-title"
 import { Persist, persisted, removePersisted } from "@/utils/persist"
+import { serverAuthIsolationKey } from "@/utils/server-health"
 import { ScopedKey, ServerScope, type ServerScope as ServerScopeValue } from "@/utils/server-scope"
 
 export type LocalPTY = {
@@ -96,12 +97,45 @@ export function getLegacyTerminalStorageKeys(dir: string, legacySessionID?: stri
 
 type TerminalSession = ReturnType<typeof createWorkspaceTerminalSession>
 
+type TerminalPersistState = {
+  active?: string
+  all: LocalPTY[]
+}
+
+type AuthTerminalEntry = {
+  scope: ServerScopeValue
+  authKey: string
+  dir: string
+  data: TerminalPersistState
+}
+
 type TerminalCacheEntry = {
+  sdk: DirectorySDK
+  authKey: string
   value: TerminalSession
   dispose: VoidFunction
 }
 
 const caches = new Set<Map<string, TerminalCacheEntry>>()
+const authTerminalStores = new Map<string, AuthTerminalEntry>()
+
+function authTerminalStoreKey(scope: ServerScopeValue, authKey: string, dir: string) {
+  return `${scope}\0${authKey}\0${dir}`
+}
+
+function cloneTerminalState(state: TerminalPersistState | undefined): TerminalPersistState {
+  if (!state) return { all: [] }
+  return {
+    active: state.active,
+    all: state.all.map((item) => ({ ...item })),
+  }
+}
+
+export function clearTerminalAuthState(scope: ServerScopeValue, authKey: string) {
+  for (const [key, entry] of authTerminalStores) {
+    if (entry.scope === scope && entry.authKey === authKey) authTerminalStores.delete(key)
+  }
+}
 
 const trimTerminal = (pty: LocalPTY) => {
   if (!pty.buffer && pty.cursor === undefined && pty.scrollY === undefined) return pty
@@ -128,6 +162,9 @@ export function clearWorkspaceTerminals(
     const entry = cache.get(key)
     entry?.value.clear()
   }
+  for (const [authStoreKey, entry] of authTerminalStores) {
+    if (entry.scope === scope && entry.dir === dir) authTerminalStores.delete(authStoreKey)
+  }
 
   void removePersisted(terminalPersistTarget(scope, dir), platform)
 
@@ -143,27 +180,46 @@ export function clearWorkspaceTerminals(
   }
 }
 
-function createWorkspaceTerminalSession(
+export function createWorkspaceTerminalSession(
   sdk: DirectorySDK,
   dir: string,
   scope: ServerScopeValue,
   legacySessionID?: string,
+  platform?: Platform,
+  authKey = "",
 ) {
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
   const location = { directory: sdk.directory }
   const legacy = scope === ServerScope.local ? getLegacyTerminalStorageKeys(dir, legacySessionID) : []
 
-  const [store, setStore, _, ready] = persisted(
-    {
-      ...terminalPersistTarget(scope, dir, legacy),
-      migrate: migrateTerminalState,
-    },
-    createStore<{
-      active?: string
-      all: LocalPTY[]
-    }>({
-      all: [],
-    }),
-  )
+  const backing = authKey
+    ? (() => {
+        const memoryKey = authTerminalStoreKey(scope, authKey, dir)
+        const [memoryStore, setMemoryStore] = createStore<TerminalPersistState>(
+          cloneTerminalState(authTerminalStores.get(memoryKey)?.data),
+        )
+        createRenderEffect(() => {
+          const snapshot = cloneTerminalState({ active: memoryStore.active, all: memoryStore.all })
+          if (disposed) return
+          authTerminalStores.set(memoryKey, { scope, authKey, dir, data: snapshot })
+        })
+        const ready = Object.assign(() => true, { promise: undefined })
+        return [memoryStore, setMemoryStore, null, ready] as const
+      })()
+    : persisted(
+        {
+          ...terminalPersistTarget(scope, dir, legacy),
+          migrate: migrateTerminalState,
+        },
+        createStore<TerminalPersistState>({
+          all: [],
+        }),
+        platform,
+      )
+  const [store, setStore, _, ready] = backing
   const [ui, setUi] = createStore({
     focus: undefined as { request: number; id?: string; pending: boolean } | undefined,
   })
@@ -221,6 +277,7 @@ function createWorkspaceTerminalSession(
   }
 
   const removeExited = (id: string) => {
+    if (disposed) return
     const all = store.all
     const index = all.findIndex((x) => x.id === id)
     if (index === -1) return
@@ -242,13 +299,16 @@ function createWorkspaceTerminalSession(
   onCleanup(unsub)
 
   const update = (pty: Partial<LocalPTY> & { id: string }) => {
+    if (disposed) return
     const index = store.all.findIndex((x) => x.id === pty.id)
     const previous = index >= 0 ? store.all[index] : undefined
     if (index >= 0) {
       setStore("all", index, (item) => ({ ...item, ...pty }))
     }
     const doUpdate = async () => {
-      if ((await sdk.protocol) === "v1") {
+      const protocol = await sdk.protocol
+      if (disposed) return
+      if (protocol === "v1") {
         await sdk.client.pty.update({
           ptyID: pty.id,
           title: pty.title,
@@ -264,6 +324,7 @@ function createWorkspaceTerminalSession(
       }
     }
     doUpdate().catch((error: unknown) => {
+      if (disposed) return
       if (previous) {
         const currentIndex = store.all.findIndex((item) => item.id === pty.id)
         if (currentIndex >= 0) setStore("all", currentIndex, previous)
@@ -273,11 +334,14 @@ function createWorkspaceTerminalSession(
   }
 
   const clone = async (id: string) => {
+    if (disposed) return
     const index = store.all.findIndex((x) => x.id === id)
     const pty = store.all[index]
     if (!pty) return
     const data = await (async () => {
-      if ((await sdk.protocol) === "v1") {
+      const protocol = await sdk.protocol
+      if (disposed) return
+      if (protocol === "v1") {
         return (await sdk.client.pty.create({ title: pty.title })).data
       }
       return (
@@ -290,7 +354,7 @@ function createWorkspaceTerminalSession(
       console.error("Failed to clone terminal", error)
       return undefined
     })
-    if (!data?.id) return
+    if (disposed || !data?.id) return
 
     const active = store.active === pty.id
 
@@ -322,17 +386,21 @@ function createWorkspaceTerminalSession(
       })
     },
     new(options?: { focus?: boolean }) {
+      if (disposed) return
       const nextNumber = pickNextTerminalNumber()
       const focusRequest = options?.focus ? requestFocus(undefined, true) : undefined
 
       const doCreate = async () => {
-        if ((await sdk.protocol) === "v1") {
+        const protocol = await sdk.protocol
+        if (disposed) return
+        if (protocol === "v1") {
           return (await sdk.client.pty.create({ title: defaultTitle(nextNumber) })).data
         }
         return (await sdk.api.pty.create({ location, title: defaultTitle(nextNumber) })).data
       }
       doCreate()
         .then((data) => {
+          if (disposed) return
           const id = data?.id
           if (!id) {
             if (focusRequest !== undefined) cancelFocus(focusRequest)
@@ -352,6 +420,7 @@ function createWorkspaceTerminalSession(
           })
         })
         .catch((error: unknown) => {
+          if (disposed) return
           if (focusRequest !== undefined) cancelFocus(focusRequest)
           console.error("Failed to create terminal", error)
         })
@@ -417,6 +486,7 @@ function createWorkspaceTerminalSession(
       setStore("active", store.all[prevIndex]?.id)
     },
     async close(id: string) {
+      if (disposed) return
       const index = store.all.findIndex((f) => f.id === id)
       if (index !== -1) {
         batch(() => {
@@ -433,8 +503,10 @@ function createWorkspaceTerminalSession(
         })
       }
 
+      const protocol = await sdk.protocol
+      if (disposed) return
       const removePromise =
-        (await sdk.protocol) === "v1"
+        protocol === "v1"
           ? sdk.client.pty.remove({ ptyID: id })
           : sdk.api.pty.remove({ ptyID: id, location })
       await removePromise.catch((error: unknown) => {
@@ -487,18 +559,30 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
       }
     }
 
-    const loadWorkspace = (dir: string, legacySessionID: string | undefined, serverScope: ServerScopeValue) => {
+    const loadWorkspace = (
+      dir: string,
+      legacySessionID: string | undefined,
+      serverScope: ServerScopeValue,
+      currentSdk: DirectorySDK,
+      authKey: string,
+    ) => {
       // Terminals are workspace-scoped so tabs persist while switching sessions in the same directory.
       const key = getWorkspaceTerminalCacheKey(dir, serverScope)
       const existing = cache.get(key)
-      if (existing) {
+      if (existing && existing.sdk === currentSdk && existing.authKey === authKey) {
         cache.delete(key)
         cache.set(key, existing)
         return existing.value
       }
+      if (existing) {
+        existing.dispose()
+        cache.delete(key)
+      }
 
       const entry = createRoot((dispose) => ({
-        value: createWorkspaceTerminalSession(sdk(), dir, serverScope, legacySessionID),
+        sdk: currentSdk,
+        authKey,
+        value: createWorkspaceTerminalSession(currentSdk, dir, serverScope, legacySessionID, undefined, authKey),
         dispose,
       }))
 
@@ -507,7 +591,8 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
       return entry.value
     }
 
-    const workspace = createMemo(() => loadWorkspace(directory(), params.id, scope()))
+    const authKey = createMemo(() => serverAuthIsolationKey(serverSDK().server))
+    const workspace = createMemo(() => loadWorkspace(directory(), params.id, scope(), sdk(), authKey()))
 
     createEffect(
       on(
@@ -516,7 +601,7 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
           if (!prev?.dir) return
           if (next.dir === prev.dir && next.id === prev.id && next.scope === prev.scope) return
           if (next.dir === prev.dir && next.id && next.scope === prev.scope) return
-          loadWorkspace(prev.dir, prev.id, prev.scope).trimAll()
+          cache.get(getWorkspaceTerminalCacheKey(prev.dir, prev.scope))?.value.trimAll()
         },
         { defer: true },
       ),

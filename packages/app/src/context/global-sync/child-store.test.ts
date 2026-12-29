@@ -4,6 +4,7 @@ import { createStore } from "solid-js/store"
 import type { NormalizedProviderListResponse } from "@opencode-ai/session-ui/context"
 import type { State } from "./types"
 import type { QueryOptionsApi } from "../server-sync"
+import { directoryKey } from "./utils"
 import { ServerScope } from "@/utils/server-scope"
 
 let createChildStoreManager: typeof import("./child-store").createChildStoreManager
@@ -269,6 +270,101 @@ describe("createChildStoreManager", () => {
 
       manager.child("/project", { bootstrap: false })
       expect(queries[0]?.().enabled).toBe(true)
+    } finally {
+      dispose()
+    }
+  })
+
+  test("disposeAll releases pinned, booting, and loading child stores", () => {
+    const disposed: string[] = []
+    let manager: ReturnType<typeof createChildStoreManager> | undefined
+
+    const dispose = createOwner((owner) => {
+      manager = createChildStoreManager({
+        owner,
+        scope: ServerScope.local,
+        persist,
+        isBooting: (directory) => directory === "/booting",
+        isLoadingSessions: (directory) => directory === "/loading",
+        onBootstrap() {},
+        onMcp() {},
+        onDispose(directory) {
+          disposed.push(directory)
+        },
+        translate: (key) => key,
+        queryOptions: queryOptionsApi,
+        global: { provider },
+      })
+    })
+
+    try {
+      if (!manager) throw new Error("manager required")
+      manager.child("/pinned", { bootstrap: false })
+      manager.pin("/pinned")
+      manager.child("/booting", { bootstrap: false })
+      manager.child("/loading", { bootstrap: false })
+
+      expect(manager.pinned("/pinned")).toBe(true)
+      expect(manager.disposeDirectory(directoryKey("/pinned"))).toBe(false)
+      expect(manager.disposeDirectory(directoryKey("/booting"))).toBe(false)
+      expect(manager.disposeDirectory(directoryKey("/loading"))).toBe(false)
+
+      manager.disposeAll()
+
+      expect(Object.keys(manager.children)).toEqual([])
+      expect(manager.pinned("/pinned")).toBe(false)
+      expect(disposed.sort()).toEqual(["/booting", "/loading", "/pinned"])
+    } finally {
+      dispose()
+    }
+  })
+
+  test("does not persist vcs when authKey is set, while keeping vcs persistence unauthenticated", () => {
+    const authTargets: string[] = []
+    const unauthTargets: string[] = []
+    const recordingPersist = (targets: string[]): typeof persist => {
+      return (target, store) => {
+        if (typeof target !== "string") targets.push(target.key)
+        return persist(target, store)
+      }
+    }
+
+    const dispose = createOwner((owner) => {
+      const authManager = createChildStoreManager({
+        owner,
+        scope: ServerScope.local,
+        authKey: "fp-a",
+        persist: recordingPersist(authTargets),
+        isBooting: () => false,
+        isLoadingSessions: () => false,
+        onBootstrap() {},
+        onMcp() {},
+        onDispose() {},
+        translate: (key) => key,
+        queryOptions: queryOptionsApi,
+        global: { provider },
+      })
+      authManager.child("/repo", { bootstrap: false })
+
+      const unauthManager = createChildStoreManager({
+        owner,
+        scope: ServerScope.local,
+        persist: recordingPersist(unauthTargets),
+        isBooting: () => false,
+        isLoadingSessions: () => false,
+        onBootstrap() {},
+        onMcp() {},
+        onDispose() {},
+        translate: (key) => key,
+        queryOptions: queryOptionsApi,
+        global: { provider },
+      })
+      unauthManager.child("/repo", { bootstrap: false })
+    })
+
+    try {
+      expect(authTargets.some((key) => key.includes("vcs"))).toBe(false)
+      expect(unauthTargets.some((key) => key.includes("vcs"))).toBe(true)
     } finally {
       dispose()
     }

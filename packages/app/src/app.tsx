@@ -19,7 +19,7 @@ import {
   useParams,
   useSearchParams,
 } from "@solidjs/router"
-import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/solid-query"
 import { Effect } from "effect"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import {
@@ -44,7 +44,7 @@ import { CommentsProvider } from "@/context/comments"
 import { FileProvider } from "@/context/file"
 import { ServerSDKProvider } from "@/context/server-sdk"
 import { ServerSyncProvider, useServerSync } from "@/context/server-sync"
-import { GlobalProvider, useGlobal } from "@/context/global"
+import { evictServerQueries, GlobalProvider, useGlobal } from "@/context/global"
 import { HighlightsProvider } from "@/context/highlights"
 import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
 import { LayoutProvider } from "@/context/layout"
@@ -62,7 +62,8 @@ import DirectoryLayout, { DirectoryDataProvider } from "@/pages/directory-layout
 import LegacyLayout from "@/pages/layout"
 import NewLayout from "@/pages/layout-new"
 import { ErrorPage } from "./pages/error"
-import { useCheckServerHealth } from "./utils/server-health"
+import { serverIdentityKey, useCheckServerHealth } from "./utils/server-health"
+import type { ServerScope } from "@/utils/server-scope"
 import { legacySessionHref, legacySessionServer, requireServerKey, sessionHref } from "./utils/session-route"
 import { createSessionLineage } from "@/pages/session/session-lineage"
 
@@ -115,12 +116,16 @@ function TargetServerRoute(props: ParentProps) {
     const key = requireServerKey(params.serverKey)
     return global.servers.list().find((item) => ServerConnection.key(item) === key)
   })
+  const identity = createMemo(() => {
+    const current = conn()
+    return current ? serverIdentityKey(current) : requireServerKey(params.serverKey)
+  })
 
   return (
-    // Owns the server-identity remount. Session changes must NOT remount this
-    // subtree (SessionRouteErrorBoundary resets and createSessionLineage
-    // re-resolves reactively instead); both rely on this key for server changes.
-    <Show when={requireServerKey(params.serverKey)} keyed>
+    // Owns the server-identity remount (including credential changes on the same URL).
+    // Session changes must NOT remount this subtree (SessionRouteErrorBoundary resets
+    // and createSessionLineage re-resolves reactively instead).
+    <Show when={identity()} keyed>
       <ServerSDKProvider server={conn}>
         <ServerSyncProvider server={conn}>{props.children}</ServerSyncProvider>
       </ServerSDKProvider>
@@ -212,9 +217,13 @@ function ResolvedDraftRoute(props: { draft: DraftTab }) {
   const conn = createMemo(() => global.servers.list().find((item) => ServerConnection.key(item) === props.draft.server))
   const directory = () => props.draft.directory
   const serverKey = () => props.draft.server
+  const identity = createMemo(() => {
+    const current = conn()
+    return `${current ? serverIdentityKey(current) : props.draft.server}\0${props.draft.directory}`
+  })
 
   return (
-    <Show when={`${props.draft.server}\0${props.draft.directory}`} keyed>
+    <Show when={identity()} keyed>
       <ServerSDKProvider server={conn}>
         <ServerSyncProvider server={conn}>
           <ModelsProvider directory={directory}>
@@ -551,11 +560,40 @@ function ConnectionError(props: { onRetry?: () => void; onServerSelected?: (key:
 
 function ServerKey(props: ParentProps) {
   const server = useServer()
+  const key = createMemo(() => (server.current ? serverIdentityKey(server.current) : server.key))
   return (
-    <Show when={server.key} keyed>
+    <Show when={key()} keyed>
       {props.children}
     </Show>
   )
+}
+
+function ServerQueryCacheGuard() {
+  const server = useServer()
+  const queryClient = useQueryClient()
+  const seen = new Map<ServerConnection.Key, { auth: string; scope: ServerScope }>()
+
+  createEffect(() => {
+    const active = new Set<ServerConnection.Key>()
+    for (const conn of server.list) {
+      const key = ServerConnection.key(conn)
+      const auth = serverIdentityKey(conn)
+      const scope = server.scope(key)
+      active.add(key)
+      const prev = seen.get(key)
+      if (prev && (prev.auth !== auth || prev.scope !== scope)) {
+        evictServerQueries(queryClient, prev.scope, key)
+      }
+      seen.set(key, { auth, scope })
+    }
+    for (const [key, prev] of seen) {
+      if (active.has(key)) continue
+      evictServerQueries(queryClient, prev.scope, key)
+      seen.delete(key)
+    }
+  })
+
+  return null
 }
 
 export function AppInterface(props: {
@@ -573,6 +611,7 @@ export function AppInterface(props: {
   // providers beneath it.
   const ServerShell = (shellProps: ParentProps) => (
     <QueryProvider>
+      <ServerQueryCacheGuard />
       <SharedProviders>
         {props.children}
         {shellProps.children}

@@ -11,6 +11,20 @@ import { showToast } from "@/utils/toast"
 import { useNavigate } from "@solidjs/router"
 import { createEffect, createMemo, createResource, Show } from "solid-js"
 import { createStore } from "solid-js/store"
+import {
+  type AddServerDraft,
+  applyAddServerPasswordChange,
+  applyAddServerUrlChange,
+  applyAddServerUsernameChange,
+  applyEditServerPasswordChange,
+  applyEditServerUrlChange,
+  applyEditServerUsernameChange,
+  createAddServerDraft,
+  createEditServerDraft,
+  type EditServerDraft,
+  resolveAddServerSubmission,
+  resolveEditServerSubmission,
+} from "@/components/dialog-select-server-state"
 import { ServerHealthIndicator, ServerRow } from "@/components/server/server-row"
 import { useGlobal } from "@/context/global"
 import { useLanguage } from "@/context/language"
@@ -20,8 +34,6 @@ import { detectServerProtocol } from "@/utils/server-protocol"
 import { type ServerHealth, useCheckServerHealth } from "@/utils/server-health"
 import { useSettings } from "@/context/settings"
 import { useTabs } from "@/context/tabs"
-
-const DEFAULT_USERNAME = "opencode"
 
 interface ServerFormProps {
   value: string
@@ -80,6 +92,7 @@ function useDefaultServer() {
 
 function useServerPreview() {
   const checkServerHealth = useCheckServerHealth()
+  let sequence = 0
 
   const looksComplete = (value: string) => {
     const normalized = normalizeServerUrl(value)
@@ -96,14 +109,18 @@ function useServerPreview() {
     password: string,
     setStatus: (value: boolean | undefined) => void,
   ) => {
+    const requestID = ++sequence
     setStatus(undefined)
     if (!looksComplete(value)) return
     const normalized = normalizeServerUrl(value)
     if (!normalized) return
     const http: ServerConnection.HttpBase = { url: normalized }
-    if (username) http.username = username
-    if (password) http.password = password
+    if (password) {
+      http.password = password
+      if (username) http.username = username
+    }
     const result = await checkServerHealth(http)
+    if (requestID !== sequence) return
     setStatus(result.healthy)
   }
 
@@ -155,7 +172,7 @@ function ServerForm(props: ServerFormProps) {
             type="text"
             label={language.t("dialog.server.add.username")}
             placeholder={language.t("dialog.server.add.usernamePlaceholder")}
-            defaultValue={props.username}
+            value={props.username}
             disabled={props.busy}
             onChange={props.onUsernameChange}
             onKeyDown={keyDown}
@@ -164,7 +181,7 @@ function ServerForm(props: ServerFormProps) {
             type="password"
             label={language.t("dialog.server.add.password")}
             placeholder={language.t("dialog.server.add.passwordPlaceholder")}
-            defaultValue={props.password}
+            value={props.password}
             disabled={props.busy}
             onChange={props.onPasswordChange}
             onKeyDown={keyDown}
@@ -201,36 +218,21 @@ export function useServerManagementController(options: { onSelect?: () => void; 
   const { previewStatus } = useServerPreview()
   const checkServerHealth = useCheckServerHealth()
   const [store, setStore] = createStore({
-    addServer: {
-      url: "",
-      name: "",
-      username: DEFAULT_USERNAME,
-      password: "",
-      error: "",
-      showForm: false,
-      status: undefined as boolean | undefined,
-    },
+    addServer: createAddServerDraft(),
     editServer: {
       id: undefined as string | undefined,
       value: "",
       name: "",
       username: "",
       password: "",
+      preservePassword: false as boolean,
       error: "",
       status: undefined as boolean | undefined,
-    },
+    } satisfies EditServerDraft,
   })
 
   const resetAdd = () => {
-    setStore("addServer", {
-      url: "",
-      name: "",
-      username: DEFAULT_USERNAME,
-      password: "",
-      error: "",
-      showForm: false,
-      status: undefined,
-    })
+    setStore("addServer", createAddServerDraft(false))
   }
   const resetEdit = () => {
     setStore("editServer", {
@@ -239,26 +241,20 @@ export function useServerManagementController(options: { onSelect?: () => void; 
       name: "",
       username: "",
       password: "",
+      preservePassword: false,
       error: "",
       status: undefined,
     })
   }
 
   const addMutation = useMutation(() => ({
-    mutationFn: async (value: string) => {
-      const normalized = normalizeServerUrl(value)
-      if (!normalized) {
+    mutationFn: async (draft: AddServerDraft) => {
+      const conn = resolveAddServerSubmission(draft)
+      if (!conn) {
         resetAdd()
         return
       }
 
-      const conn: ServerConnection.Http = {
-        type: "http",
-        http: { url: normalized },
-      }
-      if (store.addServer.name.trim()) conn.displayName = store.addServer.name.trim()
-      if (store.addServer.password) conn.http.password = store.addServer.password
-      if (store.addServer.password && store.addServer.username) conn.http.username = store.addServer.username
       const result = await checkServerHealth(conn.http)
       if (!result.healthy) {
         setStore("addServer", { error: language.t("dialog.server.add.error") })
@@ -285,30 +281,19 @@ export function useServerManagementController(options: { onSelect?: () => void; 
   const editMutation = useMutation(() => ({
     mutationFn: async (input: { original: ServerConnection.Any; value: string }) => {
       if (input.original.type !== "http") return
-      const normalized = normalizeServerUrl(input.value)
-      if (!normalized) {
+      const submission = resolveEditServerSubmission(store.editServer, input.original)
+      if (!submission || !submission.changed) {
         resetEdit()
         return
       }
 
-      const name = store.editServer.name.trim() || undefined
-      const username = store.editServer.username || undefined
-      const password = store.editServer.password || undefined
-      const existingName = input.original.displayName
-      if (
-        normalized === input.original.http.url &&
-        name === existingName &&
-        username === input.original.http.username &&
-        password === input.original.http.password
-      ) {
-        resetEdit()
-        return
-      }
-
+      const http: ServerConnection.HttpBase = { url: submission.normalized }
+      if (submission.username) http.username = submission.username
+      if (submission.password) http.password = submission.password
       const conn: ServerConnection.Http = {
         type: "http",
-        displayName: name,
-        http: { url: normalized, username, password },
+        displayName: submission.name,
+        http,
       }
       const result = await checkServerHealth(conn.http)
       if (!result.healthy) {
@@ -322,7 +307,7 @@ export function useServerManagementController(options: { onSelect?: () => void; 
         setStore("editServer", { error: language.t("dialog.server.add.error") })
         return
       }
-      if (normalized === input.original.http.url) {
+      if (submission.normalized === normalizeServerUrl(input.original.http.url)) {
         server.add(conn)
       } else {
         replaceServer(input.original, conn)
@@ -395,9 +380,10 @@ export function useServerManagementController(options: { onSelect?: () => void; 
 
   const handleAddChange = (value: string) => {
     if (addMutation.isPending) return
-    setStore("addServer", { url: value, error: "" })
-    void previewStatus(value, store.addServer.username, store.addServer.password, (next) =>
-      setStore("addServer", { status: next }),
+    const next = applyAddServerUrlChange(store.addServer, value)
+    setStore("addServer", next.draft)
+    void previewStatus(next.draft.url, next.draft.username, next.previewPassword, (status) =>
+      setStore("addServer", { status }),
     )
   }
 
@@ -408,25 +394,28 @@ export function useServerManagementController(options: { onSelect?: () => void; 
 
   const handleAddUsernameChange = (value: string) => {
     if (addMutation.isPending) return
-    setStore("addServer", { username: value, error: "" })
-    void previewStatus(store.addServer.url, value, store.addServer.password, (next) =>
-      setStore("addServer", { status: next }),
+    const next = applyAddServerUsernameChange(store.addServer, value)
+    setStore("addServer", next.draft)
+    void previewStatus(next.draft.url, next.draft.username, next.previewPassword, (status) =>
+      setStore("addServer", { status }),
     )
   }
 
   const handleAddPasswordChange = (value: string) => {
     if (addMutation.isPending) return
-    setStore("addServer", { password: value, error: "" })
-    void previewStatus(store.addServer.url, store.addServer.username, value, (next) =>
-      setStore("addServer", { status: next }),
+    const next = applyAddServerPasswordChange(store.addServer, value)
+    setStore("addServer", next.draft)
+    void previewStatus(next.draft.url, next.draft.username, next.previewPassword, (status) =>
+      setStore("addServer", { status }),
     )
   }
 
   const handleEditChange = (value: string) => {
     if (editMutation.isPending) return
-    setStore("editServer", { value, error: "" })
-    void previewStatus(value, store.editServer.username, store.editServer.password, (next) =>
-      setStore("editServer", { status: next }),
+    const next = applyEditServerUrlChange(store.editServer, value)
+    setStore("editServer", next.draft)
+    void previewStatus(next.draft.value, next.draft.username, next.previewPassword, (status) =>
+      setStore("editServer", { status }),
     )
   }
 
@@ -437,17 +426,24 @@ export function useServerManagementController(options: { onSelect?: () => void; 
 
   const handleEditUsernameChange = (value: string) => {
     if (editMutation.isPending) return
-    setStore("editServer", { username: value, error: "" })
-    void previewStatus(store.editServer.value, value, store.editServer.password, (next) =>
-      setStore("editServer", { status: next }),
+    const original = editing()
+    const next = applyEditServerUsernameChange(
+      store.editServer,
+      value,
+      original?.type === "http" ? original.http.username : undefined,
+    )
+    setStore("editServer", next.draft)
+    void previewStatus(next.draft.value, next.draft.username, next.previewPassword, (status) =>
+      setStore("editServer", { status }),
     )
   }
 
   const handleEditPasswordChange = (value: string) => {
     if (editMutation.isPending) return
-    setStore("editServer", { password: value, error: "" })
-    void previewStatus(store.editServer.value, store.editServer.username, value, (next) =>
-      setStore("editServer", { status: next }),
+    const next = applyEditServerPasswordChange(store.editServer, value)
+    setStore("editServer", next.draft)
+    void previewStatus(next.draft.value, next.draft.username, next.previewPassword, (status) =>
+      setStore("editServer", { status }),
     )
   }
 
@@ -469,35 +465,19 @@ export function useServerManagementController(options: { onSelect?: () => void; 
 
   const startAdd = () => {
     resetEdit()
-    setStore("addServer", {
-      showForm: true,
-      url: "",
-      name: "",
-      username: DEFAULT_USERNAME,
-      password: "",
-      error: "",
-      status: undefined,
-    })
+    setStore("addServer", createAddServerDraft(true))
   }
 
   const startEdit = (conn: ServerConnection.Http) => {
     resetAdd()
-    setStore("editServer", {
-      id: conn.http.url,
-      value: conn.http.url,
-      name: conn.displayName ?? "",
-      username: conn.http.username ?? "",
-      password: conn.http.password ?? "",
-      error: "",
-      status: global.servers.health[ServerConnection.key(conn)]?.healthy,
-    })
+    setStore("editServer", createEditServerDraft(conn, global.servers.health[ServerConnection.key(conn)]?.healthy))
   }
 
   const submitForm = () => {
     if (mode() === "add") {
       if (addMutation.isPending) return
       setStore("addServer", { error: "" })
-      addMutation.mutate(store.addServer.url)
+      addMutation.mutate({ ...store.addServer })
       return
     }
     const original = editing()

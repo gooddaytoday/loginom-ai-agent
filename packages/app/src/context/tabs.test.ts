@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { createRoot, getOwner, onCleanup } from "solid-js"
 import { createTabMemory } from "./tab-memory"
+import { serverKeyFromTabInfoKey } from "./tab-info"
 import { nextTabAfterClose, pushClosedTab, removeClosedTabs, takeClosedTab, type ClosedTab } from "./closed-tabs"
-import type { SessionTab, Tab } from "./tabs"
+import { tabKey, type SessionTab, type Tab } from "./tabs"
 import { migrateTabs } from "./tab-migration"
 import type { ServerConnection } from "./server"
 
@@ -131,5 +132,24 @@ describe("closed tab stack", () => {
     expect(nextTabAfterClose(tabs, 1, false)).toBeUndefined()
     expect(nextTabAfterClose(tabs, 1, true)).toEqual(sessionTab("c"))
     expect(nextTabAfterClose([sessionTab("a")], 0, true)).toBeNull()
+  })
+})
+
+describe("tab info credential isolation", () => {
+  const authServer = "http\nhttps://auth.example.test" as ServerConnection.Key
+  const openServer = "http\nhttps://open.example.test" as ServerConnection.Key
+  const tabFor = (serverKey: ServerConnection.Key, sessionId: string): SessionTab => ({
+    type: "session",
+    server: serverKey,
+    sessionId,
+  })
+
+  test("extracts server key using lastIndexOf so keys containing newlines stay intact", () => {
+    const tab = tabFor(authServer, "ses_1")
+    expect(serverKeyFromTabInfoKey(tabKey(tab))).toBe(authServer)
+    expect(serverKeyFromTabInfoKey("https://auth.example.test\n/server/abc/session/ses_1")).toBe(
+      "https://auth.example.test" as ServerConnection.Key,
+    )
+    expect(serverKeyFromTabInfoKey("no-newline")).toBeUndefined()
   })
 })

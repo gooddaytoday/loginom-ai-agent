@@ -181,6 +181,115 @@ describe("bootstrapDirectory", () => {
 
     expect(store.status).toBe("complete")
   })
+
+  test("does not mutate store or vcsCache when vcs.get resolves after dispose", async () => {
+    const [store, setStore] = directoryState()
+    let disposed = false
+    let vcsCacheWrites = 0
+    let resolveVcs!: (value: { data: { branch: string; default_branch: string } }) => void
+
+    await bootstrapDirectory({
+      directory: "/project",
+      scope: ServerScope.local,
+      mcp: false,
+      isDisposed: () => disposed,
+      global: {
+        config: {} satisfies Config,
+        path: { state: "", config: "", worktree: "/project", directory: "/project", home: "/home" },
+        project: [{ id: "project", worktree: "/project" } as Project],
+        provider,
+      },
+      sdk: {
+        config: { get: async () => ({ data: {} }) },
+        session: { status: async () => ({ data: {} }) },
+        app: { agents: async () => ({ data: [] }) },
+        vcs: {
+          get: () =>
+            new Promise((resolve) => {
+              resolveVcs = resolve
+            }),
+        },
+        permission: { list: async () => ({ data: [] }) },
+        question: { list: async () => ({ data: [] }) },
+        v2: { reference: { list: async () => ({ data: { data: [] } }) } },
+        provider: { list: async () => ({ data: { all: [], connected: [], default: {} } }) },
+      } as unknown as OpencodeClient,
+      api,
+      store,
+      setStore,
+      vcsCache: {
+        setStore() {
+          vcsCacheWrites += 1
+        },
+      } as unknown as VcsCache,
+      loadSessions() {},
+      translate: (key) => key,
+      queryClient: new QueryClient(),
+      protocol: Promise.resolve("v1"),
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 70))
+    disposed = true
+    resolveVcs({ data: { branch: "secret-branch-a", default_branch: "main" } })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+
+    expect(store.vcs).toBeUndefined()
+    expect(vcsCacheWrites).toBe(0)
+    expect(store.status).toBe("partial")
+  })
+
+  test("skips loadSessions and slow SDK calls if disposed before waitForPaint resolves", async () => {
+    const [store, setStore] = directoryState()
+    let disposed = false
+    let loadSessionsCalls = 0
+    let configCalls = 0
+    let vcsCalls = 0
+
+    await bootstrapDirectory({
+      directory: "/project",
+      scope: ServerScope.local,
+      mcp: false,
+      isDisposed: () => disposed,
+      global: {
+        config: {} satisfies Config,
+        path: { state: "", config: "", worktree: "/project", directory: "/project", home: "/home" },
+        project: [{ id: "project", worktree: "/project" } as Project],
+        provider,
+      },
+      sdk: {
+        config: {
+          get: async () => {
+            configCalls += 1
+            return { data: {} }
+          },
+        },
+        vcs: {
+          get: async () => {
+            vcsCalls += 1
+            return { data: { branch: "main", default_branch: "main" } }
+          },
+        },
+      } as unknown as OpencodeClient,
+      api,
+      store,
+      setStore,
+      vcsCache: { setStore() {} } as unknown as VcsCache,
+      loadSessions() {
+        loadSessionsCalls += 1
+      },
+      translate: (key) => key,
+      queryClient: new QueryClient(),
+      protocol: Promise.resolve("v1"),
+    })
+
+    disposed = true
+    await new Promise((resolve) => setTimeout(resolve, 80))
+
+    expect(loadSessionsCalls).toBe(0)
+    expect(configCalls).toBe(0)
+    expect(vcsCalls).toBe(0)
+    expect(store.status).toBe("partial")
+  })
 })
 
 describe("config queries", () => {

@@ -14,7 +14,7 @@ import {
   type VcsCache,
 } from "./types"
 import { canDisposeDirectory, pickDirectoriesToEvict } from "./eviction"
-import { useQuery } from "@tanstack/solid-query"
+import { type QueryClient, useQuery } from "@tanstack/solid-query"
 import { QueryOptionsApi } from "../server-sync"
 import { directoryKey, type DirectoryKey } from "./utils"
 import { NormalizedProviderListResponse } from "@opencode-ai/session-ui/context"
@@ -23,6 +23,7 @@ import type { ServerScope } from "@/utils/server-scope"
 export function createChildStoreManager(input: {
   owner: Owner
   scope: ServerScope
+  authKey?: string
   persist: typeof persisted
   isBooting: (directory: string) => boolean
   isLoadingSessions: (directory: string) => boolean
@@ -31,6 +32,7 @@ export function createChildStoreManager(input: {
   onDispose: (directory: string) => void
   translate: (key: string, vars?: Record<string, string | number>) => string
   queryOptions: QueryOptionsApi
+  queryClient?: QueryClient
   global: {
     provider: NormalizedProviderListResponse
   }
@@ -100,20 +102,25 @@ export function createChildStoreManager(input: {
     })
   }
 
-  function disposeDirectory(directory: DirectoryKey) {
+  function disposeDirectory(directory: DirectoryKey, options?: { force?: boolean }) {
     const key = directory
-    if (
-      !canDisposeDirectory({
-        directory: key,
-        hasStore: !!children[key],
-        pinned: pinned(key),
-        booting: input.isBooting(key),
-        loadingSessions: input.isLoadingSessions(key),
-      })
-    ) {
+    if (!options?.force) {
+      if (
+        !canDisposeDirectory({
+          directory: key,
+          hasStore: !!children[key],
+          pinned: pinned(key),
+          booting: input.isBooting(key),
+          loadingSessions: input.isLoadingSessions(key),
+        })
+      ) {
+        return false
+      }
+    } else if (!children[key]) {
       return false
     }
 
+    if (options?.force) pins.delete(key)
     vcsCache.delete(key)
     metaCache.delete(key)
     iconCache.delete(key)
@@ -130,6 +137,13 @@ export function createChildStoreManager(input: {
     delete children[key]
     input.onDispose(key)
     return true
+  }
+
+  function disposeAll() {
+    for (const key of Object.keys(children)) {
+      disposeDirectory(directoryKey(key), { force: true })
+    }
+    pins.clear()
   }
 
   function runEviction(skip?: string) {
@@ -153,12 +167,17 @@ export function createChildStoreManager(input: {
     const key = directoryKey(directory)
     if (!key) console.error("No directory provided")
     if (!children[key]) {
-      const vcs = runWithOwner(input.owner, () =>
-        input.persist(
-          Persist.serverWorkspace(input.scope, directory, "vcs", ["vcs.v1"]),
-          createStore({ value: undefined as VcsInfo | undefined }),
-        ),
-      )
+      const vcs = input.authKey
+        ? runWithOwner(input.owner, () => {
+            const [store, setStore] = createStore({ value: undefined as VcsInfo | undefined })
+            return [store, setStore, null, Object.assign(() => true, { promise: undefined })] as const
+          })
+        : runWithOwner(input.owner, () =>
+            input.persist(
+              Persist.serverWorkspace(input.scope, directory, "vcs", ["vcs.v1"]),
+              createStore({ value: undefined as VcsInfo | undefined }),
+            ),
+          )
       if (!vcs) throw new Error(input.translate("error.childStore.persistedCacheCreateFailed"))
       const vcsStore = vcs[0]
       vcsCache.set(key, { store: vcsStore, setStore: vcs[1], ready: vcs[3] })
@@ -188,18 +207,38 @@ export function createChildStoreManager(input: {
           const [mcpEnabled, setMcpEnabled] = createSignal(false)
           const [instanceQueriesEnabled, setInstanceQueriesEnabled] = createSignal(false)
 
-          const pathQuery = useQuery(() => ({ ...input.queryOptions.path(key), enabled: instanceQueriesEnabled() }))
-          const mcpQuery = useQuery(() => ({ ...input.queryOptions.mcp(key), enabled: mcpEnabled() }))
-          const mcpResourceQuery = useQuery(() => ({ ...input.queryOptions.mcpResources(key), enabled: mcpEnabled() }))
-          const lspQuery = useQuery(() => ({ ...input.queryOptions.lsp(key), enabled: instanceQueriesEnabled() }))
-          const providerQuery = useQuery(() => ({
-            ...input.queryOptions.providers(key),
-            enabled: instanceQueriesEnabled(),
-          }))
-          const referenceQuery = useQuery(() => ({
-            ...input.queryOptions.references(key),
-            enabled: instanceQueriesEnabled(),
-          }))
+          const getQueryClient = input.queryClient ? () => input.queryClient! : undefined
+
+          const pathQuery = useQuery(
+            () => ({ ...input.queryOptions.path(key), enabled: instanceQueriesEnabled() }),
+            getQueryClient,
+          )
+          const mcpQuery = useQuery(
+            () => ({ ...input.queryOptions.mcp(key), enabled: mcpEnabled() }),
+            getQueryClient,
+          )
+          const mcpResourceQuery = useQuery(
+            () => ({ ...input.queryOptions.mcpResources(key), enabled: mcpEnabled() }),
+            getQueryClient,
+          )
+          const lspQuery = useQuery(
+            () => ({ ...input.queryOptions.lsp(key), enabled: instanceQueriesEnabled() }),
+            getQueryClient,
+          )
+          const providerQuery = useQuery(
+            () => ({
+              ...input.queryOptions.providers(key),
+              enabled: instanceQueriesEnabled(),
+            }),
+            getQueryClient,
+          )
+          const referenceQuery = useQuery(
+            () => ({
+              ...input.queryOptions.references(key),
+              enabled: instanceQueriesEnabled(),
+            }),
+            getQueryClient,
+          )
 
           const child = createStore<State>({
             project: "",
@@ -388,6 +427,7 @@ export function createChildStoreManager(input: {
     active: (directory: string) => activeDirectories.has(directoryKey(directory)),
     disableMcp,
     disposeDirectory,
+    disposeAll,
     runEviction,
     vcsCache,
     metaCache,

@@ -1,3 +1,4 @@
+import { isCancelledError } from "@tanstack/solid-query"
 import { createEffect, createMemo, createResource, createRoot, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
@@ -11,6 +12,7 @@ import { tabHref, tabKey, type SessionTab, type Tab } from "@/context/tabs"
 import { ServerConnection } from "@/context/server"
 import { DraftTabItem, TabNavItem } from "@/components/titlebar-tab-nav"
 import { useGlobal, type ServerCtx } from "@/context/global"
+import { useLayout, type LayoutRoute } from "@/context/layout"
 import { useLanguage } from "@/context/language"
 import { useCommand } from "@/context/command"
 import { useTabs } from "@/context/tabs"
@@ -70,6 +72,80 @@ function SessionTabSlot(props: {
   )
 }
 
+export function resolveTabFallbackTitle(input: {
+  missingSession: boolean
+  persistedTitle?: string
+  unknownTitle: string
+}) {
+  if (input.missingSession) return input.unknownTitle
+  return input.persistedTitle
+}
+
+export function createSessionTabRename(input: {
+  route: () => LayoutRoute
+  session: () => Session | undefined
+  serverCtx: () => Pick<ServerCtx, "sdk" | "sync"> | undefined
+  requestFailedTitle: () => string
+  onError?: (toast: { title: string; description?: string }) => void
+}) {
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
+
+  return async (title: string) => {
+    const value = input.session()
+    const ctx = input.serverCtx()
+    if (!value || !ctx) return
+    const previousTitle = value.title
+    const route = input.route()
+
+    ctx.sync.session.remember({ ...value, title })
+    try {
+      await ctx.sdk.api.session.rename({ sessionID: value.id, title })
+    } catch (err) {
+      if (disposed || input.serverCtx() !== ctx || isCancelledError(err)) return
+      const current = input.session()
+      if (current && current.id === value.id) ctx.sync.session.remember({ ...current, title: previousTitle })
+      if (input.route() !== route) return
+      const toast = {
+        title: input.requestFailedTitle(),
+        description: err instanceof Error ? err.message : undefined,
+      }
+      if (input.onError) {
+        input.onError(toast)
+        return
+      }
+      showToast(toast)
+    }
+  }
+}
+
+export function createSessionTabLoader(input: {
+  serverCtx: () => Pick<ServerCtx, "sync"> | undefined
+  sessionId: () => string
+}) {
+  const cachedSession = createMemo(() => input.serverCtx()?.sync.session.peek(input.sessionId()))
+  const [loadedSession] = createResource(
+    () => {
+      const ctx = input.serverCtx()
+      return ctx ? { id: input.sessionId(), ctx } : null
+    },
+    async ({ id, ctx }) => ({
+      ctx,
+      session: await ctx.sync.session.resolve(id).catch(() => undefined),
+    }),
+  )
+  const resolvedSession = createMemo(() => {
+    const current = loadedSession()
+    if (!current || current.ctx !== input.serverCtx()) return undefined
+    return current.session
+  })
+  const session = createMemo(() => cachedSession() ?? resolvedSession())
+  const missingSession = createMemo(() => !!input.serverCtx() && !loadedSession.loading && !session())
+  return { session, missingSession }
+}
+
 function SessionTabEntry(props: {
   tab: SessionTab
   id: string
@@ -82,48 +158,31 @@ function SessionTabEntry(props: {
   onClose: () => void
 }) {
   const tabs = useTabs()
+  const layout = useLayout()
   const language = useLanguage()
   const sdk = createMemo(() => props.serverCtx()?.sdk ?? null)
-  const cachedSession = createMemo(() => props.serverCtx()?.sync.session.peek(props.tab.sessionId))
   const persisted = createMemo(() => tabs.info[props.id])
-  const [loadedSession] = createResource(
-    () => {
-      const ctx = props.serverCtx()
-      return ctx ? { id: props.tab.sessionId, ctx } : null
-    },
-    ({ id, ctx }) => ctx.sync.session.resolve(id).catch(() => undefined),
-  )
-  const session = createMemo(() => cachedSession() ?? loadedSession())
-  const missingSession = createMemo(() => !!props.serverCtx() && !loadedSession.loading && !session())
+  const { session, missingSession } = createSessionTabLoader({
+    serverCtx: props.serverCtx,
+    sessionId: () => props.tab.sessionId,
+  })
   const visible = createMemo(() => !!session() || missingSession() || !!persisted()?.title)
-  let prefetched = false
+  let prefetchedCtx: ServerCtx | undefined
 
-  const rename = async (title: string) => {
-    const value = session()
-    const ctx = props.serverCtx()
-    if (!value || !ctx) return
-
-    ctx.sync.session.remember({ ...value, title })
-    try {
-      await ctx.sdk.api.session.rename({ sessionID: value.id, title })
-    } catch (err) {
-      const current = session()
-      const currentCtx = props.serverCtx()
-      if (current && currentCtx) currentCtx.sync.session.remember({ ...current, title: value.title })
-      showToast({
-        title: language.t("common.requestFailed"),
-        description: err instanceof Error ? err.message : undefined,
-      })
-    }
-  }
+  const rename = createSessionTabRename({
+    route: layout.route,
+    session,
+    serverCtx: props.serverCtx,
+    requestFailedTitle: () => language.t("common.requestFailed"),
+  })
 
   createEffect(() => props.onVisibleChange(visible()))
 
   createEffect(() => {
     const ctx = props.serverCtx()
     const value = session()
-    if (!ctx || !value || prefetched) return
-    prefetched = true
+    if (!ctx || !value || prefetchedCtx === ctx) return
+    prefetchedCtx = ctx
     createRoot((dispose) => {
       try {
         void ctx.sync
@@ -158,7 +217,11 @@ function SessionTabEntry(props: {
         active={props.active}
         forceTruncate={props.forceTruncate}
         session={session}
-        fallbackTitle={persisted()?.title ?? (missingSession() ? language.t("session.tab.unknown") : undefined)}
+        fallbackTitle={resolveTabFallbackTitle({
+          missingSession: missingSession(),
+          persistedTitle: persisted()?.title,
+          unknownTitle: language.t("session.tab.unknown"),
+        })}
         onRename={rename}
         onNavigate={props.onNavigate}
         onClose={props.onClose}
