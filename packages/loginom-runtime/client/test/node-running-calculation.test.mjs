@@ -84,6 +84,13 @@ for(const refusedFirst of [false,true])test('dock_node_stop ends the run of a st
  assert.equal(outcome.output.checkpoint_kind,'local_node_released');free(f);
  assert.deepEqual((await f.runtime.stopNodeApply('run')).outcome,outcome);assert.equal(f.cancelled(),1);
 });
+// A step waits ten minutes at most. The run does not end with that wait.
+test('dock_node_stop ends the run of a step whose own time is up',async t=>{
+ const f=fixture(t,{limit:1500});await f.running();
+ const left=(await settled(f)).outcome;assert.equal(left.status,'AMBIGUOUS');assert.equal(left.output.execution.status,'pending');
+ const {outcome}=await f.runtime.stopNodeApply('run');
+ assert.equal(outcome.status,'FAILED');assert.equal(outcome.cleanup_complete,true);assert.equal(outcome.output.execution.status,'cancelled');free(f);
+});
 test('a cancelled step is never launched again by its continuation',async t=>{
  const f=fixture(t);await cancelled(f);
  try{f.runtime.startNodeApply({operation_id:'run'},{resume:true});await settled(f);}catch{ /* The admission may refuse it at once. */ }

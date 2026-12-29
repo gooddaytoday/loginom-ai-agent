@@ -17,7 +17,7 @@ const editRequest={...request(),target:{kind:'existing',type:'transform.calculat
 
 // upstream: a node above calculates and the own child still waits; otherwise the own child calculates itself.
 // edit: a calculator is changed whose source has not run in this session, so that source is run first.
-export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false}={}) {
+export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,limit}={}) {
  const events=[],gestures=[],receipts=new Map();
  const launched=edit?source:node;
  let at=launched,locked=false,open=false,menu=null,selected=false,revision=1,processes=[];
@@ -101,7 +101,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   complete(){for(const p of processes.filter(p=>p.process_id.startsWith('2')))turn(p.process_id,'completed');locked=false;revision++;},
   startOwn(){turn('2.1','completed');turn('2.2','running');},
   // The step has pressed Execute and waits.
-  async running(){runtime.startNodeApply(edit?editRequest:request());await this.until(()=>this.launches()===1&&events.at(-1)?.phase==='node_observation_sample');},
+  async running(){runtime.startNodeApply({...(edit?editRequest:request()),...(limit?{budgets:{configure_ms:limit,execute_ms:limit,total_ms:limit}}:{})});await this.until(()=>this.launches()===1&&events.at(-1)?.phase==='node_observation_sample');},
   async until(condition){for(const end=Date.now()+10000;!condition();await new Promise(r=>setTimeout(r,20)))
    if(Date.now()>end)throw Error('Waited in vain: '+JSON.stringify([gestures,runtime.nodeApplyStatus('run').outcome?.error,events.at(-1)?.phase,events.at(-1)?.condition]));}};
 }
