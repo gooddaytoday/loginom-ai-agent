@@ -28,24 +28,19 @@
             "purpose": "unspecified"
           },
           {
-            "name": "tag_1",
-            "type": "integer",
-            "label": "Client tag",
-            "data_kind": "discrete",
-            "purpose": "unspecified"
-          },
-          {
-            "name": "tag_2",
-            "type": "boolean",
-            "label": "Root tag"
-          },
-          {
             "name": "details",
             "type": "container",
             "children": [
               {
                 "name": "mark",
                 "type": "string"
+              },
+              {
+                "name": "rank",
+                "type": "integer",
+                "label": "Original rank",
+                "data_kind": "continuous",
+                "purpose": "unspecified"
               },
               {
                 "name": "mark_1",
@@ -61,15 +56,20 @@
                 "name": "mark_2",
                 "type": "string",
                 "array": true
-              },
-              {
-                "name": "rank",
-                "type": "integer",
-                "label": "Original rank",
-                "data_kind": "continuous",
-                "purpose": "unspecified"
               }
             ]
+          },
+          {
+            "name": "tag_1",
+            "type": "integer",
+            "label": "Client tag",
+            "data_kind": "discrete",
+            "purpose": "unspecified"
+          },
+          {
+            "name": "tag_2",
+            "type": "boolean",
+            "label": "Root tag"
           }
         ],
         "array": true
@@ -77,36 +77,36 @@
       "values": [
         {
           "tag": "A",
-          "tag_1": null,
-          "tag_2": null,
           "details": {
             "mark": "",
             "rank": 9007199254740993
-          }
+          },
+          "tag_1": null,
+          "tag_2": null
         },
         {
           "tag": null,
-          "tag_1": 100,
-          "tag_2": null,
           "details": {
             "mark": null,
+            "rank": 0,
             "mark_1": {
               "enabled": false
-            },
-            "rank": 0
-          }
+            }
+          },
+          "tag_1": 100,
+          "tag_2": null
         },
         {
           "tag": null,
-          "tag_1": null,
-          "tag_2": true,
           "details": {
             "mark": null,
+            "rank": null,
             "mark_2": [
               "blue"
-            ],
-            "rank": null
-          }
+            ]
+          },
+          "tag_1": null,
+          "tag_2": true
         },
         {
           "tag": null,
@@ -142,24 +142,19 @@
             "purpose": "unspecified"
           },
           {
-            "name": "tag_1",
-            "type": "integer",
-            "label": "Client tag",
-            "data_kind": "discrete",
-            "purpose": "unspecified"
-          },
-          {
-            "name": "tag_2",
-            "type": "boolean",
-            "label": "Root tag"
-          },
-          {
             "name": "details",
             "type": "container",
             "children": [
               {
                 "name": "mark",
                 "type": "string"
+              },
+              {
+                "name": "rank",
+                "type": "integer",
+                "label": "Original rank",
+                "data_kind": "continuous",
+                "purpose": "unspecified"
               },
               {
                 "name": "mark_1",
@@ -175,15 +170,20 @@
                 "name": "mark_2",
                 "type": "string",
                 "array": true
-              },
-              {
-                "name": "rank",
-                "type": "integer",
-                "label": "Original rank",
-                "data_kind": "continuous",
-                "purpose": "unspecified"
               }
             ]
+          },
+          {
+            "name": "tag_1",
+            "type": "integer",
+            "label": "Client tag",
+            "data_kind": "discrete",
+            "purpose": "unspecified"
+          },
+          {
+            "name": "tag_2",
+            "type": "boolean",
+            "label": "Root tag"
           }
         ],
         "array": true
@@ -191,24 +191,24 @@
       "values": [
         {
           "tag": "A",
-          "tag_1": null,
-          "tag_2": null,
           "details": {
             "mark": "",
             "rank": 9007199254740993
-          }
+          },
+          "tag_1": null,
+          "tag_2": null
         },
         {
           "tag": null,
-          "tag_1": 100,
-          "tag_2": null,
           "details": {
             "mark": null,
+            "rank": 0,
             "mark_1": {
               "enabled": false
-            },
-            "rank": 0
-          }
+            }
+          },
+          "tag_1": 100,
+          "tag_2": null
         }
       ]
     },
@@ -239,24 +239,19 @@
             "purpose": "unspecified"
           },
           {
-            "name": "tag_1",
-            "type": "integer",
-            "label": "Client tag",
-            "data_kind": "discrete",
-            "purpose": "unspecified"
-          },
-          {
-            "name": "tag_2",
-            "type": "boolean",
-            "label": "Root tag"
-          },
-          {
             "name": "details",
             "type": "container",
             "children": [
               {
                 "name": "mark",
                 "type": "string"
+              },
+              {
+                "name": "rank",
+                "type": "integer",
+                "label": "Original rank",
+                "data_kind": "continuous",
+                "purpose": "unspecified"
               },
               {
                 "name": "mark_1",
@@ -272,15 +267,20 @@
                 "name": "mark_2",
                 "type": "string",
                 "array": true
-              },
-              {
-                "name": "rank",
-                "type": "integer",
-                "label": "Original rank",
-                "data_kind": "continuous",
-                "purpose": "unspecified"
               }
             ]
+          },
+          {
+            "name": "tag_1",
+            "type": "integer",
+            "label": "Client tag",
+            "data_kind": "discrete",
+            "purpose": "unspecified"
+          },
+          {
+            "name": "tag_2",
+            "type": "boolean",
+            "label": "Root tag"
           }
         ],
         "array": true
@@ -288,48 +288,48 @@
       "values": [
         {
           "tag": "A",
-          "tag_1": null,
-          "tag_2": null,
           "details": {
             "mark": "",
             "rank": 9007199254740993
-          }
+          },
+          "tag_1": null,
+          "tag_2": null
         },
         {
           "tag": null,
-          "tag_1": 100,
-          "tag_2": null,
           "details": {
             "mark": null,
+            "rank": 0,
             "mark_1": {
               "enabled": false
-            },
-            "rank": 0
-          }
+            }
+          },
+          "tag_1": 100,
+          "tag_2": null
         },
         {
           "tag": null,
-          "tag_1": null,
-          "tag_2": true,
           "details": {
             "mark": null,
+            "rank": null,
             "mark_2": [
               "blue"
-            ],
-            "rank": null
-          }
+            ]
+          },
+          "tag_1": null,
+          "tag_2": true
         },
         {
           "tag": null,
-          "tag_1": null,
-          "tag_2": true,
           "details": {
             "mark": null,
+            "rank": null,
             "mark_2": [
               "blue"
-            ],
-            "rank": null
-          }
+            ]
+          },
+          "tag_1": null,
+          "tag_2": true
         }
       ]
     }

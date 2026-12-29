@@ -72,23 +72,26 @@ def field_shape(field):
 
 
 def merge_fields(input_fields):
-    by_name = {}
+    # Each compatible variant keeps its first position in port and field order.
+    variants = {}
     for fields in input_fields:
         for field in fields:
-            variants = by_name.setdefault(field["name"], {})
-            variants.setdefault(field_shape(field), []).append(field)
+            variants.setdefault((field["name"], field_shape(field)), []).append(field)
 
+    names = {name for name, _ in variants}
+    variant_counts = {}
     merged = []
-    for name, variants in by_name.items():
-        for index, fields in enumerate(variants.values()):
-            output_name = f"{name}_{index}" if index else name
-            if index and output_name in by_name:
-                raise ValueError(f"Fixture uses an existing conflict suffix {output_name}")
-            output = {**fields[0], "name": output_name}
-            children = merge_fields(field.get("children", []) for field in fields)
-            if output["type"] == "container":
-                output["children"] = [child for _, child, _ in children]
-            merged.append((name, output, children))
+    for (name, _), fields in variants.items():
+        index = variant_counts.get(name, 0)
+        variant_counts[name] = index + 1
+        output_name = f"{name}_{index}" if index else name
+        if index and output_name in names:
+            raise ValueError(f"Fixture uses an existing conflict suffix {output_name}")
+        output = {**fields[0], "name": output_name}
+        children = merge_fields(field.get("children", []) for field in fields)
+        if output["type"] == "container":
+            output["children"] = [child for _, child, _ in children]
+        merged.append((name, output, children))
     return merged
 
 
