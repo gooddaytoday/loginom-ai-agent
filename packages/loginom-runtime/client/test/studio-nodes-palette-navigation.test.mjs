@@ -6,12 +6,14 @@ import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
 for (const section of ['derived', 'connections']) for (const scenario of
-  ['open_entry','open_list',...(section==='derived'?['go_to_base','go_to_root_base','go_to_base_parent_guid','closed_owner']:[])]) {
+  ['open_entry','open_list',...(section==='derived'?['go_to_base','go_to_root_base','go_to_base_parent_guid','go_to_external_base','closed_owner']:[])]) {
   const fromSubmodel = scenario === 'go_to_root_base';
+  const externalBase = scenario === 'go_to_external_base';
+  const externalOwner = externalBase || scenario === 'closed_owner';
   const nativeBase = fromSubmodel || scenario === 'go_to_base';
   const action = scenario.startsWith('go_to_') ? 'go_to_base' : scenario==='closed_owner' ? 'open_entry' : scenario;
   test((action==='go_to_base'?'PAL-110':scenario==='closed_owner'?'PAL-109':'PAL-108/PAL-158') +
-    ' ' + scenario + ' in ' + section + ' verifies the exact destination', async () => {
+    ' ' + scenario + ' in ' + section + (externalBase ? ' refuses before opening the menu' : ' verifies the exact destination'), async () => {
     const {globals, workflow, controller, pkg, document, addElement, workspaceContext, prep, main} = createStudioFixture();
     main.Save = main.SaveAs = () => assert.fail('Navigation must not save');
     const {workflowRef} = workspaceContext.studioWorkspace.metadata;
@@ -30,7 +32,7 @@ for (const section of ['derived', 'connections']) for (const scenario of
     model.FDiagram = {FmxGraph:{container:canvas}};
     const sourceName = 'Источник';
     pkg.DisplayName = 'Package1';
-    const groupName = fromSubmodel ? pkg.DisplayName : scenario==='closed_owner' ? 'Внешний пакет' : 'Текущий модуль';
+    const groupName = fromSubmodel ? pkg.DisplayName : externalOwner ? 'Внешний пакет' : 'Текущий модуль';
     const vendor = {};
     let baseComponent = nativeBase ? {} : {ParentNode:{Guid:'{base-node}'}};
     globals.bg.IBGDerivedModelComponentVendor = Symbol('derived vendor interface');
@@ -41,12 +43,13 @@ for (const section of ['derived', 'connections']) for (const scenario of
     };
     const source = {data:{text:sourceName, leaf:true, vendorGuid:'known-id', modelNode:{Guid:'known-id'},
       vendor:Promise.resolve(vendor),
-      ...(fromSubmodel || scenario==='closed_owner' ? {remoteNode:{}} : {}),
+      ...(fromSubmodel || externalOwner ? {remoteNode:{}} : {}),
     }};
     const emptyConnections = !derived && action==='open_list';
     const group = {data:{text:groupName, expanded:true, leaf:emptyConnections},
       isLeaf:() => emptyConnections, childNodes:emptyConnections ? [] : [source]};
     let selected = [];
+    let menuClicks = 0;
     let checkedMenu = 0;
     const store = {getRoot:() => ({childNodes:[group]}), isLoading:() => false};
     const tree = addElement(pane, 'div', {tid:prefix + ';ModelForm;' + treeName, ext:{
@@ -129,6 +132,7 @@ for (const section of ['derived', 'connections']) for (const scenario of
     const page = {
       evaluate:async code => structuredClone(await scope.eval(code)),
       mouse:{click:async (x, y, {button}) => {
+        menuClicks += 1;
         assert.equal(document.elementFromPoint(x,y), label);
         assert.equal(button, 'right');
         assert.deepEqual(selected, [action==='open_list'?group:source]);
@@ -137,6 +141,7 @@ for (const section of ['derived', 'connections']) for (const scenario of
         command.click = () => {
           checkedMenu += 1;
           menu.remove();
+          if (externalBase) return show({ParentNode:{DisplayName:groupName}});
           if (scenario!=='closed_owner') return show(nativeBase ? baseTree : entryDestination ? openedChild : destination);
           const prompt = addElement(document.body,'div',{tid:'',className:'x-window x-message-box',ext:{modal:true}});
           addElement(prompt,'div',{tid:'msgbox-1;p.h;p.t',text:'Loginom 7.4.2'});
@@ -159,6 +164,16 @@ for (const section of ['derived', 'connections']) for (const scenario of
       ...(action==='open_list'?{}:{guid:'known-id'}),
     };
     const result = await runtime.runStudioOp(operation,args);
+    if (externalBase) {
+      assert.deepEqual({
+        status: result.status, code: result.error?.code, effectPossible: result.effect_possible,
+        cleanupComplete: result.cleanup_complete, menuClicks, commandClicks: checkedMenu,
+      }, {
+        status: 'NOT_APPLIED', code: 'DERIVED_BASE_UNVERIFIED', effectPossible: false,
+        cleanupComplete: true, menuClicks: 0, commandClicks: 0,
+      });
+      return;
+    }
     if (scenario==='closed_owner') {
       assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
       assert.equal(result.error.code, 'ACCESS_EXTERNAL_OWNER_CLOSED');

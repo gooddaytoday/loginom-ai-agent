@@ -57,6 +57,7 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
   const local = path[0] === 'Текущий модуль';
   const packageBase = baseRoute && !local && path[0] === pkg.DisplayName;
   const external = !local && !packageBase;
+  if (baseRoute && external) refuse('DERIVED_BASE_UNVERIFIED');
   let module, rootModule;
   const ancestors = new Set();
   let ancestor = workflow.ParentNode;
