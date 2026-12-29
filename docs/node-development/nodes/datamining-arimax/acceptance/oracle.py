@@ -133,6 +133,12 @@ def check_readback(demand, baseline, readback):
                 raise ValueError(f"invalid future observation at period {period}")
             if not math.isclose(estimate, forecast, rel_tol=0, abs_tol=ATOL):
                 raise ValueError(f"readback forecast disagrees with coefficients at period {period}")
+            # The first conditional-OLS forecast agrees with the recorded Studio
+            # observations for both stage-0 fixtures (see discovery.md).
+            if index == len(demand) and not math.isclose(
+                estimate, baseline["model"]["rows"][index][2], rel_tol=0, abs_tol=ATOL
+            ):
+                raise ValueError("readback first forecast differs from the current series")
         if not (finite_real(lower) and finite_real(upper) and lower <= estimate <= upper):
             raise ValueError(f"readback interval does not contain the estimate at period {period}")
 
