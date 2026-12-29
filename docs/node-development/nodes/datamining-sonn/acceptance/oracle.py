@@ -26,6 +26,7 @@ PHASES = {
     "holdout": "holdout.csv",
     "replacement": "replace.csv",
 }
+FINAL_HOLDOUT_PHASE = "final_holdout"
 COLD_PHASE = "reopened_holdout"
 
 
@@ -113,7 +114,7 @@ def expected_contract(inputs):
             },
         },
         "phases": PHASES,
-        "optional_phases": {COLD_PHASE: "holdout.csv"},
+        "optional_phases": {FINAL_HOLDOUT_PHASE: "holdout.csv", COLD_PHASE: "holdout.csv"},
         "inputs": inputs,
     }
 
@@ -154,16 +155,23 @@ def verify_geometry(snapshot, source_rows, contract):
 def check_observed(captures, contract):
     phases = dict(contract["phases"])
     comparisons = [("repeat", "initial"), ("holdout", "repeat")]
-    if COLD_PHASE in captures:
+    if captures.keys() & contract["optional_phases"].keys():
         phases.update(contract["optional_phases"])
-        comparisons.append((COLD_PHASE, "holdout"))
+        comparisons.extend([
+            (FINAL_HOLDOUT_PHASE, "replacement"),
+            (COLD_PHASE, "replacement"),
+            (COLD_PHASE, FINAL_HOLDOUT_PHASE),
+        ])
     require(captures.keys() == phases.keys(), "observation has missing or unexpected phases")
     initial = captures["initial"]
     for phase, capture in captures.items():
         for key in ("node_id", "import_node_id"):
             require(isinstance(capture[key], str) and capture[key].strip(), f"{phase}: missing {key}")
         require(capture["node_id"] == initial["node_id"], f"{phase}: expected the same network")
-    for phase, reference in (("repeat", "initial"), ("replacement", "initial"), (COLD_PHASE, "holdout")):
+    for phase, reference in (
+        ("repeat", "initial"), ("replacement", "initial"),
+        (FINAL_HOLDOUT_PHASE, "holdout"), (COLD_PHASE, FINAL_HOLDOUT_PHASE),
+    ):
         if phase in captures:
             require(captures[phase]["import_node_id"] == captures[reference]["import_node_id"],
                     f"{phase}: expected the same import")

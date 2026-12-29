@@ -73,6 +73,7 @@
     "replacement": "replace.csv"
   },
   "optional_phases": {
+    "final_holdout": "holdout.csv",
     "reopened_holdout": "holdout.csv"
   },
   "inputs": {
