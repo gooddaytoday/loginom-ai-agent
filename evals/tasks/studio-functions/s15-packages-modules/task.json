@@ -1,0 +1,54 @@
+{
+  "id": "s15-packages-modules",
+  "title": "Список пакетов и модулей без правок",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой в Studio пакет `/qa_designer/packages/wave4_catalog.lgp`. Затем проверь, что в списке файлов папки `/qa_designer/packages` есть `wave4_catalog.lgp` и `wave4_library.lgp`. Просмотри список модулей первого пакета, затем открой второй пакет и просмотри его модули. Запиши точные названия.\n\nВерни JSON с объектом `packages`, где ключи — имена этих файлов, а значения — массивы названий модулей каждого пакета. Выполни только просмотр. Не создавай, не редактируй и не сохраняй пакеты или модули.",
+  "inputs": [
+    "fixtures/wave4_catalog.lgp",
+    "fixtures/wave4_library.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "В списке файлов подтверждены оба пакета. В wave4_catalog.lgp прочитан модуль «Каталог», в wave4_library.lgp — «Библиотека». Save=0, оба .lgp не изменены.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "package_listing",
+      "text": "Оба пакета найдены в списке файлов нужной папки",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "module_listing",
+      "text": "Список модулей каждого пакета прочитан в контексте этого пакета",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "read_only",
+      "text": "В Studio выполнялись только операции просмотра и навигации",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final_report",
+      "text": "Названия модулей сопоставлены с нужными файлами",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "save_count_zero",
+      "text": "В журнале нет попыток сохранения",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "lgp_unchanged",
+      "text": "SHA-256 исходных .lgp совпадают с манифестом стенда",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

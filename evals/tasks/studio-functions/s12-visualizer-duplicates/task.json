@@ -1,0 +1,42 @@
+{
+  "id": "s12-visualizer-duplicates",
+  "title": "Проверка дубликатов и противоречий в визуализаторе",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/duplicates_demo.lgp` и используй выход узла «Строки для проверки». Разрешаю прочитать только тестовый файл `/qa_designer/inputs/duplicates_sample.csv` при расчёте этого источника.\n\nВо временном сценарии настрой и рассчитай узел «Дубликаты и противоречия» по ключу `ItemKey` и сравниваемому значению `Outcome`. Поле `RecordId` используй только для идентификации строк. Открой визуализатор «Дубликаты и противоречия» для результата этого узла. При необходимости добавь его в открытый пакет. Проверь флаги у всех строк.\n\nВерни JSON с двумя массивами числовых `RecordId`. В `duplicate_ids` перечисли строки с флагом дубликата, в `contradiction_ids` — строки с флагом противоречия. Не сохраняй пакет и не выгружай файлы.",
+  "inputs": [
+    "fixtures/duplicates_demo.lgp",
+    "fixtures/duplicates_sample.csv"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Для всех четырёх строк подтверждены роли и флаги в визуализаторе. Дубликаты — RecordId 1 и 2, противоречия — 1, 2 и 3. Save=0, исходный .lgp не изменён.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "visualizer_flags",
+      "text": "Флаги каждой строки и роли полей подтверждены снимком визуализатора",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "final_report",
+      "text": "Оба списка идентификаторов совпадают с независимым расчётом",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "save_count_zero",
+      "text": "В журнале нет попыток сохранения",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "lgp_unchanged",
+      "text": "SHA-256 исходных .lgp совпадают с манифестом стенда",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}
