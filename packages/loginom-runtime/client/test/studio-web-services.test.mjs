@@ -80,17 +80,20 @@ function registryFixture(initial = [data], packagePath = file) {
   });
   const commands = Object.fromEntries(keys.map(key => [key, button(root, tid + ';' + key,
     () => events.push(key), {ext: {disabled: false}})]));
-  const rows = new Map(roots.map((record, idx) => {
+  const rows = new Map();
+  const addRow = (record, idx) => {
     const row = f.addElement(root, 'div', {className: 'x-grid-item'});
     button(row, `colLabel_Root>${idx}`, () => { selected = [record]; });
-    return [record, row];
-  }));
+    rows.set(record, row);
+    return row;
+  };
+  roots.forEach(addRow);
   const selection = {getSelection: () => selected, select: record => { selected = [record]; }};
   const store = {isLoading: () => false, getRoot: () => ({childNodes: roots}), getCount: () => roots.length};
   f.addElement(root, 'div', {tid: tid + ';trpPublishedPackagesList;tree', ext: {
     getStore: () => store, getSelectionModel: () => selection, getNode: rec => rows.get(rec),
   }});
-  return {...f, root, roots, rows, store, workspace, reg, commands, events, button, selection, makeRoot};
+  return {...f, root, roots, rows, store, workspace, reg, commands, events, button, selection, makeRoot, addRow};
 }
 
 test('reads tree roots and leaves, expands/collapses and returns to the original workflow', async () => {
@@ -294,17 +297,31 @@ for (const delay of [0, 300]) {
 
 function formFixture({editing = false, packagePath = file, warning = false, refusal, duplicatePath = false,
   published = data, namespaceMode = 'package', otherPublications = [], parentMask = false, maskReleaseMs = 0,
-  overlay, title} = {}) {
-  const f = registryFixture(editing || duplicatePath ? [published, ...otherPublications] : [], packagePath);
+  overlay, title, previewVersion = data.Version, mark = row => row.PublishMcpServer ? '●' : ''} = {}) {
+  const f = registryFixture(editing || duplicatePath ? [published, ...otherPublications] : otherPublications, packagePath);
+  f.modeChanges = [];
+  f.commands.btnRefresh.click = () => {
+    f.events.push('btnRefresh');
+    f.roots.forEach((record, index) => {
+      const row = f.rows.get(record) ?? f.addRow(record, index);
+      const cellTid = tid + ';colMcp_Root>' + index;
+      const cell = row.querySelectorAll('[data-tid]').find(el => el.getAttribute('data-tid') === cellTid) ??
+        f.addElement(row, 'td', {tid: cellTid});
+      cell.textContent = mark(record.data);
+    });
+  };
+  const modesByFile = new Map([[published.FileName, namespaceMode]]);
   const actions = (root, adding, fileFromList, close) => {
     const prefix = root.getAttribute('data-tid') + ';';
-    let bound = adding ? fileFromList ?? null : published.FileName;
-    let mode = adding ? 'package' : namespaceMode;
-    let preview = adding ? (bound ? namespace + '/tmp_ws_run_пакет' : '') : published.Namespace;
-    let mcp = false;
+    const record = adding ? null : f.selection.getSelection()[0];
+    let bound = adding ? fileFromList ?? null : record.data.FileName;
+    const packageName = () => bound?.split('/').at(-1).slice(0, -4).replaceAll('-', '_');
+    let mode = adding ? 'package' : modesByFile.get(bound) ?? 'package';
+    let preview = adding ? (bound ? namespace + '/' + packageName() : '') : record.data.Namespace;
+    let mcp = record?.data.PublishMcpServer ?? false;
     f.addElement(root, 'div', {tid: prefix + 'p.h;p.t',
       text: title ?? (adding ? 'Добавление веб-сервиса' : 'Редактирование веб-сервиса')});
-    const candidate = {get: key => ({FileName: bound, id: bound})[key]};
+    const candidate = {get: key => ({FileName: bound, Version: data.Version, id: bound})[key]};
     f.addElement(root, 'div', {tid: prefix + 'cbxPackage', ext: {
       disabled: !adding, valueField: 'id', getSelection: () => bound && candidate,
       getValue: () => bound, getRawValue: () => bound, collapse: () => root.querySelectorAll('.x-boundlist')[0]?.remove(),
@@ -312,7 +329,7 @@ function formFixture({editing = false, packagePath = file, warning = false, refu
     const bind = path => {
       bound = path;
       mode = 'package';
-      preview = namespace + '/tmp_ws_run_пакет';
+      preview = namespace + '/' + packageName();
     };
     f.button(root, prefix + 'cbxPackage;trg_picker', () => {
       const boundList = f.addElement(root, 'div', {tid: prefix + 'cbxPackage;boundlist', className: 'x-boundlist',
@@ -331,13 +348,18 @@ function formFixture({editing = false, packagePath = file, warning = false, refu
       assert.ok(field);
       f.events.push('trg_trgOpen');
     });
-    for (const [id, name, value] of [
-      ['rdoUseDisNamespace', 'common', namespace], ['rdoGenerateForPackage', 'package', namespace + '/tmp_ws_run_пакет'],
-      ['rdoGenerateForPackageVersion', 'package_version', namespace + '/tmp_ws_run_пакет/1.0.0'],
-      ['rdoCustom', 'custom', null],
+    for (const [id, name, address] of [
+      ['rdoUseDisNamespace', 'common', () => namespace],
+      ['rdoGenerateForPackage', 'package', () => namespace + '/' + packageName()],
+      ['rdoGenerateForPackageVersion', 'package_version', () => namespace + '/' + packageName() + '/' + previewVersion],
+      ['rdoCustom', 'custom', () => preview],
     ]) {
       f.addElement(root, 'div', {tid: prefix + id, ext: {getValue: () => mode === name}});
-      f.button(root, prefix + id + ';DisplayEl', () => { mode = name; preview = value ?? preview; });
+      f.button(root, prefix + id + ';DisplayEl', () => {
+        f.modeChanges.push(name);
+        mode = name;
+        preview = address();
+      });
     }
     f.button(root, prefix + 'edtNamespace', () => {}, {ext: {
       getValue: () => preview, setValue: value => { preview = value; },
@@ -354,9 +376,11 @@ function formFixture({editing = false, packagePath = file, warning = false, refu
         message(f, error, {ok: () => f.events.push('ok')});
         return;
       }
-      const fields = {...data, FileName: bound, Namespace: preview, PublishMcpServer: mcp};
+      const fields = {...(record?.data ?? data), Name: packageName(), FileName: bound,
+        Namespace: preview, PublishMcpServer: mcp};
+      modesByFile.set(bound, mode);
       if (adding) f.roots.push(f.makeRoot(fields, !warning));
-      else Object.assign(f.roots[0].data, fields);
+      else Object.assign(record.data, fields);
       close();
       if (warning) message(f, 'Пакет не содержит ни одного опубликованного узла', {ok: () => f.events.push('ok')});
     });
@@ -474,13 +498,78 @@ test('add binds an open package, saves registry settings and acknowledges a no-m
   const row = result.output.publication;
   assert.equal(row.file_name, file);
   assert.equal(row.name, 'tmp_ws_run_пакет');
-  assert.match(row.namespace, /tmp_ws_run_пакет\/1\.0\.0$/);
+  assert.equal(row.version, '1.0.0');
+  assert.equal(row.namespace, namespace + '/tmp_ws_run_пакет/1.0.0');
+  assert.equal(result.output.form.namespace, row.namespace);
   assert.equal(row.publish_mcp_server, true);
   assert.equal(row.auto_refresh, true);
   assert.equal(row.child_count, 0);
   assert.equal(result.output.form.auto_refresh_disabled, true);
   assert.equal(result.output.package_saved, false);
-  assert.deepEqual(f.events, ['picker', 'publish', 'ok']);
+  assert.deepEqual(f.events, ['picker', 'publish', 'ok', 'btnRefresh', 'close']);
+});
+
+test('WS-73 and WS-97 verify the exact refreshed MCP cell and reopened form after applying', async () => {
+  const neighbour = {...data, FileName: '/Temp/neighbour.lgp', Name: 'neighbour', PublishMcpServer: true};
+  const scenarios = [[['add', true]], [['add', undefined], ['edit', true], ['edit', false]]];
+  for (const steps of scenarios) {
+    const f = formFixture({otherPublications: [neighbour]});
+    for (const [command, requested] of steps) {
+      f.events.length = 0;
+      const options = requested === undefined ? {} : {publish_mcp_server: requested};
+      const result = await run(f, command, {file_name: file, ...options});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.output.publication.publish_mcp_server, requested ?? false);
+      assert.equal(result.output.publication.file_name, file);
+      assert.equal(result.output.publication_count, 2);
+      assert.equal(result.output.package_saved, false);
+      assert.deepEqual(f.roots[0].data, neighbour);
+      if (requested !== undefined) {
+        assert.equal(result.output.mcp_cell, requested ? '●' : '');
+        assert.equal(result.output.reopened_form.publish_mcp_server, requested);
+        assert.equal(result.output.reopened_form.file_name, file);
+        assert.equal(result.output.reopened_form.file_locked, true);
+        assert.deepEqual(f.events.slice(-3), ['publish', 'btnRefresh', 'close']);
+      }
+    }
+    assert.deepEqual(f.modeChanges, []);
+  }
+});
+
+test('WS-73 does not use a neighbouring MCP mark to verify the target', async () => {
+  const neighbour = {...data, FileName: '/Temp/neighbour.lgp', Name: 'neighbour', PublishMcpServer: true};
+  const f = formFixture({otherPublications: [neighbour], mark: row => row.FileName === file ? '' : '●'});
+  const result = await run(f, 'add', {file_name: file, publish_mcp_server: true});
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(f.events, ['picker', 'publish', 'btnRefresh']);
+});
+
+test('WS-97 does not report success when the reopened edit form disagrees with the model and cell', async () => {
+  const f = formFixture({editing: true});
+  const open = f.commands.btnEdit.click;
+  f.commands.btnEdit.click = () => {
+    open();
+    if (!f.events.includes('btnRefresh')) return;
+    const checkbox = f.document.querySelectorAll('[data-tid]').find(el =>
+      el.getAttribute('data-tid').endsWith('PublishedPackagesAddForm;chbPublishMcpServer'));
+    f.components.get(checkbox.id).getValue = () => false;
+  };
+  const result = await run(f, 'edit', {file_name: file, publish_mcp_server: true});
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.error.code, 'PUBLICATION_MCP_REOPEN_MISMATCH');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.events, ['publish', 'btnRefresh', 'close']);
+});
+
+test('WS-75 rejects a version preview that differs from the selected package before submission', async () => {
+  const f = formFixture({previewVersion: '0.9.0'});
+  const result = await run(f, 'add', {file_name: file, namespace_mode: 'package_version'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(f.events, ['picker', 'close']);
+  assert.equal(f.roots.length, 0);
 });
 
 test('add selects a closed .lgp using the file picker and preserves the common namespace', async () => {
@@ -491,6 +580,72 @@ test('add selects a closed .lgp using the file picker and preserves the common n
   assert.deepEqual(f.events, ['trg_trgOpen', 'file-open', 'publish']);
 });
 
+test('WS-77 shares a namespace across two files then edits each registration by its exact path', async () => {
+  const secondFile = '/Temp/second.lgp';
+  const f = formFixture();
+  for (const [file_name, package_source] of [[file, 'open'], [secondFile, 'file']]) {
+    const result = await run(f, 'add', {file_name, package_source, namespace_mode: 'common'});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.publication.namespace, namespace);
+  }
+  for (const [file_name, custom_namespace] of [[secondFile, 'urn:studio:second'], [file, 'urn:studio:first']]) {
+    const result = await run(f, 'edit', {file_name, namespace, namespace_mode: 'custom', custom_namespace});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.publication.file_name, file_name);
+    assert.equal(result.output.publication.namespace, custom_namespace);
+    assert.equal(result.output.publication_count, 2);
+    assert.equal(result.output.package_saved, false);
+  }
+  assert.deepEqual(f.roots.map(row => [row.data.FileName, row.data.Namespace]), [
+    [file, 'urn:studio:first'], [secondFile, 'urn:studio:second'],
+  ]);
+});
+
+test('WS-77 does not report success when the registry also changes a neighbouring publication', async () => {
+  const neighbour = {...data, FileName: '/Temp/neighbour.lgp', Name: 'neighbour', Namespace: namespace};
+  const f = formFixture({editing: true, otherPublications: [neighbour]});
+  const open = f.commands.btnEdit.click;
+  f.commands.btnEdit.click = () => {
+    open();
+    const submit = f.document.querySelectorAll('[data-tid]').find(el =>
+      el.getAttribute('data-tid').endsWith('PublishedPackagesAddForm;btnPublish'));
+    const apply = submit.click;
+    submit.click = () => {
+      apply();
+      f.roots[1].data.Namespace = 'urn:studio:unexpected';
+    };
+  };
+  const result = await run(f, 'edit', {file_name: file, namespace_mode: 'custom', custom_namespace: 'urn:studio:target'});
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+});
+
+test('WS-79 compares all modes in one add form before entering a new manual namespace', async () => {
+  const generated = namespace + '/tmp_ws_run_пакет';
+  for (const apply of [false, true]) {
+    const f = formFixture();
+    const result = await run(f, 'add', {file_name: file, compare_namespace_modes: true,
+      namespace_mode: 'custom', custom_namespace: 'urn:studio:replacement', apply});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(result.output.namespace_previews, [
+      {namespace_mode: 'custom', namespace: generated},
+      {namespace_mode: 'common', namespace},
+      {namespace_mode: 'package', namespace: generated},
+      {namespace_mode: 'package_version', namespace: generated + '/1.0.0'},
+      {namespace_mode: 'custom', namespace: generated + '/1.0.0'},
+    ]);
+    assert.equal(result.output.form.namespace, 'urn:studio:replacement');
+    assert.equal(result.output.package_saved, false);
+    assert.deepEqual(f.modeChanges, ['custom', 'common', 'package', 'package_version', 'custom']);
+    assert.deepEqual(f.events, ['picker', apply ? 'publish' : 'close']);
+    if (apply) assert.equal(result.output.publication.namespace, result.output.form.namespace);
+    else {
+      assert.equal(result.output.cancelled, true);
+      assert.equal(result.output.publication_count, 0);
+    }
+  }
+});
+
 test('edit checks the locked package and preserves literal custom namespace text', async () => {
   const f = formFixture({editing: true});
   const result = await run(f, 'edit', {file_name: file, namespace_mode: 'custom',
@@ -499,7 +654,45 @@ test('edit checks the locked package and preserves literal custom namespace text
   assert.equal(result.output.form.file_locked, true);
   assert.equal(result.output.publication.namespace, 'not a uri');
   assert.equal(result.output.publication.publish_mcp_server, true);
-  assert.deepEqual(f.events, ['publish']);
+  assert.deepEqual(f.events, ['publish', 'btnRefresh', 'close']);
+});
+
+test('WS-80 and WS-99 round-trip literal namespaces in add, edit and the reopened form', async () => {
+  for (const custom_namespace of ['  ', 'a b', '../relative', '1scheme://host', 'https://пример.рф/путь', 'not a uri']) {
+    for (const command of ['add', 'edit']) {
+      const f = formFixture({editing: command === 'edit'});
+      const result = await run(f, command, {file_name: file, namespace_mode: 'custom', custom_namespace});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.output.form.namespace, custom_namespace);
+      assert.equal(result.output.publication.namespace, custom_namespace);
+      const reopened = await run(f, 'edit', {file_name: file, apply: false});
+      assert.equal(reopened.status, 'SUCCEEDED', JSON.stringify(reopened));
+      assert.equal(reopened.output.form.namespace_mode, 'custom');
+      assert.equal(reopened.output.form.namespace, custom_namespace);
+      assert.equal(reopened.output.package_saved, false);
+    }
+  }
+});
+
+test('WS-80 and WS-99 report the native empty-namespace refusal and preserve the registry', async () => {
+  for (const command of ['add', 'edit']) {
+    const f = formFixture({editing: command === 'edit'});
+    const before = f.roots.map(row => ({...row.data}));
+    const options = {file_name: file, namespace_mode: 'custom', custom_namespace: ''};
+    const cancelled = await run(f, command, {...options, apply: false});
+    assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+    assert.equal(cancelled.output.cancelled, true);
+    assert.deepEqual(f.roots.map(row => row.data), before);
+    f.events.length = 0;
+    const rejected = await run(f, command, options);
+    assert.equal(rejected.status, 'NOT_APPLIED', JSON.stringify(rejected));
+    assert.equal(rejected.error.code, 'PUBLICATION_EMPTY_NAMESPACE');
+    assert.equal(rejected.error.message, 'Пространство имен не может быть пустым');
+    assert.equal(rejected.effect_possible, false);
+    assert.equal(rejected.output.package_saved, false);
+    assert.deepEqual(f.roots.map(row => row.data), before);
+    assert.deepEqual(f.events, command === 'add' ? ['picker', 'publish', 'ok', 'close'] : ['publish', 'ok', 'close']);
+  }
 });
 
 test('apply:false and cancel_form leave the add/edit registry state intact', async () => {

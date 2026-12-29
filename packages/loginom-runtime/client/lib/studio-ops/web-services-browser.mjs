@@ -8,7 +8,7 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
   let outcome;
   let receipts;
   let cleaningUp = false;
-  const fail = code => { throw Object.assign(Error(code), {code}); };
+  const fail = (code, message = code) => { throw Object.assign(Error(message), {code}); };
 
   try {
     const source = ui.requireSession({writable});
@@ -123,7 +123,7 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
       if (store?.isLoading?.() !== false || !Array.isArray(roots) || !selection) return null;
       need(roots.every(record => record.data?.leaf === false && Array.isArray(record.childNodes)),
         'Invalid publication tree roots');
-      return {root, view, roots, selection};
+      return {root, grid, view, roots, selection};
     };
     const read = () => wait(() => clear() && registry(), 'loaded publication tree');
     const initial = async () => {
@@ -253,7 +253,10 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
     const baseline = snapshot(state);
     const fingerprint = values => JSON.stringify(values.map(({expanded, ...value}) => value)
       .sort((a, b) => String(a.file_name).localeCompare(String(b.file_name))));
-    const same = current => fingerprint(snapshot(current)) === fingerprint(baseline);
+    const same = (current, exceptFile) => {
+      const neighbours = rows => rows.filter(row => row.file_name !== exceptFile);
+      return fingerprint(neighbours(snapshot(current))) === fingerprint(neighbours(baseline));
+    };
     const settled = (probe, label, dismissWarning) => {
       let previous;
       return wait(() => {
@@ -267,6 +270,14 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
         previous = signature;
         return null;
       }, label);
+    };
+    const refresh = () => {
+      const beforeRefresh = fingerprint(snapshot(state));
+      click(button('btnRefresh'));
+      // shortcut: allow 500 ms for an unmasked reply, use a request completion signal if needed for slower replies.
+      const unchangedUntil = Date.now() + 500;
+      return settled(current => Date.now() >= unchangedUntil ||
+        fingerprint(snapshot(current)) !== beforeRefresh, 'refreshed publication tree');
     };
     const output = {web_services_available: true};
     const formContext = () => ({
@@ -310,12 +321,7 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
     }
 
     if (command === 'refresh') {
-      const beforeRefresh = fingerprint(snapshot(state));
-      click(button('btnRefresh'));
-      // shortcut: allow 500 ms for an unmasked reply, use a request completion signal if needed for slower replies.
-      const unchangedUntil = Date.now() + 500;
-      state = await settled(current => Date.now() >= unchangedUntil ||
-        fingerprint(snapshot(current)) !== beforeRefresh, 'refreshed publication tree');
+      state = await refresh();
     } else if (command === 'expand' || command === 'collapse') {
       const record = target(state);
       const expand = command === 'expand';
@@ -330,6 +336,41 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
       output.publication = publication(target(state));
     } else if (command === 'add' || command === 'edit' || command === 'cancel_form') {
       Object.assign(output, await formAction(formContext()));
+      const mcp = request.publish_mcp_server;
+      if (output.publication && mcp !== undefined) {
+        state = await read();
+        state = await refresh();
+        const applied = output.publication;
+        const exactTarget = current => target(current, true, applied.namespace);
+        const record = exactTarget(state);
+        if (!visible(state.view.getNode(record))) {
+          state.grid?.ensureVisible?.(record, {animate: false, select: false, focus: false});
+        }
+        const verified = await wait(() => {
+          const current = clear() && registry();
+          if (!current) return null;
+          const exactRecord = exactTarget(current);
+          const row = current.view.getNode(exactRecord);
+          const cell = visible(row) && one(all('[data-tid]', row).filter(el =>
+            /(?:^|;)colMcp_Root>\d+$/.test(tid(el))), 'publication MCP cell');
+          const mark = cell && text(cell);
+          return cell && exactRecord.data.PublishMcpServer === mcp && mark === (mcp ? '●' : '') &&
+            {current, exactRecord, mark};
+        }, 'MCP mark for the exact publication');
+        state = verified.current;
+        const refreshed = publication(verified.exactRecord);
+        if (!same(state, request.file_name) || refreshed.version !== applied.version ||
+            refreshed.auto_refresh !== applied.auto_refresh) fail('PUBLICATION_REGISTRY_CHANGED');
+        const stable = fingerprint(snapshot(state));
+        const reopened = await formAction({
+          ...formContext(),
+          request: {command: 'cancel_form', form: 'edit', file_name: request.file_name},
+          target: exactTarget,
+          expectedMcp: mcp,
+          same: current => fingerprint(snapshot(current)) === stable,
+        });
+        Object.assign(output, {publication: refreshed, mcp_cell: verified.mark, reopened_form: reopened.form});
+      }
     } else if (command === 'update_publication' || command === 'finish' || command === 'cancel_finish' ||
         command === 'navigate' || request.file_name) {
       const record = target(state, command !== 'list');
