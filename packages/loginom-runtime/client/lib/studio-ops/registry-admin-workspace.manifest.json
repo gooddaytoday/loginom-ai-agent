@@ -1,0 +1,8 @@
+[
+  {
+    "module": "./admin-inspect.mjs",
+    "symbol": "adminInspectOp",
+    "tool": "dock_admin_inspect",
+    "action_key": "admin.inspect"
+  }
+]

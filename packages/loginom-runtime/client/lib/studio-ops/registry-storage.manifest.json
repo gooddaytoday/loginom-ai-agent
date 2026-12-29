@@ -1,0 +1,50 @@
+[
+  {
+    "module": "./storage-browse.mjs",
+    "symbol": "storageBrowseOp",
+    "tool": "dock_storage_browse",
+    "action_key": "storage.browse"
+  },
+  {
+    "module": "./storage-copy.mjs",
+    "symbol": "storageCopyOp",
+    "tool": "dock_storage_copy",
+    "action_key": "storage.copy"
+  },
+  {
+    "module": "./storage-files-copy.mjs",
+    "symbol": "storageFilesCopyToOp",
+    "tool": "dock_storage_copy_to",
+    "action_key": "storage.copy_to"
+  },
+  {
+    "module": "./storage-files-mutate.mjs",
+    "symbol": "storageFilesDeleteOp",
+    "tool": "dock_storage_delete_files",
+    "action_key": "storage.delete_files"
+  },
+  {
+    "module": "./storage-files-mutate.mjs",
+    "symbol": "storageFilesMoveOp",
+    "tool": "dock_storage_move_file",
+    "action_key": "storage.move_file"
+  },
+  {
+    "module": "./storage-files-mutate.mjs",
+    "symbol": "storageFilesRenameOp",
+    "tool": "dock_storage_rename_file",
+    "action_key": "storage.rename_file"
+  },
+  {
+    "module": "./storage-files-zip.mjs",
+    "symbol": "storageFilesZipOp",
+    "tool": "dock_storage_download_zip",
+    "action_key": "storage.download_zip"
+  },
+  {
+    "module": "./storage-files.mjs",
+    "symbol": "storageFilesCreateDirectoryOp",
+    "tool": "dock_storage_create_directory",
+    "action_key": "storage.create_directory"
+  }
+]

@@ -1,0 +1,152 @@
+[
+  {
+    "module": "./canvas-nodes-clipboard.mjs",
+    "symbol": "canvasNodesClipboardOp",
+    "tool": "dock_canvas_nodes_clipboard",
+    "action_key": "canvas.nodes.clipboard"
+  },
+  {
+    "module": "./canvas-nodes-commands.mjs",
+    "symbol": "canvasNodesCommandsOp",
+    "tool": "dock_canvas_nodes_commands",
+    "action_key": "canvas.nodes.commands"
+  },
+  {
+    "module": "./canvas-nodes-delete.mjs",
+    "symbol": "canvasNodesDeleteOp",
+    "tool": "dock_canvas_nodes_delete_selection",
+    "action_key": "canvas.nodes.delete_selection"
+  },
+  {
+    "module": "./canvas-nodes-inspector.mjs",
+    "symbol": "canvasNodesInspectorOp",
+    "tool": "dock_canvas_nodes_inspector",
+    "action_key": "canvas.nodes.inspector"
+  },
+  {
+    "module": "./canvas-nodes-label-edit.mjs",
+    "symbol": "canvasNodesLabelEditOp",
+    "tool": "dock_canvas_nodes_label_edit",
+    "action_key": "canvas.nodes.label_edit"
+  },
+  {
+    "module": "./canvas-nodes-label.mjs",
+    "symbol": "canvasNodesLabelOp",
+    "tool": "dock_canvas_nodes_label",
+    "action_key": "canvas.nodes.label"
+  },
+  {
+    "module": "./canvas-nodes-layout.mjs",
+    "symbol": "canvasNodesLayoutOp",
+    "tool": "dock_canvas_nodes_layout",
+    "action_key": "canvas.nodes.layout"
+  },
+  {
+    "module": "./canvas-nodes-link-label.mjs",
+    "symbol": "canvasNodesLinkLabelOp",
+    "tool": "dock_canvas_nodes_link_label",
+    "action_key": "canvas.nodes.link_label"
+  },
+  {
+    "module": "./canvas-nodes-palette.mjs",
+    "symbol": "canvasNodesPaletteOp",
+    "tool": "dock_canvas_nodes_palette",
+    "action_key": "canvas.nodes.palette"
+  },
+  {
+    "module": "./canvas-nodes-port-label.mjs",
+    "symbol": "canvasNodesPortLabelOp",
+    "tool": "dock_canvas_nodes_port_label",
+    "action_key": "canvas.nodes.port_label"
+  },
+  {
+    "module": "./canvas-nodes-quick-access.mjs",
+    "symbol": "canvasNodesQuickAccessOp",
+    "tool": "dock_canvas_nodes_quick_access",
+    "action_key": "canvas.nodes.quick_access"
+  },
+  {
+    "module": "./canvas-nodes-setup.mjs",
+    "symbol": "canvasNodesSetupOp",
+    "tool": "dock_canvas_nodes_setup",
+    "action_key": "canvas.nodes.setup"
+  },
+  {
+    "module": "./canvas-nodes-view.mjs",
+    "symbol": "canvasNodesViewOp",
+    "tool": "dock_canvas_nodes_view",
+    "action_key": "canvas.nodes.view"
+  },
+  {
+    "module": "./canvas-nodes-viewport.mjs",
+    "symbol": "canvasNodesViewportOp",
+    "tool": "dock_canvas_nodes_viewport",
+    "action_key": "canvas.nodes.viewport"
+  },
+  {
+    "module": "./canvas-ports-read.mjs",
+    "symbol": "canvasPortsReadOp",
+    "tool": "dock_canvas_ports_read",
+    "action_key": "studio.canvas.ports.read"
+  },
+  {
+    "module": "./scenario-clipboard.mjs",
+    "symbol": "scenarioClipboardOp",
+    "tool": "dock_scenario_clipboard",
+    "action_key": "scenario.clipboard"
+  },
+  {
+    "module": "./scenario-clone-node.mjs",
+    "symbol": "scenarioCloneNodeOp",
+    "tool": "dock_scenario_clone_node",
+    "action_key": "scenario.clone_node"
+  },
+  {
+    "module": "./scenario-execution.mjs",
+    "symbol": "scenarioExecutionOp",
+    "tool": "dock_scenario_execution",
+    "action_key": "scenario.execution"
+  },
+  {
+    "module": "./scenario-insert-autolink.mjs",
+    "symbol": "scenarioInsertAutolinkOp",
+    "tool": "dock_scenario_insert_autolink",
+    "action_key": "scenario.insert_autolink"
+  },
+  {
+    "module": "./scenario-link-remove.mjs",
+    "symbol": "scenarioLinkRemoveOp",
+    "tool": "dock_scenario_link_remove",
+    "action_key": "scenario.link.remove"
+  },
+  {
+    "module": "./scenario-link-retarget.mjs",
+    "symbol": "scenarioLinkRetargetOp",
+    "tool": "dock_scenario_link_retarget",
+    "action_key": "scenario.link.retarget"
+  },
+  {
+    "module": "./scenario-link.mjs",
+    "symbol": "scenarioLinkOp",
+    "tool": "dock_scenario_link",
+    "action_key": "scenario.link"
+  },
+  {
+    "module": "./scenario-notes.mjs",
+    "symbol": "scenarioNotesOp",
+    "tool": "dock_scenario_notes",
+    "action_key": "scenario.notes"
+  },
+  {
+    "module": "./scenario-ports-order.mjs",
+    "symbol": "scenarioPortsOrderOp",
+    "tool": "dock_scenario_ports_order",
+    "action_key": "scenario.ports.order"
+  },
+  {
+    "module": "./scenario-rename.mjs",
+    "symbol": "scenarioRenameOp",
+    "tool": "dock_scenario_rename",
+    "action_key": "scenario.rename"
+  }
+]

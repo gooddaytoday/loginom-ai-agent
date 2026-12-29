@@ -20,6 +20,7 @@ Reply in the same language as the user's message.
 
 Look for task files only in the working directory and at exact paths from the request.
 In the CLI, `glob`, `read`, and `list` outside the working directory are rejected and terminate the run.
+The skill's `Base directory for this skill` (from SkillTool or `--command`) is whitelisted for reading skill references (`references/studio/index-*.md`, `references/nodes/*.md`).
 A confirmed server export `destination` is a server path. Do not look for the exported CSV in parent directories of the workspace.
 
 Compute and verify totals in Loginom. `loginom_file_profile` checks whether a file is eligible for upload.
@@ -66,75 +67,27 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 
 ## Studio Operations
 
-| Area | Reference |
+Copy paths literally. Resolve paths in `SKILL.md` and the resource list relative to the `Base directory for this skill` from SkillTool. Resolve links in a reference relative to that reference file's directory.
+The resource list is a sample of at most 10 files. Use the index or node path from the tables even when it is absent from the sample.
+
+Always read the matching domain index below before calling Studio `dock_*` operations.
+Always use dock_connection_sqlite_manage(list_cards) for SQLite-only inventory, including unfiltered lists. Inspect, link, replace or delete via the [database connections index](references/studio/index-connections-db.md).
+Use `UTF8` or `WIN1251` for Cyrillic Deductor Warehouse [Firebird] data even when a test passes with `ASCII` or `NONE`.
+
+| Domain | Index |
 | --- | --- |
-| Storage | [Copy a file](references/studio/storage.md), [Browse Files](references/studio/storage-browse.md), [Favorites](references/studio/storage-browse-favorites.md), [Manage folders and copy](references/studio/storage-files.md), [Rename, move, delete, ZIP](references/studio/storage-files-mutate.md) |
-| Packages and modules | [Open a module's scenario](references/studio/modules.md) |
-| Scheduler | [Browse and manage scheduled task definitions](references/studio/scheduler-jobs.md) |
-| Scheduler execution | [Manage execution, sessions and history](references/studio/scheduler-sessions.md) |
-| Scheduler triggers | [Inspect and edit schedules, completion events, startup and task variables](references/studio/scheduler-triggers.md) |
-| Collaboration | [Read, copy, inspect or open Studio Share links](references/studio/collaboration.md) |
-| Submodels | [Navigate, collapse, expand, and configure ports](references/studio/submodels.md) |
-| Submodels | [Local node access and Execute/Reference Node configuration](references/studio/submodel-access.md) |
-| Scenario canvas | [Connect, unlink, clone, copy/paste, or rename existing nodes](references/studio/scenario-canvas.md) |
-| Scenario notes and comments | [Edit canvas notes, node callouts and Markdown mode](references/studio/notes-comments.md) |
-| Scenario links | [Retarget a link](references/studio/scenario-links.md) |
-| Scenario execution and Processes | [Run or deactivate nodes, cancel one process, or read an activation error](references/studio/scenario-execution.md) |
-| Scenario placement | [Insert a node or control autolinking](references/studio/scenario-insert-autolink.md) |
-| Scenario ports | [Port labels, output counts, and execution order](references/studio/scenario-ports-order.md) |
-| Read scenario canvas ports | [Read ports, links, and displayed counts](references/studio/canvas-ports.md) |
-| Derived components | [Create, place, update or reset](references/studio/derived-components.md) |
-| Access modifiers | [Modules, derived definitions, package links, search and properties](references/studio/access-modifiers.md) |
-| Collaboration session | [Autosave, workspace and role inspection, shared libraries and Save All](references/studio/collaboration-session.md) |
-| Visualizers | [Open or configure a Table, Statistics, Data Quality, Chart or Cube](references/studio/visualizers.md) |
-| Regression Report | [Read or configure linear and logistic regression reports](references/studio/visualizer-regression.md) |
-| Binary Classification | [Read or configure ROC and binary classification quality](references/studio/visualizer-binary-classification.md) |
-| Statistics | [Read matrix pages and transpose axes in Statistics](references/studio/visualizer-statistics.md) |
-| Chart | [Configure chart data, X, orientation and series](references/studio/visualizer-chart.md) |
-| Chart files, cards and reports | [Export charts and manage cards and reports](references/studio/visualizer-chart-manage.md) |
-| Cube cards, reports and exports | [Manage Cubes and export summaries](references/studio/visualizer-cube-manage.md) |
-| Data Quality | [Configure, calculate and inspect quality statistics](references/studio/visualizer-data-quality.md) |
-| Data Quality cards, reports and files | [Manage Quality cards, reports and local XLSX/HTML exports](references/studio/visualizer-data-quality-manage.md) |
-| Table data | [Read pages, sort, filter and search](references/studio/visualizer-table.md) |
-| Table layout and export | [Columns, Format and local XLSX/HTML](references/studio/visualizer-table-layout-export.md) |
-| Table cards and reports | [Manage Table cards and report placements](references/studio/visualizer-table-manage.md) |
-| Table details | [Details panel, row navigation and cell copy](references/studio/visualizer-table-detail.md) |
-| Quick Preview views | [Grid, record form, variables, tree and clipboard](references/studio/preview-views.md) |
-| Table wizard preview | [Read the node wizard preview and adjust temporary columns](references/studio/visualizer-table-wizard-preview.md) |
-| Cube layout | [Read the matrix and configure axes, hierarchy, sort and display](references/studio/visualizer-cube-layout.md) |
-| Cube detail statistics | [Read and configure embedded statistics and histograms](references/studio/visualizer-cube-detail-stats.md) |
-| Cube detail records | [Read, configure and export detail tables and forms](references/studio/visualizer-cube-detail-records.md) |
-| Cube facts | [Configure facts, aggregations, displays and formulas](references/studio/visualizer-cube-measures.md) |
-| Cube formatting | [Read and configure fact displays and axis headers](references/studio/visualizer-cube-format.md) |
-| Cube filters | [Read and change dimension and fact filters](references/studio/visualizer-cube-filters.md) |
-| Cube charts | [Configure, interact with and export embedded Cube charts](references/studio/visualizer-cube-charts.md) |
-| Package variables | [Create, update or delete a variable on the package Variables page](references/studio/variables.md) |
-| Package variable list and scoped changes | [Read definitions, change properties and verify deletion scope](references/studio/variables-package-commands.md) |
-| Scenario variables | [Read named variables in ports 0, 3 and 4](references/studio/scenario-variables.md) |
-| Connections | [Manage module connection cards and add a reference to the scenario](references/studio/connections.md) |
-| Connection management | [List, rename, reset labels, clone, set access, test, delete, or deactivate module connections](references/studio/connections-management.md) |
-| Connections workbench | [Inspect the catalog, configure the list, and manage scenario connection nodes](references/studio/connections-ui.md) |
-| Connection selection | [Inspect selection, menus, drafts, and delete confirmation with cancellation](references/studio/connections-selection.md) |
-| Connection wizard dialogs | [Inspect and discard blank wizards, handle active warnings, and edit common fields](references/studio/connections-dialogs.md) |
-| SQLite | [Use the SQLite connection wizard](references/studio/connections-sqlite.md) |
-| SQLite inventory and references | Always use dock_connection_sqlite_manage(list_cards) for SQLite-only inventory, including unfiltered lists. Inspect, link, replace or delete [SQLite references and cards](references/studio/connections-sqlite-manage.md) |
-| PostgreSQL | [Configure, verify, connect, or disconnect a PostgreSQL card with SSL](references/studio/connections-postgresql.md) |
-| PostgreSQL references and labels | [Inspect references, force-delete cards, replace references, and reset labels in bulk](references/studio/connections-postgresql-manage.md) |
-| Deductor Warehouse [Firebird] | [Configure, test, or activate a Firebird connection](references/studio/connections-warehouse.md). Use UTF8 or WIN1251 for Cyrillic DW data even when a test passes with ASCII or NONE. |
-| ClickHouse | [Configure, test, activate, or disconnect a ClickHouse card](references/studio/connections-clickhouse.md) |
-| DW Firebird references and consumers | [Inspect or rebind scenario references and activate Import or Export](references/studio/connections-warehouse-manage.md) |
-| REST service | [Configure, verify, connect, or disconnect a REST card with indirect secrets](references/studio/connections-rest.md) |
-| REST scenario | [Link an existing REST source to a free REST request input](references/studio/connections-rest-scenario.md) |
-| XSD schema set | [Configure paths and manage XSD schema-set cards](references/studio/connections-xsd.md) |
-| XSD scenario links | [Read existing XSD nodes and connect free XML inputs](references/studio/connections-xsd-scenario.md) |
-| Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
-| Variable port connections | [Connect, replace or remove variable links](references/studio/variables-scenario-link.md) |
-| Port variables | [Copy variables with a conflict policy in isolated CLI](references/studio/variables-copy.md) |
-| Quick Preview | [Read active table, record form, variable, and tree outputs](references/studio/scenario-preview.md) |
-| Quick Preview Panel | [Inspect and control placement, focus, tabs, and canvas targets](references/studio/preview-panel.md) |
-| ML visualizer cards | [Manage Component cards and report placements](references/studio/visualizer-ml-manage.md) |
-| Duplicates and Coarse Classes | [Inspect duplicate rows and coarse class intervals](references/studio/visualizer-duplicates-coarse.md) |
-| Cluster Profiles | [Inspect the matrix, comparison, and detail panels](references/studio/visualizer-cluster-profiles.md) |
+| Storage (browse, favorites, copy, folders, rename/move/delete, ZIP) | [index](references/studio/index-storage.md) |
+| Packages, modules, submodels, derived components, access modifiers | [index](references/studio/index-packages-modules.md) |
+| Scenario canvas, links, notes, execution/Processes, ports, node controls & inspector | [index](references/studio/index-scenario.md) |
+| Quick Preview (outputs, views, panel) | [index](references/studio/index-preview.md) |
+| Visualizers: Table, Cube, Data Quality (layout, facts, filters, exports, wizard preview) | [index](references/studio/index-visualizers-table-cube.md) |
+| Visualizers: Charts, Statistics, Regression, ROC, ML cards, Duplicates, Cluster Profiles | [index](references/studio/index-visualizers-charts-ml.md) |
+| Variables (package, scenario, port mappings, links, copy) | [index](references/studio/index-variables.md) |
+| Connections — databases & inventory (SQLite, PostgreSQL, DW Firebird, ClickHouse) | [index](references/studio/index-connections-db.md) |
+| Connections — services (REST, XSD, SOAP cards/requests, Web Services & modes) | [index](references/studio/index-connections-services.md) |
+| Scheduler (jobs, sessions, history, triggers, task variables) | [index](references/studio/index-scheduler.md) |
+| Collaboration (Share links, autosave, workspace/roles, Save All) | [index](references/studio/index-collaboration.md) |
+| Administration (access status, users, shared directories, dispatcher, server settings) | [index](references/studio/index-admin-workspace.md) |
 
 Use exact Studio labels in the references and in observed identities. In the Russian UI, «Сценарий» is the scenario view, «Модуль1» is an example module label, «Контроль» labels the Control group, and «Переменные сценария» labels scenario variables. Use these labels as observed when referring to the UI in any reply language.
 
@@ -208,9 +161,6 @@ Use Calculator («Калькулятор») for an evaluated formula or parsing 
 Use Replace («Замена») for a lookup with a different result type.
 For an unsupported mode, if the user writes in Russian, say: «Этот режим пока не поддерживается»; otherwise say the same in the user's language.
 Do not substitute a different algorithm for these modes.
-
-Copy paths literally. Resolve paths in `SKILL.md` and the resource list relative to the `Base directory for this skill` from SkillTool. Resolve links in a reference relative to that reference file's directory.
-The resource list is a sample of at most 10 files. Use the node path from the table even when it is absent from the sample.
 
 | User request | Type / mode | Node file |
 | --- | --- | --- |

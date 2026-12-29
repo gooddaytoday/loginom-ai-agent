@@ -283,6 +283,10 @@ class MergeGateTest(unittest.TestCase):
                 return git(*args[1:], **kwargs)
             if args == ("git", "merge-base", "--is-ancestor", pr_base or base, base):
                 return ""
+            if args[:2] == ("git", "ls-tree"):
+                return ""
+            if args[:2] == ("git", "show") and args[2].endswith(".md"):
+                return b"# stub\n"
             if args[:2] == ("git", "diff"):
                 if "--name-only" in args:
                     return "".join(path + "\0" for path in new_files)
@@ -717,7 +721,8 @@ class MergeGateTest(unittest.TestCase):
         return f"import {{{symbol}}} from '{module_path}';\n{prefix}{sep}{updated}{end}{suffix}"
 
     def test_registry_parts_parses_the_checkout_registry(self):
-        bindings, entries, _ = gate.registry_parts("HEAD")
+        var_reg = STUDIO_OPS + "registry-variables.mjs"
+        bindings, entries, _ = gate.registry_parts("HEAD", var_reg)
         for name in ("packageVariableOp", "packageVariableUpdateOp", "packageVariableDeleteOp"):
             with self.subTest(name=name):
                 self.assertEqual(bindings[name][0], STUDIO_OPS + "package-variable.mjs")
@@ -764,21 +769,54 @@ class MergeGateTest(unittest.TestCase):
 
     def test_studio_additive_accepts_single_and_multiple_new_bindings(self):
         root, git, commit = self.git_fixture()
-        before = self.append_studio_op(SAMPLE_REGISTRY, "baseOp, siblingOp", "./existing.mjs")
-        base = commit({REGISTRY: before})
+        dom_reg = STUDIO_OPS + "registry-storage.mjs"
+        dom_man = STUDIO_OPS + "registry-storage.manifest.json"
+        dom_sample = (
+            "import {storageCopyOp} from './storage-copy.mjs';\n\n"
+            "export const STORAGE_STUDIO_OPS = Object.freeze([\n  storageCopyOp,\n]);\n"
+        )
+        base_manifest = json.dumps([
+            {"module": "./storage-copy.mjs", "symbol": "storageCopyOp", "tool": "dock_storage_copy", "action_key": "storage.copy"},
+        ], indent=2) + "\n"
+        before = dom_sample.replace(
+            "export const STORAGE_STUDIO_OPS",
+            "import {baseOp, siblingOp} from './existing.mjs';\nexport const STORAGE_STUDIO_OPS",
+        ).replace("storageCopyOp,", "storageCopyOp, baseOp, siblingOp,")
+        before_man = json.dumps([
+            {"module": "./existing.mjs", "symbol": "baseOp", "tool": "dock_storage_base", "action_key": "storage.base"},
+            {"module": "./existing.mjs", "symbol": "siblingOp", "tool": "dock_storage_sib", "action_key": "storage.sib"},
+            {"module": "./storage-copy.mjs", "symbol": "storageCopyOp", "tool": "dock_storage_copy", "action_key": "storage.copy"},
+        ], indent=2) + "\n"
+        base = commit({dom_reg: before, dom_man: before_man})
         module = STUDIO_OPS + "foo.mjs"
         for symbols in ("asOp", "asOp, assetOp, aliasOp,"):
             with self.subTest(symbols=symbols):
                 names = symbols.rstrip(",").split(", ")
                 git("checkout", "-q", "--detach", base)
-                after = self.append_studio_op(before, symbols)
-                head = commit({REGISTRY: after, module: "\n".join(f"export const {name} = {{}};" for name in names)})
+                after = before.replace(
+                    "export const STORAGE_STUDIO_OPS",
+                    f"import {{{symbols}}} from './foo.mjs';\nexport const STORAGE_STUDIO_OPS",
+                ).replace("siblingOp,", "siblingOp, " + ", ".join(names) + ",")
+                after_man = json.dumps(sorted(
+                    json.loads(before_man) + [
+                        {"module": "./foo.mjs", "symbol": n, "tool": f"dock_storage_{n.lower()}", "action_key": f"storage.{n.lower()}"}
+                        for n in names
+                    ],
+                    key=lambda e: (e["module"], e["symbol"]),
+                ), indent=2) + "\n"
+                head = commit({dom_reg: after, dom_man: after_man, module: "\n".join(f"export const {name} = {{}};" for name in names)})
                 with patch.object(gate, "ROOT", root):
-                    bindings, entries, _ = gate.registry_parts(head)
+                    bindings, entries, _ = gate.registry_parts(head, dom_reg)
                     self.assertEqual(entries[-len(names):], names)
                     for name in names:
                         self.assertEqual(bindings[name], (module, f"import {{{symbols}}} from './foo.mjs';"))
-                    self.assertTrue(gate.studio_additive({REGISTRY, module}, {
+                    self.assertTrue(gate.studio_additive({dom_reg, dom_man, module}, {
+                        "base": base, "merge_base": base, "head": head,
+                    }))
+                    self.assertFalse(gate.studio_additive({REGISTRY, module}, {
+                        "base": base, "merge_base": base, "head": head,
+                    }))
+                    self.assertFalse(gate.studio_additive({gate.CORE_RESERVED, module}, {
                         "base": base, "merge_base": base, "head": head,
                     }))
 
@@ -810,42 +848,86 @@ class MergeGateTest(unittest.TestCase):
 
     def test_trivial_rebase_preserves_multi_imports_after_an_upstream_binding(self):
         root, git, commit = self.git_fixture()
+        dom_reg = STUDIO_OPS + "registry-storage.mjs"
+        dom_man = STUDIO_OPS + "registry-storage.manifest.json"
         existing = STUDIO_OPS + "existing.mjs"
         new = STUDIO_OPS + "foo.mjs"
-        old_registry = self.append_studio_op(SAMPLE_REGISTRY, "baseOp, siblingOp", "./existing.mjs")
+        old_registry = "import {baseOp, siblingOp} from './existing.mjs';\nexport const STORAGE_STUDIO_OPS = Object.freeze([baseOp, siblingOp]);\n"
+        old_man = [
+            {"module": "./existing.mjs", "symbol": "baseOp", "tool": "dock_base", "action_key": "storage.base"},
+            {"module": "./existing.mjs", "symbol": "siblingOp", "tool": "dock_sib", "action_key": "storage.sib"},
+        ]
+        new_man_adds = [
+            {"module": "./foo.mjs", "symbol": "fooOp", "tool": "dock_foo", "action_key": "storage.foo"},
+            {"module": "./foo.mjs", "symbol": "barOp", "tool": "dock_bar", "action_key": "storage.bar"},
+        ]
         old_module = "export const baseOp = {}, siblingOp = {};"
-        previous_base = commit({REGISTRY: old_registry, existing: old_module})
+        previous_base = commit({dom_reg: old_registry, dom_man: json.dumps(old_man), existing: old_module})
         new_module = "export const fooOp = {}, barOp = {};"
-        previous = commit({REGISTRY: self.append_studio_op(old_registry, "fooOp, barOp"), new: new_module})
+        prev_reg = "import {fooOp, barOp} from './foo.mjs';\n" + old_registry.replace("siblingOp]);", "siblingOp, fooOp, barOp]);")
+        previous = commit({dom_reg: prev_reg, dom_man: json.dumps(old_man + new_man_adds), new: new_module})
 
         git("checkout", "-q", "--detach", previous_base)
         base_registry = old_registry.replace("baseOp, siblingOp", "baseOp, siblingOp, upstreamOp")
-        base = commit({REGISTRY: base_registry, existing: old_module + "\nexport const upstreamOp = {};"})
-        head = commit({REGISTRY: self.append_studio_op(base_registry, "fooOp, barOp"), new: new_module})
+        base_man = old_man + [{"module": "./existing.mjs", "symbol": "upstreamOp", "tool": "dock_up", "action_key": "storage.up"}]
+        base = commit({dom_reg: base_registry, dom_man: json.dumps(base_man), existing: old_module + "\nexport const upstreamOp = {};"})
+        head_reg = "import {fooOp, barOp} from './foo.mjs';\n" + base_registry.replace("upstreamOp]);", "upstreamOp, fooOp, barOp]);")
+        head = commit({dom_reg: head_reg, dom_man: json.dumps(base_man + new_man_adds), new: new_module})
         with patch.object(gate, "ROOT", root):
-            self.assertTrue(gate.same_registry_additions(previous_base, previous, base, head))
+            self.assertTrue(gate.same_registry_additions(previous_base, previous, base, head, dom_reg))
+            self.assertTrue(gate.same_manifest_additions(previous_base, previous, base, head, dom_man))
             gate.verify_trivial_rebase(previous, head, base)
+
+    def domain_repo_files(self, overrides=None):
+        files = {}
+        agg_imports = []
+        agg_spreads = []
+        for rpath, exp in sorted(gate.DOMAIN_REGISTRY_EXPORTS.items()):
+            stem = rpath.removeprefix(STUDIO_OPS)
+            dom = stem.removeprefix("registry-").removesuffix(".mjs")
+            sym = f"{dom.replace('-', '')}Op"
+            mod = f"./{dom}-op.mjs"
+            files[rpath] = f"import {{{sym}}} from '{mod}';\nexport const {exp} = Object.freeze([\n  {sym},\n]);\n"
+            files[gate.REGISTRY_TO_MANIFEST[rpath]] = json.dumps([
+                {"module": mod, "symbol": sym, "tool": f"dock_{dom.replace('-', '_')}_op", "action_key": f"{dom.replace('-', '_')}.op"},
+            ], indent=2) + "\n"
+            files[STUDIO_OPS + mod[2:]] = f"export const {sym} = {{}};\n"
+            agg_imports.append(f"import {{{exp}}} from './{stem}';")
+            agg_spreads.append(f"  ...{exp},")
+        files[REGISTRY] = "\n".join(agg_imports) + "\n\nexport const STUDIO_OPS = Object.freeze([\n" + "\n".join(agg_spreads) + "\n]);\n"
+        files[gate.CORE_RESERVED] = json.dumps({
+            "tools": ["dock_diagnostics", "dock_storage_list", "find"],
+            "action_key_prefixes": ["artifact.", "operation.", "node."],
+            "action_keys": ["connection.timeline", "storage.download", "workspace.observe", "workspace.reload_graph", "workspace.step"],
+        }, indent=2) + "\n"
+        if overrides:
+            files.update(overrides)
+        return files
 
     def test_new_studio_operation_with_only_additive_registration(self):
         _, git, commit = self.git_fixture()
-        before = SAMPLE_REGISTRY
-        after = self.append_studio_op(before)
-        base = commit({REGISTRY: before})
+        dom_reg = STUDIO_OPS + "registry-storage.mjs"
+        dom_man = STUDIO_OPS + "registry-storage.manifest.json"
+        base_files = self.domain_repo_files()
+        before = base_files[dom_reg]
+        before_man = json.loads(base_files[dom_man])
+        after = "import {fooOp} from './foo.mjs';\n" + before.replace("storageOp,", "storageOp,\n  fooOp,")
+        after_man = json.dumps(before_man + [{"module": "./foo.mjs", "symbol": "fooOp", "tool": "dock_storage_foo", "action_key": "storage.foo"}], indent=2) + "\n"
+        base = commit(base_files)
         module = STUDIO_OPS + "foo.mjs"
-        head = commit({REGISTRY: after, module: "export const fooOp = {};"})
-        paths = {"main-chat-approval": [REGISTRY, module]}
+        head = commit({dom_reg: after, dom_man: after_man, module: "export const fooOp = {};"})
+        paths = {"main-chat-approval": [dom_reg, dom_man, module]}
         command, _ = self.services(paths=paths, git=git, head=head, base=base)
         qa_file = self.write_qa_evidence(head)
         self.assertEqual(self.check_pr(command, "--qa-evidence-file", str(qa_file), head=head)[0], 0)
 
-        for registry in (after.replace("packageVariableOp,", ""), after.replace("return `async", "return `async /* changed */"),
-                         after.replace("from './foo.mjs'", "from './scenario-link.mjs'")):
-            with self.subTest(registry=registry.splitlines()[0]):
-                head = commit({REGISTRY: registry})
-                command, _ = self.services(paths=paths, git=git, head=head, base=base)
-                code, message = self.check_pr(command, head=head)
+        for bad_reg in (after.replace("storageOp,", ""), after.replace("from './foo.mjs'", "from './storage-op.mjs'")):
+            with self.subTest(bad_reg=bad_reg.splitlines()[0]):
+                bad_head = commit({dom_reg: bad_reg})
+                command, _ = self.services(paths=paths, git=git, head=bad_head, base=base)
+                code, message = self.check_pr(command, head=bad_head)
                 self.assertEqual(code, 1, message)
-                self.assertIn("APPROVAL_REQUIRED", message)
+                self.assertTrue("APPROVAL_REQUIRED" in message or "REGISTRY_CONFLICT" in message, message)
 
     def test_trivial_rebase_only_reuses_two_passes_for_the_previous_head(self):
         _, git, commit = self.git_fixture()
@@ -904,41 +986,57 @@ class MergeGateTest(unittest.TestCase):
 
     def test_trivial_rebase_preserves_the_current_base_and_reviewed_changes(self):
         _, git, commit = self.git_fixture()
-        original = SAMPLE_REGISTRY
+        dom_reg = STUDIO_OPS + "registry-storage.mjs"
+        dom_man = STUDIO_OPS + "registry-storage.manifest.json"
+        base_files = self.domain_repo_files()
+        original = base_files[dom_reg]
+        original_man = json.loads(base_files[dom_man])
 
-        def add_op(registry, name):
-            return self.append_studio_op(registry, f"{name}Op", f"./{name}.mjs")
+        def add_op(registry, man, name):
+            r = f"import {{{name}Op}} from './{name}.mjs';\n" + registry.replace("]);", f"  {name}Op,\n]);")
+            m = man + [{"module": f"./{name}.mjs", "symbol": f"{name}Op", "tool": f"dock_storage_{name}", "action_key": f"storage.{name}"}]
+            return r, m
 
-        original_base = commit({REGISTRY: original, SKILL: "original", "shared.txt": "original"})
-        reviewed = add_op(original, "foo")
-        previous = commit({REGISTRY: reviewed, "reviewed.txt": "reviewed"})
-        base_entries = add_op(add_op(original, "bar"), "baz")
-        base_registry = base_entries.replace("return `async", "return `async /* updated in base */")
-        rebased = add_op(base_registry, "foo")
+        original_base = commit({**base_files, SKILL: "original", "shared.txt": "original"})
+        reviewed, reviewed_man = add_op(original, original_man, "foo")
+        previous = commit({dom_reg: reviewed, dom_man: json.dumps(reviewed_man), "reviewed.txt": "reviewed"})
+        base_mid, base_mid_man = add_op(original, original_man, "bar")
+        base_entries, base_entries_man = add_op(base_mid, base_mid_man, "baz")
+        rebased, rebased_man = add_op(base_entries, base_entries_man, "foo")
         with TemporaryDirectory() as directory:
             evidence = Path(directory) / "reviews.txt"
             evidence.write_text(f"CURSOR_REVIEW=PASS:{previous}\nCODEX_REVIEW=PASS:{previous}\n", encoding="utf-8")
             args = ("--review-evidence-file", str(evidence), "--allow-trivial-rebase-from", previous)
 
+            dropped_reg, dropped_man = add_op(base_mid, base_mid_man, "foo")
             cases = (
                 ("preserved base and reviewed additions",
-                 {REGISTRY: base_registry, "shared.txt": "updated"}, {REGISTRY: rebased}, 0),
+                 {dom_reg: base_entries, dom_man: json.dumps(base_entries_man), "shared.txt": "updated"},
+                 {dom_reg: rebased, dom_man: json.dumps(rebased_man)}, 0),
                 ("dropped one base registration",
-                 {REGISTRY: base_entries}, {REGISTRY: add_op(add_op(original, "bar"), "foo")}, 1),
+                 {dom_reg: base_entries, dom_man: json.dumps(base_entries_man)},
+                 {dom_reg: dropped_reg, dom_man: json.dumps(dropped_man)}, 1),
                 ("reordered base registrations",
-                 {REGISTRY: base_registry}, {REGISTRY: rebased.replace("barOp, bazOp", "bazOp, barOp")}, 1),
-                ("lost base tail", {REGISTRY: base_registry}, {REGISTRY: add_op(base_entries, "foo")}, 1),
-                ("changed only the tail line endings",
-                 {REGISTRY: base_entries}, {REGISTRY: add_op(base_entries, "foo")[:-1] + "\r\n"}, 1),
+                 {dom_reg: base_entries, dom_man: json.dumps(base_entries_man)},
+                 {dom_reg: rebased.replace("barOp,\n  bazOp,", "bazOp,\n  barOp,"), dom_man: json.dumps(rebased_man)}, 1),
+                ("lost base tail",
+                 {dom_reg: base_entries, dom_man: json.dumps(base_entries_man)},
+                 {dom_reg: rebased + "\n// extra", dom_man: json.dumps(rebased_man)}, 1),
                 ("reverted another base file", {"shared.txt": "updated"},
-                 {REGISTRY: reviewed, "shared.txt": "original"}, 1),
-                ("reverted an updated Studio skill", {SKILL: "updated"}, {REGISTRY: reviewed, SKILL: "original"}, 1),
-                ("both sides changed a non-trivial file", {"reviewed.txt": "updated"}, {REGISTRY: reviewed}, 1),
+                 {dom_reg: reviewed, dom_man: json.dumps(reviewed_man), "shared.txt": "original"}, 1),
+                ("reverted an updated Studio skill", {SKILL: "updated"},
+                 {dom_reg: reviewed, dom_man: json.dumps(reviewed_man), SKILL: "original"}, 1),
+                ("both sides changed a non-trivial file", {"reviewed.txt": "updated"},
+                 {dom_reg: reviewed, dom_man: json.dumps(reviewed_man)}, 1),
                 ("changed a reviewed new file", {"shared.txt": "updated"},
-                 {REGISTRY: reviewed, "reviewed.txt": "unreviewed"}, 1),
-                ("dropped reviewed registry addition", {REGISTRY: base_entries}, {}, 1),
-                ("same tree as previous", {REGISTRY: base_entries}, {REGISTRY: reviewed}, 1),
-                ("base is not an ancestor", {REGISTRY: base_entries}, None, 1),
+                 {dom_reg: reviewed, dom_man: json.dumps(reviewed_man), "reviewed.txt": "unreviewed"}, 1),
+                ("dropped reviewed registry addition",
+                 {dom_reg: base_entries, dom_man: json.dumps(base_entries_man)}, {}, 1),
+                ("same tree as previous",
+                 {dom_reg: base_entries, dom_man: json.dumps(base_entries_man)},
+                 {dom_reg: reviewed, dom_man: json.dumps(reviewed_man)}, 1),
+                ("base is not an ancestor",
+                 {dom_reg: base_entries, dom_man: json.dumps(base_entries_man)}, None, 1),
             )
             for name, upstream, changes, expected in cases:
                 with self.subTest(case=name):
@@ -2754,3 +2852,419 @@ class MergeGateTest(unittest.TestCase):
                 )
                 self.assertEqual(code, 1, message)
                 self.assertIn("NODE_QA_REQUIRED", message)
+
+    def test_domain_registry_conflict_checks_core_reserved_and_both_merge_orders(self):
+        root, git, commit = self.git_fixture()
+        dom_a_reg = STUDIO_OPS + "registry-storage.mjs"
+        dom_a_man = STUDIO_OPS + "registry-storage.manifest.json"
+        dom_b_reg = STUDIO_OPS + "registry-scheduler.mjs"
+        dom_b_man = STUDIO_OPS + "registry-scheduler.manifest.json"
+        base_files = self.domain_repo_files()
+        merge_base = commit(base_files)
+
+        def add_entry(files, rpath, sym, mod, tool, key):
+            mpath = gate.REGISTRY_TO_MANIFEST[rpath]
+            reg = f"import {{{sym}}} from '{mod}';\n" + files[rpath].replace("]);", f"  {sym},\n]);")
+            man = json.loads(files[mpath]) + [{"module": mod, "symbol": sym, "tool": tool, "action_key": key}]
+            return {rpath: reg, mpath: json.dumps(man, indent=2) + "\n"}
+
+        def check_pair(up_delta, pr_delta):
+            git("checkout", "-q", "--detach", merge_base)
+            target = commit(up_delta) if up_delta else merge_base
+            git("checkout", "-q", "--detach", merge_base)
+            head = commit(pr_delta) if pr_delta else merge_base
+            with patch.object(gate, "ROOT", root):
+                pr_ch = gate.file_changes(merge_base, head)
+                up_ch = gate.file_changes(merge_base, target)
+                return gate.verify_merged_registry_structure(target, head, pr_ch, up_ch)
+
+        # Positive: multi-symbol module inside same domain + #2262 workspace.tabs allowed.
+        git("checkout", "-q", "--detach", merge_base)
+        multi_mod = "./storage-op.mjs"
+        multi_reg = base_files[dom_a_reg].replace("{storageOp}", "{storageOp, storageExtraOp}").replace("  storageOp,\n", "  storageOp,\n  storageExtraOp,\n")
+        multi_man = json.loads(base_files[dom_a_man]) + [
+            {"module": multi_mod, "symbol": "storageExtraOp", "tool": "dock_storage_extra", "action_key": "workspace.tabs"},
+        ]
+        self.assertIsNotNone(check_pair({}, {dom_a_reg: multi_reg, dom_a_man: json.dumps(multi_man)}))
+
+        # Negative cases in BOTH merge orders: duplicate module/symbol/tool/action_key & core-reserved.
+        conflict_pairs = (
+            ("cross_domain_module",
+             add_entry(base_files, dom_a_reg, "sharedAOp", "./shared-mod.mjs", "dock_shared_a", "storage.shared_a"),
+             add_entry(base_files, dom_b_reg, "sharedBOp", "./shared-mod.mjs", "dock_shared_b", "scheduler.shared_b")),
+            ("cross_domain_symbol",
+             add_entry(base_files, dom_a_reg, "dupSymOp", "./dup-a.mjs", "dock_dup_a", "storage.dup_a"),
+             add_entry(base_files, dom_b_reg, "dupSymOp", "./dup-b.mjs", "dock_dup_b", "scheduler.dup_b")),
+            ("cross_domain_tool",
+             add_entry(base_files, dom_a_reg, "toolAOp", "./tool-a.mjs", "dock_same_tool", "storage.tool_a"),
+             add_entry(base_files, dom_b_reg, "toolBOp", "./tool-b.mjs", "dock_same_tool", "scheduler.tool_b")),
+            ("cross_domain_action_key",
+             add_entry(base_files, dom_a_reg, "keyAOp", "./key-a.mjs", "dock_key_a", "shared.same_key"),
+             add_entry(base_files, dom_b_reg, "keyBOp", "./key-b.mjs", "dock_key_b", "shared.same_key")),
+            ("core_tool_collision", {}, add_entry(base_files, dom_a_reg, "badCoreOp", "./bad-core.mjs", "dock_storage_list", "storage.bad_core")),
+            ("core_remote_collision", {}, add_entry(base_files, dom_a_reg, "badRemOp", "./bad-rem.mjs", "find", "storage.bad_rem")),
+            ("non_dock_prefix", {}, add_entry(base_files, dom_a_reg, "badPfxOp", "./bad-pfx.mjs", "custom_tool", "storage.bad_pfx")),
+            ("core_action_key_workspace_step", {}, add_entry(base_files, dom_a_reg, "badWsOp", "./bad-ws.mjs", "dock_bad_ws", "workspace.step")),
+            ("core_action_key_timeline", {}, add_entry(base_files, dom_a_reg, "badTlOp", "./bad-tl.mjs", "dock_bad_tl", "connection.timeline")),
+            ("core_action_key_storage_download", {}, add_entry(base_files, dom_a_reg, "badDlOp", "./bad-dl.mjs", "dock_bad_dl", "storage.download")),
+            ("core_prefix_operation", {}, add_entry(base_files, dom_a_reg, "badOpPfx", "./bad-op.mjs", "dock_bad_op", "operation.inspect")),
+            ("stale_manifest", {}, {dom_a_reg: add_entry(base_files, dom_a_reg, "onlyRegOp", "./only-reg.mjs", "dock_only_reg", "storage.only_reg")[dom_a_reg]}),
+            ("aggregator_missing_domain", {}, {REGISTRY: base_files[REGISTRY].replace("  ...STORAGE_STUDIO_OPS,\n", "")}),
+        )
+        for label, up_delta, pr_delta in conflict_pairs:
+            with self.subTest(case=label, order="normal"):
+                with self.assertRaisesRegex(RuntimeError, "REGISTRY_CONFLICT"):
+                    check_pair(up_delta, pr_delta)
+            if up_delta:
+                with self.subTest(case=label, order="reversed"):
+                    with self.assertRaisesRegex(RuntimeError, "REGISTRY_CONFLICT"):
+                        check_pair(pr_delta, up_delta)
+
+        # Monolithic revert PR passes cleanly when no domain files remain.
+        with patch.object(gate, "ROOT", root):
+            git("checkout", "-q", "--detach", merge_base)
+            for p in list(gate.DOMAIN_REG_FILES) + [gate.CORE_RESERVED]:
+                git("rm", "-q", p)
+            rev_head = commit({REGISTRY: SAMPLE_REGISTRY})
+            self.assertEqual(
+                gate.verify_merged_registry_structure(merge_base, rev_head, gate.file_changes(merge_base, rev_head), {}),
+                set(),
+            )
+
+    def test_v3_closure_guard_barriers_and_one_hop_barrier_imports(self):
+        root, git, commit = self.git_fixture()
+        lib = gate.CLIENT_LIB
+        base_files = self.domain_repo_files({
+            lib + "bridge.mjs": "import {STUDIO_OPS} from './studio-ops/registry.mjs';\nexport const b = STUDIO_OPS;\n",
+            lib + "executor.mjs": "import {STUDIO_OPS} from './studio-ops/registry.mjs';\nexport const e = STUDIO_OPS;\n",
+            lib + "storage-policy.mjs": "export const serverDownloadBudget = 1;\n",
+            STUDIO_OPS + "canvas-nodes-browser.mjs": "export const helper = () => 1;\n",
+            STUDIO_OPS + "op-a.mjs": "import {helper} from './canvas-nodes-browser.mjs';\nexport const a = helper;\n",
+            STUDIO_OPS + "op-b.mjs": "import {serverDownloadBudget} from '../storage-policy.mjs';\nexport const b = serverDownloadBudget;\n",
+            gate.CLIENT_LIB.replace("lib/", "test/") + "unrelated.test.mjs": "import {STUDIO_OPS} from '../lib/studio-ops/registry.mjs';\n",
+        })
+        merge_base = commit(base_files)
+
+        def check_pair(up_delta, pr_delta):
+            git("checkout", "-q", "--detach", merge_base)
+            target = commit(up_delta)
+            git("checkout", "-q", "--detach", merge_base)
+            head = commit(pr_delta)
+            with patch.object(gate, "ROOT", root):
+                pr_ch = gate.file_changes(merge_base, head)
+                up_ch = gate.file_changes(merge_base, target)
+                gate.verify_client_import_closure(target, head, pr_ch, up_ch)
+
+        # Positive: barrier stops leakage through registry.mjs / bridge.mjs / executor.mjs / tests.
+        check_pair(
+            {STUDIO_OPS + "storage-op.mjs": "export const storageOp = {v: 2};\n"},
+            {STUDIO_OPS + "new-sched.mjs": "export const newSched = {};\n", gate.CLIENT_LIB.replace("lib/", "test/") + "unrelated.test.mjs": "import '../lib/bridge.mjs';\n"},
+        )
+
+        # Negative in BOTH orders: ../ storage-policy.mjs, ./ canvas-nodes-browser.mjs, and 1-hop modified executor.mjs.
+        pairs = (
+            ("parent_helper", {lib + "storage-policy.mjs": "export const other = 2;\n"}, {STUDIO_OPS + "new-b.mjs": "import {serverDownloadBudget} from '../storage-policy.mjs';\n"}),
+            ("sibling_helper", {STUDIO_OPS + "canvas-nodes-browser.mjs": "export const helper = () => 2;\n"}, {STUDIO_OPS + "new-a.mjs": "import {helper} from './canvas-nodes-browser.mjs';\n"}),
+            ("direct_barrier_mod", {lib + "executor.mjs": "export const e = 2;\n"}, {STUDIO_OPS + "new-e.mjs": "import {e} from '../executor.mjs';\n"}),
+            ("barrier_one_hop_outgoing",
+             {lib + "executor.mjs": "import {serverDownloadBudget} from './storage-policy.mjs';\nexport const e = serverDownloadBudget;\n"},
+             {lib + "storage-policy.mjs": "export const renamed = 1;\n"}),
+        )
+        for label, up_d, pr_d in pairs:
+            with self.subTest(case=label, order="normal"):
+                with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
+                    check_pair(up_d, pr_d)
+            with self.subTest(case=label, order="reversed"):
+                with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
+                    check_pair(pr_d, up_d)
+
+        # Two modified barriers (bridge.mjs imports executor.mjs, executor.mjs imports node-target.mjs)
+        # must expand executor.mjs 1-hop regardless of seed pop order (independent of PYTHONHASHSEED).
+        two_barrier_base = self.domain_repo_files({
+            lib + "bridge.mjs": "import {e} from './executor.mjs';\nexport const b = e;\n",
+            lib + "executor.mjs": "import {nt} from './node-target.mjs';\nexport const e = nt;\n",
+            lib + "node-target.mjs": "export const nt = 1;\n",
+        })
+        git("checkout", "-q", "--detach", merge_base)
+        tb_base = commit(two_barrier_base)
+        tb_head = commit({
+            lib + "bridge.mjs": "import {e} from './executor.mjs';\nexport const b = e + 1;\n",
+            lib + "executor.mjs": "import {nt} from './node-target.mjs';\nexport const e = nt + 1;\n",
+        })
+        with patch.object(gate, "ROOT", root):
+            for order in (
+                [lib + "bridge.mjs", lib + "executor.mjs"],
+                [lib + "executor.mjs", lib + "bridge.mjs"],
+            ):
+                with self.subTest(case="two_barriers_order", order=order[0]):
+                    self.assertIn(lib + "node-target.mjs", gate._client_closure(order, tb_head))
+            git("checkout", "-q", "--detach", tb_base)
+            tb_up = commit({lib + "node-target.mjs": "export const nt = 2;\n"})
+            with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
+                gate.verify_client_import_closure(
+                    tb_up, tb_head, gate.file_changes(tb_base, tb_head), gate.file_changes(tb_base, tb_up),
+                )
+
+        # Lexical scanner: ignore comments/strings/raw templates, keep comments between from and specifier,
+        # handle ${...} dynamic imports, regex literals, division, and URL query/fragment/percent encoding.
+        sample_js = (
+            "// import {fake1} from './fake1.mjs';\n"
+            "/* export {fake2} from './fake2.mjs'; */\n"
+            "const s = \"import {fake3} from './fake3.mjs'\";\n"
+            "const t = `import {fake4} from './fake4.mjs' ${import('./dyn-in-tpl.mjs')}`;\n"
+            "const re = /'/g;\n"
+            "const ratio = a / b;\n"
+            "import {real1} from /* note */ './real1.mjs';\n"
+            "export {real2} /* note */ from './real2.mjs';\n"
+            "export * as ns from './real3.mjs?view=1#frag';\n"
+            "import './helper%2dmapping.mjs';\n"
+            "const meta = import.meta.url;\n"
+            "const obj = { import: 1 };\n"
+            "obj.import('./not-import.mjs');\n"
+        ).encode("utf-8")
+        self.assertEqual(
+            gate._direct_client_imports(sample_js),
+            [
+                "./dyn-in-tpl.mjs",
+                "./real1.mjs",
+                "./real2.mjs",
+                "./real3.mjs?view=1#frag",
+                "./helper%2dmapping.mjs",
+            ],
+        )
+
+        # Codex & Cursor delta regression edge cases.
+        edge_cases = (
+            ("if_regex", "if (ok) /'/.test(text);\nimport './helper.mjs';\n", ["./helper.mjs"]),
+            ("while_regex", "while (flag) /\"/.test(x);\nimport {r} from './helper.mjs';\n", ["./helper.mjs"]),
+            ("default_prop_div", "const ratio = config.default / (await import('./helper.mjs')).scale;\n", ["./helper.mjs"]),
+            ("from_alias", "import { from as build } from './helper.mjs';\n", ["./helper.mjs"]),
+            ("from_binding", "import { from } from './helper.mjs';\n", ["./helper.mjs"]),
+            ("as_from_nospace", "import{abc as from}from'./helper.mjs';\n", ["./helper.mjs"]),
+            ("default_from", "import from from './helper.mjs';\n", ["./helper.mjs"]),
+            ("ns_from", "import * as from from './helper.mjs';\n", ["./helper.mjs"]),
+            ("tpl_query_interp", "await import(`./helper.mjs?${'./fake.mjs'}`);\n", ["./helper.mjs?"]),
+            ("tpl_literal", "await import(`./helper.mjs`);\n", ["./helper.mjs"]),
+            ("spread_import", "load(...import('./helper.mjs').then(() => []));\n", ["./helper.mjs"]),
+            ("export_str_ns", "export * as \"helper-lib\" from './helper.mjs';\n", ["./helper.mjs"]),
+            ("cr_line_comment", "// hello\rimport './helper.mjs';\n", ["./helper.mjs"]),
+            ("line_continuation", "import '.\\\n/helper.mjs';\n", ["./helper.mjs"]),
+            ("for_await_regex", "for await (const x of ['a']) /'/.test(x);\nimport './helper.mjs';\n", ["./helper.mjs"]),
+            ("if_block_regex", "if (true) {}\n/'/.test('abc');\nimport './helper.mjs';\n", ["./helper.mjs"]),
+            ("catch_regex", "try { init(); } catch (e) {}\n/'/.test(String(e));\nimport {x} from './helper.mjs';\n", ["./helper.mjs"]),
+            ("of_ident_div", "const of = 10;\nconst n = of / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("dyn_import_concat", "await import('./helper.mjs' + '?v=' + Date.now());\n", ["./helper.mjs"]),
+            ("raw_invalid_unicode", "String.raw`\\u{110000}`; import './helper.mjs';\n", ["./helper.mjs"]),
+            ("else_block_regex", "const text = \"'\"; if (text) {} else {}\n/['\"]/.test(text) && await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("label_block_regex", "lbl: {}\n/'/.test('x'); await import('./helper.mjs');\n''\n", ["./helper.mjs"]),
+            ("do_block_regex", "do {} while (false); /'/.test('x'); await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("for_of_regex", "const text = \"'\"; for (const q of /['\"]/.exec(text) ?? []) await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("tpl_obj_div", "const s = `${{valueOf: () => 6} / (await import('./helper.mjs')).x}`;\n", ["./helper.mjs"]),
+            ("ternary_obj_div", "const x = a ? {k: 1} : {valueOf: () => 6} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("u2028_in_string", "const s = 'x\u2028y'; import './helper.mjs';\n", ["./helper.mjs"]),
+            ("opt_chain_default_div", "const config = {default: 6}; const n = config?.default / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("opt_chain_import_prop", "loader?.import('./helper.mjs');\n", []),
+            ("opt_chain_catch_div", "const n = promise?.catch(fn) / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("classic_for_init_of_div", "const of = 6; for (let i = of / (await import('./helper.mjs')).x; i > 0; i--) {}\n", ["./helper.mjs"]),
+            ("classic_for_cond_of_div", "const of = 6; for (let i = 0; of / (await import('./helper.mjs')).x; i--) {}\n", ["./helper.mjs"]),
+            ("classic_for_bare_of_div", "const of = 6; for (of / (await import('./helper.mjs')).x; ; ) {}\n", ["./helper.mjs"]),
+            ("for_of_rhs_of_div", "const of = 6; for (const x of of / (await import('./helper.mjs')).x) {}\n", ["./helper.mjs"]),
+            ("for_of_destruct_default_regex", "for (const {a = 1} of /['\"]/.exec(text) ?? []) await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("for_let_of_of_regex", "for (let of of /['\"]/.exec(text) ?? []) await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("obj_ternary_then_switch_case_block", "const cfg = {n: true ? 1 : 2}; switch (cfg.n) { case 1: {} /'/.test('x'); await import('./helper.mjs'); }\n", ["./helper.mjs"]),
+            ("obj_ternary_then_label_block", "const o = { k: true ? 1 : 2 }; lbl: {}\n/'/.test('x'); await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("switch_case_ternary_then_block", "switch (x) { case a ? b : c: {} /'/.test('x'); await import('./helper.mjs'); }\n", ["./helper.mjs"]),
+            ("switch_case_obj_div", "switch (3) { case {valueOf: () => 6} / (await import('./helper.mjs')).x: break; }\n", ["./helper.mjs"]),
+            ("for_obj_await_of_regex", "const obj = {}; const text = \"'\"; for (obj.await of /['\"]/.exec(text) ?? []) await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("for_typeof_of_div", "const of = 6; for (typeof of / (await import('./helper.mjs')).x; ; ) break;\n", ["./helper.mjs"]),
+            ("for_of_obj_div", "for (const x of {valueOf: () => 6} / (await import('./helper.mjs')).x > 1 ? [1] : []) {}\n", ["./helper.mjs"]),
+            ("fn_expr_div", "const f = function() {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("async_gen_expr_div", "const f = async function*() {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("arrow_fn_expr_div", "const g = async () => function() {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("class_expr_div", "const C = class extends Base {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("new_class_expr_div", "const c = new class {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("fn_expr_inner_label_block", "const f = async function() { lbl: {} /'/.test('x'); await import('./helper.mjs'); };\n", ["./helper.mjs"]),
+            ("export_def_fn_regex", "export default function() {}\n/'/.test('x'); await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("import_asi_regex", "import './a.mjs'\n/'/.test('x'); import './helper.mjs';\n", ["./a.mjs", "./helper.mjs"]),
+            ("break_lbl_asi_regex", "lbl: while (false) { break lbl\n/'/.test('x'); await import('./helper.mjs'); }\n", ["./helper.mjs"]),
+            ("arrow_asi_regex", "const f = () => {}\n/'/.test('x'); await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("r6_continue_nl_diveq", "for (let n of [6]) {\n  if (!n) continue\n  n /= (await import('./helper.mjs')).x\n}\n", ["./helper.mjs"]),
+            ("r6_return_nl_fn_decl", "async function f(skip) {\n  if (skip) return\n  function g() {}\n  /'/.test(\"'\"); await import('./helper.mjs')\n}\nawait f(false)\n", ["./helper.mjs"]),
+            ("r6_private_field_for_of", "class C {\n  #default\n  async run() {\n    for (this.#default of /['\"]/.exec(\"'\") ?? [])\n      await import('./helper.mjs')\n  }\n}\nawait new C().run()\n", ["./helper.mjs"]),
+            ("r6_let_from_nl_str_div", "let from\n'6' / (await import('./helper.mjs')).x\n", ["./helper.mjs"]),
+            ("r6_nested_class_expr", "const x = new class extends class {} {} / (await import('./helper.mjs')).x\n", ["./helper.mjs"]),
+            ("slash_in_charclass_regex", "lbl: {}\n/[/]/.test(\"'\"); await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("brace_in_regex_inside_tpl", "const s = `${(() => { if (ok) /}/g.test('}'); return import('./helper.mjs'); })()}`;\n", ["./helper.mjs"]),
+            ("private_import_method_ignored", "class C { #import(x) {} m() { this.#import('./fake.mjs'); } }\n", []),
+            ("regex_containing_import_ignored", "const r = /import('.\\/fake.mjs')/;\n", []),
+            ("many_ambiguous_slashes_linear", ("lbl: {}\n/'/.test('x');\n" * 100) + "const x = {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("prefix_inc_regex", "++/'/.lastIndex; import './helper.mjs';\n", ["./helper.mjs"]),
+            ("prefix_dec_regex", "--/'/.lastIndex; import './helper.mjs';\n", ["./helper.mjs"]),
+            ("postfix_inc_div", "let x = 1; x++ / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("class_extends_regex", "class R extends /'/.constructor {} import './helper.mjs';\n", ["./helper.mjs"]),
+            ("paren_dynamic_import", "await import(('./helper.mjs'));\n", ["./helper.mjs"]),
+            ("paren_comma_dynamic_import", "await import(('./decoy.mjs', './helper.mjs'));\n", ["./helper.mjs"]),
+            ("nested_paren_comma_dynamic_import", "await import((('./a.mjs', './b.mjs'), './helper.mjs'));\n", ["./helper.mjs"]),
+            ("paren_comma_nested_import", "await import((await import('./a.mjs'), './helper.mjs'));\n", ["./helper.mjs", "./a.mjs"]),
+            ("dynamic_import_with_options", "await import('./helper.mjs', { with: { type: 'json' } });\n", ["./helper.mjs"]),
+            ("paren_tpl_comma_interp", "await import((`./helper.mjs?${0,1}`));\n", ["./helper.mjs?"]),
+            ("tpl_comma_interp", "await import(`./helper.mjs?${0,1}`);\n", ["./helper.mjs?"]),
+            ("paren_comma_two_tpls", "await import((`./decoy.mjs?${0,1}`, `./helper.mjs?${2,3}`));\n", ["./helper.mjs?"]),
+            ("nul_escape_before_superscript", "import './helper.mjs\\0\u00b2';\n", ["./helper.mjs\x00\u00b2"]),
+            ("tpl_and_dynamic_import", "await import((`./decoy.mjs?${0,1}` && './helper.mjs'));\n", ["./decoy.mjs?", "./helper.mjs"]),
+            ("str_concat_and_dynamic_import", "await import(('./decoy.mjs' + '' && './helper.mjs'));\n", ["./decoy.mjs", "./helper.mjs"]),
+        )
+        for label, src, expected in edge_cases:
+            with self.subTest(edge=label):
+                self.assertEqual(gate._direct_client_imports(src.encode("utf-8")), expected)
+
+        fork_overflow_src = (
+            "const s = `${(() => {\n"
+            + "  ({x:(6)/2}).x / 3;\n" * 91
+            + "})()}`;\nimport './helper.mjs';\n"
+        ).encode("utf-8")
+        with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
+            gate._direct_client_imports(fork_overflow_src)
+
+        # Comments do not trigger false CLOSURE_DEP; query/percent-encoded and ./sub//../ or ./sub// imports DO trigger CLOSURE_DEP.
+        check_pair(
+            {STUDIO_OPS + "op-a.mjs": "export const a = 2;\n"},
+            {STUDIO_OPS + "comment-only.mjs": "// import {a} from './op-a.mjs';\nexport const c = 1;\n"},
+        )
+        git("checkout", "-q", "--detach", merge_base)
+        url_base = commit(self.domain_repo_files({
+            STUDIO_OPS + "helper-mapping.mjs": "export const h = 1;\n",
+            STUDIO_OPS + "helper.mjs": "export const x = 1;\n",
+            STUDIO_OPS + "sub/helper.mjs": "export const s = 1;\n",
+        }))
+        for label, imp_expr, target_rel in (
+            ("query_spec", "import {x} from './helper.mjs?view=1';\n", "helper.mjs"),
+            ("fragment_spec", "import {x} from './helper.mjs#part';\n", "helper.mjs"),
+            ("percent_spec", "import {h} from './helper%2dmapping.mjs';\n", "helper-mapping.mjs"),
+            ("double_slash_dotdot", "import {s} from './sub//../helper.mjs';\n", "sub/helper.mjs"),
+            ("double_slash", "import {s} from './sub//helper.mjs';\n", "sub/helper.mjs"),
+            ("backslash_dotdot", "import './sub\\\\..\\\\helper.mjs';\n", "helper.mjs"),
+            ("trailing_space", "import './helper.mjs ';\n", "helper.mjs"),
+            ("embedded_tab", "import './hel\\tper.mjs';\n", "helper.mjs"),
+            ("percent_dotdot", "import './sub/%2e%2e/helper.mjs';\n", "helper.mjs"),
+            ("popped_percent_2f", "import './bad%2f/../helper.mjs';\n", "helper.mjs"),
+            ("popped_percent_5c", "import './bad%5C/../helper.mjs';\n", "helper.mjs"),
+            ("popped_percent_00", "import './bad%00/../helper.mjs';\n", "helper.mjs"),
+            ("trailing_vtab_escape", "import './helper.mjs\\v';\n", "helper.mjs"),
+            ("trailing_nul_escape", "import './helper.mjs\\0';\n", "helper.mjs"),
+            ("trailing_bs_escape", "import './helper.mjs\\b';\n", "helper.mjs"),
+            ("trailing_ff_escape", "import './helper.mjs\\f';\n", "helper.mjs"),
+        ):
+            target_file = STUDIO_OPS + target_rel
+            git("checkout", "-q", "--detach", url_base)
+            u_up = commit({target_file: "export const changed = 2;\n"})
+            git("checkout", "-q", "--detach", url_base)
+            u_head = commit({STUDIO_OPS + "url-consumer.mjs": imp_expr})
+            with self.subTest(case=label):
+                with patch.object(gate, "ROOT", root):
+                    with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
+                        gate.verify_client_import_closure(
+                            u_up, u_head, gate.file_changes(url_base, u_head), gate.file_changes(url_base, u_up),
+                        )
+
+        git("checkout", "-q", "--detach", merge_base)
+        pct_dir_base = commit(self.domain_repo_files({
+            STUDIO_OPS + "test%20data/helper.mjs": "export const h = 1;\n",
+            STUDIO_OPS + "test%20data/mid.mjs": "import './helper.mjs';\n",
+            STUDIO_OPS + "dir%2ename/helper.mjs": "export const d = 1;\n",
+            STUDIO_OPS + "dir%2ename/a.mjs": "import './helper.mjs';\n",
+            STUDIO_OPS + "sub%2f/helper.mjs": "export const s = 1;\n",
+            STUDIO_OPS + "sub%2f/a.mjs": "import './helper.mjs';\n",
+        }))
+        for label, target_file, head_files in (
+            ("pct20_dir_not_redecoded", STUDIO_OPS + "test%20data/helper.mjs", {STUDIO_OPS + "consumer.mjs": "import './test%2520data/mid.mjs';\n"}),
+            ("pct2e_dir_not_redecoded", STUDIO_OPS + "dir%2ename/helper.mjs", {STUDIO_OPS + "dir%2ename/a.mjs": "import './helper.mjs';\nexport const v = 2;\n"}),
+            ("pct2f_dir_not_rejected", STUDIO_OPS + "sub%2f/helper.mjs", {STUDIO_OPS + "sub%2f/a.mjs": "import './helper.mjs';\nexport const v = 2;\n"}),
+        ):
+            git("checkout", "-q", "--detach", pct_dir_base)
+            p_up = commit({target_file: "export const changed = 2;\n"})
+            git("checkout", "-q", "--detach", pct_dir_base)
+            p_head = commit(head_files)
+            with self.subTest(case=label):
+                with patch.object(gate, "ROOT", root):
+                    with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
+                        gate.verify_client_import_closure(
+                            p_up, p_head, gate.file_changes(pct_dir_base, p_head), gate.file_changes(pct_dir_base, p_up),
+                        )
+
+    def test_merged_skill_links_reachability_and_dock_tool_contracts(self):
+        root, git, commit = self.git_fixture()
+        base_files = self.domain_repo_files()
+        s = gate.SKILL
+        base_files[s + "SKILL.md"] = "# Skill\n[idx](references/studio/index-storage.md)\n"
+        base_files[s + "references/studio/index-storage.md"] = (
+            "# Storage\n[soap](connections-soap.md)\n"
+            + "\n".join(
+                f"dock_{rpath.removeprefix(STUDIO_OPS + 'registry-').removesuffix('.mjs').replace('-', '_')}_op"
+                for rpath in sorted(gate.DOMAIN_REGISTRY_EXPORTS)
+            )
+            + "\n"
+        )
+        base_files[s + "references/studio/connections-soap.md"] = "# SOAP\n"
+        merge_base = commit(base_files)
+
+        def check_pair(up_del, up_add, pr_del, pr_add):
+            git("checkout", "-q", "--detach", merge_base)
+            for p in up_del:
+                git("rm", "-q", p)
+            for p, content in up_add.items():
+                fp = root / p
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text(content, encoding="utf-8")
+                git("add", p)
+            git("commit", "-q", "--allow-empty", "-m", "up")
+            target = git("rev-parse", "HEAD").strip()
+
+            git("checkout", "-q", "--detach", merge_base)
+            for p in pr_del:
+                git("rm", "-q", p)
+            for p, content in pr_add.items():
+                fp = root / p
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text(content, encoding="utf-8")
+                git("add", p)
+            git("commit", "-q", "--allow-empty", "-m", "pr")
+            head = git("rev-parse", "HEAD").strip()
+
+            with patch.object(gate, "ROOT", root):
+                gate.verify_merged_skill_links(target, head, gate.file_changes(merge_base, head), gate.file_changes(merge_base, target))
+
+        # Cross-domain rename breaking reachable connections-soap.md link in both orders.
+        up_add = {s + "references/studio/connections-soap-v2.md": "# SOAP v2\n", s + "references/studio/index-storage.md": base_files[s + "references/studio/index-storage.md"].replace("connections-soap.md", "connections-soap-v2.md")}
+        pr_add = {s + "references/studio/other-note.md": "[soap](connections-soap.md)\n"}
+        with self.subTest(case="rename_normal"):
+            with self.assertRaisesRegex(RuntimeError, "SKILL_LINK_CONFLICT: missing"):
+                check_pair([s + "references/studio/connections-soap.md"], up_add, [], pr_add)
+        with self.subTest(case="rename_reversed"):
+            with self.assertRaisesRegex(RuntimeError, "SKILL_LINK_CONFLICT: missing"):
+                check_pair([], pr_add, [s + "references/studio/connections-soap.md"], up_add)
+
+        # Unmentioned studio tool and unknown dock_* token fail.
+        with self.subTest(case="unmentioned_tool"):
+            with self.assertRaisesRegex(RuntimeError, "SKILL_LINK_CONFLICT: unmentioned"):
+                check_pair([], {}, [], {s + "references/studio/index-storage.md": "# Storage\n[soap](connections-soap.md)\n"})
+        with self.subTest(case="unknown_dock_token"):
+            with self.assertRaisesRegex(RuntimeError, "SKILL_LINK_CONFLICT: unknown tool"):
+                check_pair([], {}, [], {s + "references/studio/connections-soap.md": "# SOAP\nUse `dock_does_not_exist`.\n"})
+        with self.subTest(case="index_not_trivial_rebase"):
+            git("checkout", "-q", "--detach", merge_base)
+            idx_path = s + "references/studio/index-storage.md"
+            prev = commit({idx_path: base_files[idx_path] + "rev1\n"})
+            git("checkout", "-q", "--detach", merge_base)
+            new_base = commit({"unrelated.txt": "u\n"})
+            rebased = commit({idx_path: base_files[idx_path] + "rev2\n"})
+            with patch.object(gate, "ROOT", root), self.assertRaisesRegex(RuntimeError, "REVIEW_REQUIRED"):
+                gate.verify_trivial_rebase(prev, rebased, new_base)
+        with self.subTest(case="root_registry_and_core_reserved_never_trivial_rebase"):
+            git("checkout", "-q", "--detach", merge_base)
+            prev = commit({gate.CORE_RESERVED: base_files[gate.CORE_RESERVED] + "\n"})
+            git("checkout", "-q", "--detach", merge_base)
+            new_base = commit({"unrelated.txt": "u2\n"})
+            rebased = commit({gate.CORE_RESERVED: base_files[gate.CORE_RESERVED] + "\n"})
+            with patch.object(gate, "ROOT", root), self.assertRaisesRegex(RuntimeError, "REVIEW_REQUIRED"):
+                gate.verify_trivial_rebase(prev, rebased, new_base)

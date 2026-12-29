@@ -1,0 +1,50 @@
+[
+  {
+    "module": "./connection-rest-scenario.mjs",
+    "symbol": "connectionRestScenarioOp",
+    "tool": "dock_connection_rest_scenario",
+    "action_key": "connection.rest.scenario"
+  },
+  {
+    "module": "./connection-rest-wizard.mjs",
+    "symbol": "connectionRestWizardOp",
+    "tool": "dock_connection_rest",
+    "action_key": "connection.rest"
+  },
+  {
+    "module": "./connection-soap.mjs",
+    "symbol": "connectionSoapOp",
+    "tool": "dock_connection_soap",
+    "action_key": "connection.soap"
+  },
+  {
+    "module": "./connection-xsd-scenario.mjs",
+    "symbol": "connectionXsdScenarioOp",
+    "tool": "dock_connection_xsd_scenario",
+    "action_key": "connection.xsd.scenario"
+  },
+  {
+    "module": "./connection-xsd-wizard.mjs",
+    "symbol": "connectionXsdWizardOp",
+    "tool": "dock_connection_xsd",
+    "action_key": "connection.xsd"
+  },
+  {
+    "module": "./soap-request.mjs",
+    "symbol": "soapRequestOp",
+    "tool": "dock_soap_request",
+    "action_key": "soap.request"
+  },
+  {
+    "module": "./web-services-modes.mjs",
+    "symbol": "webServicesModesOp",
+    "tool": "dock_web_services_modes",
+    "action_key": "web_services.modes"
+  },
+  {
+    "module": "./web-services.mjs",
+    "symbol": "webServicesOp",
+    "tool": "dock_web_services",
+    "action_key": "web_services.registry"
+  }
+]

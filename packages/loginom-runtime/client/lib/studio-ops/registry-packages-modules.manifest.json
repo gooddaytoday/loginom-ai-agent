@@ -1,0 +1,32 @@
+[
+  {
+    "module": "./access-manage.mjs",
+    "symbol": "accessManageOp",
+    "tool": "dock_access_manage",
+    "action_key": "access.manage"
+  },
+  {
+    "module": "./derived-component.mjs",
+    "symbol": "derivedComponentOp",
+    "tool": "dock_derived_component",
+    "action_key": "scenario.derived_component"
+  },
+  {
+    "module": "./module-scenario.mjs",
+    "symbol": "moduleScenarioOp",
+    "tool": "dock_module_scenario_open",
+    "action_key": "module.scenario.open"
+  },
+  {
+    "module": "./submodel-access.mjs",
+    "symbol": "submodelAccessOp",
+    "tool": "dock_submodel_access",
+    "action_key": "scenario.submodel.access"
+  },
+  {
+    "module": "./submodel-structure.mjs",
+    "symbol": "submodelStructureOp",
+    "tool": "dock_submodel_structure",
+    "action_key": "submodel.structure"
+  }
+]

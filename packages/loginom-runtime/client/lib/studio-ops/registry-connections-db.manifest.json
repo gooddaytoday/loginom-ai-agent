@@ -1,0 +1,74 @@
+[
+  {
+    "module": "./connection-card.mjs",
+    "symbol": "connectionCardOp",
+    "tool": "dock_connection_card",
+    "action_key": "connection.card"
+  },
+  {
+    "module": "./connection-clickhouse.mjs",
+    "symbol": "connectionClickHouseOp",
+    "tool": "dock_connection_clickhouse",
+    "action_key": "connection.clickhouse"
+  },
+  {
+    "module": "./connection-dialog.mjs",
+    "symbol": "connectionDialogOp",
+    "tool": "dock_connection_dialog",
+    "action_key": "connection.dialog"
+  },
+  {
+    "module": "./connection-manage.mjs",
+    "symbol": "connectionManageOp",
+    "tool": "dock_connection_manage",
+    "action_key": "connection.manage"
+  },
+  {
+    "module": "./connection-postgres-manage.mjs",
+    "symbol": "connectionPostgresManageOp",
+    "tool": "dock_connection_postgres_manage",
+    "action_key": "connection.postgres.manage"
+  },
+  {
+    "module": "./connection-postgres.mjs",
+    "symbol": "connectionPostgresOp",
+    "tool": "dock_connection_postgres",
+    "action_key": "connection.postgres"
+  },
+  {
+    "module": "./connection-selection.mjs",
+    "symbol": "connectionSelectionOp",
+    "tool": "dock_connection_selection",
+    "action_key": "connection.selection"
+  },
+  {
+    "module": "./connection-sqlite-manage.mjs",
+    "symbol": "connectionSqliteManageOp",
+    "tool": "dock_connection_sqlite_manage",
+    "action_key": "connection.sqlite.manage"
+  },
+  {
+    "module": "./connection-sqlite-ops.mjs",
+    "symbol": "connectionSqliteOp",
+    "tool": "dock_connection_sqlite",
+    "action_key": "connection.sqlite"
+  },
+  {
+    "module": "./connection-ui.mjs",
+    "symbol": "connectionUiOp",
+    "tool": "dock_connection_ui",
+    "action_key": "connection.ui"
+  },
+  {
+    "module": "./connection-warehouse-manage.mjs",
+    "symbol": "connectionWarehouseManageOp",
+    "tool": "dock_connection_warehouse_manage",
+    "action_key": "connection.warehouse.manage"
+  },
+  {
+    "module": "./connection-warehouse.mjs",
+    "symbol": "connectionWarehouseOp",
+    "tool": "dock_connection_warehouse",
+    "action_key": "connection.warehouse"
+  }
+]

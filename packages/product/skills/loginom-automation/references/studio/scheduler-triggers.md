@@ -1,8 +1,8 @@
 # Scheduler triggers and task variables
 
-In prepared Studio 7.4.2, use `dock_scheduler_jobs` to open and list tasks.
-Pass `operation_id`, `document_id`, `workflow_id`, `command`, and exactly one
-owned task in `jobs: [{user_name, guid}]`. Use a fresh operation ID per request.
+In prepared Studio 7.4.2, use `dock_scheduler_triggers` (after listing tasks
+with `dock_scheduler_jobs`). Pass a fresh `operation_id`, `document_id`,
+`workflow_id`, `command`, and one owned task in `jobs: [{user_name, guid}]`.
 
 - `inspect_triggers` reads main settings, schedule, dependencies, startup,
   variables, execution, destination selector and OpenID button availability.

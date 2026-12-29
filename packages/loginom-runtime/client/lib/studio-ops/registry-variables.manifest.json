@@ -1,0 +1,50 @@
+[
+  {
+    "module": "./package-variable.mjs",
+    "symbol": "packageVariableDeleteOp",
+    "tool": "dock_package_variable_delete",
+    "action_key": "package.variable.delete"
+  },
+  {
+    "module": "./package-variable.mjs",
+    "symbol": "packageVariableOp",
+    "tool": "dock_package_variable_create",
+    "action_key": "package.variable.create"
+  },
+  {
+    "module": "./package-variable.mjs",
+    "symbol": "packageVariableUpdateOp",
+    "tool": "dock_package_variable_update",
+    "action_key": "package.variable.update"
+  },
+  {
+    "module": "./scenario-variable-read.mjs",
+    "symbol": "scenarioVariableReadOp",
+    "tool": "dock_scenario_variable_read",
+    "action_key": "scenario.variable.read"
+  },
+  {
+    "module": "./variables-copy.mjs",
+    "symbol": "variablesCopyOp",
+    "tool": "dock_variables_copy",
+    "action_key": "variables.copy"
+  },
+  {
+    "module": "./variables-mapping.mjs",
+    "symbol": "variablesMappingOp",
+    "tool": "dock_variables_mapping",
+    "action_key": "studio.variables.mapping"
+  },
+  {
+    "module": "./variables-package-list.mjs",
+    "symbol": "packageVariablesListOp",
+    "tool": "dock_package_variable_list",
+    "action_key": "package.variable.list"
+  },
+  {
+    "module": "./variables-scenario-link.mjs",
+    "symbol": "variablesScenarioLinkOp",
+    "tool": "dock_variables_scenario_link",
+    "action_key": "studio.variables.scenario_link"
+  }
+]
