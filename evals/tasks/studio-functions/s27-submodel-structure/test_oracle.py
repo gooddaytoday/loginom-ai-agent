@@ -217,11 +217,22 @@ class TestOracle(unittest.TestCase):
             unit = ET.fromstring(archive.read("Unit_0/Unit.xml"))
         model, = unit.findall("WorkFlow/Nodes/Item")
         engine = model.find("Component/Engine")
-        child, = engine.findall("ModelUnit/WorkFlow/Nodes/Item")
+        model_unit = engine.find("ModelUnit")
+        child, = model_unit.findall("WorkFlow/Nodes/Item")
         xsi_type = "{http://www.w3.org/2001/XMLSchema-instance}type"
+        self.assertEqual(model.get("VendorGuid"), "a38d1b44-ce57-4f4c-9357-2adb8697d6f3")
         self.assertEqual(engine.get(xsi_type), "TBGModelGenericComponentEngine")
         self.assertEqual(child.find("Component/Engine").get(xsi_type), "TBGCalcVariables")
         self.assertEqual((model.get("Guid"), model.get("DisplayName")), (oracle.SUBMODEL, "Проверка структуры"))
         self.assertEqual((child.get("Guid"), child.get("DisplayName")), (oracle.INNER_NODE, "Внутренний расчёт"))
+        for node in (model, child):
+            self.assertEqual(node.get("Visibility", "mvPrivate"), "mvPrivate")
+        self.assertCountEqual(
+            [(node.get("Name"), node.find("Component").get(xsi_type))
+             for node in model_unit.findall("WorkFlow/ServiceNodes/Item")],
+            [("VariablesNode", None), ("InputNode", "TBGModelInputComponent"),
+             ("OutputNode", "TBGModelOutputComponent")],
+        )
+        self.assertIsNotNone(model_unit.find("ModelViews"))
         self.assertIsNotNone(model.find("Position"))
         self.assertIsNotNone(child.find("Position"))
