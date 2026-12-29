@@ -1,5 +1,6 @@
 import {visualizerCardOp} from './visualizer-card.mjs';
 import {visualizerTableOp} from './visualizer-table.mjs';
+import {visualizerTableFilterPickerOp} from './visualizer-table-filter-picker.mjs';
 import {visualizerTableLayoutOp} from './visualizer-table-layout.mjs';
 import {visualizerTableManageOp} from './visualizer-table-manage.mjs';
 import {visualizerTableDetailOp} from './visualizer-table-detail.mjs';
@@ -20,6 +21,7 @@ import {reportsGroupsOp, reportsListOp} from './reports-groups.mjs';
 export const VISUALIZERS_TABLE_CUBE_STUDIO_OPS = Object.freeze([
   visualizerCardOp,
   visualizerTableOp,
+  visualizerTableFilterPickerOp,
   visualizerTableLayoutOp,
   visualizerTableManageOp,
   visualizerTableDetailOp,
