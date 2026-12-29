@@ -3062,6 +3062,19 @@ class MergeGateTest(unittest.TestCase):
             ("tpl_obj_div", "const s = `${{valueOf: () => 6} / (await import('./helper.mjs')).x}`;\n", ["./helper.mjs"]),
             ("ternary_obj_div", "const x = a ? {k: 1} : {valueOf: () => 6} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
             ("u2028_in_string", "const s = 'x\u2028y'; import './helper.mjs';\n", ["./helper.mjs"]),
+            ("opt_chain_default_div", "const config = {default: 6}; const n = config?.default / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("opt_chain_import_prop", "loader?.import('./helper.mjs');\n", []),
+            ("opt_chain_catch_div", "const n = promise?.catch(fn) / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("classic_for_init_of_div", "const of = 6; for (let i = of / (await import('./helper.mjs')).x; i > 0; i--) {}\n", ["./helper.mjs"]),
+            ("classic_for_cond_of_div", "const of = 6; for (let i = 0; of / (await import('./helper.mjs')).x; i--) {}\n", ["./helper.mjs"]),
+            ("classic_for_bare_of_div", "const of = 6; for (of / (await import('./helper.mjs')).x; ; ) {}\n", ["./helper.mjs"]),
+            ("for_of_rhs_of_div", "const of = 6; for (const x of of / (await import('./helper.mjs')).x) {}\n", ["./helper.mjs"]),
+            ("for_of_destruct_default_regex", "for (const {a = 1} of /['\"]/.exec(text) ?? []) await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("for_let_of_of_regex", "for (let of of /['\"]/.exec(text) ?? []) await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("obj_ternary_then_switch_case_block", "const cfg = {n: true ? 1 : 2}; switch (cfg.n) { case 1: {} /'/.test('x'); await import('./helper.mjs'); }\n", ["./helper.mjs"]),
+            ("obj_ternary_then_label_block", "const o = { k: true ? 1 : 2 }; lbl: {}\n/'/.test('x'); await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("switch_case_ternary_then_block", "switch (x) { case a ? b : c: {} /'/.test('x'); await import('./helper.mjs'); }\n", ["./helper.mjs"]),
+            ("switch_case_obj_div", "switch (3) { case {valueOf: () => 6} / (await import('./helper.mjs')).x: break; }\n", ["./helper.mjs"]),
         )
         for label, src, expected in edge_cases:
             with self.subTest(edge=label):

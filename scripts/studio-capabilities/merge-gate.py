@@ -58,10 +58,11 @@ JS_REGEX_PREFIX_KEYWORDS = frozenset({
     "delete", "yield", "await", "else", "do", "instanceof", "export", "default",
 })
 JS_OBJ_PREFIX_KEYWORDS = frozenset({
-    "return", "typeof", "in", "throw", "new", "void", "delete", "yield", "await", "instanceof",
+    "return", "typeof", "case", "in", "throw", "new", "void", "delete", "yield", "await", "instanceof",
 })
 JS_OBJ_PREFIX_PUNCT = frozenset("=([,?+-*/%!~&|^<>")
 JS_REGEX_PREFIX_PUNCT = frozenset("([{,;:=!?&|^~+-*%<>/")
+JS_MEMBER_OPS_TOKS = frozenset({("PUNCT", "."), ("PUNCT", "?.")})
 MARKDOWN_LINK = re.compile(r'\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)')
 EXTERNAL_SCHEME = re.compile(r"^(?:https?:|viking:|mailto:|#)", re.I)
 DOCK_TOKEN = re.compile(r"(?:loginom_)?(dock_[a-z0-9_]+)(\*(?!\*))?")
@@ -762,15 +763,14 @@ def verify_merged_registry_structure(target_base, head, pr_changes, upstream_cha
 def _scan_js_tokens(text):
     n = len(text)
     i = 0
-    brace_depth = 0
-    template_braces = []
-    paren_stack = []
-    brace_stack = []
-    ternary_depth = 0
+    stack = [{"kind": "root", "paren_ctx": None, "ternary": 0, "for_rhs_or_classic": False}]
     colon_was_expr = False
     regex_allowed = True
     prev_tok = None
     prev_prev_tok = None
+
+    def push_frame(kind, paren_ctx=None):
+        stack.append({"kind": kind, "paren_ctx": paren_ctx, "ternary": 0, "for_rhs_or_classic": False})
 
     def emit(tok):
         nonlocal prev_tok, prev_prev_tok
@@ -799,7 +799,6 @@ def _scan_js_tokens(text):
         return pos + 1, {"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt)
 
     def read_template_chunk(pos):
-        nonlocal brace_depth
         buf = []
         while pos < n:
             ch = text[pos]
@@ -810,8 +809,7 @@ def _scan_js_tokens(text):
             if ch == "`":
                 return pos + 1, "".join(buf), "END"
             if ch == "$" and pos + 1 < n and text[pos + 1] == "{":
-                brace_depth += 1
-                template_braces.append(brace_depth)
+                push_frame("tpl")
                 return pos + 2, "".join(buf), "EXPR"
             buf.append(ch)
             pos += 1
@@ -891,12 +889,24 @@ def _scan_js_tokens(text):
             while j < n and (text[j].isalnum() or text[j] in ("_", "$")):
                 j += 1
             ident = text[i:j]
-            is_member = prev_tok == ("PUNCT", ".")
+            before_tok = prev_tok
+            is_member = before_tok in JS_MEMBER_OPS_TOKS
+            top = stack[-1]
+            is_for_of_kw = (
+                ident == "of"
+                and not is_member
+                and top["kind"] == "paren"
+                and top["paren_ctx"] == "for"
+                and not top["for_rhs_or_classic"]
+                and (
+                    before_tok in (("PUNCT", "]"), ("PUNCT", "}"), ("PUNCT", ")"))
+                    or (before_tok is not None and before_tok[0] == "IDENT" and before_tok[1] not in ("let", "const", "var", "await"))
+                )
+            )
+            if not is_member and top["kind"] == "paren" and top["paren_ctx"] == "for" and (is_for_of_kw or ident == "in"):
+                top["for_rhs_or_classic"] = True
             yield emit(("IDENT", ident))
-            regex_allowed = (
-                (ident in JS_REGEX_PREFIX_KEYWORDS)
-                or (ident == "of" and bool(paren_stack) and paren_stack[-1] == "for")
-            ) and not is_member
+            regex_allowed = ((ident in JS_REGEX_PREFIX_KEYWORDS) or is_for_of_kw) and not is_member
             i = j
             continue
         if ch.isdigit():
@@ -928,45 +938,55 @@ def _scan_js_tokens(text):
             i += 2
             continue
         if ch == "?":
-            ternary_depth += 1
+            stack[-1]["ternary"] += 1
         elif ch == ":":
-            if brace_stack and brace_stack[-1] == "obj":
+            if stack[-1]["ternary"] > 0:
                 colon_was_expr = True
-            elif ternary_depth > 0:
-                colon_was_expr = True
-                ternary_depth -= 1
+                stack[-1]["ternary"] -= 1
             else:
-                colon_was_expr = False
+                colon_was_expr = stack[-1]["kind"] == "obj"
         if ch in ("+", "-") and i + 1 < n and text[i + 1] == ch:
             yield emit(("PUNCT", ch + ch))
             regex_allowed = False
             i += 2
             continue
         if ch == "(":
-            if (prev_tok == ("IDENT", "for") and prev_prev_tok != ("PUNCT", ".")) or (
+            if (prev_tok == ("IDENT", "for") and prev_prev_tok not in JS_MEMBER_OPS_TOKS) or (
                 prev_tok == ("IDENT", "await") and prev_prev_tok == ("IDENT", "for")
             ):
                 ctx = "for"
             elif (
                 prev_tok in (("IDENT", "if"), ("IDENT", "while"), ("IDENT", "with"), ("IDENT", "catch"))
-                and prev_prev_tok != ("PUNCT", ".")
+                and prev_prev_tok not in JS_MEMBER_OPS_TOKS
             ):
                 ctx = "cond"
             else:
                 ctx = "expr"
-            paren_stack.append(ctx)
+            push_frame("paren", ctx)
             yield emit(("PUNCT", ch))
             regex_allowed = True
             i += 1
             continue
         if ch == ")":
-            ctx = paren_stack.pop() if paren_stack else "expr"
+            ctx = stack.pop()["paren_ctx"] if len(stack) > 1 and stack[-1]["kind"] == "paren" else "expr"
             yield emit(("PUNCT", ch))
             regex_allowed = ctx in ("cond", "for")
             i += 1
             continue
+        if ch == "[":
+            push_frame("bracket")
+            yield emit(("PUNCT", ch))
+            regex_allowed = True
+            i += 1
+            continue
+        if ch == "]":
+            if len(stack) > 1 and stack[-1]["kind"] == "bracket":
+                stack.pop()
+            yield emit(("PUNCT", ch))
+            regex_allowed = False
+            i += 1
+            continue
         if ch == "{":
-            brace_depth += 1
             is_obj = (
                 prev_tok is not None
                 and (
@@ -979,15 +999,18 @@ def _scan_js_tokens(text):
                             or (prev_tok[1] == ":" and colon_was_expr)
                         )
                     )
-                    or (prev_tok[0] == "IDENT" and prev_tok[1] in JS_OBJ_PREFIX_KEYWORDS and prev_prev_tok != ("PUNCT", "."))
+                    or (prev_tok[0] == "IDENT" and prev_tok[1] in JS_OBJ_PREFIX_KEYWORDS and prev_prev_tok not in JS_MEMBER_OPS_TOKS)
                     or (prev_tok == ("IDENT", "default") and prev_prev_tok == ("IDENT", "export"))
                 )
             )
-            brace_stack.append("obj" if is_obj else "block")
-        elif ch == "}":
-            if template_braces and brace_depth == template_braces[-1]:
-                template_braces.pop()
-                brace_depth -= 1
+            push_frame("obj" if is_obj else "block")
+            yield emit(("PUNCT", ch))
+            regex_allowed = True
+            i += 1
+            continue
+        if ch == "}":
+            if stack[-1]["kind"] == "tpl":
+                stack.pop()
                 i, chunk, end_kind = read_template_chunk(i + 1)
                 if end_kind == "END":
                     yield emit(("TEMPLATE_TAIL", chunk))
@@ -996,12 +1019,15 @@ def _scan_js_tokens(text):
                     yield emit(("TEMPLATE_MIDDLE", chunk))
                     regex_allowed = True
                 continue
-            brace_depth = max(0, brace_depth - 1)
-            bctx = brace_stack.pop() if brace_stack else "block"
+            bctx = stack.pop()["kind"] if len(stack) > 1 and stack[-1]["kind"] in ("obj", "block") else "block"
             yield emit(("PUNCT", ch))
             regex_allowed = bctx == "block"
             i += 1
             continue
+        if ch in ("=", ";", ",") and stack[-1]["kind"] == "paren" and stack[-1]["paren_ctx"] == "for":
+            stack[-1]["for_rhs_or_classic"] = True
+        if ch == ";" and stack[-1]["kind"] in ("root", "block"):
+            stack[-1]["ternary"] = 0
         yield emit(("PUNCT", ch))
         regex_allowed = ch in JS_REGEX_PREFIX_PUNCT
         i += 1
@@ -1020,11 +1046,11 @@ def _direct_client_imports(source_bytes):
         if kind != "IDENT":
             continue
         prev = tokens[i - 1] if i > 0 else None
-        if prev == ("PUNCT", "."):
+        if prev in JS_MEMBER_OPS_TOKS:
             continue
         if value == "import" and i + 1 < n:
             nxt_kind, nxt_val = tokens[i + 1]
-            if (nxt_kind, nxt_val) == ("PUNCT", "."):
+            if (nxt_kind, nxt_val) in JS_MEMBER_OPS_TOKS:
                 continue
             if (nxt_kind, nxt_val) == ("PUNCT", "("):
                 if i + 3 < n and tokens[i + 2][0] == "STRING" and tokens[i + 3] in (("PUNCT", ")"), ("PUNCT", ","), ("PUNCT", "+")):
