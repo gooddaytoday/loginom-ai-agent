@@ -17,6 +17,99 @@ test('clicks the load item and exact typed option, then verifies the applied fil
   assert.equal(result.output.package_saved,false);
 });
 
+test('clicks both numeric bounds and verifies the inclusive interval and rows',async()=>{
+  const studio=filterFixture({dataType:4,dataKind:2});
+  const result=await studio.run({operator:'between',lower:2,upper:5});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(studio.events,['open interval','load',2,5,'interval OK','apply']);
+  assert.deepEqual(result.output.condition,{field:'Quantity',operator:'between',lower:2,upper:5});
+  assert.equal(result.output.row_count,4);
+  assert.deepEqual(result.output.rows,[['2'],['3'],['4'],['5']]);
+  assert.equal(result.output.package_saved,false);
+});
+
+test('keeps reversed interval bounds in their requested slots',async()=>{
+  const studio=filterFixture({dataType:4,dataKind:2});
+  const result=await studio.run({operator:'between',lower:6,upper:2});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(studio.events,['open interval','load',6,2,'interval OK','apply']);
+  assert.deepEqual(result.output.condition,{field:'Quantity',operator:'between',lower:6,upper:2});
+  assert.equal(result.output.row_count,0);
+  assert.deepEqual(result.output.rows,[]);
+});
+
+test('replaces an interval with not_between and verifies the outside rows',async()=>{
+  const initial={data:{Name:'Quantity',DataType:4,RelationType:8,CompareValueLowerBound:2,CompareValueUpperBound:5}};
+  const studio=filterFixture({dataType:4,dataKind:2,initial:[initial]});
+  const result=await studio.run({operator:'not_between',lower:3,upper:6,replace_existing:true});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(studio.events,['open interval','load',3,6,'interval OK','apply']);
+  assert.deepEqual(result.output.condition,{field:'Quantity',operator:'not_between',lower:3,upper:6});
+  assert.equal(result.output.row_count,3);
+  assert.deepEqual(result.output.rows,[['1'],['2'],['7']]);
+});
+
+for (const [upper,options,code] of [
+  [99,{},'TABLE_FILTER_VALUE_UNAVAILABLE'],
+  [6,{upperEntries:['6']},'TABLE_FILTER_VALUE_UNAVAILABLE'],
+  [6,{upperEntries:[6,6]},'TABLE_FILTER_VALUE_AMBIGUOUS'],
+  [6,{upperTotalDelta:1},'TABLE_FILTER_LIST_UNCONFIRMED'],
+]) {
+  test('cancels the nested interval then BrowseFilter on '+code+' with upper '+upper,async()=>{
+    const studio=filterFixture({
+      dataType:4,dataKind:2,initial:[savedInterval],...options,
+    });
+    const result=await studio.run({operator:'between',lower:4,upper,replace_existing:true});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error.code,code);
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(studio.events,['open interval','load',4,'Escape','interval cancel','filter cancel']);
+    assert.deepEqual(studio.saved(),[savedInterval]);
+    assert.deepEqual(studio.values(),[1,2,7]);
+  });
+}
+
+test('rechecks the first bound display after selecting the second bound',async()=>{
+  const studio=filterFixture({dataType:4,dataKind:2,changedLowerDisplay:true});
+  const result=await studio.run({operator:'between',lower:2,upper:5});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(studio.events,['open interval','load',2,5,'interval cancel','filter cancel']);
+  assert.deepEqual(studio.saved(),[]);
+});
+
+test('refuses interval dropdowns for a continuous integer before changing the draft',async()=>{
+  const studio=filterFixture({dataType:4,initial:[savedInterval]});
+  const result=await studio.run({operator:'between',lower:2,upper:5,replace_existing:true});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'TABLE_FILTER_OPERATOR_UNSUPPORTED');
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(studio.events,[]);
+  assert.deepEqual(studio.saved(),[savedInterval]);
+});
+
+test('requires permission to replace a disabled interval',async()=>{
+  const studio=filterFixture({dataType:4,dataKind:2,initial:[savedInterval],initiallyEnabled:false});
+  const result=await studio.run({operator:'between',lower:2,upper:5});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.code,'TABLE_FILTER_REPLACE_REQUIRED');
+  assert.equal(result.cleanup_complete,true);
+  assert.deepEqual(studio.events,[]);
+  assert.deepEqual(studio.saved(),[savedInterval]);
+});
+
+test('validates interval operands before opening Studio',async()=>{
+  const studio=filterFixture({dataType:4,dataKind:2});
+  for (const operands of [
+    {lower:2},{lower:'2',upper:5},{lower:2.5,upper:5},
+    {lower:0,upper:Number.MAX_SAFE_INTEGER+1},{lower:2,upper:5,value:'2'},
+    {lower:2,upper:5,case_sensitive:true},
+  ]) {
+    await assert.rejects(studio.run({operator:'between',...operands}),/Invalid parameters|Interval requires|Filter integer/);
+  }
+  assert.deepEqual(studio.events,[]);
+});
+
 test('does not confirm safe cancellation if the original result rows changed',async()=>{
   const studio=filterFixture({changeRowsOnCancel:true});
   const result=await studio.run({value:'Missing'});
@@ -95,11 +188,16 @@ test('refuses a continuous integer field before editing the filter',async()=>{
   assert.deepEqual(studio.events,[]);
 });
 
+const savedInterval={data:{
+  Name:'Quantity',DataType:4,RelationType:9,CompareValueLowerBound:3,CompareValueUpperBound:6,
+}};
+
 const savedCondition={data:{Name:'Category',DataType:5,RelationType:0,CompareValue:'Beta',CaseSensitive:true}};
 
 function filterFixture({
   initial=[], initiallyEnabled=initial.length>0, entries=['Beta','Alpha','alpha','Alpha tail'],
-  extraTotal=0, foreignPicker=false, changeRowsOnCancel=false, dataType=5, delayedReadback=false,
+  extraTotal=0, foreignPicker=false, changeRowsOnCancel=false, dataType=5, dataKind=1, delayedReadback=false,
+  upperEntries, upperTotalDelta=0, changedLowerDisplay=false,
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
@@ -134,18 +232,27 @@ function filterFixture({
   class BrowseViewVendor {}
   class BrowseView {}
   let saved=structuredClone(initial), enabled=initiallyEnabled;
-  const tableValues=['Beta','Alpha','alpha','Alpha tail'];
-  let values=tableValues;
+  const interval=dataType===4;
+  const name=interval?'Quantity':'Category';
+  const tableValues=interval?[1,2,3,4,5,6,7]:['Beta','Alpha','alpha','Alpha tail'];
+  const filterValues=({RelationType,CompareValue,CompareValueLowerBound:lower,CompareValueUpperBound:upper})=>{
+    if (RelationType===8) return tableValues.filter(value=>value>=lower && value<=upper);
+    if (RelationType===9) return tableValues.filter(value=>value<lower || value>upper);
+    const query=CompareValue.toLowerCase();
+    return tableValues.filter(value=>RelationType===12
+      ?value.toLowerCase().includes(query):value.toLowerCase()<query);
+  };
+  let values=enabled && interval?filterValues(saved[0].data):tableValues;
   const proxy={FPageIndex:0,FPageSize:10,FTotalRowCount:values.length,FViewDataInvalid:false,FRequiredPrepareViewData:false};
   const dataStore={totalCount:values.length,isLoading:()=>false,getAt:i=>({data:{
-    $RowIndex:i,Category:{ValueText:values[i]},
+    $RowIndex:i,[name]:{ValueText:values[i]},
   }})};
   const base=Object.assign(new BrowseView(),{
     FStatus:4,FView:dom(table),FBrowseViewDataSourceController:{FDataStore:dataStore},
-    FBrowseViewDataProxyController:proxy,FBrowseViewColumnsController:{FColumnNames:['Category']},
+    FBrowseViewDataProxyController:proxy,FBrowseViewColumnsController:{FColumnNames:[name]},
     FBrowseViewSortingController:{FSortingStore:makeStore([]),FLocaleAware:true,FBufferWhole:false},
     FBrowseViewFilterController:{GetEnable:()=>enabled,FFilterColumns:{get_Count:()=>saved.length}},
-    Items:{grdData:{normalGrid:{headerCt:{getGridColumns:()=>[{dataIndex:'Category',text:'Category'}]}}}},
+    Items:{grdData:{normalGrid:{headerCt:{getGridColumns:()=>[{dataIndex:name,text:name}]}}}},
   });
   const card={PortPanel:panel,Vendor:new BrowseViewVendor(),BaseView:base};
   controller.FController=Object.assign(new ViewsForm(),{
@@ -162,52 +269,94 @@ function filterFixture({
   }});
   workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref.navigation_path=[{tid:crumb}];
 
-  let draft=[], draftEnabled, modal, picker, combo, settled=false, finishReadback;
+  let draft=[], draftEnabled, modal, range, picker, combo, settled=false, finishReadback;
   const storedRow=(name,relation,value)=>({data:{
-    Name:name,DataType:5,RelationType:relation,CompareValue:value,CaseSensitive:false,
+    Name:name,DataType:dataType,RelationType:relation,CompareValue:value,CaseSensitive:false,
   }});
-  const fields=[{data:{Value:'Category',DisplayText:'Category',DataType:dataType}}];
+  const fields=[{data:{Name:name,Value:name,DisplayText:name,DataType:dataType,DataKind:dataKind}}];
   const columns=['colField','colRelationType','colValue','colCaseSensitive'].map(itemId=>({itemId}));
+
+  function valueCombo(root,tid,options,{ready=false,totalDelta=extraTotal,onSelect}={}) {
+    let ownPicker;
+    const host=add(root,tid,{ext:{getPicker:()=>ownPicker && globals.Ext.getCmp(ownPicker.id)}});
+    const control=globals.Ext.getCmp(host.id);
+    const input=add(host,null,{tag:'input'});
+    let selected;
+    input.value='';
+    control.inputEl={dom:input};
+    control.getValue=()=>selected;
+    control.setValue=()=>assert.fail('The filter operand must be selected by a real click');
+    control.fireEvent=()=>assert.fail('Do not synthesize selection events for the operand');
+    const openList=loaded=>{
+      picker?.remove();
+      const rows=(loaded?options.map(Value=>({Value,DisplayText:String(Value)})):[
+        {Value:null,DisplayText:''},
+      ]).map(data=>({data}));
+      const listStore=makeStore(rows,{totalCount:loaded?rows.length+totalDelta:0});
+      const nodes=new Map();
+      picker=ownPicker=add(document.body,tid+';boundlist',{ext:{
+        pickerField:foreignPicker?{}:control,getStore:()=>listStore,getNode:record=>nodes.get(record),
+      }});
+      for (const record of rows) nodes.set(record,add(picker,null,{
+        tag:'li',attrs:{role:'option'},text:loaded?record.data.DisplayText:'Получить список',
+        click:()=>{
+          if (!loaded) {
+            events.push('load');
+            openList(true);
+          } else {
+            selected=record.data.Value;
+            events.push(selected);
+            input.value=record.data.DisplayText;
+            picker.remove();
+            onSelect?.();
+          }
+        },
+      }));
+    };
+    add(host,tid+';trg_picker',{click:()=>openList(ready)});
+    return control;
+  }
+
+  function openInterval(record) {
+    events.push('open interval');
+    const tid='MF;ModalWindow_BetweenValuesEditor-2';
+    range=add(document.body,tid,{className:'x-window',ext:{}});
+    const lower=valueCombo(range,tid+';edtMinValue;ValueContainer;cbx',tableValues);
+    const upper=valueCombo(range,tid+';edtMaxValue;ValueContainer;cbx',upperEntries??tableValues,{
+      ready:true,totalDelta:upperTotalDelta,
+      onSelect:()=>{if (changedLowerDisplay) lower.inputEl.dom.value='changed';},
+    });
+    add(range,tid+';btnApply',{ext:{},click:()=>{
+      assert.equal(picker?.isConnected??false,false);
+      assert.equal(typeof lower.getValue(),'number');
+      assert.equal(typeof upper.getValue(),'number');
+      assert.equal(lower.inputEl.dom.value,String(lower.getValue()));
+      assert.equal(upper.inputEl.dom.value,String(upper.getValue()));
+      record.data.CompareValueLowerBound=lower.getValue();
+      record.data.CompareValueUpperBound=upper.getValue();
+      events.push('interval OK');
+      range.remove();
+    }});
+    add(range,tid+';btnCancel',{ext:{},click:()=>{
+      assert.equal(picker?.isConnected??false,false);
+      events.push('interval cancel');
+      range.remove();
+    }});
+  }
+
   const plugin={
     startEdit(record,column) {
       this.editing=true;
       this.context={record,column};
       if (column.itemId==='colValue') {
-        const editor=add(modal,modalTid+';BrowseFilter;colValue_Category;PropTriggerEditor');
-        const tid=editor.getAttribute('data-tid')+';VariantPropEdit;ValueContainer;cbx';
-        const host=add(editor,tid,{ext:{getPicker:()=>picker && globals.Ext.getCmp(picker.id)}});
-        combo=globals.Ext.getCmp(host.id);
-        const input=add(host,null,{tag:'input'});
-        combo.inputEl={dom:input};
-        combo.getValue=()=>input.value;
-        combo.setValue=()=>assert.fail('The filter operand must be selected by a real click');
-        combo.fireEvent=()=>assert.fail('Do not synthesize selection events for the operand');
-        const openList=loaded=>{
-          picker?.remove();
-          const rows=(loaded?entries.map(Value=>({Value,DisplayText:String(Value)})):[
-            {Value:null,DisplayText:''},
-          ]).map(data=>({data}));
-          const listStore=makeStore(rows,{totalCount:loaded?rows.length+extraTotal:0});
-          const options=new Map();
-          picker=add(document.body,tid+';boundlist',{ext:{
-            pickerField:foreignPicker?{}:combo,getStore:()=>listStore,getNode:record=>options.get(record),
-          }});
-          for (const record of rows) options.set(record,add(picker,null,{
-            tag:'li',attrs:{role:'option'},text:loaded?record.data.DisplayText:'Получить список',
-            click:()=>{
-              if (!loaded) {
-                events.push('load');
-                openList(true);
-              } else {
-                events.push(record.data.Value);
-                input.value=record.data.Value;
-                picker.remove();
-              }
-            },
-          }));
-        };
-        add(host,tid+';trg_picker',{click:()=>openList(false)});
+        const tid=modalTid+';BrowseFilter;colValue_'+name+';PropTriggerEditor';
+        const editor=add(modal,tid);
         this.field=dom(editor);
+        if ([8,9].includes(record.data.RelationType)) {
+          add(editor,tid+';pickerfield;trg_picker',{click:()=>openInterval(record)});
+        } else {
+          combo=valueCombo(editor,tid+';VariantPropEdit;ValueContainer;cbx',entries);
+        }
       } else {
         const field=column.itemId==='colField';
         const choices=field?fields:Object.values(FILTER_OPERATORS).map(({code:Value})=>({data:{Value}}));
@@ -229,6 +378,7 @@ function filterFixture({
   add(table,viewsTid+';BrowseView;btnDataGridFilter',{ext:{},click:()=>{
     draft=saved.map(row=>({data:{...row.data}}));
     draftEnabled=enabled;
+    range=undefined;
     if (delayedReadback && events.includes('apply') && !settled) {
       draft[0].data.CompareValue='Beta';
       finishReadback=()=>{
@@ -258,6 +408,8 @@ function filterFixture({
     add(grid,modalTid+';BrowseFilter;chkEnableFilter;DisplayEl',{click:()=>{draftEnabled=!draftEnabled;}});
     add(modal,modalTid+';btnCancel',{ext:{},click:()=>{
       assert.equal(picker?.isConnected??false,false);
+      assert.equal(range?.isConnected??false,false);
+      if (range) events.push('filter cancel');
       plugin.editing=false;
       if (changeRowsOnCancel) values=['Changed',...values.slice(1)];
       modal.remove();
@@ -266,10 +418,7 @@ function filterFixture({
       events.push('apply');
       enabled=draftEnabled;
       saved=draft;
-      const comparison=saved[0].data;
-      const query=comparison.CompareValue.toLowerCase();
-      values=tableValues.filter(value=>comparison.RelationType===12
-        ?value.toLowerCase().includes(query):value.toLowerCase()<query);
+      values=filterValues(saved[0].data);
       proxy.FTotalRowCount=dataStore.totalCount=values.length;
       modal.remove();
     }});
@@ -301,12 +450,12 @@ function filterFixture({
       class PollClock extends Date {static now(){return Date.now()+elapsed;}}
       return runInNewContext(code,{Date:PollClock})(page);
     }});
-  return {events, saved:()=>saved, run:(args={})=>{
+  return {events, saved:()=>saved, values:()=>values, run:(args={})=>{
     const op=findStudioOp('dock_visualizer_table_filter_picker');
     assert.ok(op,'Table filter picker must be registered in Dock');
     return runtime.runStudioOp(op,{
       operation_id:'filter-picker-'+ ++operation,document_id:'doc-1',workflow_id:'wf-1',node_id:'source',
-      output_port:'Output_Data-0',view_guid:view,field:'Category',operator:'contains',value:'Alpha',...args,
+      output_port:'Output_Data-0',view_guid:view,field:name,...(interval?{}:{operator:'contains',value:'Alpha'}),...args,
     });
   }};
 }

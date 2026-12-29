@@ -3,20 +3,36 @@ export async function pickerSurface(rt,state,tableSurface,tableFilter,groupsMatc
   const originalEdit=filter.edit;
   const {step,arg,task}=state;
   filter.edit=async nav=>{
-    const {filterDialog,dialog,tableOverlays,component,dataRows,button}=nav;
-    if (!filterDialog || dialog('ValueListEditor') || dialog('BetweenValuesEditor')) return null;
-    const overlay=tableOverlays({ownedWizard:filterDialog,expectedModal:filterDialog});
-    if (overlay.foreignDialogs.length || overlay.menus.length) return null;
+    const {filterDialog,dialog,tableOverlays,component,dataRows,button,end}=nav;
+    if (!filterDialog || dialog('ValueListEditor')) return null;
+    const interval=task.operators[task.parameters.operator].arity===2;
+    const range=dialog('BetweenValuesEditor');
+    const overlay=tableOverlays({ownedWizard:filterDialog,expectedModal:range??filterDialog});
+    if (overlay.foreignDialogs.some(el=>!range || el!==filterDialog) || overlay.menus.length) return null;
     const {prepare}=rt.requireSession({allowNested:true});
     const owned=prepare.tableFilterPicker;
-    if (step==='picker_capture') {
+    if (step==='picker_capture' && !range) {
       prepare.tableFilterPicker={operation:task.operationId,dialog:filterDialog};
       return true;
     }
     if (owned?.operation!==task.operationId || owned.dialog!==filterDialog) return null;
+    if (range && (!owned.openingInterval || owned.range && range!==owned.range)) return null;
+    const pickerOpen=()=>owned.pickerTid && rt.exact(owned.pickerTid).length>0;
+    if (step==='picker_interval_closed') return !range;
+    if (step==='picker_capture_interval' || step==='picker_escape') {
+      if (range) owned.range=range;
+      if (step==='picker_capture_interval') return Boolean(range) && !overlay.blockingMasks.length;
+    }
+    if (step==='picker_cancel_interval') {
+      if (!range) return {};
+      if (!owned.range || overlay.blockingMasks.length || pickerOpen()) return null;
+      const point=button(range,'btnCancel');
+      return point?{point}:null;
+    }
+    if (range && owned.range!==range) return null;
     if (step==='cancel_filter') {
       // The dropdown floats outside BrowseFilter and must be dismissed first.
-      if (owned.pickerTid && rt.exact(owned.pickerTid).length) return null;
+      if (range || pickerOpen()) return null;
       if (overlay.blockingMasks.length) return null;
       return button(filterDialog,'btnCancel');
     }
@@ -29,6 +45,14 @@ export async function pickerSurface(rt,state,tableSurface,tableFilter,groupsMatc
     if (!step.startsWith('picker_')) return originalEdit(nav);
 
     const editor=rt.native(filterDialog)?.Controller?.FModalWindowContent;
+    if (step==='picker_field') {
+      const fields=dataRows(editor?.FColumnInfoStore);
+      if (!fields) return null;
+      const found=fields.filter(record=>record.data.Name===arg);
+      if (found.length!==1) return {refusal:'VISUALIZER_FIELD_UNAVAILABLE'};
+      const {DataType,DataKind}=found[0].data;
+      return DataType===4 && DataKind===2?{}:{refusal:'TABLE_FILTER_OPERATOR_UNSUPPORTED'};
+    }
     const grid=component(filterDialog,'BrowseFilter');
     const plugin=editor?.FCellEditing??grid?.editingPlugin;
     const column=id=>grid?.getColumnManager()?.getColumns()
@@ -61,10 +85,10 @@ export async function pickerSurface(rt,state,tableSurface,tableFilter,groupsMatc
       const relation=task.operators[operator].code;
       if (record.data.Name!==name && !edit('colField',name)
         || record.data.RelationType!==relation && !edit('colRelationType',relation)
-        || Boolean(record.data.CaseSensitive)!==case_sensitive && !edit('colCaseSensitive',case_sensitive)) return null;
+        || !interval && Boolean(record.data.CaseSensitive)!==case_sensitive && !edit('colCaseSensitive',case_sensitive)) return null;
       const valueColumn=column('colValue');
       if (!valueColumn || record.data.Name!==name || record.data.RelationType!==relation
-        || record.data.DataType!==5 || record.data.UseVariables) return null;
+        || record.data.DataType!==(interval?4:5) || record.data.UseVariables) return null;
       owned.record=record;
       owned.column=valueColumn;
       plugin.startEdit(record,valueColumn);
@@ -73,25 +97,41 @@ export async function pickerSurface(rt,state,tableSurface,tableFilter,groupsMatc
 
     const active=plugin?.editing && plugin.context?.record===owned.record && plugin.context.column===owned.column
       ?field()?.el?.dom:null;
-    const suffix=';VariantPropEdit;ValueContainer;cbx';
-    const trigger=active && rt.one(rt.all('[data-tid]',active)
-      .filter(el=>el.getAttribute('data-tid').endsWith(suffix+';trg_picker')),'active Table value picker');
-    const comboTid=trigger?.getAttribute('data-tid').slice(0,-';trg_picker'.length);
-    const combo=comboTid && rt.native(rt.inside(active,comboTid));
+    if (step==='picker_open_interval') {
+      const position=!range && !owned.openingInterval && rt.hitPoint(end(active,'PropTriggerEditor;pickerfield;trg_picker'));
+      if (position) owned.openingInterval=true;
+      return position;
+    }
+    const controls=bound=>{
+      const root=bound?range:active;
+      const suffix=bound?bound+';ValueContainer;cbx':'VariantPropEdit;ValueContainer;cbx';
+      const trigger=end(root,suffix+';trg_picker');
+      const tid=trigger?.getAttribute('data-tid').slice(0,-';trg_picker'.length);
+      return {trigger,tid,combo:tid && rt.native(rt.inside(root,tid))};
+    };
+    const selected=(combo,{value,display})=>{
+      const input=combo?.inputEl?.dom;
+      return rt.visible(input) && combo.getValue?.()===value && input.value===display;
+    };
+    if (step==='picker_confirm_interval') {
+      if (!range || pickerOpen()) return null;
+      return arg.every(choice=>selected(controls(choice.bound).combo,choice))?button(range,'btnApply'):null;
+    }
+
+    const slot=arg?.bound??owned.bound;
+    const {trigger,tid,combo}=controls(slot);
     if (step==='picker_open') {
-      if (!combo) return null;
-      owned.pickerTid=comboTid+';boundlist';
-      return rt.exact(owned.pickerTid).length?null:rt.hitPoint(trigger);
+      if (!combo || pickerOpen() || rt.exact(tid+';boundlist').length) return null;
+      owned.bound=slot;
+      owned.pickerTid=tid+';boundlist';
+      return rt.hitPoint(trigger);
     }
     const pickerEl=owned.pickerTid && rt.one(rt.exact(owned.pickerTid),'Table value list');
     const picker=rt.native(pickerEl);
-    const bound=picker && combo && comboTid+';boundlist'===owned.pickerTid
+    const bound=picker && combo && tid+';boundlist'===owned.pickerTid
       && combo.getPicker?.()===picker && picker.pickerField===combo;
     if (step==='picker_escape') return pickerEl?(bound?{escape:true}:null):{};
-    if (step==='picker_selected') {
-      const input=combo?.inputEl?.dom;
-      return !pickerEl && rt.visible(input) && combo.getValue?.()===arg.value && input.value===arg.display;
-    }
+    if (step==='picker_selected') return !pickerEl && selected(combo,arg);
     if (!bound) return null;
     const store=picker.getStore?.();
     const count=store?.getCount?.(), total=store?.getTotalCount?.();
@@ -124,8 +164,9 @@ export async function pickerSurface(rt,state,tableSurface,tableFilter,groupsMatc
 
 export async function runTableFilterPicker(page,task,runtime,poll,evaluate,surface,receipt,groupsMatch) {
   const q=task.parameters;
-  const {field,operator,value,case_sensitive}=q;
-  const row={field,operator,value,case_sensitive};
+  const {field,operator,value,case_sensitive,lower,upper}=q;
+  const interval=task.operators[operator].arity===2;
+  const row=interval?{field,operator,lower,upper}:{field,operator,value,case_sensitive};
   const expected={enabled:true,groups:[[row]]};
   const view=q.view_guid;
   let port, visited=false, dialog=false, applied=false, initial, before;
@@ -155,9 +196,29 @@ export async function runTableFilterPicker(page,task,runtime,poll,evaluate,surfa
   const cancel=async cleanup=>{
     const picker=await wait('picker_escape',null,cleanup);
     if (picker.escape) await page.keyboard.press('Escape');
+    if (interval) {
+      const nested=await wait('picker_cancel_interval',null,cleanup);
+      if (nested.point) {
+        await mouse(nested.point);
+        await wait('picker_interval_closed',null,cleanup);
+      }
+    }
     await click('cancel_filter',null,cleanup);
     await wait('grid',null,cleanup);
     dialog=false;
+  };
+  const choose=async operand=>{
+    await click('picker_open',operand);
+    let choice=await wait('picker_choice',operand);
+    if (choice.load) {
+      await mouse(choice.load);
+      choice=await wait('picker_choice',{...operand,loaded:true});
+    }
+    if (choice.refusal) return choice;
+    await mouse(choice.point);
+    const selected={...operand,display:choice.display};
+    await wait('picker_selected',selected);
+    return selected;
   };
   const readResult=async enabled=>{
     const snapshot=await inspect('snapshot',{filter:{enabled,groups:[],fields:[]}});
@@ -214,9 +275,14 @@ export async function runTableFilterPicker(page,task,runtime,poll,evaluate,surfa
       {label:'original Table result'});
 
     initial=await open();
-    const meta=initial.fields.find(candidate=>candidate.name===field);
-    if (!meta) return await refuse('VISUALIZER_FIELD_UNAVAILABLE');
-    if (meta.data_type!==5) return await refuse('TABLE_FILTER_OPERATOR_UNSUPPORTED');
+    if (interval) {
+      const {refusal}=await wait('picker_field',field);
+      if (refusal) return await refuse(refusal);
+    } else {
+      const meta=initial.fields.find(candidate=>candidate.name===field);
+      if (!meta) return await refuse('VISUALIZER_FIELD_UNAVAILABLE');
+      if (meta.data_type!==5) return await refuse('TABLE_FILTER_OPERATOR_UNSUPPORTED');
+    }
     if (initial.groups.length && !q.replace_existing) return await refuse('TABLE_FILTER_REPLACE_REQUIRED');
     for (let index=initial.rows-1;index>=0;index--) {
       await click('filter_delete',index);
@@ -225,16 +291,21 @@ export async function runTableFilterPicker(page,task,runtime,poll,evaluate,surfa
     await click('filter_add');
     await wait('filter_rows',1);
     await wait('picker_prepare',row);
-    await click('picker_open');
-    let choice=await wait('picker_choice',{value});
-    if (choice.load) {
-      await mouse(choice.load);
-      choice=await wait('picker_choice',{value,loaded:true});
+    if (interval) {
+      await click('picker_open_interval');
+      await wait('picker_capture_interval');
+      const min=await choose({bound:'edtMinValue',value:lower});
+      if (min.refusal) return await refuse(min.refusal);
+      const max=await choose({bound:'edtMaxValue',value:upper});
+      if (max.refusal) return await refuse(max.refusal);
+      await click('picker_confirm_interval',[min,max]);
+      await wait('picker_interval_closed');
+      await wait('filter_commit',{index:0,row});
+    } else {
+      const choice=await choose({value});
+      if (choice.refusal) return await refuse(choice.refusal);
+      await page.keyboard.press('Enter');
     }
-    if (choice.refusal) return await refuse(choice.refusal);
-    await mouse(choice.point);
-    await wait('picker_selected',{value,display:choice.display});
-    await page.keyboard.press('Enter');
     const draft=await wait('filter_state');
     if (!draft.enabled) await click('filter_enable');
     await wait('filter_matches',expected);

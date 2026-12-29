@@ -9,7 +9,8 @@ import {pickerSurface,runTableFilterPicker} from './visualizer-table-filter-pick
 
 const key='visualizer.table.filter_picker';
 const uncertain='TABLE_FILTER_PICKER_UNCONFIRMED';
-const operators=['<','<=','>','>=','<>','contains','not_contains','starts_with','not_starts_with','ends_with','not_ends_with'];
+const stringOperators=['<','<=','>','>=','<>','contains','not_contains','starts_with','not_starts_with','ends_with','not_ends_with'];
+const intervalOperators=['between','not_between'];
 const {operation_id,document_id,workflow_id,node_id,output_port,view_guid}=visualizerCardOp.tool.inputSchema.properties;
 const identity={document_id,workflow_id,node_id,output_port,view_guid};
 const args=[
@@ -18,24 +19,31 @@ const args=[
 ];
 const shape=studioObjectSchema;
 const str={type:'string'}, bool={type:'boolean'};
-const condition={
-  field:{...str,minLength:1,maxLength:200},operator:{enum:operators},value:{...str,maxLength:256},
-  case_sensitive:{...bool,default:false},
-};
+const field={...str,minLength:1,maxLength:200};
+const stringOperands={value:{...str,maxLength:256},case_sensitive:bool};
+const integer={type:'integer',minimum:Number.MIN_SAFE_INTEGER,maximum:Number.MAX_SAFE_INTEGER};
+const intervalOperands={lower:integer,upper:integer};
+const condition={oneOf:[
+  shape({field,operator:{enum:stringOperators},...stringOperands}),
+  shape({field,operator:{enum:intervalOperators},...intervalOperands}),
+]};
 
 export const visualizerTableFilterPickerOp={
   tool:{
     name:'dock_visualizer_table_filter_picker',
-    description:'Apply one Table filter by clicking an exact, case-sensitive string Value in the cell dropdown. '
-      +'Requires the existing Table view_guid and a prepared writable scenario. Existing conditions require replace_existing:true, '
-      +'which explicitly replaces the entire filter, including disabled conditions. case_sensitive sets the predicate, not the picker match. '
-      +'Returns the applied condition, row count and a bounded preview, then returns to the scenario. Never saves the package.',
-    inputSchema:shape({operation_id,...identity,...condition,replace_existing:{...bool,default:false}},
-      ['operation_id',...Object.keys(identity),'field','operator','value']),
+    description:'Apply one Table filter from Studio dropdowns on an existing view_guid in a writable scenario. '
+      +'String operators take value and optional case_sensitive (default false). '
+      +'between and not_between take integer lower and upper on a discrete Integer field. '
+      +'replace_existing:true is required to replace existing conditions, including disabled ones. '
+      +'Verifies the condition and returns row count and a preview. Leaves the package unsaved.',
+    inputSchema:shape({
+      operation_id,...identity,field,operator:{enum:[...stringOperators,...intervalOperators]},
+      ...stringOperands,...intervalOperands,replace_existing:{...bool,default:false},
+    },['operation_id',...Object.keys(identity),'field','operator']),
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false},
   },
   action:{action_key:key,capability:key,revision:'1',timeout_ms:90_000,output_schema:shape({
-    ...identity,port_guid:view_guid,condition:shape(condition),row_count:{type:'integer',minimum:0},
+    ...identity,port_guid:view_guid,condition,row_count:{type:'integer',minimum:0},
     page:{type:'integer',minimum:1},columns:{type:'array',items:str,maxItems:6},
     rows:{type:'array',items:{type:'array',items:{oneOf:[str,{const:null}]},maxItems:6},maxItems:6},
     preview_truncated:bool,returned_to_scenario:{const:true},package_saved:{const:false},
@@ -46,9 +54,19 @@ export const visualizerTableFilterPickerOp={
   uncertainCode:uncertain,
   inspectInstruction:'Inspect the original Table filter picker operation before repeating any change.',
   prepare(request,context) {
-    validateFilterValue(request.value,'string');
+    const interval=intervalOperators.includes(request.operator);
+    if (interval) {
+      validateFilterValue(request.lower,'integer');
+      validateFilterValue(request.upper,'integer');
+      if ('value' in request || 'case_sensitive' in request)
+        throw Error('Interval requires lower and upper bounds only');
+    } else {
+      validateFilterValue(request.value,'string');
+      if ('lower' in request || 'upper' in request) throw Error('String operator requires value only');
+    }
     return prepareStudioScenario({
-      case_sensitive:false,replace_existing:false,...request,max_rows:6,max_columns:6,return_to_scenario:true,
+      ...(interval?{}:{case_sensitive:false}),replace_existing:false,...request,
+      max_rows:6,max_columns:6,return_to_scenario:true,
     },context,{extraTask:{actionKey:key,uncertain,operators:FILTER_OPERATORS}});
   },
   browserCode:task=>makeStudioBrowserCode(runTableFilterPicker,task,...args),
