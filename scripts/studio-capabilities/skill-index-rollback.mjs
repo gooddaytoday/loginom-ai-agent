@@ -50,21 +50,26 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     }
     rootImports.set(m[1], m[3]);
   }
-  const rootSpreads = rootSrc
+  const trimmedRootSpreads = rootSrc
     .slice(freezeIdx + freezeMarker.length, suffixIdx)
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean);
+    .trimEnd()
+    .replace(/,$/, '')
+    .trim();
+  const rawRootSpreads = trimmedRootSpreads ? trimmedRootSpreads.split(',').map(s => s.trim()) : [];
   if (
     rootImports.size !== expectedExports.size ||
     [...expectedExports.entries()].some(([exp, mod]) => rootImports.get(exp) !== mod) ||
-    rootSpreads.length !== expectedExports.size ||
-    new Set(rootSpreads).size !== expectedExports.size ||
-    rootSpreads.some(item => !item.startsWith('...') || !expectedExports.has(item.slice(3)))
+    rawRootSpreads.some(item => !item) ||
+    rawRootSpreads.length !== expectedExports.size ||
+    new Set(rawRootSpreads).size !== expectedExports.size ||
+    rawRootSpreads.some(item => !item.startsWith('...') || !expectedExports.has(item.slice(3)))
   ) {
     throw new Error('Root registry.mjs is not a complete 12-domain aggregator; rollback already applied?');
   }
   const suffix = rootSrc.slice(suffixIdx + 3);
+  if (/registry-[A-Za-z0-9_-]+\.mjs/.test(suffix)) {
+    throw new Error('Root registry.mjs suffix references a domain registry file');
+  }
 
   const missingDomainFiles = DOMAIN_FILES.map(([fileName]) => fileName).filter(fileName => !existsSync(join(opsDir, fileName)));
   if (missingDomainFiles.length > 0) {
@@ -101,11 +106,15 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
       }
       groupedImports.set(modPath, existing);
     }
-    const bodySymbols = text
+    const trimmedBody = text
       .slice(declIdx + declMarker.length, endIdx)
-      .split(',')
-      .map(s => s.trim())
-      .filter(Boolean);
+      .trimEnd()
+      .replace(/,$/, '')
+      .trim();
+    const bodySymbols = trimmedBody ? trimmedBody.split(',').map(s => s.trim()) : [];
+    if (bodySymbols.some(s => !s)) {
+      throw new Error(`Domain registry ${fileName} contains empty array entry`);
+    }
     const bodySet = new Set(bodySymbols);
     if (bodySymbols.length === 0) {
       throw new Error(`Domain registry ${fileName} has no operations`);

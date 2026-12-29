@@ -185,6 +185,10 @@ test('rollback validates SKILL.md and every domain registry before mutating any 
 
     writeFileSync(join(ops3, 'registry.mjs'), '// ...STORAGE_STUDIO_OPS\nexport const STUDIO_OPS = Object.freeze([]);\n', 'utf8');
     assert.throws(() => rollbackStudioRouting(d3, {with2249}), /12-domain aggregator|Invalid root registry\.mjs/);
+    writeFileSync(join(ops3, 'registry.mjs'), reg3Before.replace('...STORAGE_STUDIO_OPS,', '...STORAGE_STUDIO_OPS,,'), 'utf8');
+    assert.throws(() => rollbackStudioRouting(d3, {with2249}), /12-domain aggregator/);
+    writeFileSync(join(ops3, 'registry.mjs'), `${reg3Before}\nimport './registry-storage.mjs';\n`, 'utf8');
+    assert.throws(() => rollbackStudioRouting(d3, {with2249}), /suffix references a domain registry/);
     writeFileSync(join(ops3, 'registry.mjs'), reg3Before, 'utf8');
 
     rmSync(join(d3, 'packages/product/skills/loginom-automation/references/studio/index-storage.md'));
