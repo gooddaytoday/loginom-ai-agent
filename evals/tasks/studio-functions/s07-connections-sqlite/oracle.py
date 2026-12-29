@@ -27,6 +27,7 @@ NON_MUTATING_ACTIONS = {
     },
     "dock_connection_manage": {"list", "read_access"},
     "dock_connection_card": {"read", "read_sqlite", "cancel_sqlite"},
+    "dock_connection_ui": {"inspect_workbench"},
 }
 
 

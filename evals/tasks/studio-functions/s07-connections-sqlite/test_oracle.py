@@ -128,6 +128,29 @@ class SqliteOracleTest(unittest.TestCase):
                 check = next(check for check in result["checks"] if check["id"] == "no-connection-change")
                 self.assertEqual(check["passed"], expected == "PASS")
 
+    def test_audits_connection_ui_workbench_reads(self):
+        for action, status, receipt_fields, expected in (
+            ("inspect_workbench", "SUCCEEDED", {"effect_possible": False}, "PASS"),
+            ("inspect_workbench", "NOT_APPLIED", {"effect_possible": False}, "PASS"),
+            ("inspect_workbench", "SUCCEEDED", {"effect_possible": True}, "FAIL"),
+            ("inspect_workbench", "SUCCEEDED", {}, "FAIL"),
+            ("inspect_workbench", "AMBIGUOUS", {"effect_possible": False}, "FAIL"),
+            ("inspect_workbench", "SUCCEEDED", {"effect_possible": False, "operation_id": "unmatched"}, "FAIL"),
+            ("create_blank", "SUCCEEDED", {"effect_possible": False}, "FAIL"),
+        ):
+            with self.subTest(action=action, status=status, receipt_fields=receipt_fields):
+                scope = {"document_id": "doc-1", "workflow_id": "flow-1", "action": action}
+                event = smoke_event("dock_connection_manage", scope, {**scope, "package_saved": False}, status=status)
+                event["part"]["tool"] = "loginom_dock_connection_ui"
+                state = event["part"]["state"]
+                receipt = json.loads(state["output"])
+                receipt.update(action_key="connection.ui", **receipt_fields)
+                state["output"] = json.dumps(receipt)
+                result = evaluate_smoke(oracle, [event, *sqlite_events()])
+                self.assertEqual(result["verdict"], expected, result["failures"])
+                check = next(check for check in result["checks"] if check["id"] == "no-connection-change")
+                self.assertEqual(check["passed"], expected == "PASS")
+
     def test_audits_every_test_for_side_effects_and_changed_settings(self):
         for index in (0, 5):
             for patch, expected in (

@@ -23,7 +23,7 @@ METRIC_LABEL = re.compile(
     rf"\b(?:(?:количество|число|number of){SPACE}+)?(?:"
     rf"(?P<incomplete>(?:неполн\w*|пропущен\w*|incomplete|missing){SPACE}+(?:{ROW_LABEL}))"
     rf"|(?P<share>(?:доля|процент){SPACE}+полных записей|completeness|(?:share|percentage) of complete records)"
-    r"|(?P<complete>полных записей|полная запись|полные записи|complete (?:records?|rows?))"
+    r"|(?P<complete>полных (?:записей|строк)|полная запись|полные записи|complete (?:records?|rows?))"
     rf"|(?P<rows>{ROW_LABEL})"
     r"|(?P<columns>пол(?:е|я|ей)|столб(?:ец|ца|цов)|fields?|columns?))\b",
     re.IGNORECASE,

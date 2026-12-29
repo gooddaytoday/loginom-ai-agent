@@ -119,6 +119,7 @@ class QualityOracleTest(unittest.TestCase):
             ("5 rows, 2 fields (RecordId, Amount), 4 complete records (80.0%).", "PASS"),
             ("5 записей и 2 поля (RecordId, Amount). Полных записей: 80% (4 из 5).", "PASS"),
             ("| Записи | 5 |\n| Поля | 2 |\n| Полные записи | 4 (80%) |\nRecordId, Amount", "PASS"),
+            ("Всего строк: 5; полей: 2 (RecordId, Amount); полных строк: 4 (80%); неполных строк: 1 (20%).", "PASS"),
             ("", "FAIL"),
             (REPORT.replace("записей: 5", "записей: 99"), "FAIL"),
             (REPORT.replace("полей: 2", "полей: 20"), "FAIL"),
@@ -127,6 +128,7 @@ class QualityOracleTest(unittest.TestCase):
             (REPORT.replace("80%", "180%"), "FAIL"),
             (REPORT.replace("Amount", "AmountTotal"), "FAIL"),
             (REPORT + " Количество записей: 99.", "FAIL"),
+            (REPORT + " Полных строк: 5.", "FAIL"),
             (REPORT + " Доля полных записей: 90%.", "FAIL"),
         ):
             with self.subTest(text=text):
