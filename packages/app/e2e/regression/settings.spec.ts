@@ -1701,12 +1701,14 @@ const noSideways = (panel: Locator) =>
 for (const width of [1440, 390]) {
   test(`the network page lists what is allowed only in the closed network, which closes and opens at once (${width}px)`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 1100 })
+
     const screen = await openNetworkSettings(page, {
       proxy: "direct",
       network: closedNetwork,
       connections: companyConnections,
       lock: "done",
     })
+
     await openSettingsSection(screen, "Сеть", "Enter")
     const panel = screen.getByRole("tabpanel")
     const online = panel.getByRole("radio", { name: /^Интернет/ })
@@ -1746,12 +1748,14 @@ for (const width of [1440, 390]) {
 
   test(`an app that started in the closed network opens it after a restart (${width}px)`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 1100 })
+
     const screen = await openNetworkSettings(page, {
       proxy: "direct",
       network: { ...closedNetwork, mode: "closed", saved: "closed" },
       connections: companyConnections,
       lock: "done",
     })
+
     await openSettingsSection(screen, "Сеть", "Enter")
     const panel = screen.getByRole("tabpanel")
     await expect(panel.getByRole("radio", { name: /^Закрытый контур/ })).toBeChecked()
@@ -1768,12 +1772,14 @@ for (const width of [1440, 390]) {
 
   test(`closing the network says first what the agent loses (${width}px)`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 1100 })
+
     const screen = await openNetworkSettings(page, {
       proxy: "direct",
       network: closedNetwork,
       connections: internetConnections,
       activeSession: true,
     })
+
     await openSettingsSection(screen, "Сеть", "Enter")
     const panel = screen.getByRole("tabpanel")
     const online = panel.getByRole("radio", { name: /^Интернет/ })
@@ -1810,6 +1816,7 @@ for (const width of [1440, 390]) {
   test(`the administrator's network leaves the employee only the sign-in, and its broken file names the path (${width}px)`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 1100 })
     let network: Network = { ...closedNetwork, mode: "closed", saved: "closed", managed: true }
+
     let connections: NetworkConnections = {
       loginom: { ...companyConnections.loginom, administrator: true, signedIn: false },
       models: [{ ...companyConnections.models[0], administrator: true, withoutKey: true }],
@@ -1819,6 +1826,7 @@ for (const width of [1440, 390]) {
         allowed: ["https://extra.example"],
       },
     }
+
     const screen = await openNetworkSettings(page, {
       proxy: "direct",
       network,
@@ -1826,6 +1834,7 @@ for (const width of [1440, 390]) {
       connections: () => connections,
       lock: "done",
     })
+
     await openSettingsSection(screen, "Сеть", "Enter")
     const panel = screen.getByRole("tabpanel")
     await expect(panel.getByText("Закрытый контур настроил администратор этого компьютера. Менять режим и адреса нельзя.")).toBeVisible()
@@ -1863,6 +1872,7 @@ test("the administrator can keep the computer on the Internet, and then nothing 
     network: { ...closedNetwork, managed: true },
     connections: internetConnections,
   })
+
   await openSettingsSection(screen, "Сеть", "Enter")
   const panel = screen.getByRole("tabpanel")
   await expect(panel.getByText("Режим «Интернет» закрепил администратор этого компьютера. Менять режим и адреса нельзя.")).toBeVisible()
@@ -1872,11 +1882,13 @@ test("the administrator can keep the computer on the Internet, and then nothing 
 
 test("the closing window leads to the form that is missing", async ({ page }) => {
   let connections: NetworkConnections = internetConnections
+
   const screen = await openNetworkSettings(page, {
     proxy: "direct",
     network: closedNetwork,
     connections: () => connections,
   })
+
   const panel = screen.getByRole("tabpanel")
   const connect = page.getByRole("dialog").getByRole("button", { name: "Указать адреса", exact: true })
   await openSettingsSection(screen, "Сеть", "Enter")
@@ -1910,6 +1922,7 @@ test("the network page waits for a service that is still loading its folder", as
     connections: companyConnections,
     loading: 3,
   })
+
   await openSettingsSection(screen, "Сеть", "Enter")
   const panel = screen.getByRole("tabpanel")
   await expect(panel.getByRole("radio", { name: /^Интернет/ })).toBeVisible()
@@ -1929,12 +1942,14 @@ test("a service that does not name its connections leaves the mode usable and sa
 test("an open network page follows the administrator's file and the connections", async ({ page }) => {
   let network: Network = { ...closedNetwork, mode: "closed", saved: "closed" }
   let connections: NetworkConnections = companyConnections
+
   const screen = await openNetworkSettings(page, {
     proxy: "direct",
     network,
     onStatus: () => network,
     connections: () => connections,
   })
+
   await openSettingsSection(screen, "Сеть", "Enter")
   const panel = screen.getByRole("tabpanel")
   await openNetworkDetails(panel)
@@ -1954,6 +1969,7 @@ test("closing the network under a running agent asks first", async ({ page }) =>
     connections: companyConnections,
     activeSession: true,
   })
+
   await openSettingsSection(screen, "Сеть", "Enter")
   const panel = screen.getByRole("tabpanel")
   const online = panel.getByRole("radio", { name: /^Интернет/ })
@@ -2162,7 +2178,7 @@ test("Loginom saves a new account after a slow check and ignores the superseded 
   const held = await holdRoute(page, checkPath, { method: "POST" })
 
   try {
-    await form.getByRole("button", { name: "Check", exact: true }).click()
+    await form.getByRole("button", { name: "Check sign-in", exact: true }).click()
     const previous = await held.arrived
     const canceled = page.waitForEvent("requestfailed", { predicate: (request) => request === previous })
     await form.getByRole("textbox", { name: "Username", exact: true }).fill("reviewer")
@@ -2175,7 +2191,7 @@ test("Loginom saves a new account after a slow check and ignores the superseded 
     await save.click()
     await replacement
     await page.clock.fastForward(61_000)
-    await expect(save).toBeDisabled()
+    await expect(form.getByRole("button", { name: "Saving…", exact: true })).toBeDisabled()
   } finally {
     held.release()
   }
@@ -2286,7 +2302,7 @@ for (const [issue, text, address] of [
     await form.getByLabel("Password", { exact: true }).fill(loginomPassword)
     await form.getByRole("button", { name: "Save", exact: true }).click()
     await expect(form.getByText(text, { exact: true })).toBeVisible()
-    await expect(connected).toBeVisible()
+    await expect(form.getByRole("status")).toHaveText("Not saved.The agent keeps working as analyst.")
     expect(fixture.checks).toEqual([
       {
         input: {
@@ -2306,40 +2322,74 @@ for (const [issue, text, address] of [
   })
 }
 
-test("Loginom sends preserve, replace and passwordless operations through the settings RPC", async ({ page }) => {
+test("Loginom checks the saved sign-in with its password and saves a passwordless one", async ({ page }) => {
   const fixture = loginomSettingsFixture()
   const form = await openLoginomSettings(page, fixture.onRpc)
+  const status = form.getByRole("status")
+  const save = form.getByRole("button", { name: "Save", exact: true })
   const password = form.getByLabel("Password", { exact: true })
-  const check = form.getByRole("button", { name: "Check", exact: true })
-  const checked = form.getByText("Checked, not yet saved", { exact: true })
   await expect(password).toHaveAttribute("placeholder", "Password saved")
   await expect(password).toHaveValue("")
-  await check.click()
-  await expect(checked).toBeVisible()
-  await password.fill("fixture-new-password")
-  await check.click()
-  await expect(checked).toBeVisible()
+  await expect(save).toBeDisabled()
+  await form.getByRole("button", { name: "Check sign-in", exact: true }).click()
+  await expect(status).toHaveText("The sign-in works.Connected as analyst · folder /analyst")
+  await expect(save).toBeDisabled()
   await form.getByText("No password required", { exact: true }).click()
   await expect(form.getByRole("checkbox", { name: "No password required", exact: true })).toBeChecked()
   await expect(password).toBeDisabled()
-  await check.click()
-  await expect(checked).toBeVisible()
-
-  const saved = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === "/api/rpc/loginom.connection/save",
-  )
-
-  await form.getByRole("button", { name: "Save", exact: true }).click()
-  expect((await saved).ok()).toBe(true)
-  await expect(checked).toBeHidden()
+  await save.click()
+  await expect(status).toHaveText("Saved.Connected as analyst · folder /analyst")
+  await expect(save).toBeDisabled()
 
   const identity = { revision: 7, url: loginomAddress, username: "analyst" }
   expect(fixture.checks).toEqual([
     { input: { ...identity, password: { operation: "preserve" } } },
-    { input: { ...identity, password: { operation: "replace", value: "fixture-new-password" } } },
     { input: { ...identity, password: { operation: "empty" } } },
   ])
   expect(fixture.saves).toEqual([{ input: { revision: 7, validationId: "fixture-validation" } }])
+})
+
+test("Loginom keeps changes left unsaved, and Stop and Discard return to them and to the saved connection", async ({
+  page,
+}) => {
+  const fixture = loginomSettingsFixture()
+  const form = await openLoginomSettings(page, fixture.onRpc)
+  const status = form.getByRole("status")
+  const username = form.getByRole("textbox", { name: "Username", exact: true })
+  const password = form.getByLabel("Password", { exact: true })
+  const button = (name: string) => form.getByRole("button", { name, exact: true })
+  const unsaved = "Changes are not saved.The agent still works as analyst."
+  await username.fill("reviewer")
+  await password.fill("fixture-password")
+  await expect(status).toHaveText(unsaved)
+  await expect(button("Check sign-in")).toHaveCount(0)
+
+  await page.getByRole("tab", { name: "Network", exact: true }).click()
+  await expect(form).toHaveCount(0)
+  await page.getByRole("tab", { name: "Loginom", exact: true }).click()
+  await expect(username).toHaveValue("reviewer")
+  await expect(password).toHaveValue("fixture-password")
+  await expect(status).toHaveText(unsaved)
+
+  const held = await holdRoute(page, /\/api\/rpc\/loginom\.connection\/check(?:\?|$)/, { method: "POST" })
+
+  try {
+    await button("Save").click()
+    await held.arrived
+    await expect(status).toHaveText("Checking the sign-in as reviewer…")
+    await button("Stop").click()
+    await expect(status).toHaveText(unsaved)
+    await expect(username).toHaveValue("reviewer")
+  } finally {
+    held.release()
+  }
+
+  await button("Discard changes").click()
+  await expect(status).toHaveText("Connected as analyst · folder /analyst")
+  await expect(username).toHaveValue("analyst")
+  await expect(password).toHaveValue("")
+  await expect(button("Save")).toBeDisabled()
+  expect(fixture.saves).toEqual([])
 })
 
 async function openProject(page: Page) {
@@ -2411,8 +2461,8 @@ test("Loginom settings use the service Location and recover an unconfirmed Save"
   await user.fill("analyst")
   await settings.getByRole("button", { name: "Save", exact: true }).click()
   await expect(settings.getByText("Connected as analyst · folder /analyst")).toBeVisible()
-  await settings.getByRole("button", { name: "Check", exact: true }).click()
-  await expect(settings.getByText("Checked, not yet saved")).toBeVisible()
+  await settings.getByRole("button", { name: "Check sign-in", exact: true }).click()
+  await expect(settings.getByText("The sign-in works.", { exact: true })).toBeVisible()
   expect(checks).toMatchObject([
     { input: { revision: 0, url: loginom, username: "analyst" } },
     { input: { revision: 1, url: loginom, username: "analyst" } },
@@ -2509,7 +2559,6 @@ async function loginomApplication(page: Page, outcome: "applied" | "failed") {
   state = "starting"
   await pollStatus(1_000)
   await expect(notice).toHaveText("Применяем подключение…")
-  await expect(notice.getByText("Применено", { exact: true })).toHaveCount(0)
 
   // Leave the clock frozen. The event must refresh the status for the same generation.
   state = outcome === "applied" ? "ready" : "recoverable-error"
@@ -2525,9 +2574,9 @@ async function loginomApplication(page: Page, outcome: "applied" | "failed") {
 
   if (outcome === "failed") {
     await expect(notice).toHaveText("Служба не применила подключение. Проверьте настройки и попробуйте снова.")
-    await expect(notice.getByText("Применено", { exact: true })).toHaveCount(0)
+    await expect(notice.getByText("Сохранено.", { exact: true })).toHaveCount(0)
   } else {
-    await expect(notice.getByText("Применено", { exact: true })).toBeVisible()
+    await expect(notice).toHaveText("Сохранено.Подключён как analyst · папка /analyst")
     await expect(address).toHaveValue(newUrl)
   }
 }

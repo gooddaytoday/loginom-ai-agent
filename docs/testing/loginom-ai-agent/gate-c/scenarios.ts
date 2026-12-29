@@ -122,7 +122,7 @@ async function settings(page: Page, name: string) {
 
 async function connect(run: Run) {
   const { user, password } = run.credentials
-  run.phase("Проверка подключения Loginom")
+  run.phase("Проверка и сохранение подключения Loginom")
   const panel = await settings(run.page, "Loginom")
   await expect(panel.getByText("Не подключён", { exact: true })).toBeVisible(timeout)
   await panel.getByRole("textbox", { name: "Адрес", exact: true }).fill(run.loginom.url)
@@ -131,9 +131,6 @@ async function connect(run: Run) {
   if (await noPassword.isChecked()) await noPassword.press("Space")
   await expect(noPassword).not.toBeChecked()
   await panel.getByLabel("Пароль", { exact: true }).fill(password)
-  await panel.getByRole("button", { name: "Проверить", exact: true }).click()
-  await expect(panel.getByText("Проверено, ещё не сохранено", { exact: true })).toBeVisible(timeout)
-  run.phase("Сохранение подключения Loginom")
   await panel.getByRole("button", { name: "Сохранить", exact: true }).click()
   await expect(panel.getByText("Подключён как " + user + " · папка /" + user, { exact: true })).toBeVisible(timeout)
   assert(run.loginom.logins.some((login) => login.username === user))

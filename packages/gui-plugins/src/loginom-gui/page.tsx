@@ -2,8 +2,9 @@ import type { Issue } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { TextField } from "@opencode/ui/text-field"
-import { onCleanup, onMount, Show } from "solid-js"
+import { For, onCleanup, onMount, Show } from "solid-js"
 import type definition from "./index"
+import type { Summary } from "./machine"
 import { createNetworkAccess, joins } from "./network/access"
 import { failureText } from "./network/refusal"
 import { profileDirectory } from "./profile-service"
@@ -65,11 +66,43 @@ export default function Page(props: {
   }
 
   const submitLabel = () => {
-    if (page().saving) return "saving"
+    if (page().submitting) return "saving"
 
-    if (!administratorAddress()) return "save"
+    return administratorAddress() ? "signIn" : "save"
+  }
 
-    return page().checking ? "checking" : "signIn"
+  const tone: Record<Summary, string> = {
+    connected: "text-v2-state-fg-success",
+    saved: "text-v2-state-fg-success",
+    verified: "text-v2-state-fg-success",
+    checking: "text-v2-text-text-faint",
+    saving: "text-v2-text-text-faint",
+    unsaved: "text-v2-state-fg-warning",
+    refused: "text-v2-state-fg-danger",
+    failed: "text-v2-state-fg-danger",
+  }
+
+  /** The first line of the status: what is saved, and what the agent works with meanwhile. */
+  const summary = (kind: Summary) => {
+    const connection = page().connected
+    const connected = connection && ctx.t("connected", { username: connection.username, folder: connection.folder })
+
+    switch (kind) {
+      case "connected":
+        return [connected]
+      case "saved":
+      case "verified":
+        return [ctx.t(`connection.${kind}`), connected]
+      case "checking":
+        return [ctx.t("connection.checking", { username: page().draft?.username.trim() ?? "" })]
+      case "saving":
+        return [ctx.t("saving")]
+      case "unsaved":
+      case "refused":
+        return [ctx.t(`connection.${kind}`), connection && ctx.t(`connection.${kind}Agent`, { username: connection.username })]
+      case "failed":
+        return [ctx.t("connection.failed")]
+    }
   }
 
   onMount(() => props.onOpen())
@@ -142,9 +175,16 @@ export default function Page(props: {
             )}
           </Show>
           <div role="status" class="flex flex-col gap-1 text-12-regular text-text-base">
-            <Show when={page().connected}>
-              {(connection) => (
-                <span>{ctx.t("connected", { username: connection().username, folder: connection().folder })}</span>
+            <Show when={page().summary}>
+              {(kind) => (
+                <span class="flex items-center gap-1.5">
+                  <span aria-hidden="true" class={tone[kind()]}>
+                    <ui.Icon name="status-dot" />
+                  </span>
+                  <span class="flex min-w-0 flex-wrap gap-x-1">
+                    <For each={summary(kind()).filter((text) => text !== undefined)}>{(text) => <span>{text}</span>}</For>
+                  </span>
+                </span>
               )}
             </Show>
             <Show
@@ -167,15 +207,22 @@ export default function Page(props: {
           <Show when={page().draft || page().retry}>
             <div class="flex flex-wrap gap-2">
               <Show when={page().draft}>
-                <Show when={!administratorAddress()}>
+                <Show when={page().checking}>
+                  <ui.Button type="button" onClick={() => dispatch({ type: "edit", patch: {} })}>{ctx.t("connection.stop")}</ui.Button>
+                </Show>
+                <Show when={page().dirty && !page().busy}>
+                  <ui.Button type="button" onClick={() => dispatch({ type: "reset" })}>{ctx.t("connection.discard")}</ui.Button>
+                </Show>
+                <Show when={page().connected && !page().dirty && !page().checking}>
                   <ui.Button
-                    disabled={page().busy || page().status?.recoveryPending}
+                    type="button"
+                    disabled={page().busy}
                     onClick={() => dispatch({ type: "submit", submit: "check", now: Date.now() })}
                   >
-                    {ctx.t(page().checking ? "checking" : "check")}
+                    {ctx.t("check")}
                   </ui.Button>
                 </Show>
-                <ui.Button type="submit" variant="contrast" disabled={page().busy || page().status?.recoveryPending}>
+                <ui.Button type="submit" variant="contrast" disabled={!page().canSave}>
                   {ctx.t(submitLabel())}
                 </ui.Button>
               </Show>

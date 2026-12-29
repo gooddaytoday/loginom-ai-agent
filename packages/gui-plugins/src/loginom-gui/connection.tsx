@@ -20,7 +20,7 @@ import {
   type Accessor,
 } from "solid-js"
 import type definition from "./index"
-import { namesSaved } from "./machine"
+import { namesSaved, sameAddress, type Draft } from "./machine"
 import { failureText } from "./network/refusal"
 import { profileService } from "./target"
 
@@ -59,6 +59,8 @@ export function createConnection(
   }
 
   let settingsOpen = false
+  // Changes the person left without saving them wait for the next visit, until the application closes.
+  let unsaved: Draft | undefined
   let confirmingRecovery = false
   let visibleChips = 0
   let visibleDiagrams = 0
@@ -156,6 +158,9 @@ export function createConnection(
   }
 
   function activated(status: Status) {
+    // A chat can connect with what is saved while other changes wait in the settings.
+    if (unsaved && sameAddress(unsaved.url, status.url) && unsaved.username.trim() === status.username) unsaved = undefined
+
     setConnectionVersion((value) => value + 1)
     const action = intent()
     setIntent(undefined)
@@ -183,6 +188,7 @@ export function createConnection(
         const messages = await target.message.list(cursor ? { sessionID, cursor } : { sessionID, order: "desc" }, {
           signal,
         })
+
         const latest = messages.data.find((message) => message.type === "user" || message.type === "synthetic")
 
         if (latest) {
@@ -278,10 +284,13 @@ export function createConnection(
             const fromCard = settingsOrigin()
             dispatch({ type: "reset", blank: fromCard && !savedServer() })
 
+            if (unsaved) dispatch({ type: "edit", patch: unsaved })
+
             if (!fromCard && client()) dispatch({ type: "refresh", now: Date.now() })
           }}
           onClose={() => {
             settingsOpen = false
+            unsaved = page().dirty ? page().draft : undefined
 
             if (page().awaitingActivation || page().checking) return
 

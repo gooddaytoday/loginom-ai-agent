@@ -451,8 +451,8 @@ async function checkStored(form, password) {
     "placeholder",
     /^(Password saved|Пароль сохранён)$/,
   )
-  await form.getByRole("button", { name: /^(Check|Проверить)$/ }).click()
-  await expect(form.getByText(/^(Checked, not yet saved|Проверено, ещё не сохранено)$/)).toBeVisible({
+  await form.getByRole("button", { name: /^(Check sign-in|Проверить вход)$/ }).click()
+  await expect(form.getByText(/^(The sign-in works\.|Вход работает\.)$/)).toBeVisible({
     timeout: 150_000,
   })
   require(signIns.slice(before).includes(password), "fixture did not receive the stored password")

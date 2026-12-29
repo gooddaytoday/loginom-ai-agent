@@ -152,7 +152,8 @@ async function dispatch(message: unknown) {
         resources: input.resources,
         headless: input.headless,
         desktopWindow: "desktopWindow" in input && input.desktopWindow === true,
-        preflightHeadless: input.headless,
+        // Desktop shows the browser only where the agent works; a sign-in check opens no window of its own.
+        preflightHeadless: input.headless || ("desktopWindow" in input && input.desktopWindow === true),
         resourceVersion:
           "resourceVersion" in input && typeof input.resourceVersion === "string" ? input.resourceVersion : undefined,
         strictRecovery: "strictRecovery" in input && input.strictRecovery === true,
