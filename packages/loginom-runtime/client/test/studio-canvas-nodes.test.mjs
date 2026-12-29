@@ -2436,6 +2436,95 @@ test('PAL-31 confirms Подмодель with distinct row and node GUIDs and a 
   assert.deepEqual(clicks, addClicks);
 });
 
+test('PAL-31 polls a form mask after one insertion', async t => {
+  const path = ['Управление', 'Подмодель'];
+  const iconCls = 'bg-vendor-icon-modelgeneric';
+  const vendor = {component:'submodel'};
+  const data = {guid:'submodel-row', iconCls, vendor};
+  for (const [title, clears] of [
+    ['confirms Подмодель once a transient form mask clears', true],
+    ['leaves Подмодель unconfirmed when the form stays masked until the deadline', false],
+  ]) await t.test(title, async () => {
+    const node = {
+      FGuid:'inserted-submodel', FIconCls:iconCls,
+      GetData:async () => ({Vendor:Promise.resolve(vendor), DisplayName:path[1]}),
+    };
+    const {run, address, diagram, globals, form, page, clicks, addClicks, expireBrowserDeadline} =
+      await paletteItemFixture({path, data, node});
+    let waits = 0;
+    globals.bg.ObjectEquals = async (left, right) => {
+      if (waits === 0) form.className = 'bg-mask-message';
+      return left.component === right.component;
+    };
+    page.waitForTimeout = async () => {
+      waits++;
+      if (clears) form.className = '';
+      if (!clears || waits > 1) await expireBrowserDeadline();
+    };
+
+    const result = await run('palette_item', {action:'add', ...address});
+    assert.deepEqual(clicks, addClicks);
+    assert.deepEqual(diagram.FNodes.FCollection, [node]);
+    if (clears) {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.deepEqual(result.output.added, {node_id:node.FGuid, x:72, y:72, selected:true, label:path[1]});
+    } else {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+      assert.match(result.error.message, /Timed out waiting for one new node/);
+    }
+    assert.equal(waits, 1);
+  });
+});
+
+test('PAL-31 refuses model or inventory changes during insertion confirmation', async t => {
+  const path = ['Управление', 'Подмодель'];
+  const iconCls = 'bg-vendor-icon-modelgeneric';
+  const vendor = {component:'submodel'};
+  const data = {guid:'submodel-row', iconCls, vendor};
+  for (const [title, change] of [
+    ['model replacement', ({controller, globals}) => {
+      controller.FController = Object.assign(new globals.bg.app.ModelForm(), controller.FController);
+    }],
+    ['package becomes read-only', ({pkg}) => { pkg.ReadOnly = true; }],
+    ['an existing node moves', ({nodes}) => { nodes[0].FCell.geometry.x += 8; }],
+    ['an existing link changes', ({links}) => { links[0].FTargetPort.FGuid = 'other-input'; }],
+    ['a second node appears', ({nodes}) => {
+      nodes.push({FGuid:'extra-node', FCell:{geometry:{x:144, y:72}}});
+    }],
+    ['the inserted node GUID changes', ({node}) => { node.FGuid = 'replacement-guid'; }],
+  ]) await t.test(title, async () => {
+    const node = {
+      FGuid:'inserted-submodel', FIconCls:iconCls,
+      GetData:async () => ({Vendor:Promise.resolve(vendor), DisplayName:path[1]}),
+    };
+    const {run, address, diagram, controller, pkg, globals, page, clicks, addClicks, expireBrowserDeadline} =
+      await paletteItemFixture({path, data, node});
+    const nodes = diagram.FNodes.FCollection;
+    const links = diagram.FLinks.FCollection;
+    const from = {FGuid:'from-node', FCell:{geometry:{x:144, y:128}}};
+    const to = {FGuid:'to-node', FCell:{geometry:{x:216, y:128}}};
+    nodes.push(from, to);
+    links.push({FGuid:'existing-link', FSourcePort:{parent:from, FGuid:'output'}, FTargetPort:{parent:to, FGuid:'input'}});
+    globals.bg.ObjectEquals = async (left, right) => {
+      change({controller, pkg, globals, nodes, links, node});
+      return left.component === right.component;
+    };
+    let waits = 0;
+    page.waitForTimeout = async () => {
+      waits++;
+      await expireBrowserDeadline();
+    };
+
+    const result = await run('palette_item', {action:'add', ...address});
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+    assert.match(result.error.message, /The active scenario changed during palette insertion/);
+    assert.deepEqual(clicks, addClicks);
+    assert.equal(waits, 0);
+  });
+});
+
 test('PAL-31 enforces the 200-node insertion limit and rechecks the graph at the menu', async t => {
   for (const [title, count, graphChanges] of [
     ['199 nodes allow one confirmed insertion', 199, false],

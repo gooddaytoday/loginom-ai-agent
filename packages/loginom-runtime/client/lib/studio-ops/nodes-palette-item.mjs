@@ -155,7 +155,8 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
       rt.need(normalize(insertedGuid) === normalize(guid), 'The inserted node has a different component GUID');
     }
     const current = surface(rt, task);
-    rt.need(current?.model === state.model && !current.readOnly &&
+    if (!current) return null;
+    rt.need(current.model === state.model && !current.readOnly &&
       JSON.stringify(inventory(rt, current.model)) === JSON.stringify({nodes, links}),
     'The active scenario changed during palette insertion');
     const label = native.FLabel?.FRawValue ?? (await data?.DisplayName);
