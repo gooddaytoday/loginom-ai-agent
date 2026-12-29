@@ -136,7 +136,7 @@ export function createCandidateNodeSupport(config) {
   if(type==='variables.column_union'&&!readOnly)return variablesColumnUnion.nodeApplyDriverFactory(options);
   if(type==='variables.calculator'&&!readOnly)return variablesCalculator.nodeApplyDriverFactory(options);
   if(type==='variables.replace'&&!readOnly)return variablesReplace.nodeApplyDriverFactory(options);
-  if(type==='control.exec_node'&&options.operation.parameters.mode!==NODE_READ_MODE)return execNode.nodeApplyDriverFactory({...options,redactor});
+  if(type==='control.exec_node')return execNode.nodeApplyDriverFactory({...options,redactor});
   if(type==='control.condition'&&!readOnly)return condition.nodeApplyDriverFactory(options);
   if(type==='variables.user')return userVariables.nodeApplyDriverFactory(options);
   if(type==='variables.from_table'&&!readOnly)return dataToVar.nodeApplyDriverFactory(options);

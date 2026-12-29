@@ -41,20 +41,24 @@ export async function readExecNodeNative({binding,origin,build,deadline,calculat
  const component=await derived?.BaseComponent;
  need(component!=null&&await exec.SaveOwnConfiguration===false,'saved base and disabled own configuration required');
  const baseNativeId=await (await component.ParentNode)?.Guid;
- const guid=value=>typeof value==='string'?value.replace(/^\{(.*)\}$/,'$1').toLowerCase():null;
+ const normalize=value=>typeof value==='string'?value.replace(/^\{(.*)\}$/,'$1').toLowerCase():null;
  const candidates=nodes.filter(n=>n.FIconCls==='bg-vendor-icon-calcdata');
  const matching=[];
  for(const n of candidates){
   const data=dataFor(n);
-  if(baseNativeId!=null&&guid(await data?.Guid)!==guid(baseNativeId))continue;
+  if(baseNativeId!=null&&normalize(await data?.Guid)!==normalize(baseNativeId))continue;
   const candidate=await data?.Component;
   if(candidate!=null&&await bg.ObjectEquals(component,candidate)===true)matching.push(n);
  }
  need(matching.length===1,'saved base is not one local Calculator');
- const vendorId=guid(await vendor.Guid??await vendor.VendorGuid
-  ??await (await form.FModelUnit?.GetReferringVendorItem?.(vendor))?.VendorGuid
-  ??await (await form.FModelUnit?.FindReferringVendor?.(dataFor(matching[0])))?.VendorGuid);
- need(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(vendorId??''),'referenced vendor ID could not be verified');
+ const guid=value=>{
+  const normalized=normalize(value);
+  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(normalized??'')?normalized:null;
+ };
+ const vendorId=guid(await vendor.Guid)??guid(await vendor.VendorGuid)
+  ??guid(await (await form.FModelUnit?.GetReferringVendorItem?.(vendor))?.VendorGuid)
+  ??guid(await (await form.FModelUnit?.FindReferringVendor?.(dataFor(matching[0])))?.VendorGuid);
+ need(vendorId,'referenced vendor ID could not be verified');
  const ports=node.FPorts.flatMap(group=>group.FCollection).filter(p=>p.FSubType===1);
  const tablePort=direction=>{
   const matches=ports.filter(p=>p.FType===direction);

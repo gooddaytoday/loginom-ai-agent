@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import vm from 'node:vm';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
-import {nodeApiTools} from '../lib/node-api.mjs';
+import {dispatchNodeApi,nodeApiTools} from '../lib/node-api.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {nodeJobResultSchema} from '../lib/node-result-schema.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {requireExecNodeBase} from '../lib/control-execnode-context.mjs';
@@ -20,9 +22,96 @@ const request={
 };
 const existing={...request,operation_id:'execute',target:{kind:'existing',type:'control.exec_node',ref:ref('exec')},
  parameters:{},finish:'execute',read:{...request.read,ports:[0]}};
-const {nodeApplyHandlers}=createCandidateNodeSupport({targetOrigin:'https://example.test',targetBuild:'7.4.2'});
+const studio={targetOrigin:'https://example.test',targetBuild:'7.4.2'};
+const {nodeApplyHandlers,nodeApplyDriverFactory}=createCandidateNodeSupport(studio);
 const validate=r=>validateNodeApplyRequest(r,nodeApplyHandlers);
 const tableInput={source:ref('new-input'),output:0,input:0};
+
+function executionFixture({input='new-input',ownConfiguration=false,baseAvailable=true,
+ vendor={Guid:'00000000-0000-0000-0000-000000000001'},modelUnit}={}){
+ const initialRequest=existing;
+ const node=initialRequest.target.ref;
+ const ctx={document_id:node.document_id,workflow_ref:initialRequest.workflow_ref,node,deadline:Date.now()+10000};
+ const baseComponent={};
+ const base={FGuid:'base',FIconCls:'bg-vendor-icon-calcdata',data:{Component:baseComponent}};
+ const exec={FGuid:node.node_id,FIconCls:'bg-vendor-icon-execnode',data:{Component:{
+  ReferencedVendor:{BaseComponent:baseAvailable?baseComponent:null,...vendor},
+  SaveOwnConfiguration:ownConfiguration,
+ }}};
+ exec.FPorts=[{FCollection:['Input','Output'].map((direction,FType)=>({
+  FType,FSubType:1,parent:exec,data:{},FGuid:direction,FCell:{getAttribute:()=>';'+direction+'_Data-0'},
+ }))}];
+ class ModelForm {}
+ const form=Object.assign(new ModelForm(),{FModelUnit:modelUnit,FDiagram:{FNodes:{FCollection:[base,exec]},FmxGraph:{
+  view:{getState:cell=>({shape:{node:cell}})},container:{contains:()=>true},
+ }}});
+ const bg={IBGExecNodeComponent:{},IBGDerivedModelComponentVendor:{},ObjectEquals:(a,b)=>a===b,app:{
+  Version:studio.targetBuild,ModelForm,Application:{FInstance:{FMainForm:{Items:{Workspace:{
+   getActiveTab:()=>({Controller:{FController:form}}),
+  }}}}},
+ }};
+ const graph={complete:true,document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,
+  links:[{source:input,output:0,target:node.node_id,input:0}]};
+ const executionProcedure=Error('Reached the common execution procedure');
+ const driver=parameters=>nodeApplyDriverFactory({
+  operation:{id:parameters.operation_id,parameters,nodeTargetAdapter:{observe:async()=>graph}},
+  now:Date.now,onRecord:async()=>{},
+  async execute(code){
+   if(!code.includes('readExecNodeGraph'))throw executionProcedure;
+   const page={evaluate:(fn,arg)=>arg.binding
+    ?vm.runInNewContext('('+fn.toString()+')(arg)',{arg,bg,location:{origin:studio.targetOrigin},cast:value=>value})
+    :{...node,verified:true,surface:'graph',locked:false}};
+   return vm.runInNewContext(code)(page);
+  },
+ });
+ const source={parameters:initialRequest,outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{
+  node,cleanup_complete:true,execution:{status:'completed'},
+  output:{ports:[{port:0,schema:[{index:0,name:'X',label:'X',type:'integer'}]}]},
+ }}};
+ const reread=()=>dispatchNodeApi({tools:nodeApiTools,async startNodeRead(args){
+  const parameters=buildNodeReadRequest(args,source);
+  const readDriver=driver(parameters);
+  await readDriver.beforeTarget?.(ctx);
+  return readDriver.finishGraph(parameters.finish,ctx);
+ }},'dock_node_read',{operation_id:'reread',source_operation_id:initialRequest.operation_id,execution:'execute'});
+ return {ctx,driver,graph,reread,executionProcedure};
+}
+
+test('dock_node_read Execute refuses a saved own configuration or missing base before launch',async()=>{
+ for(const options of [{ownConfiguration:true},{baseAvailable:false}]){
+  await assert.rejects(executionFixture(options).reread,/saved base and disabled own configuration required/);
+ }
+});
+
+test('repeating Execute with inputs: [] refuses the retained base Calculator input',async()=>{
+ const f=executionFixture({input:'base'});
+ await assert.rejects(()=>f.driver(existing).beforeTarget(f.ctx),/instead of the selected Calculator output/);
+});
+
+test('Execute permits a requested replacement and verifies the actual input before launch',async()=>{
+ const f=executionFixture({input:'base'});
+ const driver=f.driver({...existing,inputs:[{...tableInput,replace_existing:true}]});
+ await driver.beforeTarget(f.ctx);
+ await assert.rejects(()=>driver.finishGraph('execute',f.ctx),/instead of the selected Calculator output/);
+ f.graph.links[0].source=tableInput.source.node_id;
+ await assert.rejects(()=>driver.finishGraph('execute',f.ctx),error=>error===f.executionProcedure);
+});
+
+test('dock_node_read Execute checks the current input and delegates when it is safe',async()=>{
+ await assert.rejects(executionFixture({input:'base'}).reread,/instead of the selected Calculator output/);
+ const f=executionFixture();
+ await assert.rejects(f.reread,error=>error===f.executionProcedure);
+});
+
+test('vendor readback skips empty or invalid GUIDs at each fallback',async()=>{
+ const vendorId='00000000-0000-0000-0000-000000000001';
+ const modelUnit={GetReferringVendorItem:()=>({VendorGuid:''}),FindReferringVendor:()=>({VendorGuid:vendorId})};
+ for(const options of [{vendor:{Guid:'',VendorGuid:vendorId}},
+  {vendor:{Guid:'',VendorGuid:'invalid'},modelUnit}]){
+  const f=executionFixture(options);
+  await f.driver(existing).beforeTarget(f.ctx);
+ }
+});
 
 test('the tabular contract admits two calls and preserves existing parameters on Execute',()=>{
  const card=NODE_TYPES['control.exec_node'];

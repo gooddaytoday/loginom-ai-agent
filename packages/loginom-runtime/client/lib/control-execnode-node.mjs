@@ -16,24 +16,38 @@ export function createExecNodeSupport(config){
   configure:(ctx,parameters,driver)=>driver.configureExecNode(ctx,parameters),
  };
  return {nodeApplyHandlers:new Map([['control.exec_node',handler]]),nodeApplyDriverFactory(options){
-  const {operation,execute,now,onRecord,receiptOptions}=options;
+  const {operation,execute,now,onRecord,receiptOptions,redactor=config.redactor}=options;
   const {targetOrigin:origin,targetBuild:build}=config;
   const request=operation.parameters;
-  const reader=createNodeReadDrivers(options,{...config,handler});
+  const reader=createNodeReadDrivers(options,{...config,redactor,handler});
+  if(request.mode===NODE_READ_MODE&&request.finish!=='execute')return reader;
   const binding=(ctx,node)=>({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node});
+  const observe=ctx=>operation.nodeTargetAdapter.observe(
+   {document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline,ctx.signal);
   const inspect=(ctx,node)=>execute(makeExecNodeReadCode(binding(ctx,node),{origin,build,deadline:ctx.deadline}),
    {timeout:Math.max(1,ctx.deadline-now())});
+  const verifyInput=async(ctx,node,base,requested)=>{
+   const graph=await observe(ctx);
+   if(graph?.complete!==true||graph.document_id!==node.document_id||graph.workflow_ref?.workflow_id!==node.workflow_id)
+    throw Error('ExecNode: complete graph in the prepared workflow required');
+   const incoming=graph.links.filter(link=>link.target===node.node_id&&link.input===0);
+   if(incoming.length>1)throw Error('ExecNode: input 0 has ambiguous incoming links');
+   const current=incoming[0]?.source;
+   // Before target preparation, only an authorized replacement supersedes
+   // an existing link. At Execute, use the graph alone.
+   const source=requested?.replace_existing===true?requested.source.node_id:current??requested?.source.node_id;
+   if(source===base.node_id)
+    throw Error('ExecNode: connect new input data instead of the selected Calculator output');
+  };
   let configured,saved;
   return {...reader,
    async beforeTarget(ctx){
     try{
      if(request.target.kind==='new'){
-      const graph=await operation.nodeTargetAdapter.observe(binding(ctx),ctx.deadline,ctx.signal);
-      requireExecNodeBase(graph,request.parameters.base_ref);
+      requireExecNodeBase(await observe(ctx),request.parameters.base_ref);
      }else{
       saved=await inspect(ctx,request.target.ref);
-      if(request.inputs.some(i=>sameExecNodeRef(i.source,saved.base_ref)))
-       throw Error('ExecNode: connect new input data instead of the selected Calculator output');
+      await verifyInput(ctx,request.target.ref,saved.base_ref,request.inputs.find(i=>i.input===0));
      }
      return verified({});
     }catch(error){
@@ -64,11 +78,10 @@ export function createExecNodeSupport(config){
      if(!saved||!sameExecNodeRef(saved.base_ref,current.base_ref)||saved.vendor_id!==current.vendor_id
       ||saved.input.port_guid!==current.input.port_guid||saved.output.port_guid!==current.output.port_guid)
       throw Error('ExecNode: saved Calculator, vendor or tabular port changed');
+     await verifyInput(ctx,ctx.node,current.base_ref);
     }
     return reader.finishGraph(mode,ctx);
    },
-   // Standard dock_node_read uses the existing retained-output driver.
-   ...(request.mode===NODE_READ_MODE?reader:{}),
   };
  }};
 }
