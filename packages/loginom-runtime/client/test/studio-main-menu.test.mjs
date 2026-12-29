@@ -1996,15 +1996,10 @@ test('MENU-23/58 creates a Ctrl draft only from the Home tab with a close button
   const allPackages = [f.pkg];
   f.main.FMapTree.PackageNodes = {get Count() { return allPackages.length; }, Items: index => allPackages[index]};
   const menu = f.add(f.document.body, 'MF;MainMenuForm');
-  const draft = f.button(menu, 'MF;MainMenuForm;btnCreateUnsavedPackage');
-  draft.rect = {x: 150, y: 120, width: 130, height: 28};
+  const menuButton = f.button(menu, 'MF;MainMenuForm;btnCreateUnsavedPackage');
+  menuButton.rect = {x: 150, y: 120, width: 130, height: 28};
   f.globals.MouseEvent = class { constructor(type, details) { this.type = type; Object.assign(this, details); } };
-  let draftClicks = 0;
-  draft.dispatchEvent = event => {
-    draftClicks++;
-    assert.equal(event.type, 'click');
-    assert.equal(event.ctrlKey, true);
-    menu.remove();
+  const createDraft = () => {
     const pkg = Object.assign(new f.pkg.constructor(), {ReadOnly: false, PackageFileName: ''});
     allPackages.push(pkg);
     const workflow = Object.assign(new f.workflow.constructor(), {ParentNode: pkg});
@@ -2016,6 +2011,13 @@ test('MENU-23/58 creates a Ctrl draft only from the Home tab with a close button
     f.tab.classList.remove('x-tab-active');
     f.main.Items.Workspace.getActiveTab = () => card;
   };
+  let menuClicks = 0;
+  menuButton.click = menuButton.dispatchEvent = () => {
+    menuClicks++;
+    menu.remove();
+    f.tab.remove();
+    createDraft();
+  };
   const refused = await f.run('create_draft_control', {confirm_create_draft: true}, {operationId: 'draft-from-packages'});
   assert.equal(refused.status, 'NOT_APPLIED');
   assert.equal(refused.error?.code, 'MAIN_MENU_HOME_UNVERIFIED');
@@ -2026,14 +2028,45 @@ test('MENU-23/58 creates a Ctrl draft only from the Home tab with a close button
   const namedPackage = await f.run('create_draft_control', {confirm_create_draft: true}, {operationId: 'draft-from-named-package'});
   assert.equal(namedPackage.status, 'NOT_APPLIED');
   assert.equal(namedPackage.error?.code, 'MAIN_MENU_HOME_UNVERIFIED');
-  assert.equal(draftClicks, 0);
+  assert.equal(menuClicks, 0);
 
-  f.add(f.card.el.dom, prefix + ';HomePage');
+  const home = f.add(f.card.el.dom, prefix + ';HomePage');
+  const expectUnavailable = async operationId => {
+    const result = await f.run('create_draft_control', {confirm_create_draft: true}, {operationId});
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error?.code, 'MAIN_MENU_CONTROL_UNAVAILABLE');
+    assert.equal(result.effect_possible, false);
+    assert.deepEqual(allPackages, [f.pkg]);
+    assert.equal(menuClicks, 0);
+    assert.equal(f.tab.isConnected, true);
+  };
+  await expectUnavailable('draft-button-missing');
+
+  const homeButton = f.button(home, prefix + ';HomePage;btnCreateUnsavedPackage');
+  homeButton.rect = {x: 400, y: 120, width: 130, height: 28};
+  let homeClicks = 0;
+  homeButton.dispatchEvent = event => {
+    homeClicks++;
+    assert.equal(event.type, 'click');
+    assert.equal(event.ctrlKey, true);
+    createDraft();
+  };
+  homeButton.classList.add('x-btn-disabled');
+  await expectUnavailable('draft-button-disabled');
+  homeButton.classList.remove('x-btn-disabled');
+
+  const menuRect = menuButton.rect;
+  menuButton.rect = homeButton.rect;
+  await expectUnavailable('draft-button-covered');
+  menuButton.rect = menuRect;
+  assert.equal(homeClicks, 0);
+
   const result = await f.run('create_draft_control', {confirm_create_draft: true});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.equal(result.output.draft_created, true);
   assert.equal(f.tab.isConnected, true);
-  assert.equal(draftClicks, 1);
+  assert.equal(homeClicks, 1);
+  assert.equal(menuClicks, 0);
   assert.equal(allPackages.length, 2);
 });
 

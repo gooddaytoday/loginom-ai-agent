@@ -30,12 +30,12 @@ export async function mainMenuPackage(ctx, treeClose) {
       && inside(before.card.el?.dom, before.prefix + ';HomePage')
       && !pick('SaveDialogForm'), 'MAIN_MENU_HOME_UNVERIFIED');
     const original = inventory();
-    if (before.panel !== 'packages') click(before.toolbarButton('btnPackagesMenu'));
-    const current = await wait(next => unchanged(next) && next.panel === 'packages' && next);
+    const homeButton = inside(before.card.el?.dom, before.prefix + ';HomePage;btnCreateUnsavedPackage');
+    need(homeButton, 'MAIN_MENU_CONTROL_UNAVAILABLE');
     const latest = inventory();
     need(latest.length === original.length && original.every(node => latest.includes(node)),
       'MAIN_MENU_PACKAGE_UNVERIFIED');
-    click(current.panelButton('btnCreateUnsavedPackage'), {ctrlKey: true});
+    click(homeButton, {ctrlKey: true});
     return next => {
       if (!clear(next) || next.tab === before.tab || !before.tab.isConnected || pick('SaveDialogForm')
         || !(next.node instanceof app.WorkFlowTreeNode) || !(next.card.Controller?.FController instanceof app.ModelForm)) return false;
