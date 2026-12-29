@@ -1,3 +1,4 @@
+import {observeSavedExecNode,observeExecNodeProcesses} from './execnode-audit.mjs';
 import {observeSupernodeSaved,observeLoopForSaved} from './supernode-audit.mjs';
 import {verifyN18JavascriptStep} from './n18-cold.mjs';
 import {observeSortingSaved} from './sorting-modes.mjs';
@@ -348,6 +349,9 @@ page = context.pages()[0]
    if(!Array.isArray(graph.links)||!graph.links.some(link=>link.target===targetNodes[0].ref.node_id))throw Error('COLD_EXTERNAL_EXPORT_LINK_MISSING');
   }
 
+  const execNodeAudit=expected.execnode_stage1
+   ?await observeSavedExecNode({graph,want:expected.execnode_stage1,execute,channelFor,origin,load}):null;
+  if(execNodeAudit)await record({phase:'cold_execnode_graph_verified',...execNodeAudit,settings_applied:false});
   let conditionGraph=null;
   if(expected.condition_audit||expectedOutputs.some(o=>o.output_node_type==='control.condition')){
    conditionGraph=verifyColdConditionGraph(graph,expected.condition_audit??{});
@@ -506,6 +510,10 @@ page = context.pages()[0]
    :await run();
   if (execution.status !== "completed" || !execution.verified || !execution.owner_verified)
     throw Error("COLD_EXECUTION_NOT_VERIFIED")
+  if(execNodeAudit?.node.node_id===node.node_id){
+   const proof=await observeExecNodeProcesses(channel,execute,execNodeAudit,execution);
+   await record({phase:'cold_execnode_processes_verified',node,...proof});
+  }
   ownedExecutions.push(execution);
   let conditionBranchActivity=null;
   if(target.type==='control.condition'){
@@ -625,6 +633,8 @@ page = context.pages()[0]
     continue;
    }
   }
+  if(execNodeAudit?.node.node_id===node.node_id&&(outputPort!==execNodeAudit.output.port
+   ||(openedPortGuid??data?.port_guid)!==execNodeAudit.output.port_guid))throw Error('COLD_EXECNODE_OUTPUT_IDENTITY');
   let conditionActivityProof=null;
   if(target.type==='control.condition'){
    conditionActivityProof=verifyColdConditionReadBinding({

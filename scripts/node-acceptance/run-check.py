@@ -1427,6 +1427,10 @@ def scenario(name, case_root=None, *, cases=None):
         src = REPO / 'docs/node-development/nodes/exports-warehouse/acceptance'
         return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
                     no_csv=True, oracle=src / 'oracle.py')
+    elif name == 'control-execnode' and not cases and not case_root:
+        src = REPO / 'docs/node-development/nodes/control-execnode/acceptance/stage1'
+        return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
+                    input_files=['base.csv', 'new-input.csv', 'replace.csv'], no_csv=True, oracle=src / 'oracle.py')
     elif re.fullmatch(r's[1-8]|v[1-3]s[1-6]', name):
         src = next((DATA / 'demo-2026-10-22').glob((name[-2:] if name.startswith('v') else name) + '-*'))
         base = 's1' if name in ['s7', 's8'] else None
