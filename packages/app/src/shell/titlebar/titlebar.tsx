@@ -126,7 +126,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
     const scale = zoom()
 
     if (macVerticalTabs()) {
-      void platform.setTrafficLightsPosition?.(macVerticalTrafficLights(scale))
+      void platform.setTrafficLightsPosition?.(macVerticalTrafficLights(scale, !!managedConnection()))
 
       return
     }
@@ -368,6 +368,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
               const conn = managedConnection()
 
               if (!conn || mobile() || layout.route().type !== "home") return
+
               if (global.serverCtx(ServerConnection.key(conn))?.sdk.connection.status() !== "connected") return
 
               untrack(() => {
@@ -552,16 +553,20 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
               if (next.state !== previous) setMobileTabsState(next.state)
               next.effects.forEach((effect) => {
                 if (effect.type === "settings.open") return openSettings()
+
                 if (effect.type === "tab.open") {
                   return queueMicrotask(() => {
                     const active = document.activeElement
                     const drawer = active?.closest('[data-slot="mobile-drawer-content"]')
+
                     if (active instanceof HTMLElement && drawer?.querySelector('[data-slot="mobile-tabs-drawer"]')) {
                       active.blur()
                     }
+
                     effect.open()
                   })
                 }
+
                 clearTimeout(closeTimer)
                 closeTimer = undefined
 
@@ -761,10 +766,12 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                                   onOpenDraft={(open) => dispatchMobileTabs({ type: "tab.requested", open })}
                                   onOpenSession={(id, open) => {
                                     const active = currentTab()
+
                                     const sameConversation =
                                       active?.type === "session" &&
                                       active.server === ServerConnection.key(conn()) &&
                                       active.sessionId === id
+
                                     navigateFromMobileTabs(open, !sameConversation)
                                   }}
                                 />

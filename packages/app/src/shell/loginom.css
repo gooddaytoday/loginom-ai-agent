@@ -6,7 +6,7 @@
   --loginom-side: var(--v2-background-bg-base);
   --loginom-logo: url("./loginom-logo.svg");
 
-  /* The sidebar: the product's mark, then rows on the page's own sheet behind a hairline. */
+  /* The sidebar: the product's name, then rows on the page's own sheet behind a hairline. */
   & [data-slot="vertical-tabs-sidebar"][data-state="open"] {
     border-inline-end: 1px solid var(--v2-border-border-base);
   }
@@ -18,8 +18,8 @@
 
     & :has(> [data-action="new-conversation"])::before {
       content: "";
-      height: 26px;
-      margin: 0 12px 13px;
+      height: 23px;
+      margin: 8px 12px 15px;
       background: var(--loginom-logo) left center / contain no-repeat;
     }
   }
