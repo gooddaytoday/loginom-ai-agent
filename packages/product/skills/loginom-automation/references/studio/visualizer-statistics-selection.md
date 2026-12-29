@@ -1,0 +1,9 @@
+# Choose fields and indicators in Statistics
+
+Use `dock_visualizer_statistics_selection` on an open Statistics card in prepared, writable Studio 7.4.2. First open the card with `dock_visualizer_statistics` and keep it open. Supply a fresh `operation_id`, the same `document_id`, `workflow_id`, `node_id` and tabular `output_port`, and the exact `view_guid` returned by that command.
+
+- Set `selector` to `fields` or `indicators`. Omit `selection` to read the catalog. Entries include `key`, `label`, `selected`, and `visible_in_matrix`. Field entries also include `data_type` and `data_kind`. Follow `catalog.next_offset` with `catalog_offset` and a fresh read request until it is null.
+- To replace the entire selection, send `selection` with exact field `Name` strings (for example, `["amount"]`) or numeric indicator `EnumOrd` keys from 0 to 16. Include every key to keep. For example, remove key 2 (Minimum) and include key 8 (Median) alongside the other keys you want to keep. An explicit `[]` clears the set.
+- With `selection`, set `cancel_with: "button"` or `cancel_with: "close"` to try the selection and discard it. The operation reopens the selector to verify the original marks and compares the matrix with its original state.
+- Read `matrix.orientation`, `matrix.row_count`, `matrix.shown_field_count`, `matrix.visible_indicators` and the bounded field preview. Visible indicators are on the active axis. With indicators in rows, Studio omits both chart ordinals (0 and 1). In columns, Minimum can stay hidden after clearing and reselecting it (STAT-35). In that case the catalog can report `selected: true`, `visible_in_matrix: false`, and `matrix_matches_selection: false`.
+- Use `dock_visualizer_statistics` for matrix pages, orientation changes, and returning to the scenario. Selector changes are in memory. Every successful selection reply reports `package_saved: false`. Inspect an unconfirmed operation before attempting another change.

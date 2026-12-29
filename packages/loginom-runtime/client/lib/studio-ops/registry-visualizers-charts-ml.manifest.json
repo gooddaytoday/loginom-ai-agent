@@ -60,6 +60,12 @@
     "action_key": "visualizer.binary_classification"
   },
   {
+    "module": "./visualizer-statistics-selection.mjs",
+    "symbol": "visualizerStatisticsSelectionOp",
+    "tool": "dock_visualizer_statistics_selection",
+    "action_key": "visualizer.statistics_selection"
+  },
+  {
     "module": "./visualizer-statistics.mjs",
     "symbol": "visualizerStatisticsOp",
     "tool": "dock_visualizer_statistics",
