@@ -213,7 +213,7 @@ test.describe("new conversation", () => {
         forgotten.push(decodeURIComponent(path.slice("/api/experimental/project/".length)))
     })
 
-    const view = await openLoginomProjects(page, {
+    await openLoginomProjects(page, {
       forgetProjects: true,
       onFileWrite: () => {},
       onSessionCreate: (body) => void creates.push(body),

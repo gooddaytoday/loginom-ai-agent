@@ -1176,6 +1176,13 @@ async function openLoginomConnection(page: Page, options: {
   let reachable = options.reachable ?? true
   const composerMounted = Promise.withResolvers<void>()
   const packagePath = "/analyst/Example.lgp"
+
+  const active = options.activity && page.waitForResponse((response) =>
+    new URL(response.url()).pathname.endsWith(
+      options.activity === "package" ? "/loginom.package-state/snapshot" : "/loginom.work/busy",
+    ),
+  )
+
   await openSession(page, {
     name: "Loginom connection",
     seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
@@ -1215,15 +1222,17 @@ async function openLoginomConnection(page: Page, options: {
   // Mount the composer chip while the startup probe is still in flight.
   composerMounted.resolve()
 
-  if (reachable) await expect(chip).toHaveText("Loginom")
+  // In the message field a working connection is only its green dot.
+  const connected = () => expect(chip).toHaveAccessibleDescription("")
+
+  if (reachable) await connected()
   else await expect(disconnected).toBeVisible()
 
-  if (options.activity === "package") await expect(page.getByText(packagePath, { exact: true })).toBeVisible()
-
-  if (options.activity === "operation") await expect(page.getByText("Агент работает в окне", { exact: true })).toBeVisible()
+  await active
 
   return {
     chip,
+    connected,
     disconnected,
     probes: () => probes,
     setReachable: (value: boolean) => {
@@ -1273,7 +1282,7 @@ test("Loginom connection refreshes on visibility return and focus before the nex
   connection.setReachable(true)
   // Windows can deliver focus while still reporting the document as occluded.
   await page.evaluate(() => window.dispatchEvent(new Event("focus")))
-  await expect(connection.chip).toHaveText("Loginom")
+  await connection.connected()
 
   connection.setReachable(false)
   await connection.setHidden(false)

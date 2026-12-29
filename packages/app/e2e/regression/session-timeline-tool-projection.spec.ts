@@ -478,7 +478,7 @@ for (const newTimeline of [false, true]) {
         let connected = connection.status
         let checkingMessages = false
 
-        const { card, calls, revision, sessionID, version } = await setupPackageChanges(page, {
+        const { card, calls, revision, sessionID } = await setupPackageChanges(page, {
           width,
           newTimeline,
           onRpc(request) {
@@ -3740,7 +3740,6 @@ for (const [width, newTimeline] of [
 
     const output = page.locator('[data-timeline-part-id="prt_loginom_output"]')
     const step = page.locator('[data-timeline-part-id="prt_loginom_save"]')
-    const count = output.getByText(/132 строки/)
 
     const running = page.locator('[data-timeline-part-id="prt_loginom_running"]')
     const pending = page.locator('[data-timeline-part-id="prt_loginom_pending"]')
