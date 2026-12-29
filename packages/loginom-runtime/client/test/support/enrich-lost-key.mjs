@@ -10,8 +10,8 @@ const {createEnrichNodeSupport}=await real('enrich-node.mjs');
 const ref=node_id=>({document_id:'doc',workflow_id:'wf',node_id}),node=ref('enrich');
 // The same Loginom as in join-lost-key.mjs, with the wizard of an enrichment: the saved key «Ticket = ReplyTo» uses a column that the new
 // source of input 1 does not have.
-function fixture({key='ReplyTo',autosync=true,lookup='TaxNo',parameters,replaced=false}={}){
- const inputs=[{columns:['Ticket','Tax','Amount'],upstream:['Ticket','Tax','Amount']},{columns:['ReplyTo','Score'],upstream:['TaxNo','Score']}],log=[];
+function fixture({key='ReplyTo',autosync=true,lookup='TaxNo',parameters,replaced=false,columns=['ReplyTo','Score'],upstream=['TaxNo','Score']}={}){
+ const inputs=[{columns:['Ticket','Tax','Amount'],upstream:['Ticket','Tax','Amount']},{columns,upstream}],log=[];
  let view={surface:'graph'},saved=[['Ticket',key]],draft,synchronize;
  const lost=input=>input.columns.filter(name=>!input.upstream.includes(name));
  const context=()=>({...node,verified:true,surface:view.surface,...(view.surface==='graph'?{tid:'G;Enrich',locked:false}:{tid:'W'}),
@@ -99,7 +99,19 @@ test('Enrich input columns that stay without a source are named instead of conti
 });
 test('a replaced input without automatic synchronization gets the columns of its new source, and the option stays off',async()=>{
  const f=fixture({autosync:false,replaced:true}),inputs=await f.inputs();
- assert.deepEqual(f.log.slice(0,3),['open input 1','autosync true','Done 1']);assert.deepEqual(f.saved(),[['Tax','TaxNo']]);
+ assert.deepEqual(f.log.slice(0,6),['open input 0','close','open input 1','autosync true','Done 1','open input 1']);assert.deepEqual(f.saved(),[['Tax','TaxNo']]);
+ assert.deepEqual(inputs.synchronized_inputs,[{port:1,added:['TaxNo']}]);
  assert.deepEqual(inputs.ports[1].native_mapping.target_fields.map(c=>[c.name,c.source?.name]),[['Score','Score'],['TaxNo','TaxNo']]);
  assert.equal(inputs.ports[1].native_mapping.autosync,false);await f.settings();
+});
+// The person took Note out of this input. A source with the same fields, as after a filter put before the node, must not bring it back.
+test('a replaced input whose columns all have a source keeps the columns the person left in it',async()=>{
+ const f=fixture({autosync:false,replaced:true,key:'ReplyTo',lookup:'ReplyTo',upstream:['ReplyTo','Score','Note']}),inputs=await f.inputs();
+ assert.deepEqual(f.log,commits);assert.deepEqual(inputs.ports[1].native_mapping.target_fields.map(c=>c.name),['ReplyTo','Score']);
+ assert.equal(inputs.synchronized_inputs,undefined);assert.equal(inputs.ports[1].native_mapping.autosync,false);
+});
+test('a key that only the new source has brings its columns into the replaced input',async()=>{
+ const f=fixture({autosync:false,replaced:true,key:'ReplyTo',lookup:'TaxNo',upstream:['ReplyTo','Score','Note','TaxNo']}),inputs=await f.inputs();
+ assert.deepEqual(inputs.ports[1].native_mapping.target_fields.map(c=>c.name),['ReplyTo','Score','Note','TaxNo']);
+ assert.deepEqual(inputs.synchronized_inputs,[{port:1,added:['Note','TaxNo']}]);
 });

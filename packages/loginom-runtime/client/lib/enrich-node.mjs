@@ -32,8 +32,9 @@ export function createEnrichNodeSupport(config){
  const implementation=options=>({
  type:'transform.enrich_data',modes:['left'],revision:'enrich-v1-internal-1',readback:enrichConfigurationReadback,parameterSchema:enrichParametersSchema,
  validate:validateEnrichParameters,preflight:preflightEnrich,configureInputs:(channel,mappings,ctx,request,finishWizard,{replaced})=>configureLostKeyInputs(channel,{name:'Enrich',finishWizard,
-  mappings,replaced,configure:mappings=>configureEnrichInputs(channel,mappings,ctx,request,finishWizard,
-   {graph:options.operation.targetPhase?.final_graph,node:options.operation.nodeApply.node}),keys:request.target.kind==='existing'&&request.parameters.enrichment,
+  replaced,named:port=>(request.parameters.enrichment?.tables??[]).flatMap(t=>port===0?t.keys.map(k=>k.main):t.port===port?t.keys.map(k=>k.lookup):[]),
+  configure:inputs=>configureEnrichInputs(channel,mappings,ctx,request,finishWizard,
+   {graph:options.operation.targetPhase?.final_graph,node:options.operation.nodeApply.node,inputs}),keys:request.target.kind==='existing'&&request.parameters.enrichment,
   advance:()=>advanceEnrichInputColumns(channel,request),settings:()=>configureEnrichSettings(channel,request.parameters,{request},options.operation.refuseRetainedDraft)}),
  configurationObservation:{condition:'enrich configuration page',readEnrich:true,ready:enrichReady},
  configure:(channel,p,context)=>configureEnrichSettings(channel,p,context,options?.operation?.refuseRetainedDraft),configureOutput:configureEnrichOutput,

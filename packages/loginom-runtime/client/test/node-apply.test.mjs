@@ -1253,6 +1253,14 @@ test('a warning of the target phase reaches the reply',async()=>{
  const r=await f.run();assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));assert.ok(r.warnings.includes('The new node stands elsewhere.'),JSON.stringify(r.warnings));
 });
 // Finding 96: an excluded column left the output list because it has no source any more. Filter reports each of its two outputs.
+test('the answer says that a replaced input took every field of its new source',async()=>{
+ const f=fixture();
+ f.drivers.mapPorts=async mappings=>{f.calls.push('mapPorts:'+mappings.length);return {verified:true,cleanup_complete:true,effect_possible:true,synchronized_inputs:[{port:1,added:['Note','TaxNo']}]};};
+ const result=await f.run();
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ const told=result.warnings.filter(w=>/^Input 1 of this node now has every field of its new source: /.test(w));
+ assert.equal(told.length,1,JSON.stringify(result.warnings));assert.match(told[0],/previous set of columns was not kept.*New there: «Note», «TaxNo»\./);
+});
 for(const [name,value,said] of [['one output',{changes:[{gone_columns:['Old']},{verified:true}]},/without a source: «Old»\./],
  ['two outputs',{ports:[{port:0,changes:[{gone_columns:['Old','Older']}]},{port:1,changes:[{gone_columns:['Old']}]}]},/without a source: «Old», «Older»\./],
  ['the page inside the wizard',{inline_mapping:{gone_columns:['Old']}},/without a source: «Old»\./],

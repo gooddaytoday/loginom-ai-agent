@@ -10,7 +10,7 @@ export const effectiveEnrichInput=(mapping,native)=>{
  return resolved.fields??native.target_fields;
 };
 const schema=fields=>fields.map(({name,label,type})=>({name,label,type}));
-export async function configureEnrichInputs(channel,mappings,ctx,request,finishWizard,{graph,node}){
+export async function configureEnrichInputs(channel,mappings,ctx,request,finishWizard,{graph,node,inputs}){
  const target=graph?.nodes.find(n=>n.ref.node_id===node?.node_id);
  need(graph?.complete&&target?.type==='transform.enrich_data','Verified enrichment graph required');
  const count=request.parameters.enrichment?request.parameters.enrichment.tables.length+1:target.inputs.length;
@@ -26,8 +26,9 @@ export async function configureEnrichInputs(channel,mappings,ctx,request,finishW
  // last wizard open for its commit; the node wizard is still opened once.
  for(const port of ports){
   await channel.openInputPort(port);
-  const s=await channel.observe({condition:'enrich input '+port+' schema',readMappings:true,ready:s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===port});
-  const mapping=mappings.find(m=>m.port===port)??{direction:'input',port};
+  let s=await channel.observe({condition:'enrich input '+port+' schema',readMappings:true,ready:s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===port});
+  let mapping=mappings.find(m=>m.port===port)??{direction:'input',port};
+  if(inputs){s=await inputs.settle(port,s,mapping);mapping=inputs.mapping(mapping);}
   let fields,error;try{fields=effectiveEnrichInput(mapping,s.node_mapping);}catch(e){error=e;}
   observations.push({port,native_mapping:s.node_mapping,fields,mapping});
   if(port!==ports.at(-1)||error)await closePreparedWizard(channel);

@@ -114,14 +114,22 @@ test('Join input columns that stay without a source are named instead of continu
 for(const [name,keys] of [['a saved key uses a lost column',undefined],['no key uses the lost column',[['Invoice','Invoice']]]])
  test('a replaced input without automatic synchronization gets the columns of its new source, and the option stays off: '+name,async()=>{
   const f=fixture({autosync:false,replaced:true,columns:['Invoice','PaymentCurrency'],keys}),inputs=await f.inputs();
-  assert.deepEqual(f.log.slice(0,3),['open input 1','autosync true','Done 1']);
+  assert.deepEqual(f.log.slice(0,6),['open input 0','close','open input 1','autosync true','Done 1','open input 1']);
+  assert.deepEqual(inputs.synchronized_inputs,[{port:1,added:['PaidRub']}]);
   assert.deepEqual(columns(inputs),clean);
   assert.equal(inputs.ports[1].native_mapping.autosync,false);assert.equal(f.log.filter(e=>e.startsWith('autosync')).at(-1),'autosync false');
   await f.settings();assert.deepEqual(f.saved(),[['Invoice','Invoice']]);
  });
-test('a replaced input that already has every column of its new source is only looked at',async()=>{
- const f=fixture({autosync:false,replaced:true,keys:[['Invoice','Invoice']],columns:['Invoice','PaidRub']});await f.inputs();
- assert.deepEqual(f.log,['open input 1','close',...commits]);
+// The person took PaidRub out of this input. A source with the same fields, as after a filter put before the join, must not bring it back.
+test('a replaced input whose columns all have a source keeps the columns the person left in it',async()=>{
+ const f=fixture({autosync:false,replaced:true,keys:[['Invoice','Invoice']],columns:['Invoice']}),inputs=await f.inputs();
+ assert.deepEqual(f.log,commits);assert.deepEqual(columns(inputs)[1],[['Invoice','Invoice']]);assert.equal(inputs.synchronized_inputs,undefined);
+ assert.equal(inputs.ports[1].native_mapping.autosync,false);
+});
+test('a key that only the new source has brings its columns into the replaced input',async()=>{
+ const f=fixture({autosync:false,replaced:true,keys:[['Invoice','PaidRub']],requested:[{left:'Invoice',right:'PaidNo'}],columns:['PaidRub'],upstream:['PaidNo','PaidRub','Note']});
+ const inputs=await f.inputs();
+ assert.deepEqual(columns(inputs)[1].map(c=>c[0]),['PaidRub','PaidNo','Note']);assert.deepEqual(inputs.synchronized_inputs,[{port:1,added:['PaidNo','Note']}]);
 });
 test('a Join input-columns page of another owner, port or kind gets no Next',async()=>{
  for(const page of [s=>s.prepared_node_context.node_id='other',s=>s.prepared_node_context.output_port={},s=>s.wizard.title='Другой мастер',s=>s.wizard.owner_context.status='unobserved',

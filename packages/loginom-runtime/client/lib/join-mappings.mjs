@@ -25,15 +25,16 @@ function preflightJoinSchemas(request,preflight){
   return p.schema;
  });
 }
-export async function configureJoinInputs(channel,mappings,ctx,request,finishWizard,{preflight}={}){
+export async function configureJoinInputs(channel,mappings,ctx,request,finishWizard,{preflight,inputs}={}){
  const newNode=request.target.kind==='new';
  // The verified upstream previews already provide both planned schemas for
  // a new Join. Saved inputs can have names and types set by their mappings.
  const planned=newNode?preflightJoinSchemas(request,preflight):[];
- const mappingFor=port=>mappings.find(m=>m.port===port)??{direction:'input',port};
+ const mappingFor=port=>{const m=mappings.find(m=>m.port===port)??{direction:'input',port};return inputs?.mapping(m)??m;};
  if(!newNode)for(const port of [0,1]){
   await channel.openInputPort(port);
-  const s=await channel.observe({condition:'join input '+port+' schema',readMappings:true,ready:s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===port});
+  let s=await channel.observe({condition:'join input '+port+' schema',readMappings:true,ready:s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===port});
+  if(inputs)s=await inputs.settle(port,s,mappingFor(port));
   let error;try{planned[port]=effectiveJoinInput(mappingFor(port),s.node_mapping);}catch(e){error=e;}
   if(port===0||error)await closePreparedWizard(channel);
   if(error)throw error;

@@ -1102,7 +1102,12 @@ const goneColumnWarnings=state=>{
   return names.length?['Excluded from the output of this node earlier and now without a source: '+names.join(', ')+'. Dock removed this from the output list, '
     +'where Loginom had kept it; the output table does not change by this.']:[];
 };
-const stepWarnings=state=>[...targetWarnings(state),...goneColumnWarnings(state),...(state.below_warnings??[])];
+// An input without automatic synchronization could not take its new source as it stood (saved-inputs.mjs).
+const synchronizedInputWarnings=state=>[...new Set(state.phases.flatMap(({value})=>value?.synchronized_inputs??[]).map(({port,added})=>'Input '+port+' of this node now has every field of its new source: '
+  +'its automatic synchronization is off, and with the columns it had this request could not go through, so its previous set of columns was not kept.'
+  +(added.length?' New there: '+added.slice(0,12).map(name=>'«'+name+'»').join(', ')+(added.length>12?' and '+(added.length-12)+' more':'')+'.':'')
+  +' Tell the user, who may have left some of them out on purpose.'))];
+const stepWarnings=state=>[...targetWarnings(state),...goneColumnWarnings(state),...synchronizedInputWarnings(state),...(state.below_warnings??[])];
 const removedLinks=target=>target.target?.removed_links?.length
   ?{removed_links:target.target.removed_links.map(link=>Object.fromEntries(['source','output','target','input'].map(f=>[f,link[f]])))}:{};
 
