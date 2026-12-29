@@ -1,0 +1,45 @@
+{
+  "origin": "synthetic input for component.imports.Kafka; no broker observations",
+  "encoding": "UTF-8",
+  "delimiter": ",",
+  "null_marker": "\\N",
+  "columns": [
+    {
+      "name": "Id",
+      "label": "Id",
+      "type": "integer"
+    },
+    {
+      "name": "Partition",
+      "label": "Partition",
+      "type": "integer"
+    },
+    {
+      "name": "Key",
+      "label": "Key",
+      "type": "string"
+    },
+    {
+      "name": "Payload",
+      "label": "Payload",
+      "type": "string"
+    }
+  ],
+  "files": [
+    {
+      "path": "acceptance/data/empty.csv",
+      "size_bytes": 25,
+      "sha256": "d743d1085dd57ad64c854987089489aed4097042a2ed609badf74b0507a55981"
+    },
+    {
+      "path": "acceptance/data/messages.csv",
+      "size_bytes": 175,
+      "sha256": "6d51d238948b505013dbb603bda94ce7a053b93e4c85ccd6778a519fbcfca45f"
+    },
+    {
+      "path": "acceptance/data/replace.csv",
+      "size_bytes": 100,
+      "sha256": "c555ce5e5f9228843583925d828104d5192de71d40db78b15e0bdfc5341ddacc"
+    }
+  ]
+}
