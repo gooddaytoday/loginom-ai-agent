@@ -5,7 +5,7 @@ import csv
 import sys
 from pathlib import Path
 
-from wave14_readonly import obj, oc, run, scope, verified_output
+from wave14_readonly import activate_importer, obj, oc, run, scope, verified_output
 
 
 FIXTURES = {
@@ -32,6 +32,14 @@ def admit_profile(call):
 
 def matches_target(args):
     return args.get("node_id") == NODE and args.get("output_port") == PORT and args.get("view_guid", VIEW) == VIEW
+
+
+def admit_preparation(call, workspace, prior_calls):
+    return activate_importer(call, workspace, NODE) and not any(
+        prior["short_tool"] == DETAIL or
+        (prior["short_tool"] == REPORTS and prior["input"].get("action") == "report_show")
+        for prior in prior_calls
+    )
 
 
 def detail_matches(output, source):
@@ -80,4 +88,4 @@ def readback(calls, workspace):
 
 
 if __name__ == "__main__":
-    sys.exit(run(__file__, FIXTURES, admit_profile, readback))
+    sys.exit(run(__file__, FIXTURES, admit_profile, readback, admit_preparation=admit_preparation))

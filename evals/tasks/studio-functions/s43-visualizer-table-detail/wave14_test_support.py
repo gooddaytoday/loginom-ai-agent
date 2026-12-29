@@ -63,16 +63,38 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if verdict["verdict"] == "PASS" else 1)
         return verdict
 
-    def assert_rejected(self, check, *, unchanged=True):
+    def assert_rejected(self, *checks, unchanged=True):
         report = self.evaluate()
         self.assertEqual(report["verdict"], "FAIL", report)
-        self.assertIn(check, [item["id"] for item in report["checks"] if not item["passed"]])
+        failed = {item["id"] for item in report["checks"] if not item["passed"]}
+        self.assertTrue(set(checks) <= failed, report)
         self.assertIs(report["lgp_unchanged"], unchanged)
 
+    def reject_at_each_position(self, entry, *checks):
+        baseline = self.events
+        try:
+            for index in (0, len(baseline) // 2, len(baseline)):
+                with self.subTest(index=index):
+                    self.events = [*baseline[:index], entry, *baseline[index:]]
+                    self.assert_rejected(*checks)
+        finally:
+            self.events = baseline
+
     def reject_save(self, key, value):
-        self.events.append(event("dock_workspace_observe", {}, {"status": "SUCCEEDED", "output": {key: value}}))
-        self.assert_rejected("no-save")
+        entry = event("dock_workspace_observe", {}, {"status": "SUCCEEDED", "output": {key: value}})
+        self.reject_at_each_position(entry, "no-save")
+
+    def reject_package_saves(self):
+        for action in ("package.save", "package.save_as"):
+            with self.subTest(action=action):
+                entry = event("dock_action_run", {"action_key": action}, {"status": "NOT_APPLIED", "output": {}})
+                self.reject_at_each_position(entry, "read-only", "no-save")
 
     def reject_tool(self, tool, args):
-        self.events.append(event(tool, args, {"status": "SUCCEEDED", "output": {}}))
-        self.assert_rejected("read-only")
+        entry = event(tool, args, {"status": "SUCCEEDED", "output": {}})
+        self.reject_at_each_position(entry, "read-only")
+
+    def reject_changed_lgp(self):
+        package = next(path for path in self.inspect["storage_files"] if path.endswith(".lgp"))
+        self.inspect["storage_files"][package]["sha256"] = "0" * 64
+        self.assert_rejected("no-save", unchanged=False)

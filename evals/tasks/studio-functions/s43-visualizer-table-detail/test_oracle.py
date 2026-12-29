@@ -4,12 +4,16 @@ from pathlib import Path
 from wave14_test_support import OracleTest, WORKSPACE, event, operation
 
 
+NODE = "8fd9786c-4138-4897-9cfc-aa317ac78133"
+ACTIVATION = {**WORKSPACE, "operation_id": "activate", "node_id": NODE, "mode": "activate_node"}
+
+
 class TableDetailOracleTest(OracleTest):
     case = Path(__file__).resolve().parent
 
     def reads(self):
         target = {
-            **WORKSPACE, "node_id": "8fd9786c-4138-4897-9cfc-aa317ac78133",
+            **WORKSPACE, "node_id": NODE,
             "output_port": "Output_Data-0", "view_guid": "03bc0ddb-75ca-4780-8d0b-d49cc1ced556",
         }
         return [
@@ -29,6 +33,31 @@ class TableDetailOracleTest(OracleTest):
     def test_reads_panel_state_and_unplaced_report(self):
         self.assertEqual(self.evaluate()["verdict"], "PASS")
 
+    def test_activates_only_the_seeded_importer_before_reading(self):
+        target = {**WORKSPACE, "node_id": NODE, "mode": "activate_node"}
+        self.events.insert(1, operation("dock_scenario_execution", "scenario.execution", "activate",
+                                        target, {**target, "result": "completed", "nodes": [
+                                            {"node_id": target["node_id"], "status": 4},
+                                        ]}))
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+        self.assertEqual(report["save_count"], 0)
+        self.assertTrue(report["lgp_unchanged"])
+
+    def test_rejects_activation_outside_preparation(self):
+        self.reject_tool("dock_scenario_execution", ACTIVATION)
+
+    def test_rejects_broader_execution_before_reading(self):
+        for override in ({"node_id": "other-node"}, {"mode": "activate_from"}, {"mode": "activate_all"},
+                         {"workflow_id": "other-workflow"}, {"document_id": "other-document"},
+                         {"confirm_external_effects": True}):
+            with self.subTest(override=override):
+                self.events.insert(1, event("dock_scenario_execution", {**ACTIVATION, **override}, {}))
+                try:
+                    self.assert_rejected("read-only")
+                finally:
+                    self.events.pop(1)
+
     def test_requires_report_lookup(self):
         self.events.pop(-2)
         self.assert_rejected("table-reports")
@@ -47,11 +76,15 @@ class TableDetailOracleTest(OracleTest):
         self.reject_save("save_as", 1)
 
     def test_rejects_other_save_markers(self):
-        baseline = self.events.copy()
         for key, value in (("save_count", 1), ("save_as_count", 1), ("package_saved", True), ("save_completed", True)):
             with self.subTest(key=key):
-                self.events = baseline.copy()
                 self.reject_save(key, value)
+
+    def test_rejects_package_saves(self):
+        self.reject_package_saves()
+
+    def test_rejects_changed_lgp(self):
+        self.reject_changed_lgp()
 
     def test_rejects_drag(self):
         self.reject_tool("dock_ui_action", {"action": {"verb": "drag"}})
@@ -61,6 +94,9 @@ class TableDetailOracleTest(OracleTest):
 
     def test_rejects_action_run_link(self):
         self.reject_tool("dock_action_run", {"action_key": "scenario.link"})
+
+    def test_rejects_node_edit(self):
+        self.reject_tool("dock_node_apply", {**WORKSPACE, "target": {"node_id": NODE}, "finish": "done"})
 
     def test_rejects_table_report_mutation(self):
         self.reject_tool("dock_visualizer_table_manage", {"action": "report_add"})

@@ -54,6 +54,9 @@ class VariablesCopyOracleTest(OracleTest):
     def test_rejects_output_save_as(self):
         self.reject_save("save_as", 1)
 
+    def test_rejects_package_saves(self):
+        self.reject_package_saves()
+
     def test_rejects_drag(self):
         self.reject_tool("dock_ui_action", {"action": {"verb": "drag"}})
 
@@ -66,6 +69,10 @@ class VariablesCopyOracleTest(OracleTest):
     def test_rejects_copy_operation(self):
         self.reject_tool("dock_variables_copy", {"conflict_policy": "replace", "variable_names": ["Rate"]})
 
+    def test_rejects_in_memory_execution(self):
+        self.reject_tool("dock_scenario_execution", {
+            **WORKSPACE, "operation_id": "activate", "node_id": "existing-node", "mode": "activate_node",
+        })
+
     def test_rejects_changed_lgp(self):
-        next(iter(self.inspect["storage_files"].values()))["sha256"] = "0" * 64
-        self.assert_rejected("no-save", unchanged=False)
+        self.reject_changed_lgp()

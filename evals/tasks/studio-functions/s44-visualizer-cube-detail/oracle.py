@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s43-visualizer-table-detail"))
-from wave14_readonly import obj, oc, run, verified_output
+from wave14_readonly import WORKSPACE_KEYS, activate_importer, in_workspace, obj, oc, run, verified_output
 
 
 FIXTURES = {
@@ -20,6 +20,8 @@ RECORDS = "dock_visualizer_cube_detail_records"
 STATS = "dock_visualizer_cube_detail_stats"
 FILTERS = "dock_visualizer_cube_filters"
 LAYOUT = "dock_visualizer_cube_layout"
+CUBE = "dock_visualizer_chart_cube"
+CUBE_ACTION = "visualizer.chart_cube"
 ACTIONS = {
     RECORDS: "visualizer.cube.detail_records",
     STATS: "visualizer.cube.detail_stats",
@@ -39,6 +41,18 @@ def admit_profile(call):
         return set(args).isdisjoint({"splitter_height", "stats_in_rows", "fields", "statistics",
                                     "extract_unique", "order_statistics"})
     return tool == RECORDS
+
+
+def admit_preparation(call, workspace, prior_calls):
+    if any(prior["short_tool"] in ACTIONS for prior in prior_calls):
+        return False
+    if activate_importer(call, workspace, NODE):
+        return True
+    args = call["input"]
+    return (call["short_tool"] == CUBE and in_workspace(args, workspace)
+            and set(args) <= WORKSPACE_KEYS | {"node_id", "output_port", "kind", "dimension", "fact", "view_guid"}
+            and (args.get("node_id"), args.get("output_port")) == (NODE, PORT)
+            and (args.get("kind"), args.get("dimension"), args.get("fact")) == ("cube", "Region", "Value"))
 
 
 def read_records(output, source_rows):
@@ -83,19 +97,31 @@ def readback(calls, workspace):
         data = list(csv.DictReader(file))
     regions = {row["Region"] for row in data}
     regions_in_cell = Counter((row["Region"], row["Value"]) for row in data if row["Region"] == "North")
+    configured = set()
     records, statistics, filters = set(), set(), set()
     for call in calls:
         tool, args = call["short_tool"], call["input"]
-        if tool not in ACTIONS or args.get("action") != "read":
+        if tool == CUBE:
+            action = CUBE_ACTION
+        elif tool in ACTIONS and args.get("action") == "read":
+            action = ACTIONS[tool]
+        else:
             continue
-        output = verified_output(call, ACTIONS[tool], workspace)
-        if (output.get("package_saved") is not False
-                or any(part.get("node_id") != NODE or part.get("output_port") != PORT for part in (args, output))):
+        output = verified_output(call, action, workspace)
+        if any(part.get("node_id") != NODE or part.get("output_port") != PORT for part in (args, output)):
             continue
         view, port = output.get("view_guid"), output.get("port_guid")
         if not isinstance(view, str) or not view or not isinstance(port, str) or not port or args.get("view_guid", view) != view:
             continue
         binding = (view, port)
+        if tool == CUBE:
+            cube = obj(output.get("cube"))
+            if (output.get("kind") == "cube" and output.get("returned_to_scenario") is True
+                    and (cube.get("dimension"), cube.get("fact"), cube.get("aggregation")) == ("Region", "Value", "sum")):
+                configured.add(binding)
+            continue
+        if output.get("package_saved") is not False or binding not in configured:
+            continue
         cell = obj(output.get("cell"))
         indices = cell.get("row_index"), cell.get("col_index")
         if tool in (RECORDS, STATS):
@@ -112,7 +138,7 @@ def readback(calls, workspace):
             filters.add(binding)
     same_cell = records & statistics
     return [
-        oc.make_check("cube-records", bool(records), "detail records match both North rows from the CSV"),
+        oc.make_check("cube-records", bool(records), "records on the configured Cube match both North rows from the CSV"),
         oc.make_check("cube-statistics", bool(same_cell), "statistics cover the same cell and its two source rows"),
         oc.make_check("cube-filters", any(binding in filters for binding, _ in same_cell),
                       "the same Cube has both Region members checked"),
@@ -120,4 +146,4 @@ def readback(calls, workspace):
 
 
 if __name__ == "__main__":
-    sys.exit(run(__file__, FIXTURES, admit_profile, readback))
+    sys.exit(run(__file__, FIXTURES, admit_profile, readback, admit_preparation=admit_preparation))
