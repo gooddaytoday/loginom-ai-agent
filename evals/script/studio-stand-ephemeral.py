@@ -766,6 +766,10 @@ def _wait_ready(runner: SystemRunner, server_name: str, port: int, timeout_s: in
     deadline = time.monotonic() + timeout_s
     ws_listening = False
     while time.monotonic() < deadline:
+        state = runner.run(["docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", server_name])
+        status, _, exit_code = state.strip().partition(" ")
+        if status != "running":
+            raise StandError(f"ephemeral server {server_name} on port {port} is not running (status={status}, exit={exit_code})")
         if not ws_listening:
             tcp = runner.run(["docker", "exec", server_name, "cat", "/proc/net/tcp"], check=False)
             if ":1F90" in tcp:
@@ -1073,6 +1077,8 @@ def cmd_seed(
                 "sha256": hashlib.sha256(raw).hexdigest(),
                 "size_bytes": len(raw),
             })
+        # Stop loginomd before replacing SharedDirectories.cfg, which it writes on shutdown.
+        runner.run(["docker", "stop", server_name])
         _docker_cp_tar(runner, server_name, "/workdir", build_tar_bytes(tar_entries, uid=0, gid=0))
         _docker_cp_tar(
             runner,
@@ -1080,7 +1086,7 @@ def cmd_seed(
             "/workdir",
             build_tar_bytes([("SharedDirectories.cfg", _build_shared_dirs_xml(use_shared, [user, "qa_viewer"]), 0o660)]),
         )
-        runner.run(["docker", "restart", server_name])
+        runner.run(["docker", "start", server_name])
         _wait_ready(runner, server_name, meta["port"])
     else:
         # S04's package opens inputs/sales_sample.csv relative to its own directory.

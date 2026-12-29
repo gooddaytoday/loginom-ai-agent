@@ -25,11 +25,15 @@ SPEC.loader.exec_module(MOD)
 
 
 class FakeRunner:
-    def __init__(self, *, fail_on: str | None = None, mount_leak: bool = False, bad_label: bool = False) -> None:
+    def __init__(
+        self, *, fail_on: str | None = None, mount_leak: bool = False, bad_label: bool = False,
+        server_state: str = "running 0",
+    ) -> None:
         self.calls: list[list[str]] = []
         self.fail_on = fail_on
         self.mount_leak = mount_leak
         self.bad_label = bad_label
+        self.server_state = server_state
 
     def run(self, args: list[str], *, check: bool = True, input_bytes: bytes | None = None, env=None) -> str:
         self.calls.append(list(args))
@@ -45,6 +49,8 @@ class FakeRunner:
         if args[:2] == ["ip", "-4"]:
             return "10.249.11.0/24 dev eth0\n"
         if args[:2] == ["docker", "inspect"]:
+            if args[2] == "--format":
+                return self.server_state + "\n"
             cname = args[2]
             return json.dumps([{
                 "Id": "a" * 64,
@@ -146,6 +152,15 @@ MOD.cmd_up(KilledRunner(), run_id="demo-1", port=18610, state_dir=Path(sys.argv[
             self.assertFalse((state / "stand-pending.json").exists())
             self.assertEqual(MOD.cmd_teardown(runner, state_dir=state, run_id=None)["status"], "noop")
 
+    def test_up_reports_exited_server_before_readiness_probes(self) -> None:
+        runner = FakeRunner(server_state="exited 1")
+        server = MOD.stand_names("demo-1")["server"]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(MOD.StandError, rf"{server}.*status=exited.*exit=1"):
+                MOD.cmd_up(runner, run_id="demo-1", port=18625, state_dir=Path(tmp), provision_users=False)
+
+        self.assertNotIn(["docker", "exec", server, "cat", "/proc/net/tcp"], runner.calls)
+
     def test_up_rolls_back_on_failure(self) -> None:
         runner = FakeRunner(fail_on="docker start")
         with tempfile.TemporaryDirectory() as tmp:
@@ -227,6 +242,27 @@ MOD.cmd_up(KilledRunner(), run_id="demo-1", port=18610, state_dir=Path(sys.argv[
             expected = str(package.parent / relative_csv)
             self.assertIn(expected, list(runner.files))
             self.assertIn(expected, [f["container_path"] for f in manifest["files"]])
+
+    def test_seed_s13_copies_shared_storage_and_config_while_server_is_stopped(self) -> None:
+        runner = FakeRunner()
+        server = "demo-server"
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            task_dir = state / "s13-collaboration-ro"
+            (task_dir / "fixtures").mkdir(parents=True)
+            (state / "stand.json").write_text(json.dumps({
+                "server_container": server, "run_id": "demo-1", "port": 18625,
+            }))
+
+            MOD.cmd_seed(runner, state_dir=state, task_dir=task_dir)
+
+        copy = ["docker", "cp", "-", f"{server}:/workdir"]
+        self.assertEqual(runner.calls[:4], [
+            ["docker", "stop", server],
+            copy,
+            copy,
+            ["docker", "start", server],
+        ])
 
     def test_seed_s09_fails_when_predecessor_cannot_be_created(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
