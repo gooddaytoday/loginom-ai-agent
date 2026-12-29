@@ -6,13 +6,13 @@ import { checkOracle } from "./oracle"
 import { readdir } from "node:fs/promises"
 import { checkNodeXml, readNodeXml } from "./node-xml"
 import { checkNodeEvidence } from "./node-evidence"
-import { coverageCaseIds, crossTableChecks, nodeCaseIds } from "./node-cases"
+import { coverageCaseIds, crossTableChecks, nodeCaseIds, warehouseNodeCase } from "./node-cases"
 import { collectNodeNativeEvidence } from "./node-native"
 import { collectTextImportEvidence, textImportIds, textImportChecks, validateTextImportAttempt } from "./text-import"
 import { confirmedProfileArchive } from "./profile-archive"
 import { genericNodeCaseIds, genericNodeChecks, validateGenericNodeArtifacts } from "./generic-node-evals"
 
-type NodeTask = { id: string; checklist: { id: string; required?: boolean; requires_run?: boolean }[] }
+type NodeTask = { id: string; requires_save?: boolean; checklist: { id: string; required?: boolean; requires_run?: boolean }[] }
 type NodeSlot = Pick<SlotDefinition, "id" | "profileDir" | "historyDir">
 
 export function nodeCaseChecks(id: string) {
@@ -112,6 +112,10 @@ async function validateNodeContent(task: NodeTask, taskDir: string, attemptDir: 
   const errors = task.checklist.filter((item) => item.required && !checks.includes(item.id)).map((item) => `unknown required ID: ${item.id}`)
   if (genericNodeCaseIds.includes(task.id)) {
     if (errors.length) return { errors, failures: [] }
+    if (task.id === warehouseNodeCase) {
+      if (task.requires_save !== false) return { errors, failures: ["Warehouse requires an offline task (requires_save=false)"] }
+      return validateGenericNodeArtifacts(taskDir, attemptDir, task.id, "")
+    }
     if (!task.checklist.some(item => item.id === "graph" && item.required === true && item.requires_run === true))
       return { errors, failures: ["graph: requires_run=true required"] }
     if (typeof sessionId !== "string" || !sessionId.trim()) return { errors, failures: ["events: missing session_id"] }

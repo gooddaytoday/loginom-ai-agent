@@ -1,0 +1,4 @@
+Region,RowCount,Total,MinAmount,MaxAmount,MeanAmount
+Alpha,5,17,-4,12,4.25
+Beta,3,18,2,8,6
+Gamma,1,-5,-5,-5,-5

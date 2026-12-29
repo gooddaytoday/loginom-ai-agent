@@ -1,11 +1,11 @@
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { matchNativeGraph, nativePort, readNodeXml, xsiType, type NodeXml, type PackageXml, type XmlSetting } from "./node-xml"
+import { matchNativeGraph, matchesInputFile, nativePort, readNodeXml, xsiType, type NodeXml, type PackageXml, type XmlSetting } from "./node-xml"
 import { after, operationReceipts, readNodeEvents, type NodeCall } from "./node-events"
-import { genericNodeCases, nativeNodeCases, type GenericNodeCase, type NativeNodeCase, type NodeStage } from "./node-cases"
+import { genericNodeCases, nativeNodeCases, warehouseNodeCase, type GenericNodeCase, type NativeNodeCase, type NodeStage } from "./node-cases"
 import { checkOracle, compareCsv, parseCsv } from "./oracle"
 
-export const genericNodeCaseIds: readonly string[] = [...Object.keys(genericNodeCases), ...Object.keys(nativeNodeCases)]
+export const genericNodeCaseIds: readonly string[] = [...Object.keys(genericNodeCases), ...Object.keys(nativeNodeCases), warehouseNodeCase]
 export const genericNodeChecks = ["graph", "result"]
 
 type Acceptance = {
@@ -52,6 +52,7 @@ function portKind(name: string | undefined) {
 }
 
 export async function validateGenericNodeArtifacts(taskDir: string, attemptDir: string, id: string, sessionId: string, packagePath?: string) {
+  if (id === warehouseNodeCase) return validateWarehouseArtifact(taskDir, attemptDir)
   if (Object.hasOwn(nativeNodeCases, id))
     return validateNativeCase(taskDir, attemptDir, id, nativeNodeCases[id]!, sessionId, packagePath)
   const contract = Object.hasOwn(genericNodeCases, id) ? genericNodeCases[id] : undefined
@@ -135,7 +136,7 @@ export async function validateGenericNodeArtifacts(taskDir: string, attemptDir: 
   const ports = dataPorts(target?.inputs)
   for (const [index, suffix] of (acceptance.inputs?.suffixes ?? []).entries()) {
     const types = Object.entries(contract.imports[suffix]!)
-    const readers = sources.filter(node => inputFileMatches(node.engine.FileName, suffix))
+    const readers = sources.filter(node => matchesInputFile(node.engine.FileName, suffix))
     const reader = readers[0]
     if (readers.length !== 1 || !reader) {
       failures.push(`inputs: expected one reader for ${suffix}`)
@@ -268,10 +269,6 @@ function dataPorts(ports: NodeXml["outputs"] = {}) {
   return Object.keys(ports).filter(port => portKind(ports[port]) === "data")
 }
 
-function inputFileMatches(filename: string | undefined, suffix: string) {
-  const base = path.posix.basename(filename ?? "")
-  return base === suffix || base.endsWith(`-${suffix}`)
-}
 type Evidence = NodeCall["output"]
 const xmlTypes: Record<string, string> = { integer: "dtInteger", real: "dtFloat", boolean: "dtBoolean", datetime: "dtDateTime", string: "dtString", variant: "dtVariant" }
 const tools = new Set(["loginom_dock_node_apply", "loginom_dock_node_wait", "loginom_dock_node_resume",
@@ -646,7 +643,7 @@ async function validateNativeCase(taskDir: string, attemptDir: string, id: strin
     acceptance.path.from !== spec.acceptance.from || acceptance.path.to !== spec.acceptance.to ||
     types.length !== acceptance.required_type_fragments.length ||
     !types.every(type => acceptance.required_type_fragments.includes(type)) ||
-    !sameList(acceptance.inputs?.suffixes ?? [], spec.input ? [spec.input.file] : []))
+    !sameList(acceptance.inputs?.suffixes ?? [], [spec.input?.file, spec.additionalInput?.file].filter(Boolean)))
     throw Error("acceptance.json differs from native case")
 
   const artifactDir = path.join(attemptDir, "artifact")
@@ -661,13 +658,16 @@ async function validateNativeCase(taskDir: string, attemptDir: string, id: strin
   const linkedServices = (xml.service_nodes ?? []).flatMap(node => node.id && node.type &&
     [...rootLinks, ...serviceLinks].some(link => link.scope === node.scope &&
       (link.source.NodeGuid === node.id || link.target.NodeGuid === node.id)) ? [{ ...node, id: node.id, type: node.type }] : [])
-  const stages = matchNativeGraph([...rootNodes, ...linkedServices], [...rootLinks, ...serviceLinks], spec.stages, spec.links)
+  const sourceRole = spec.stages.source ? "source" : "target"
+  const expectedStages = spec.input ? { ...spec.stages, [sourceRole]: { ...spec.stages[sourceRole]!, inputFile: spec.input.file } } : spec.stages
+  const stages = matchNativeGraph([...rootNodes, ...linkedServices], [...rootLinks, ...serviceLinks], expectedStages, spec.links)
   if (!stages || new Set(Object.values(stages).map(node => node.scope)).size !== 1)
     return fail("graph: native classes, scopes or port links differ")
   if (!validateModelUnits(id, xml, stages)) return fail("graph: invalid model boundary or loop body")
 
   const eventsFile = Bun.file(path.join(attemptDir, "events.jsonl"))
-  const evidence = await eventsFile.exists() ? executionEvidence(await eventsFile.text(), sessionId) : undefined
+  const rawEvents = await eventsFile.exists() ? await eventsFile.text() : ""
+  const evidence = executionEvidence(rawEvents, sessionId)
   if (!evidence) return fail("events: matching native settings, completed execution and full typed read required")
   const runs: Record<string, Execution> = {}
   for (const [role, stage] of Object.entries(spec.stages)) {
@@ -678,7 +678,7 @@ async function validateNativeCase(taskDir: string, attemptDir: string, id: strin
       return fail(`events: completed native ${role} (${stage.type}) execution and settings required`)
     runs[role] = run
   }
-  const main = stages.columns ? "columns" : "target"
+  const main = spec.resultSource ?? (stages.columns ? "columns" : "target")
   const mainRun = runs[main]!
   if (!Object.values(runs).every(run => sameNode(run.receipt.output.node, { ...mainRun.receipt.output.node, node_id: run.receipt.output.node.node_id })))
     return fail("events: native executions must belong to one document and workflow")
@@ -688,14 +688,16 @@ async function validateNativeCase(taskDir: string, attemptDir: string, id: strin
     if (!linkedExecution(runs[from]!, runs[to]!, kind, output, input))
       return fail(`events: execution is not linked to the saved ${from} → ${to} route`)
   }
-  if (spec.input) {
-    const source = stages.source ?? stages.target!, run = runs.source ?? runs.target!
-    if (!await checkNativeInput(taskDir, source, run, evidence, spec.input))
-      return fail("inputs: saved source, file delivery or import settings differ")
-  }
+  if (spec.input && !await checkNativeInput(taskDir, stages[sourceRole]!, runs[sourceRole]!, evidence, spec.input) ||
+    spec.additionalInput && !await checkNativeInput(taskDir, stages.second!, runs.second!, evidence, spec.additionalInput))
+    return fail("inputs: saved source, file delivery or import settings differ")
+  if (id === "integration-restrequest-local" &&
+    (!restSimulationOnly(rawEvents, sessionId, runs.target!) || !await restNetworkDenied(attemptDir, sessionId, runs.target!)))
+    return fail("events: REST simulation requires attempt-bound external network denial")
 
   const oracle = await Bun.file(path.join(taskDir, "oracle.csv")).text()
-  const mainRead = tableReceipt(evidence, mainRun, stages[main]!, spec.fields, oracle, spec.port ?? 0, spec.realTolerances)
+  const nullMarker = spec.exportFormat?.nullMarker ?? spec.resultNullMarker ?? "?"
+  const mainRead = tableReceipt(evidence, mainRun, stages[main]!, spec.fields, oracle, spec.port ?? 0, spec.realTolerances, nullMarker)
   if (!mainRead) return fail("events: complete, ordered native read on the saved output port required")
   const context = { id, taskDir, artifactDir, packagePath, stages, runs, evidence, spec, oracle, mainRead }
   try {
@@ -706,7 +708,8 @@ async function validateNativeCase(taskDir: string, attemptDir: string, id: strin
   if (!await nativeTextExport(context, "result", mainRun, mainRead, spec.port ?? 0))
     return fail("export: completed native export at the saved destination and matching fresh CSV bytes required")
   const csv = await checkOracle({ dir: taskDir, oracle: "oracle.csv", oracleTolerance: 0 }, artifactDir,
-    { columns: spec.fields, ordered: true, delimiter: ",", realTolerances: spec.realTolerances })
+    { columns: spec.fields, ordered: true, delimiter: spec.exportFormat?.delimiter ?? ",", realTolerances: spec.realTolerances,
+      exactBytes: spec.exportFormat?.exactBytes })
   return fail(...(csv.passed ? [] : [`result: ${csv.error}`]))
 }
 
@@ -756,7 +759,7 @@ function boundReads(evidence: ExecutionEvidence, run: Execution) {
 }
 
 function tableReceipt(evidence: ExecutionEvidence, run: Execution, node: NodeXml, columns: NativeNodeCase["fields"],
-  oracle: string, index = 0, realTolerances?: Record<string, number>) {
+  oracle: string, index = 0, realTolerances?: Record<string, number>, nullMarker = "?") {
   const guid = nativePort(node, "output", "data", index)
   if (!guid) return
   return boundReads(evidence, run).find(({ request, receipt }) => {
@@ -783,8 +786,11 @@ function tableReceipt(evidence: ExecutionEvidence, run: Execution, node: NodeXml
         if (!Array.isArray(row) || row.length !== names.length) throw Error("incomplete row")
         return row.map((cell, j) => {
           const field = columns[names[j]!]!
-          const type = field === "variant" ? i === 0 ? "real" : "string" : field === "json" ? "string" : field
-          return nativeCell(cell, field === "json" ? "string" : field, type)
+          const type = field === "variant"
+            ? Object.hasOwn(columns, "Kind") ? row[names.indexOf("Kind")]?.value?.toString() === "4" ? "integer" : "real"
+              : i === 0 ? "real" : "string"
+            : field === "json" ? "string" : field
+          return nativeCell(cell, field === "json" ? "string" : field, type, nullMarker)
         })
       })
       return compareCsv(oracle, csvText([names, ...rows]), 0, { columns, ordered: true, delimiter: ",", realTolerances }).passed
@@ -794,16 +800,17 @@ function tableReceipt(evidence: ExecutionEvidence, run: Execution, node: NodeXml
   })
 }
 
-function nativeCell(cell: Evidence, columnType: string, valueType: string) {
+function nativeCell(cell: Evidence, columnType: string, valueType: string, nullMarker = "?") {
   if (cell.type !== columnType || columnType === "variant" && cell.cell_type !== valueType) throw Error("cell type")
-  if (cell.is_null === true && cell.value === null) return "?"
+  if (cell.is_null === true && cell.value === null) return nullMarker
   const value = cell.value
-  if (cell.is_null !== false || value == null || value === "?") throw Error("invalid cell")
+  if (cell.is_null !== false || value == null || value === nullMarker) throw Error("invalid cell")
   if (valueType === "boolean" && typeof value === "boolean") return value ? "True" : "False"
   if (valueType === "integer" && (Number.isSafeInteger(value) || typeof value === "string" && /^-?\d+$/.test(value))) return String(value)
   if (valueType === "real" && (Number.isFinite(value) || cell.precision === "exact_native" &&
     typeof value === "string" && value === cell.decimal && Number.isFinite(Number(value)))) return String(value)
-  if (["string", "datetime"].includes(valueType) && typeof value === "string") return value
+  if (valueType === "datetime" && typeof value === "string") return value.replace(/^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)$/, "$1 $2")
+  if (valueType === "string" && typeof value === "string") return value
   throw Error("invalid typed value")
 }
 
@@ -813,14 +820,19 @@ function csvText(rows: string[][]) {
 
 async function checkNativeInput(taskDir: string, source: NodeXml, run: Execution, evidence: ExecutionEvidence, input: NonNullable<NativeNodeCase["input"]>) {
   const filename = source.engine.FileName, rb = readback(run)
-  if (!remoteFile(filename) || !inputFileMatches(filename, input.file)) return false
+  if (!remoteFile(filename) || !matchesInputFile(filename, input.file)) return false
   const bytes = await Bun.file(path.join(taskDir, "inputs", input.file)).bytes()
   if (!input.fields) {
     return rb.kind === "excel_import" && rb.source?.source_path === filename &&
       rb.source.sheet === "Sales 2026" && rb.source.sheet_method === "По имени" && rb.source.header_rows === 1 && rb.source.whole_sheet === true &&
       verifiedDelivery(evidence.deliveries, run, filename, bytes, run.request.input.parameters?.source)
   }
-  return csvSettings(source) && (source.engine.ValueNull ?? "?") === "?" &&
+  const marker = input.nullMarker ?? "?"
+  if (input.nullMarker !== undefined &&
+    (source.engine.ValueNull !== marker || !['"', undefined].includes(source.engine.TextQualifier) ||
+      source.engine.FirstLineAsTitle === "false" || !['.', 'Точка (.)'].includes(rb.format?.decimal_separator) ||
+      !['"', 'Двойная кавычка (")'].includes(rb.format?.text_qualifier) || rb.format?.null_marker !== marker)) return false
+  return csvSettings(source) && (source.engine.ValueNull ?? "?") === marker &&
     source.columns.length === Object.keys(input.fields).length && Object.entries(input.fields).every(([name, type], i) => {
       const col = source.columns[i]
       return col?.Name === name && col.DataType === xmlTypes[type] && col.UsageType === "utActive"
@@ -834,10 +846,16 @@ function attemptFile(destination: string | undefined, packagePath: string | unde
 
 async function nativeTextExport(ctx: NativeContext, role: string, upstream: Execution, read: Execution, port: number, suffix = ".result.csv") {
   const node = ctx.stages[role]!, run = ctx.runs[role]!, destination = node.engine.FileName
-  if (!csvSettings(node) || node.engine.CaptionType !== "ctUseColumnNames" || (node.engine.ValueNull ?? "?") !== "?" ||
-    !attemptFile(destination, ctx.packagePath, suffix)) return false
+  const format = ctx.spec.exportFormat
+  const delimiter = format?.delimiter ?? ","
+  const nullMarker = format?.nullMarker ?? ctx.spec.resultNullMarker ?? "?"
+  if (node.engine.CodePage !== "65001" || node.engine.DelimiterChar !== delimiter ||
+    (node.engine.DecimalSeparator ?? ".") !== "." || node.engine.CaptionType !== "ctUseColumnNames" ||
+    (node.engine.ValueNull ?? "?") !== nullMarker || !attemptFile(destination, ctx.packagePath, suffix)) return false
+  if (format && !typedTextExport(node, readback(run), ctx.spec.fields, format)) return false
   const file = Bun.file(path.join(ctx.artifactDir, "results", path.posix.basename(destination)))
-  return await file.exists() && verifiedExport(run, read.receipt, upstream.receipt.output.node,
+  if (!await file.exists()) return false
+  return verifiedExport(run, read.receipt, upstream.receipt.output.node,
     upstream.receipt.output.node.node_id, destination, await file.bytes(), port) &&
     (suffix === ".result.csv" || compareCsv(ctx.oracle, await file.text(), 0, {
       columns: ctx.spec.fields, ordered: true, delimiter: ",", realTolerances: ctx.spec.realTolerances,
@@ -883,6 +901,96 @@ async function verifyCaseSettings(ctx: NativeContext) {
   const { id, stages, runs, evidence, spec } = ctx
   const target = stages.target!, rb = readback(runs.target)
   switch (id) {
+    case "imports-text-delimited":
+    case "exports-text-formatted":
+      return true // Input, full read and formatted export are checked on the common path.
+    case "integration-restrequest-local":
+      return verifyLocalRest(ctx)
+    case "datamining-assnrules-basket":
+      return rb.kind === "assn_rules" && rb.transaction_field === "Transaction" && rb.item_field === "Item" &&
+        rb.min_support_pct === 50 && rb.min_confidence_pct === 75 && rb.min_lift === 0 && rb.max_items === 2 &&
+        rb.singletons === true && rb.consequence_limit === 1 && rb.exclude_support_above_pct === null &&
+        trainedOnInput(rb, runs.target!.receipt.output.execution.execution_id, stages.source) &&
+        sortingKeys(readback(runs.sorted), [["Item_0_A", "ASC"], ["Item_0_C", "ASC"]])
+    case "datamining-clustering-kmeans": {
+      const joined = readback(runs.joined), label = readback(runs.label)
+      return rb.kind === "clustering" && rb.clusters === 2 && rb.seed === 42 && rb.normalization === "none" &&
+        sameList(rb.features, ["X", "Y"]) &&
+        trainedOnInput(rb, runs.target!.receipt.output.execution.execution_id, stages.source) &&
+        joined.kind === "join" && isDeepStrictEqual(joined.keys, [{ left: "Cluster", right: "Cluster" }]) &&
+        label.kind === "calculator" && label.expressions?.some((field: Evidence) =>
+          field.name === "ClusterLabel" && field.type === "string" && !field.intermediate) &&
+        sortingKeys(readback(runs.sorted), [["RowID", "ASC"]])
+    }
+    case "datamining-logregression-fit":
+      return rb.kind === "log_regression" && rb.target_field === "Target" && rb.event === "yes" &&
+        sameList(rb.input_fields, ["X"]) && rb.threshold === 0.75 && rb.intercept === true && rb.epsilon === 1e-10 &&
+        rb.normalization === "none" && rb.regularization === undefined && rb.selection === undefined &&
+        rb.weight_field === undefined && rb.validation === "none" && rb.train_percent === 100 &&
+        rb.calibration === "train" && trainedOnInput(rb, runs.target!.receipt.output.execution.execution_id, stages.source)
+    case "research-factoranalysis-pca": {
+      const summed = readback(runs.summed)
+      return rb.kind === "factor_analysis" && rb.factors === 2 && rb.rotation === "none" && rb.output_factors === undefined &&
+        sameList(rb.features, ["X", "Y"]) &&
+        trainedOnInput(rb, runs.target!.receipt.output.execution.execution_id, stages.source) &&
+        readback(runs.squared).kind === "calculator" && summed.kind === "grouping" &&
+        sameList(summed.measures?.map((field: Evidence) => field.functions), [1, 1]) &&
+        readback(runs.shares).kind === "calculator"
+    }
+    case "research-duplicates-detect":
+      return rb.kind === "duplicates" &&
+        sameList(rb.fields?.filter((field: Evidence) => field.usage_type === 3).map((field: Evidence) => field.name), ["ItemKey"]) &&
+        sameList(rb.fields?.filter((field: Evidence) => field.usage_type === 4).map((field: Evidence) => field.name), ["Status"]) &&
+        sortingKeys(readback(runs.sorted), [["RowId", "ASC"]])
+    case "transform-calculator-formula":
+      return calculatorField(rb, "NetAmount", "real", "Qty * UnitPrice - Discount")
+    case "transform-grouping-agg":
+      return rb.kind === "grouping" && sameList(rb.group_by?.map((field: Evidence) => field.name), ["Region"]) &&
+        isDeepStrictEqual(rb.measures?.map((field: Evidence) => [field.name, field.functions]), [["Amount", 31]]) &&
+        rb.options?.pedSortResult?.value === true
+    case "transform-join-left":
+      return rb.kind === "join" && rb.mode === "left" && rb.case_sensitive === true && rb.include_joined_keys === false &&
+        isDeepStrictEqual(rb.keys, [{ left: "LKey", right: "RKey" }]) &&
+        sortingKeys(readback(runs.sorted), [["LeftId", "ASC"], ["RightId", "ASC"]])
+    case "preprocessing-missingvalues-impute":
+      return rb.kind === "missing_values" && rb.ordered === false && rb.max_nulls_percent === 100 &&
+        target.engine.MaxNullsPercent === "100" &&
+        isDeepStrictEqual(rb.fields?.filter((field: Evidence) => field.used)
+          .map((field: Evidence) => [field.name, field.method, field.value ?? null]),
+        [["Amount", "mean", null], ["Count", "zero", null], ["Label", "constant", "unknown"]])
+    case "transform-datetime-parts":
+      return rb.kind === "date_time" && dateTimeParts(rb) &&
+        calculatorField(readback(runs.delta), "DayDelta", "integer", "EndDay - StartDay")
+    case "transform-rowfilter-range": {
+      const condition = (name: string, type: string, operator: string, value?: string | number) => ({
+        field: { kind: "input_field", name }, type, operator, ...(value === undefined ? {} : { value }),
+        ...(type === "string" ? { case_sensitive: true } : {}),
+      })
+      const expected = [
+        [condition("Region", "string", "=", "North"), condition("Amount", "real", ">=", 10.5), condition("Amount", "real", "<", 20.5)],
+        [condition("Region", "string", "=", "Review"), condition("Amount", "real", "is_null")],
+      ]
+      return rb.kind === "row_filter" && isDeepStrictEqual(rb.groups, expected)
+    }
+    case "transform-union-stack":
+      return rb.kind === "union" && rb.prefixes?.enabled === false && isDeepStrictEqual(rb.tables, [{
+        port: 1, fields: ["Value", "Code", "BatchID"].map(name => ({ source: name, main: name })),
+      }])
+    case "transform-collapse-metrics":
+      return rb.kind === "collapse" && rb.ignore_empty === true && target.engine.SkipNullCases === "true" &&
+        sameList(rb.information?.map((field: Evidence) => field.name), ["RowID"]) &&
+        sameList(rb.transposed?.map((field: Evidence) => field.name), ["Faults", "Count", "Drift"]) &&
+        outputSources(rb, [["RowID", "RowID"], ["Metric", "Names"], ["Reading", "Values"], ["Kind", "DataTypes"]])
+    case "transform-fieldparams-cast":
+      return rb.kind === "field_parameters" &&
+        outputSources(rb, [["Station", "station_code"], ["Units", "measured_units"], ["RowID", "id"]])
+    case "transform-replacement-map":
+      return verifyReplacement(ctx, rb)
+    case "transform-sorting-multi":
+      return rb.comparison?.mode === "binary" && target.engine.LocaleAware !== "true" &&
+        sortingKeys(rb, [["Batch", "ASC"], ["Priority", "DESC"], ["RowID", "ASC"]]) &&
+        isDeepStrictEqual(engineItems(target, "SortingColumns")?.map(field =>
+          [field.Name, field.SortDirection ?? "sdAsc"]), [["Batch", "sdAsc"], ["Priority", "sdDesc"], ["RowID", "sdAsc"]])
     case "imports-excel-sheet":
       // The exact sheet and complete output are checked at the input and read.
       return rb.source.sheet_method === "По имени" && (!target.engine.SheetName || target.engine.SheetName === "Sales 2026")
@@ -958,7 +1066,7 @@ async function verifyCoarseClasses(ctx: NativeContext) {
   const applied = runs.target!, source = stages.source!, rb = readback(applied)
   const previous = matchingExecutions(evidence.nodes, source.id).map(item => item.pair).find(run => {
     const filename = readback(run).source?.source_path
-    return remoteFile(filename) && inputFileMatches(filename, "train.csv") && sameNode(run.receipt.output.node, runs.source!.receipt.output.node)
+    return remoteFile(filename) && matchesInputFile(filename, "train.csv") && sameNode(run.receipt.output.node, runs.source!.receipt.output.node)
   })
   const trained = matchingExecutions(evidence.nodes, stages.target!.id).find(({ pair, input }) =>
     input.target.type === "preprocessing.coarse_classes" && input.mode === "internal" && previous &&
@@ -1251,7 +1359,7 @@ async function verifySqlite(ctx: NativeContext) {
   const run = runs.target!, node = stages.target!, connection = stages.connection!, rb = readback(run)
   const filename = rb.database_path
   if (rb.kind !== "database_import" || rb.mode !== "sql" || rb.connection?.reference_node_id !== connection.id ||
-    rb.connection?.database_path !== filename || !remoteFile(filename) || !inputFileMatches(filename, "people.db")) return false
+    rb.connection?.database_path !== filename || !remoteFile(filename) || !matchesInputFile(filename, "people.db")) return false
   const query = (sql: unknown) => typeof sql === "string" ? sql.trim().replace(/;$/, "").replace(/["\x60]/g, "")
     .replace(/\s+/g, " ").replace(/\s*,\s*/g, ",").replace(/\s*=\s*/g, "=").toLowerCase() : undefined
   const canonical = query(rb.sql)
@@ -1321,4 +1429,151 @@ function savedMode(node: NodeXml, value: number) {
     definition?.attributes.Value
   return definitions.length === 1 && definition?.attributes.DataType === "dtInteger" &&
     typeof defaultValue === "string" && defaultValue === String(value)
+}
+
+async function validateWarehouseArtifact(taskDir: string, attemptDir: string) {
+  const acceptance = await Bun.file(path.join(taskDir, "acceptance.json")).json()
+  if (!isDeepStrictEqual(acceptance, { required_type_fragments: ["component.imports.Warehouse"], linked_nodes: false }))
+    throw Error("acceptance.json differs from offline Warehouse case")
+
+  const results = path.join(attemptDir, "artifact/results")
+  const fixture = await Bun.file(path.join(taskDir, "inputs/warehouse.json")).json()
+  const requestFile = Bun.file(path.join(results, "warehouse-request.json"))
+  // @ts-expect-error The runtime ships this parameter validator as untyped ESM.
+  const { validateWarehouseImportParameters } = await import("../../packages/loginom-runtime/client/lib/imports-warehouse-parameters.mjs")
+  const failures: string[] = []
+  try {
+    const request = await requestFile.json()
+    validateWarehouseImportParameters(request.parameters, request.mode, request)
+    const expected = {
+      target: { kind: "new", type: "imports.warehouse" }, mode: "process", finish: "execute",
+      read: { ports: [0] }, inputs: [], mappings: [],
+      parameters: { warehouse: {
+        connection_id: fixture.connection_id, object_id: fixture.object_id,
+        fields: [{ field: "Item>SKU" }, { field: "Volume", aggregations: ["sum", "count"] }],
+        output_columns: [
+          { source_field: "Volume", aggregation: "count", name: "RecordCount", label: "Записей" },
+          { source_field: "Item>SKU", name: "ItemSKU", label: "Код товара" },
+          { source_field: "Volume", aggregation: "sum", name: "VolumeSum", label: "Объём" },
+        ],
+      } },
+    }
+    if (!isDeepStrictEqual(request, expected)) failures.push("Warehouse: offline request differs from the fixture contract")
+  } catch {
+    failures.push("Warehouse: valid warehouse-request.json required")
+  }
+  const csv = Bun.file(path.join(results, warehouseNodeCase + ".result.csv"))
+  if (!await csv.exists() || !isDeepStrictEqual(await csv.bytes(), await Bun.file(path.join(taskDir, "oracle.csv")).bytes()))
+    failures.push("Warehouse: result bytes differ from oracle.csv")
+  return { errors: [], failures }
+}
+
+function sortingKeys(rb: Evidence, keys: string[][]) {
+  return rb.kind === "sorting" &&
+    isDeepStrictEqual(rb.keys?.map((field: Evidence) => [field.name, field.direction]), keys)
+}
+
+function outputSources(rb: Evidence, sources: string[][]) {
+  return isDeepStrictEqual(rb.output_mapping?.fields?.filter((field: Evidence) => !field.excluded)
+    .map((field: Evidence) => [field.name, field.source_name]), sources)
+}
+
+function calculatorField(rb: Evidence, name: string, type: string, formula: string) {
+  const fields = rb.expressions
+  return rb.kind === "calculator" && fields?.length === 1 &&
+    fields[0]?.name === name && fields[0].type === type && fields[0].intermediate === false &&
+    fields[0].replace === false && formulaMatches(fields[0].formula, formula)
+}
+
+function dateTimeParts(rb: Evidence) {
+  const enabled = rb.fields?.map((field: Evidence) => [field.name, field.matrix.flatMap((row: Evidence) =>
+    ["first", "last", "number", "string"].filter(flag => row[flag] === true)
+      .map(flag => [row.func, row.iso, flag]))])
+  return isDeepStrictEqual(enabled, [
+    ["StartAt", [[4, false, "number"], [6, false, "number"], [10, false, "number"], [12, false, "number"], [16, false, "first"]]],
+    ["EndAt", [[16, false, "first"]]],
+  ])
+}
+
+async function verifyReplacement(ctx: NativeContext, rb: Evidence) {
+  const expected = (await fixtureRows(ctx.taskDir, "replacement-rules.csv"))
+    .map(([from, to]) => ({
+      from: { type: "string", value: from === "?" ? null : from },
+      to: { type: "string", value: to === "?" ? null : to },
+    }))
+  const [rule, ...extra] = rb.rules ?? []
+  return rb.kind === "replacement" && rb.mode === "exact" && rb.output_mode === "replace" && !extra.length &&
+    isDeepStrictEqual(rule?.field, { kind: "input_field", name: "Code" }) && rule.type === "string" &&
+    rule.case_sensitive === true && isDeepStrictEqual(rule.other, { mode: "keep" }) &&
+    isDeepStrictEqual(rule.pairs, expected)
+}
+
+function typedTextExport(node: NodeXml, rb: Evidence, fields: NativeNodeCase["fields"],
+  format: NonNullable<NativeNodeCase["exportFormat"]>) {
+  const settings = rb.settings
+  const mapping = rb.input_mapping
+  return rb.format === "delimited" && settings?.encoding === 65001 && settings.delimiter === format.delimiter &&
+    settings.header === 1 && settings.bom === false && settings.text_qualifier === '"' &&
+    settings.decimal_separator === "." && settings.null_marker === format.nullMarker &&
+    (node.engine.WriteBOM ?? "false") === "false" && (node.engine.TextQualifier ?? '"') === '"' &&
+    (!format.lf || settings.line_ending === 0 && [undefined, "0", "leLF", "leUnix", "LF"].includes(node.engine.LineEnding)) &&
+    mapping?.port === 0 && isDeepStrictEqual(mapping.fields?.map((field: Evidence) => [field.name, field.type, field.source_name]),
+      Object.entries(fields).map(([name, type]) => [name, type, name])) &&
+    persistedExportSchema(node, fields)
+}
+
+function persistedExportSchema(node: NodeXml, fields: NativeNodeCase["fields"]) {
+  const guid = nativePort(node, "input")
+  const schema = node.input_schemas?.find(socket => socket.socket.Guid === guid || socket.socket.Name === "DataSource")
+  return !schema?.columns.length || isDeepStrictEqual(schema.columns.map(field => [field.Name, field.DataType]),
+    Object.entries(fields).map(([name, type]) => [name, xmlTypes[type]]))
+}
+
+function restSimulationOnly(raw: string, sessionId: string, run: Execution) {
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const event = JSON.parse(line), part = event.part
+    if (event.sessionID !== sessionId || part?.type !== "tool") continue
+    const input = part.state?.input
+    if (typeof part.tool !== "string" || /(?:^|_)(?:bash|shell|exec_command|webfetch|websearch|http_request|browser_run_code|test_connection)(?:_|$)/.test(part.tool))
+      return false
+    if (part.tool === "loginom_dock_node_apply" && input?.target?.type === "integration.rest_request" &&
+      input.operation_id !== run.request.input.operation_id) return false
+  }
+  return true
+}
+
+async function restNetworkDenied(attemptDir: string, sessionId: string, run: Execution) {
+  try {
+    // The operator's isolation receipt lives beside result.json, outside model artifacts.
+    const receipt = await Bun.file(path.join(attemptDir, "network-policy.json")).json()
+    return receipt.external_egress === "denied" && receipt.connection_probe_disabled === true &&
+      receipt.session_id === sessionId && receipt.operation_id === run.request.input.operation_id &&
+      receipt.execution_id === run.receipt.output.execution.execution_id &&
+      Number.isFinite(receipt.active_from_ms) && receipt.active_from_ms <= run.request.start &&
+      Number.isFinite(receipt.active_through_ms) && receipt.active_through_ms >= run.receipt.end
+  } catch {
+    return false
+  }
+}
+
+async function verifyLocalRest(ctx: NativeContext) {
+  const target = ctx.stages.target!, run = ctx.runs.target!, rb = readback(run), request = run.request.input
+  const parameters = request.parameters, file = rb.simulation?.file_path
+  const url = "https://offline.example.invalid/parcels"
+  if (!remoteFile(file) || !matchesInputFile(file, "response.json") ||
+    rb.kind !== "rest_request" || rb.method !== "GET" || rb.body_field != null || parameters?.body_field != null ||
+    !sameList(request.inputs, []) || !sameList(parameters?.query_parameters, []) || !sameList(rb.query_parameters, []) ||
+    !sameList(rb.connection?.query_parameters, []) || rb.connection.name !== "Offline parcels" ||
+    rb.connection.base_url !== url || rb.connection.method !== "GET" || rb.connection.authentication !== "none" ||
+    rb.connection.reference_node_id !== ctx.stages.connection?.id ||
+    parameters?.connection?.name !== rb.connection.name || parameters?.connection?.base_url !== url ||
+    (parameters?.connection?.method ?? "GET") !== "GET" ||
+    !isDeepStrictEqual(parameters?.simulation, { enabled: true, file_path: file }) || rb.simulation.enabled !== true ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(target.vendor_guid ?? "")) return false
+  const settingOwners = [target.engine, target.component, ...(target.engine_children ?? [])
+    .filter(child => child.tag === "AdditionalParams").map(child => child.attributes)]
+  if (!settingOwners.some(settings => settings?.UseResponseStub === "true" && settings.ResponseStub === file)) return false
+  const bytes = await Bun.file(path.join(ctx.taskDir, "inputs/response.json")).bytes()
+  return verifiedDelivery(ctx.evidence.deliveries, run, file, bytes)
 }

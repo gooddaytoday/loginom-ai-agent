@@ -211,3 +211,229 @@ test("compact tree JSON preserves Int64 and key order while accepting equivalent
   expect(compareCsv(raw, raw.replace(',""name', ', ""name'), 0, contract).passed).toBe(false)
   expect(compareCsv(raw, 'JSON\n"{""name"":""Я"",""id"":9007199254741017}"\n', 0, contract).passed).toBe(false)
 })
+
+const wave14NativeCases = ["imports-text-delimited", "exports-text-formatted", "integration-restrequest-local"] as const
+const wave14Source = "/user/delivered-"
+type Wave14Case = typeof wave14NativeCases[number]
+type Wave14FixtureOptions = {
+  csv?: (csv: string) => string
+  savedImport?: (xml: string) => string
+  savedExport?: (xml: string) => string
+  savedPort?: number
+  inputHash?: string
+  fileExecution?: string
+  sample?: (rows: { type: string; value: string | number | null; is_null: boolean }[][]) => void
+  observed?: (values: Record<string, unknown>) => void
+  network?: "missing" | "late" | "foreign"
+  restNetworkTool?: boolean
+}
+
+async function wave14Fixture(dir: string, id: Wave14Case, options: Wave14FixtureOptions = {}) {
+  const rest = id === "integration-restrequest-local", formatted = id === "exports-text-formatted"
+  const task = path.join(tasksDir, id), artifact = path.join(dir, "artifact")
+  const oracle = await Bun.file(path.join(task, "oracle.csv")).text()
+  const csv = options.csv?.(oracle) ?? oracle
+  const destination = wave14Source + (rest ? "response.json" : formatted ? "dispatch.csv" : "receipts.csv")
+  const delimiter = formatted ? ";" : ",", marker = id === "imports-text-delimited" ? "NULL" : "?"
+  const types = rest ? ["integer", "string"] : formatted ? ["string", "string", "integer"] : ["string", "string", "integer", "real"]
+  const xmlTypes: Record<string, string> = { integer: "dtInteger", real: "dtFloat", string: "dtString" }
+  const parsed = parseCsv(oracle, delimiter)
+  if ("error" in parsed) throw Error(parsed.error)
+  const [header, ...rows] = parsed.rows
+  const schema = header!.map((name, i) => ({ index: i, name, type: types[i]! }))
+  const sample = rows.map(row => row.map((text, i) => ({
+    type: types[i]!, is_null: text === marker, value: text === marker ? null : types[i] === "string" ? text : Number(text),
+  })))
+  options.sample?.(sample)
+  const output = { ports: [{ port: 0, port_guid: "target-0", execution_id: "execution-target", fresh: true,
+    precision: { numbers_verified: true, limitations: [] }, schema, sample_complete: true,
+    sample_rows: sample.length, row_count: sample.length, sample }] }
+  const columns = schema.map(field => `<Item Name="${field.name}" DataType="${xmlTypes[field.type]}" UsageType="utActive"/>`).join("")
+  const source = rest
+    ? `<Item Guid="target" VendorGuid="60057aa1-1f12-4567-8abc-6c16498c1bcd">
+        <InputPorts><Item Name="Connection" Guid="connection-in"/><Item Name="Data" Guid="unused-data-in"/></InputPorts>
+        <OutputPorts><Item Name="Data" Guid="target-0"/><Item Name="Data_1" Guid="target-1"/></OutputPorts>
+        <Component xsi:type="component.integration.RestRequest" UseResponseStub="true" ResponseStub="${destination}"/>
+      </Item>`
+    : packageNode("target", "TBGImportTextFile", [], ["DataSet"],
+      `FileName="${destination}" CodePage="65001" DelimiterChar="," DecimalSeparator="." ValueNull="NULL"`,
+      `<ColumnDefs>${columns}</ColumnDefs>`)
+      .replace('Guid="target"', 'Guid="target" VendorGuid="dd767700-1321-4c70-ab92-2acfc4db4492"')
+  const exporter = packageNode("export", "TBGExportTextFile", ["DataSource"], [],
+    `FileName="${resultPath}" CodePage="65001" DelimiterChar="${delimiter}" CaptionType="ctUseColumnNames"
+      DecimalSeparator="." ValueNull="${marker}" WriteBOM="false" LineEnding="leUnix"`)
+    .replace('Guid="export"', 'Guid="export" VendorGuid="767b14f8-3852-4463-9ede-7345c4ddb183"')
+  const connection = rest ? packageNode("connection", "TBGReferenceNodeComponent", [], ["Connection"]) : ""
+  const serviceLink = rest ? '<Item><SourcePort NodeGuid="connection" PortGuid="connection-0"/><TargetPort NodeGuid="target" PortGuid="connection-in"/></Item>' : ""
+  const xml = `<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><WorkFlow>
+    <Nodes>${options.savedImport?.(source) ?? source}${options.savedExport?.(exporter) ?? exporter}</Nodes>
+    <ServiceNodes>${connection}</ServiceNodes><ServiceLinks>${serviceLink}</ServiceLinks>
+    <Links>${packageLink("target", "export", options.savedPort ?? 0)}</Links>
+  </WorkFlow></Unit>`
+
+  await attemptMetadata(dir, id)
+  await mkdir(artifact, { recursive: true })
+  const zip = Bun.spawnSync(["python3", "-B", "-c",
+    "import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as package: package.writestr('Unit_0/Unit.xml', sys.argv[2])",
+    path.join(artifact, "package.lgp"), xml])
+  if (zip.exitCode !== 0 || !await unzip(path.join(artifact, "package.lgp"), path.join(artifact, "unpacked")))
+    throw Error(zip.stderr.toString())
+
+  const input = await Bun.file(path.join(task, "inputs", path.basename(destination).slice("delivered-".length))).bytes()
+  const delivery = toolEvent(1, "artifact_deliver", { operation_id: "delivery", artifact_id: "input-file" },
+    { operation_id: "delivery", state: "settled", outcome: {
+      status: "SUCCEEDED", destination, upload_operation_id: "upload", upload_completion_verified: true,
+      cleanup_complete: true, bytes: input.length, sha256: options.inputHash ?? digest(input),
+    } })
+  const simulation = { enabled: true, file_path: destination }
+  const connectionSetup = { name: "Offline parcels", method: "GET", base_url: "https://offline.example.invalid/parcels" }
+  const parameters = rest ? { connection: connectionSetup, query_parameters: [], simulation }
+    : { source: { kind: "verified_delivery", upload_operation_id: "upload", artifact_id: "input-file" } }
+  const observed: Record<string, unknown> = rest ? {
+    kind: "rest_request", method: "GET", query_parameters: [], simulation,
+    connection: { ...connectionSetup, authentication: "none", query_parameters: [], reference_node_id: "connection" },
+  } : {
+    kind: "text_import", source: { source_path: destination, first_line_as_title: true },
+    format: { delimiter: ",", decimal_separator: ".", text_qualifier: '"', null_marker: "NULL" },
+  }
+  options.observed?.(observed)
+  const apply = execution(2, "target", rest ? "integration.rest_request" : "imports.text", rest ? "request" : "delimited",
+    observed, { port: 0, output, parameters })
+  const exported = execution(3, "export", "exports.text", "delimited", {
+    kind: "text_export", destination: resultPath, format: "delimited",
+    settings: { encoding: 65001, delimiter, header: 1, bom: false, line_ending: 0,
+      text_qualifier: '"', decimal_separator: ".", null_marker: marker },
+    input_mapping: { port: 0, fields: schema.map(field => ({ ...field, source_name: field.name })) },
+  }, {
+    inputs: [{ source: identity("target"), output: 0, input: 0 }],
+    output: { file_artifacts: [{ destination: resultPath, execution_id: options.fileExecution ?? "execution-export",
+      freshness_basis: "explicit_replace_and_completed_native_execution",
+      bytes: new TextEncoder().encode(csv).length, sha256: digest(csv) }] },
+  })
+  const events = [delivery, apply, exported]
+  if (options.restNetworkTool) events.push(toolEvent(4, "test_connection", {}, {}))
+  await Bun.write(path.join(dir, "events.jsonl"), events.join("\n"))
+  await Bun.write(path.join(artifact, "results", path.basename(resultPath)), csv)
+  if (rest && options.network !== "missing") await Bun.write(path.join(dir, "network-policy.json"), JSON.stringify({
+    external_egress: "denied", connection_probe_disabled: true, session_id: "offline",
+    operation_id: "operation-target", execution_id: options.network === "foreign" ? "other-run" : "execution-target",
+    active_from_ms: options.network === "late" ? 5 : 1, active_through_ms: 10,
+  }))
+  return validateNodeAttempt(task, dir)
+}
+
+test.each([...wave14NativeCases])("%s accepts complete session-bound native evidence", async id => {
+  const dir = await mkdtemp(path.join(tmpdir(), "wave14-native-"))
+  try {
+    expect(await wave14Fixture(dir, id)).toEqual({ errors: [], failures: [] })
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+const wave14Negatives: [Wave14Case, string, Wave14FixtureOptions, string][] = [
+  ["imports-text-delimited", "numeric Code", { sample: rows => { rows[0]![0]!.value = 7 } }, "complete, ordered native read"],
+  ["imports-text-delimited", "literal NULL", { sample: rows => { rows[2]![1] = { type: "string", value: "NULL", is_null: false } } }, "complete, ordered native read"],
+  ["imports-text-delimited", "wrong native type", { savedImport: xml => xml.replace('Name="Code" DataType="dtString"', 'Name="Code" DataType="dtInteger"') }, "inputs:"],
+  ["imports-text-delimited", "wrong delivered bytes", { inputHash: "foreign" }, "inputs:"],
+  ["exports-text-formatted", "comma-separated bytes", { csv: value => value.replaceAll(";", ",") }, "Байты CSV"],
+  ["exports-text-formatted", "CRLF bytes", { csv: value => value.replaceAll("\n", "\r\n") }, "Байты CSV"],
+  ["exports-text-formatted", "UTF-8 BOM", { csv: value => "\uFEFF" + value }, "Байты CSV"],
+  ["exports-text-formatted", "missing final LF", { csv: value => value.trimEnd() }, "Байты CSV"],
+  ["exports-text-formatted", "wrong saved delimiter", { savedExport: xml => xml.replace('DelimiterChar=";"', 'DelimiterChar=","') }, "export:"],
+  ["exports-text-formatted", "foreign file execution", { fileExecution: "old-export" }, "export:"],
+  ["integration-restrequest-local", "wrong saved port", { savedPort: 1 }, "graph:"],
+  ["integration-restrequest-local", "foreign component", { savedImport: xml => xml.replace("component.integration.RestRequest", "TBGOther") }, "graph:"],
+  ["integration-restrequest-local", "no vendor", { savedImport: xml => xml.replace(/ VendorGuid="[^"]+"/, "") }, "events/XML:"],
+  ["integration-restrequest-local", "simulation disabled in XML", { savedImport: xml => xml.replace('UseResponseStub="true"', 'UseResponseStub="false"') }, "events/XML:"],
+  ["integration-restrequest-local", "alternate URL", { observed: rb => { rb.connection = { base_url: "https://other.invalid" } } }, "events/XML:"],
+  ["integration-restrequest-local", "request ID starts at one", { sample: rows => { rows[0]![0]!.value = 1 } }, "complete, ordered native read"],
+  ["integration-restrequest-local", "rewritten raw response", { sample: rows => { rows[0]![1]!.value = JSON.stringify(JSON.parse(String(rows[0]![1]!.value))) } }, "complete, ordered native read"],
+  ["integration-restrequest-local", "missing network policy", { network: "missing" }, "network denial"],
+  ["integration-restrequest-local", "network policy starts too late", { network: "late" }, "network denial"],
+  ["integration-restrequest-local", "network policy for another attempt", { network: "foreign" }, "network denial"],
+  ["integration-restrequest-local", "connection test tool", { restNetworkTool: true }, "network denial"],
+]
+
+test.each(wave14Negatives)("%s rejects %s", async (id, _, options, message) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "wave14-negative-"))
+  try {
+    const result = await wave14Fixture(dir, id, options)
+    expect(result.errors).toEqual([])
+    expect(result.failures.join(" ")).toContain(message)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test("Union requires both delivered tables and their saved input order", async () => {
+  const id = "transform-union-stack", task = path.join(tasksDir, id)
+  const dir = await mkdtemp(path.join(tmpdir(), "wave12-union-"))
+  try {
+    await attemptMetadata(dir, id)
+    const artifact = path.join(dir, "artifact")
+    await mkdir(artifact, { recursive: true })
+    const oracle = await Bun.file(path.join(task, "oracle.csv")).text()
+    const parsed = parseCsv(oracle, ",")
+    if ("error" in parsed) throw Error(parsed.error)
+    const [header, ...rows] = parsed.rows
+    const types = ["integer", "string", "real"], nativeTypes = ["dtInteger", "dtString", "dtFloat"]
+    const sample = rows.map(row => row.map((text, i) => ({
+      type: types[i], is_null: text === "?", value: text === "?" ? null : i === 1 ? text : Number(text),
+    })))
+    const files = ["main.csv", "append.csv"]
+    const inputs = files.map((name, i) => ({ id: `source${i}`, destination: `/user/${name}` }))
+    const nodes = inputs.map(({ id, destination }, i) => packageNode(id, "TBGImportTextFile", [], ["DataSet"],
+      `FileName="${destination}" ${csvSettings}`, `<ColumnDefs>${(i === 0 ? [0, 1, 2] : [2, 1, 0])
+        .map(n => `<Item Name="${header![n]}" DataType="${nativeTypes[n]}" UsageType="utActive"/>`).join("")}</ColumnDefs>`))
+    const [source, appended] = inputs
+    const target = packageNode("target", "TBGUnionDataEngine", ["DataSource", "DataSource_1"], ["DataSource"])
+    const exporter = packageNode("export", "TBGExportTextFile", ["DataSource"], [],
+      `FileName="${resultPath}" CaptionType="ctUseColumnNames" ${csvSettings}`)
+    const link = (from: string, input: number) => packageLink(from, "target").replace('NodeGuid="target" PortGuid="target-0"', `NodeGuid="target" PortGuid="target-${input}"`)
+    const xml = `<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><WorkFlow>
+      <Nodes>${nodes.join("")}${target}${exporter}</Nodes>
+      <Links>${link(source!.id, 0)}${link(appended!.id, 1)}${packageLink("target", "export")}</Links>
+    </WorkFlow></Unit>`
+    const zip = Bun.spawnSync(["python3", "-B", "-c",
+      "import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as package: package.writestr('Unit_0/Unit.xml', sys.argv[2])",
+      path.join(artifact, "package.lgp"), xml])
+    if (zip.exitCode !== 0 || !await unzip(path.join(artifact, "package.lgp"), path.join(artifact, "unpacked")))
+      throw Error(zip.stderr.toString())
+
+    const sources = await Promise.all(inputs.map(async ({ id, destination }, i) => {
+      const transfer = { artifact_id: `input-${i}`, upload_operation_id: `upload-${i}` }
+      const bytes = await Bun.file(path.join(task, "inputs", files[i]!)).bytes()
+      return [
+        toolEvent(i + 1, "artifact_deliver", { operation_id: `delivery-${i}`, artifact_id: transfer.artifact_id },
+          { operation_id: `delivery-${i}`, state: "settled", outcome: {
+            status: "SUCCEEDED", destination, upload_operation_id: transfer.upload_operation_id,
+            upload_completion_verified: true, cleanup_complete: true, bytes: bytes.length, sha256: digest(bytes),
+          } }),
+        execution(i + 3, id, "imports.text", "delimited",
+          { kind: "text_import", source: { source_path: destination, first_line_as_title: true }, format: { delimiter: "," } },
+          { parameters: { source: { kind: "verified_delivery", ...transfer } } }),
+      ]
+    }))
+    const apply = (reverse = false) => execution(5, "target", "transform.union_data", "append_all",
+      { kind: "union", prefixes: { enabled: false }, tables: [{ port: 1,
+        fields: ["Value", "Code", "BatchID"].map(name => ({ source: name, main: name })) }] }, {
+        inputs: inputs.map(({ id }, index) => ({ source: identity(id), output: 0, input: reverse ? 1 - index : index })),
+        port: 0, output: { ports: [{ port: 0, port_guid: "target-0", execution_id: "execution-target", fresh: true,
+          precision: { numbers_verified: true, limitations: [] },
+          schema: header!.map((name, index) => ({ name, index, type: types[index] })),
+          sample_complete: true, sample_rows: sample.length, row_count: sample.length, sample }] },
+      })
+    const exportRun = execution(6, "export", "exports.text", "delimited", { kind: "text_export", destination: resultPath },
+      { inputs: [{ source: identity("target"), output: 0, input: 0 }], output: { file_artifacts: [{
+        destination: resultPath, execution_id: "execution-export", freshness_basis: "native_absence_check_and_completed_execution",
+        bytes: new TextEncoder().encode(oracle).length, sha256: digest(oracle),
+      }] } })
+    const deliveries = sources.map(pair => pair[0]!)
+    const imports = sources.map(pair => pair[1]!)
+    const events = path.join(dir, "events.jsonl")
+    await Bun.write(path.join(artifact, "results", path.basename(resultPath)), oracle)
+    await Bun.write(events, [...deliveries, ...imports, apply(), exportRun].join("\n"))
+    expect(await validateNodeAttempt(task, dir)).toEqual({ errors: [], failures: [] })
+    await Bun.write(events, [deliveries[0]!, ...imports, apply(), exportRun].join("\n"))
+    expect((await validateNodeAttempt(task, dir)).failures.join(" ")).toContain("inputs:")
+    await Bun.write(events, [...deliveries, ...imports, apply(true), exportRun].join("\n"))
+    expect((await validateNodeAttempt(task, dir)).failures.join(" ")).toContain("execution is not linked")
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})

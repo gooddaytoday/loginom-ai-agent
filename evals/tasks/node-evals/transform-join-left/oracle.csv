@@ -1,0 +1,9 @@
+LeftId,LKey,LeftValue,RightId,RightValue
+1,A,first,11,blue
+1,A,first,12,NULL
+2,A,second,11,blue
+2,A,second,12,NULL
+3,B,left,14,green
+4,Z,missing,NULL,NULL
+5,NULL,null-key,13,linked
+6,a,case,NULL,NULL

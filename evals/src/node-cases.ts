@@ -130,14 +130,22 @@ export type NodeStage = {
   aliases?: readonly string[]
   inputFile?: string
 }
-export type StageLink = [from: string, to: string, kind?: "variables" | "tree" | "connection", output?: number, input?: number]
+export type StageLink = [from: string, to: string, kind?: "data" | "variables" | "tree" | "connection", output?: number, input?: number]
+export const warehouseNodeCase = "imports-warehouse-schema"
+
+type NativeInput = { file: string; fields?: Schema; nullMarker?: string }
+
 export type NativeNodeCase = {
   stages: Record<string, NodeStage>
   links: StageLink[]
   acceptance: { from: string; to: string; unlinked?: true; types?: string[] }
-  input?: { file: string; fields?: Schema }
+  input?: NativeInput
+  additionalInput?: NativeInput
+  resultSource?: string
+  exportFormat?: { delimiter: "," | ";"; nullMarker: string; exactBytes?: true; lf?: true }
   fields: Schema
   port?: number
+  resultNullMarker?: string
   realTolerances?: Record<string, number>
 }
 
@@ -156,7 +164,7 @@ const orders = { OrderID: "integer", Region: "string", Amount: "real", Paid: "bo
 const documents = { file: "documents.csv", fields: { RowID: "integer", Document: "string" } }
 
 function table(input: NativeNodeCase["input"], target: NodeStage, fields: Schema,
-  options: Pick<NativeNodeCase, "port" | "realTolerances"> = {}): NativeNodeCase {
+  options: Pick<NativeNodeCase, "port" | "realTolerances" | "resultNullMarker"> = {}): NativeNodeCase {
   return {
     stages: { source: textImport, target, result: textExport },
     links: [["source", "target"], ["target", "result", undefined, options.port]],
@@ -188,6 +196,39 @@ function tree(target: NodeStage, fields: Schema): NativeNodeCase {
     acceptance: { from: textImport.engine, to: textExport.engine,
       types: [textImport.engine, "JSONToTree", target.mode === "serialize" ? "TreeToJSON" : "TreeToData", textExport.engine] },
     input: documents, fields,
+  }
+}
+
+const sorter = { engine: "TBGSortingEngine", type: "transform.sorting", mode: "keys" }
+const calculator = { engine: "TBGCalcData", type: "transform.calculator", mode: "expression" }
+const grouping = { engine: "TBGGroupDataEngine", type: "transform.group_data", mode: "aggregate" }
+const join = { engine: "TBGJoinDataEngine", type: "transform.join_data", mode: "left" }
+const measures = { Region: "string", Amount: "integer" }
+const lines = { LineId: "integer", Qty: "integer", UnitPrice: "real", Discount: "real" }
+const requests = { RequestID: "integer", Region: "string", Amount: "real", Note: "string" }
+const missing = { RowID: "integer", Amount: "real", Count: "integer", Label: "string", Keep: "string" }
+const sortFields = { RowID: "integer", Batch: "integer", Priority: "integer" }
+const batchFields = { BatchID: "integer", Code: "string", Value: "real" }
+
+function pipeline(input: NativeInput, stages: Record<string, NodeStage>, links: StageLink[], resultSource: string,
+  fields: Schema, options: Pick<NativeNodeCase, "realTolerances" | "additionalInput" | "resultNullMarker"> &
+    { types?: string[] } = {}): NativeNodeCase {
+  const { types, ...read } = options
+  return {
+    stages: { source: textImport, ...(read.additionalInput ? { second: { ...textImport, inputFile: read.additionalInput.file } } : {}),
+      ...stages, result: textExport },
+    links: [...links, [resultSource, "result"]],
+    acceptance: { from: textImport.engine, to: textExport.engine, ...(types ? { types } : {}) },
+    input, resultSource, fields, ...read,
+  }
+}
+
+function textRoundTrip(file: string, fields: Schema, format: NonNullable<NativeNodeCase["exportFormat"]>): NativeNodeCase {
+  return {
+    stages: { target: { ...textImport, vendor: "dd767700-1321-4c70-ab92-2acfc4db4492" },
+      result: { ...textExport, vendor: "767b14f8-3852-4463-9ede-7345c4ddb183" } }, links: [["target", "result"]],
+    acceptance: { from: textImport.engine, to: textExport.engine },
+    input: { file, fields, nullMarker: "NULL" }, fields, exportFormat: format,
   }
 }
 
@@ -292,4 +333,104 @@ export const nativeNodeCases: Record<string, NativeNodeCase> = {
     { file: "train.csv", fields: { X: "real", Y: "real" } },
     { engine: "TBGLinRegressionEngine", type: "datamining.lin_regression", mode: "enter" },
     { Name: "string", Y_coefficients: "real" }, { port: 1, realTolerances: { Y_coefficients: 1e-8 } }),
+  "datamining-assnrules-basket": pipeline(
+    { file: "transactions.csv", fields: { Transaction: "string", Item: "string" } },
+    { target: { engine: "TBGAssnRulesEngine", type: "datamining.assn_rules", mode: "fp_growth" }, sorted: sorter },
+    [["source", "target"], ["target", "sorted", "data", 1]], "sorted",
+    { Item_0_A: "string", Item_0_C: "string", Support: "real", Confidence: "real", Lift: "real" },
+    { realTolerances: { Support: 1e-8, Confidence: 1e-8, Lift: 1e-8 } }),
+  "datamining-clustering-kmeans": pipeline(
+    { file: "points.csv", fields: { RowID: "integer", X: "real", Y: "real" } },
+    { target: { engine: "TBGClusterizationEngine", type: "datamining.clustering", mode: "k_means" },
+      joined: { ...join, mode: "inner" }, label: calculator, sorted: sorter },
+    [["source", "target"], ["target", "joined"], ["target", "joined", "data", 1, 1],
+      ["joined", "label"], ["label", "sorted"]], "sorted",
+    { RowID: "integer", ClusterLabel: "string", CenterX: "real", CenterY: "real", Distance: "real" },
+    { types: [textImport.engine, "Cluster", join.engine, sorter.engine, textExport.engine],
+      realTolerances: { CenterX: 1e-8, CenterY: 1e-8, Distance: 1e-8 } }),
+  "datamining-logregression-fit": {
+    ...table({ file: "train.csv", fields: { RowID: "integer", X: "real", Target: "string" } },
+      { engine: "TBGLogRegressionEngine", type: "datamining.log_regression", mode: "enter",
+        vendor: "b932b077-1ddb-4d8a-9f3a-514d72b9c094" },
+      { RowID: "integer", Target_predicted: "string", PredictionProbability: "real" },
+      { realTolerances: { PredictionProbability: 1e-8 } }),
+    acceptance: { from: textImport.engine, to: textExport.engine, types: [textImport.engine, "LogRegression", textExport.engine] },
+  },
+  "research-factoranalysis-pca": pipeline(
+    { file: "matrix.csv", fields: { X: "real", Y: "real" } },
+    { target: { engine: "TBGFactorAnalysisEngine", type: "research.factor_analysis", mode: "pca_fixed" },
+      squared: calculator, summed: grouping, shares: calculator },
+    [["source", "target"], ["target", "squared", "data", 1], ["squared", "summed"], ["summed", "shares"]], "shares",
+    { Eigenvalue1: "real", Eigenvalue2: "real", ExplainedVariance1: "real", ExplainedVariance2: "real" },
+    { types: [textImport.engine, "TBGFactorAnalysisEngine", grouping.engine, textExport.engine],
+      realTolerances: { Eigenvalue1: 1e-8, Eigenvalue2: 1e-8, ExplainedVariance1: 1e-8, ExplainedVariance2: 1e-8 } }),
+  "research-duplicates-detect": pipeline(
+    { file: "reports.csv", fields: { RowId: "integer", ItemKey: "string", Status: "string", Note: "string" } },
+    { target: { engine: "TBGDuplicatesEngine", type: "research.duplicates", mode: "mark" }, sorted: sorter },
+    [["source", "target"], ["target", "sorted"]], "sorted",
+    { Duplicate: "boolean", DuplicateGroup: "integer", Contradiction: "boolean", ContradictionGroup: "integer",
+      RowId: "integer", ItemKey: "string", Status: "string", Note: "string" }, { resultNullMarker: "NULL" }),
+  "transform-calculator-formula": table({ file: "lines.csv", fields: lines }, calculator,
+    { ...lines, NetAmount: "real" }, { realTolerances: { NetAmount: 1e-10 } }),
+  "transform-grouping-agg": table({ file: "amounts.csv", fields: measures, nullMarker: "NULL" }, grouping,
+    { Region: "string", RowCount: "integer", Total: "real", MinAmount: "integer", MaxAmount: "integer", MeanAmount: "real" },
+    { resultNullMarker: "NULL", realTolerances: { Total: 1e-10, MeanAmount: 1e-10 } }),
+  "transform-join-left": pipeline(
+    { file: "left.csv", fields: { LeftId: "integer", LKey: "string", LeftValue: "string" }, nullMarker: "NULL" },
+    { target: join, sorted: sorter }, [["source", "target"], ["second", "target", "data", 0, 1], ["target", "sorted"]], "sorted",
+    { LeftId: "integer", LKey: "string", LeftValue: "string", RightId: "integer", RightValue: "string" },
+    { resultNullMarker: "NULL", additionalInput: { file: "right.csv",
+      fields: { RightId: "integer", RKey: "string", RightValue: "string" }, nullMarker: "NULL" } }),
+  "preprocessing-missingvalues-impute": table(
+    { file: "measurements.csv", fields: missing }, { engine: "TBGDataRecoveryEngine", type: "preprocessing.data_recovery", mode: "impute" },
+    missing),
+  "transform-datetime-parts": pipeline(
+    { file: "intervals.csv", fields: { EventID: "integer", StartAt: "datetime", EndAt: "datetime" } },
+    { target: { engine: "TBGDateReformEngine", type: "transform.date_time", mode: "calendar",
+      vendor: "d21f2169-20c2-4ca3-85e3-5279e52aeebc",
+      aliases: ["component.transform.DateTimeReform"] }, delta: calculator },
+    [["source", "target"], ["target", "delta"]], "delta",
+    { EventID: "integer", StartDay: "datetime", EndDay: "datetime", Year: "integer", Month: "integer",
+      Day: "integer", Hour: "integer", DayDelta: "integer" },
+    { types: [textImport.engine, "DateTimeReform", calculator.engine, textExport.engine] }),
+  "transform-rowfilter-range": table(
+    { file: "requests.csv", fields: requests }, { engine: "TBGFilterDataEngine", type: "transform.filter_data", mode: "conditions" },
+    requests),
+  "transform-union-stack": pipeline(
+    { file: "main.csv", fields: batchFields }, { target: { engine: "TBGUnionDataEngine", type: "transform.union_data", mode: "append_all" } },
+    [["source", "target"], ["second", "target", "data", 0, 1]], "target", batchFields,
+    { additionalInput: { file: "append.csv", fields: { Value: "real", Code: "string", BatchID: "integer" } } }),
+  "transform-collapse-metrics": table(
+    { file: "metric-readings.csv", fields: { RowID: "integer", Count: "integer", Drift: "real", Faults: "integer" } },
+    { engine: "TBGColumnFlippingEngine", type: "transform.collapse_columns", mode: "unpivot" },
+    { RowID: "integer", Metric: "string", Reading: "variant", Kind: "integer" },
+    { realTolerances: { Reading: 0 } }),
+  "transform-fieldparams-cast": table(
+    { file: "field-parameters.csv", fields: { id: "integer", internal_note: "string", station_code: "string", measured_units: "real" } },
+    { engine: "TBGReformColumnsEngine", type: "transform.reform_columns", mode: "scalar" },
+    { Station: "string", Units: "integer", RowID: "integer" }),
+  "transform-replacement-map": {
+    ...table({ file: "replacement-source.csv", fields: { RowID: "integer", Code: "string", Region: "string" } },
+      { engine: "TBGReplaceEngine", type: "transform.replace_columns", mode: "exact", aliases: ["component.transform.Replace"] },
+      { RowID: "integer", Code: "string", Code_Replaced: "boolean", Region: "string" }),
+    acceptance: { from: textImport.engine, to: textExport.engine, types: [textImport.engine, "Replace", textExport.engine] },
+  },
+  "transform-sorting-multi": table({ file: "sort-readings.csv", fields: sortFields }, sorter, sortFields),
+  "imports-text-delimited": textRoundTrip("receipts.csv",
+    { Code: "string", Description: "string", Units: "integer", Price: "real" },
+    { delimiter: ",", nullMarker: "NULL", exactBytes: true }),
+  "exports-text-formatted": textRoundTrip("dispatch.csv",
+    { Parcel: "string", Note: "string", Quantity: "integer" },
+    { delimiter: ";", nullMarker: "?", exactBytes: true, lf: true }),
+  "integration-restrequest-local": {
+    stages: {
+      target: { engine: "TBGRestRequestEngine", type: "integration.rest_request", mode: "request",
+        aliases: ["component.integration.RestRequest"] },
+      connection: { engine: "TBGReferenceNodeComponent", type: "", mode: "" }, result: textExport,
+    },
+    links: [["connection", "target", "connection"], ["target", "result"]],
+    acceptance: { from: "component.integration.RestRequest", to: textExport.engine,
+      types: ["component.integration.RestRequest", textExport.engine] },
+    fields: { RequestID: "integer", Response: "string" }, exportFormat: { delimiter: ",", nullMarker: "?", exactBytes: true },
+  },
 }

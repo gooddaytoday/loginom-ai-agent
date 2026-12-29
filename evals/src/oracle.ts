@@ -7,6 +7,7 @@ type CsvContract = {
   ordered: boolean
   realTolerances?: Readonly<Record<string, number>>
   delimiter?: "," | ";"
+  exactBytes?: true
 }
 
 export async function checkOracle(task: Pick<Task, "dir" | "oracle" | "oracleTolerance">, artifactDir: string, contract?: CsvContract) {
@@ -16,12 +17,13 @@ export async function checkOracle(task: Pick<Task, "dir" | "oracle" | "oracleTol
     throw error
   })).filter((name) => name.endsWith(".result.csv"))
   if (files.length !== 1) return { passed: false, error: `Для oracle требуется ровно один .result.csv, найдено ${files.length}` }
-  return compareCsv(
-    await Bun.file(path.join(task.dir, task.oracle)).text(),
-    await Bun.file(path.join(artifactDir, "results", files[0] ?? "")).text(),
-    task.oracleTolerance,
-    contract,
-  )
+  const expected = Bun.file(path.join(task.dir, task.oracle))
+  const actual = Bun.file(path.join(artifactDir, "results", files[0]!))
+  if (contract?.exactBytes) {
+    const passed = Buffer.from(await actual.bytes()).equals(await expected.bytes())
+    return { passed, error: passed ? null : "Байты CSV не совпадают с oracle" }
+  }
+  return compareCsv(await expected.text(), await actual.text(), task.oracleTolerance, contract)
 }
 
 export function compareCsv(expected: string, actual: string, tolerance = 0.01, contract?: CsvContract) {
