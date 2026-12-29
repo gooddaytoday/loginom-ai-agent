@@ -13,6 +13,7 @@ import {warehouseConnectionReference} from '../lib/imports-warehouse-connection.
 import {makeWarehouseExportConfigureCode,planWarehouseExportLinks} from '../lib/exports-warehouse-procedure.mjs';
 import {compactKnowledgeBundle} from '../lib/user-results.mjs';
 import {warehouseExportReadback} from '../lib/exports-warehouse-readback.mjs';
+import {Page} from './support/workspace-ui-fixture.mjs';
 
 const connection_id='11111111-2222-3333-4444-555555555555';
 const node={document_id:'doc',workflow_id:'wf',node_id:'export'};
@@ -77,7 +78,7 @@ async function executionFixture(t,{acknowledgeStop=true}={}){
  const close='ConsoleForm;btnClose',filter='mnContextMenu;mniShowCompletedProcesses',cancel='mnContextMenu;mniCancel';
  const proof={root_id:'root',record_id:'child',process_id:'1.1',node_id:node.node_id,owner_verified:true,
   can_cancel:true,source:'native_process_model_identity'};
- let pending,consoleOpen=false,menu=false,wizard=false,launched=false,toast=false,messageBox=false,state='running';
+ let pending,consoleOpen=false,menu=false,wizard=false,launched=false,toast=false,messageBox,state='running';
  const uiRef=tid=>'ui-'+tid.replace(/[^a-zA-Z0-9-]/g,'-');
  const element=(tid,allowed_actions=['click'],extra={})=>({tid,ref:uiRef(tid),signature:{tid},enabled:true,allowed_actions,...extra});
  const context=()=>({...node,tid:'body',verified:true,surface:wizard?'wizard':'graph',locked:false});
@@ -101,7 +102,8 @@ async function executionFixture(t,{acknowledgeStop=true}={}){
    node:owner,path:[...workflow_ref.navigation_path,owner,{tid:'settings',label:'Settings'}]}}:{status:'absent'},
   ui:{dialogs:toast?[{ref:'ui-toast',identity:{anchor_tid:'toast'},text:firebirdError,
    ...(withToast?{error_toast:{kind:'error',caption:'Export:',message:firebirdError,text:firebirdError,details:firebirdError}}:{})}]
-   :messageBox?[{ref:'ui-message',identity:{anchor_tid:'msgbox'},text:firebirdError,title:databasePath}]:[],
+   :messageBox?.ui.dialogs??[],
+   messages:messageBox?.ui.messages??[],
    masks:[],truncated:{elements:false,dialogs:false,masks:false},elements:[
    element(toolbar),
    element(workflow_ref.prefix+';NavigationBar;NavigationPanel'),
@@ -123,6 +125,9 @@ async function executionFixture(t,{acknowledgeStop=true}={}){
   },
   execute:async code=>{
    const withToast=code.includes('"node_error_toast_observation":true');
+   if(messageBox&&code.includes('function readBlockingWindows'))return {status:'observed',windows:[]};
+   if(messageBox?.readDetail&&code.includes('"root_ref":'+JSON.stringify(messageBox.ui.dialogs[0].ref)))
+    return messageBox.readDetail();
    if(code.includes('return {nativeProcesses,result}'))
     return {nativeProcesses:inventory(),result:{status:'SUCCEEDED',output:snapshot(withToast)}};
    if(code.includes('function readNodeProcesses'))return inventory();
@@ -148,7 +153,7 @@ async function executionFixture(t,{acknowledgeStop=true}={}){
  const launchedExecution=await driver.finish('execute',ctx);
  return {actions,records,run:()=>driver.waitExecution({...ctx,execution:launchedExecution.execution_group}),
   stop:()=>controller.abort(Error('User requested Stop')),
-  showMessageBox:()=>{messageBox=true;},
+  showMessageBox:(ui,readDetail)=>{messageBox={ui,readDetail};},
   fail:({withToast=false}={})=>{state='failed';toast=withToast;},
   journal:()=>readFile(join(directory,'execution-events.jsonl'),'utf8')};
 }
@@ -204,15 +209,62 @@ test('warehouse export redacts an owned native error toast and still closes it',
  assert.equal((await fixture.journal()).includes(databasePath),false);
 });
 
-test('warehouse export redacts unexpected dialog text and title before journaling',async t=>{
- const fixture=await executionFixture(t);
- fixture.showMessageBox();
- await assert.rejects(fixture.run(),/blocked by a mask or dialog/);
- const sample=fixture.records.find(e=>e.outcome?.output?.ui?.dialogs?.[0]?.ref==='ui-message');
- assert.deepEqual(sample?.outcome.output.ui.dialogs[0],{
-  ref:'ui-message',identity:{anchor_tid:'msgbox'},text:'[redacted]',title:'[redacted]',
+test('warehouse export redacts Firebird message boxes in execution evidence',async t=>{
+ const page=new Page();
+ const root=page.add('button','Form;btnSection','Workspace');
+ const dialog=page.add('div','msgbox',firebirdError,{x:300,y:200,width:400,height:200});
+ dialog.attrs.class='x-window x-message-box';
+ dialog.attrs['aria-label']=databasePath;
+ page.add('button','msgbox;tlb;details',firebirdError,{x:450,y:350,width:180,height:30},dialog);
+ const direct=await page.observe();
+ const rootRef=direct.ui.elements.find(e=>e.tid===root.attrs['data-tid']).ref;
+ const dialogRef=direct.ui.dialogs[0].ref;
+ const scoped=await page.execute({mode:'observe',root_ref:rootRef});
+ assert.equal(scoped.output.ui.dialogs[0].text,'[outside selected root]');
+ const detail=await page.execute({mode:'observe',root_ref:dialogRef});
+ assert.equal(detail.status,'SUCCEEDED');
+ assert.ok(direct.ui.messages[0].text.includes(databasePath));
+ assert.ok(detail.output.ui.messages[0].text.includes(databasePath));
+ const control=detail.output.ui.elements.find(e=>e.tid==='msgbox;tlb;details');
+ assert.ok(control.label.includes(databasePath));
+ control.text=detail.output.ui.messages[0].text;
+
+ const checkJournal=async (t,ui,phase,readDetail)=>{
+  const fixture=await executionFixture(t);
+  fixture.showMessageBox(ui,readDetail);
+  await assert.rejects(fixture.run(),/blocked by a mask or dialog/);
+  const journal=await fixture.journal();
+  const event=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(e=>e.phase===phase);
+  assert.ok(event,'missing '+phase);
+  assert.equal(journal.includes(databasePath),false,'journal retained a database path');
+  return event;
+ };
+
+ await t.test('workspace message entries',async t=>{
+  const event=await checkJournal(t,direct.ui,'node_observation_context_refused');
+  const {dialogs,messages}=event.outcome.output.ui;
+  assert.deepEqual(dialogs[0],{...direct.ui.dialogs[0],text:'[redacted]',title:'[redacted]'});
+  assert.deepEqual(messages,[{...direct.ui.messages[0],text:'[redacted]'}]);
  });
- assert.equal((await fixture.journal()).includes(databasePath),false);
+ await t.test('string message entries',async t=>{
+  const event=await checkJournal(t,{...direct.ui,messages:[firebirdError,'']},'node_observation_context_refused');
+  assert.deepEqual(event.outcome.output.ui.messages,['[redacted]','']);
+ });
+ await t.test('blocking dialog detail',async t=>{
+  const event=await checkJournal(t,scoped.output.ui,'node_blocking_dialog_observed',()=>detail);
+  const {dialogs,messages,elements}=event.outcome.output.ui;
+  assert.equal(event.dialog_ref,dialogRef);
+  assert.deepEqual(dialogs[0],{...detail.output.ui.dialogs[0],text:'[redacted]',title:'[redacted]'});
+  assert.deepEqual(messages,[{...detail.output.ui.messages[0],text:'[redacted]'}]);
+  assert.deepEqual(elements.find(e=>e.ref===control.ref),{
+   ...control,label:'[redacted]',text:'[redacted]',signature:{...control.signature,label:'[redacted]'},
+  });
+ });
+ await t.test('blocking dialog inspection failure',async t=>{
+  const event=await checkJournal(t,scoped.output.ui,'node_blocking_dialog_observation_failed',()=>{throw Error(firebirdError);});
+  assert.equal(event.dialog_ref,dialogRef);
+  assert.equal(event.reason,'[redacted]');
+ });
 });
 
 test('warehouse export refuses unsupported settings and ports at request admission',()=>{

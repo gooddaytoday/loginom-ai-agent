@@ -28,13 +28,27 @@ function redactWarehouseEvidence(value){
  if(value.error_toast||value.identity?.anchor_tid==='toast')redactFields(value,['text','title']);
  if(Array.isArray(value.ui?.dialogs))
   for(const dialog of value.ui.dialogs)redactFields(dialog,['text','title']);
+ if(Array.isArray(value.ui?.messages))
+  value.ui.messages=value.ui.messages.map(message=>{
+   if(typeof message==='string'&&message)return '[redacted]';
+   redactFields(message,['text','title']);
+   return message;
+  });
+ if(value.phase==='node_blocking_dialog_observed'){
+  const elements=value.outcome?.output?.ui?.elements;
+  if(Array.isArray(elements))for(const element of elements){
+   redactFields(element,['text','label']);
+   redactFields(element?.signature,['label']);
+  }
+ }
  redactFields(value.error_toast,['text','details','message','caption']);
  redactFields(value.error,['message','details']);
  if(value.failure?.code===executionFailure.code){
   redactFields(value.failure,['message']);
   redactFields(value.failure.native,['message']);
  }
- if(value.phase==='node_execution_error_toast_cleanup_failed')redactFields(value,['reason']);
+ if(value.phase==='node_execution_error_toast_cleanup_failed'||value.phase==='node_blocking_dialog_observation_failed')
+  redactFields(value,['reason']);
  for(const child of Object.values(value))redactWarehouseEvidence(child);
  return value;
 }
