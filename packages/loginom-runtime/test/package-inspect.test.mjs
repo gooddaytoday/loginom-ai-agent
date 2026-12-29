@@ -207,6 +207,8 @@ function nativeFixture({ modified = false, connected = true, account = username,
     IBGSortingEngine: Symbol("IBGSortingEngine"),
     IBGJavaScriptEngine: Symbol("IBGJavaScriptEngine"),
     IBGJoinDataEngine: Symbol("IBGJoinDataEngine"),
+    IBGCustomUnionDataEngine: Symbol("IBGCustomUnionDataEngine"),
+    IBGEnrichDataEngine: Symbol("IBGEnrichDataEngine"),
     IBGCalcData: Symbol("IBGCalcData"),
     IBGDataRecoveryEngine: Symbol("IBGDataRecoveryEngine"),
     IBGGroupDataEngine: Symbol("IBGGroupDataEngine"),
@@ -297,7 +299,7 @@ function nativeFixture({ modified = false, connected = true, account = username,
   const pkg = {
     get_DisplayName: async () => "Stored",
     get_ModelUnits: async () => collection("units", scan
-      ? scan({ component, flow, edge, module, proxy, storedExport, interfaces })
+      ? scan({ component, flow, edge, module, proxy, collection, storedExport, interfaces })
       : [module(0)]),
     dispose: async () => { events.push("dispose package") },
   }
@@ -463,6 +465,53 @@ test("reads the join type, case sensitivity, joined key fields and key pairs of 
     includeJoinedKeyFields: false,
     keys: [{ left: "operator_id", right: "operator_id" }, { left: "call_type", right: "type" }],
   })
+})
+
+// The shape is the one the Enrich wizard of the web client 7.4.2 reads (EnrichDataWizard.js); no saved Enrich was at hand.
+// A link is one main field with a place for each input: 0 is the main table, the lookups follow in the order of the inputs.
+const enrichFixture = (links, { tables = 3, refused } = {}) => nativeFixture({ scan: ({ component, flow, module, proxy, collection }) => {
+  const engine = {
+    get_UsePrefixes: async () => false,
+    get_ColumnNamePrefix: async () => "Enrich",
+    get_JoinedCount: async () => tables - 1,
+    get_Links: async () => collection("links", links.map((names, index) => () => proxy(`link ${index}`, {
+      get_TableCount: async () => tables,
+      Links: async (table) => {
+        if (table === refused) throw Error("Native link failed")
+        return proxy(`link ${index} table ${table}`, { get_Name: async () => names[table] ?? "" })
+      },
+    }))),
+  }
+  return [module(0, () => flow("main workflow", [
+    component(1, "EnrichOrders", "Enrich orders", { IBGCustomUnionDataEngine: engine, IBGEnrichDataEngine: engine }),
+  ]))]
+} })
+
+test("reads by which fields an Enrich finds the rows of each lookup", async () => {
+  const fixture = enrichFixture([["city", "", "town"], ["store_id", "id", "store"]])
+
+  const result = await inspectStoredPackage(fixture.page, options())
+
+  assert.deepEqual(result.modules[0].workflow.nodes[0].settings, {
+    usePrefixes: false,
+    columnNamePrefix: "Enrich",
+    joinedCount: 2,
+    keys: [
+      { port: 1, main: "store_id", lookup: "id" },
+      { port: 2, main: "city", lookup: "town" },
+      { port: 2, main: "store_id", lookup: "store" },
+    ],
+  })
+  assert.equal(result.truncated, false)
+})
+
+test("tells an Enrich without keys from one whose keys Loginom did not give", async () => {
+  const settingsOf = async (fixture) => (await inspectStoredPackage(fixture.page, options())).modules[0].workflow.nodes[0].settings
+
+  assert.deepEqual((await settingsOf(enrichFixture([]))).keys, [])
+  const unread = await settingsOf(enrichFixture([["store_id", "id"]], { tables: 2, refused: 1 }))
+  assert.equal("keys" in unread, false)
+  assert.deepEqual(unread.unread, ["keys"])
 })
 
 // A live Loginom 7.4.2 Calculator keeps its expressions in ExprColumns; its ColumnDefs hold only the input fields.

@@ -258,6 +258,7 @@ async function readBrowserInspection(input, redact) {
     const union = matched.get("IBGCustomUnionDataEngine")
     const calculator = matched.get("IBGCalcData") ?? matched.get("IBGCalcVariables")
     const join = matched.get("IBGJoinDataEngine")
+    const enrich = matched.get("IBGEnrichDataEngine")
     const code = matched.get("IBGJavaScriptEngine") ?? matched.get("IBGPythonEngine") ?? matched.get("IBGSQLScriptEngine")
     const expression = value => typeof value === "string" ? text(value, maxExpressionChars) : scalar(value)
     const rowsOf = async (read, fields, decode, present = Boolean) => {
@@ -273,6 +274,16 @@ async function readBrowserInspection(input, redact) {
         return { left: scalar(leftName) ?? null, right: scalar(rightName) ?? null }
       }) : undefined
       return { type, flags, keys }
+    }
+    // A link of Enrich is one main field with a place for each input: 0 is the main table, the lookups follow. A place
+    // without a name is no key of that lookup.
+    const readEnrich = async () => {
+      const keys = await inOrder(await itemsOf(await invoke(enrich, "get_Links"), 64), async link => {
+        const ports = Array.from({ length: await invoke(link, "get_TableCount") }, (_, port) => port)
+        const [main, ...lookups] = await inOrder(ports, async port => scalar(await invoke(await invoke(link, "Links", false, [port]), "get_Name")))
+        return lookups.flatMap((lookup, index) => lookup ? [{ port: index + 1, main, lookup }] : [])
+      })
+      return keys.flat().sort((a, b) => a.port - b.port)
     }
     const readScript = async () => {
       for (const getter of ["get_Script", "get_Code", "get_SQL"]) {
@@ -290,7 +301,7 @@ async function readBrowserInspection(input, redact) {
       }
     }
     const properties = [...matched.values()].flatMap(engine => settableProperties(engine).map(property => ({ engine, property })))
-    const [imported, exported, filter, unionValues, sorting, expressions, joined, script, columns, propertyValues] = await together([
+    const [imported, exported, filter, unionValues, sorting, expressions, joined, enrichKeys, script, columns, propertyValues] = await together([
       fileImport ? values(fileImport, importFields) : undefined,
       fileExport ? values(fileExport, ["FileName"]) : undefined,
       rowsOf(invoke(matched.get("IBGFilterDataEngine"), "get_Filter", true), conditionFields),
@@ -301,6 +312,7 @@ async function readBrowserInspection(input, redact) {
         value => value != null)
         : undefined,
       join ? readJoin() : undefined,
+      enrich ? readEnrich().catch(() => { unread.add("keys") }) : undefined,
       code ? readScript() : undefined,
       readColumns(),
       inOrder(properties, ({ engine, property }) => invoke(engine, `get_${property}`, true)),
@@ -316,6 +328,7 @@ async function readBrowserInspection(input, redact) {
       Object.assign(settings, joined.flags)
       if (joined.keys) settings.keys = joined.keys
     }
+    if (enrichKeys) settings.keys = enrichKeys
     if (script !== undefined) {
       settings.scriptLength = script.length
       settings.script = text(script, maxScriptChars)
