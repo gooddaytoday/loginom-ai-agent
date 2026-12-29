@@ -1,6 +1,6 @@
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
-import {createNodeExecutionProcedure,finishConfiguredGraph,stopLaunchedExecution} from './node-execution-procedure.mjs';
+import {createNodeExecutionProcedure,finishConfiguredGraph,launchGoesOn,stopLaunchedExecution} from './node-execution-procedure.mjs';
 import {NodeReleaseBlocked} from './node-pending-release.mjs';
 import {sideEffects} from './node-read-exports.mjs';
 import {isOrderLink} from './foreign-links.mjs';
@@ -101,8 +101,7 @@ export async function endSourceRun(operation,{signal,deadline}){
  operation.deadline=deadline;
  if(!run.over)await run.channel.withSignal(signal,async()=>{
   if(operation.stopSignal?.aborted)run.stopped=!!await stopLaunchedExecution(run.channel,run.node,run.execution_id);
-  else if((await run.channel.observe({condition:'source of the step that has left',ready:s=>s.prepared_node_context?.surface==='graph'
-   &&typeof s.prepared_node_context.locked==='boolean'})).prepared_node_context.locked)
+  else if(await launchGoesOn(run.channel))
    throw Object.assign(new NodeReleaseBlocked('The calculation of the source node «'+run.label+'», which this step started before its edit, is still running. '
     +'Stop it with dock_node_stop, or release the operation after it ends'),{running:true});
   run.over=true;

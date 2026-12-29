@@ -60,8 +60,9 @@ const cancelled=async f=>{
  assert.equal(job.outcome.status,'AMBIGUOUS');assert.equal(job.outcome.output.execution.status,'pending');return job;
 };
 const release=(f,id)=>f.runtime.recover('run',{strategy:'abandon_operation',recoveryOperationId:id});
-test('a release refused because the run goes on names dock_node_stop, not windows to close',async t=>{
- const f=fixture(t);await cancelled(f);
+// A node that is calculated itself is not locked, only one that waits: the lock alone took such a run for ended.
+for(const upstream of [true,false])test('a release refused because the run goes on names dock_node_stop, not windows to close'+(upstream?'':', though the node is not locked'),async t=>{
+ const f=fixture(t,{upstream});await cancelled(f);
  const refused=await release(f,'release-1');
  assert.equal(refused.error.code,'NODE_RELEASE_REFUSED');assert.match(refused.error.message,/calculation of this node is still running/);
  assert.equal(refused.output.next_step.tool,'dock_node_stop');assert.deepEqual(refused.output.next_step.arguments,{operation_id:'run'});
@@ -75,8 +76,8 @@ test('a release refused because the run goes on names dock_node_stop, not window
  assert.equal(done.status,'SUCCEEDED',done.error?.message);assert.equal(done.output.original_outcome.output.execution.status,'unknown');
  assert.equal(f.runtime.hasUnsettledWork(),false);assert.equal(f.cancelled(),0);assert.equal(f.launches(),1);
 });
-for(const refusedFirst of [false,true])test('dock_node_stop ends the run of a step cancelled before'+(refusedFirst?', after its release was refused':''),async t=>{
- const f=fixture(t);await cancelled(f);
+for(const [refusedFirst,upstream] of [[false,true],[true,true],[false,false]])test('dock_node_stop ends the run of a step cancelled before'+(refusedFirst?', after its release was refused':'')+(upstream?'':', though the node is not locked'),async t=>{
+ const f=fixture(t,{upstream});await cancelled(f);
  if(refusedFirst)await release(f,'release-1');
  const {state,outcome}=await f.runtime.stopNodeApply('run');
  assert.equal(state,'settled');assert.equal(outcome.status,'FAILED');assert.equal(outcome.cleanup_complete,true);
@@ -135,8 +136,8 @@ test('a source whose run could not begin ends the edit as not applied, and the n
 });
 
 // The step has left, by its own time or by dock_node_cancel, while the source it had started for an edit goes on.
-for(const how of ['cancel','limit'])for(const refusedFirst of [false,true])test('dock_node_stop ends the source run of a step gone by '+how+(refusedFirst?', after its release was refused':''),async t=>{
- const f=fixture(t,{edit:true,...(how==='limit'?{limit:1500}:{})});await f.running();
+for(const how of ['cancel','limit'])for(const [refusedFirst,upstream] of [[false,true],[true,true],[true,false]])test('dock_node_stop ends the source run of a step gone by '+how+(refusedFirst?', after its release was refused':'')+(upstream?'':', though the source is not locked'),async t=>{
+ const f=fixture(t,{edit:true,upstream,...(how==='limit'?{limit:1500}:{})});await f.running();
  if(how==='cancel')f.runtime.cancelNodeApply('run');
  assert.equal((await settled(f)).outcome.status,'AMBIGUOUS');
  if(refusedFirst){
@@ -171,6 +172,13 @@ for(const lost of [false,true])test('dock_node_stop ends the run behind a paused
  if(lost){await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/not confirmed as stopped/);assert.equal(state.pending,null);assert.equal(state.execution_wait.phase,'execute');assert.equal(f.cancelled(),0);f.complete();return;}
  const {outcome}=await f.runtime.stopNodeApply('run');
  assert.deepEqual([outcome.status,outcome.output.execution.status],['FAILED','cancelled']);free(f);
+});
+// The conversation goes on past a stopped step whose scheme is quiet. A run that goes on is not quiet, whatever the locks say.
+for(const edit of [false,true])test('a step with a run that goes on is not passed over as quiet'+(edit?': the run of a source':''),async t=>{
+ const f=fixture(t,{edit,upstream:false});await f.running();f.runtime.cancelNodeApply('run');await settled(f);
+ const pass=()=>f.runtime.settleQuietStep('run',f.scheme(),new AbortController().signal,async()=>true);
+ assert.equal(await pass(),false);assert.equal(f.runtime.hasUnsettledWork(),true);
+ f.complete();assert.equal(await pass(),true);assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 test('dock_node_stop never answers with an old outcome while the run may go on',async t=>{
  const f=fixture(t);await cancelled(f);f.operation().transportUncertain=true;

@@ -91,11 +91,12 @@ export async function readNodeProcesses(page,binding,readNode=readPreparedNodeCo
     try{walk(root.childNodes,null);}catch(e){return fail(duplicated?'duplicate_rendered_record':e.message);}
     if(new Set(processes.map(p=>p.process_id)).size!==processes.length||new Set(processes.map(p=>p.record_id)).size!==processes.length)
       return fail(duplicated?'duplicate_rendered_record':'duplicate_process');
-    if(duplicated)return {...fail('duplicate_rendered_record'),show_completed:checked,
+    const native=existingOutput&&owner?{native_state:{active:owner.FStatus===1,running:owner.FRunning,locked:owner.FLocked===true}}:{};
+    if(duplicated)return {...fail('duplicate_rendered_record'),show_completed:checked,...native,
       native_history:processes.map(({process_id,parent_id,caption,state,error})=>({process_id,parent_id,caption,state,error}))};
     return {verified:true,inventory_complete:true,root_id:String(root.internalId),show_completed:checked,
       filter_source:'cached_native_menu_check_state',processes,execution_freshness_verified:false,
-      ...(existingOutput&&owner?{native_state:{active:owner.FStatus===1,running:owner.FRunning,locked:owner.FLocked===true}}:{})};
+      ...native};
   },{nodeId:before.surface==='graph'?before.node_id:null,errorToast,existingOutput});
   const after=await readNode(page,binding);
   if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'node_context_changed'};

@@ -1,5 +1,5 @@
 import {closePreparedWizard,wizardCloseBinding} from './node-wizard-close.mjs';
-import {stopLaunchedExecution} from './node-execution-procedure.mjs';
+import {launchGoesOn,stopLaunchedExecution} from './node-execution-procedure.mjs';
 import {returnFromNodeViews} from './node-output-procedure.mjs';
 import {boundWizardDeactivationConfirmation,boundOpeningNotice} from './node-wizard-open.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
@@ -540,7 +540,7 @@ async function verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup
   throw new NodeReleaseBlocked('The node is not on a quiet unlocked graph: '+String(error.message).slice(0,700),
    askAboutWindow(error,'Ask the user to dismiss any open port context menu. Warn them that unsaved wizard settings will be lost if they use Cancel to close an open Loginom dialog or wizard, then ask them to return to this scenario graph without saving.'+retry));
  }
- if(calculated(first))throw Object.assign(new NodeReleaseBlocked('The calculation of this node is still running. Stop it with dock_node_stop, or release the operation after it ends'),{running:true});
+ if(calculated(first)||runGoesOn(operation)&&await launchGoesOn(channel))throw Object.assign(new NodeReleaseBlocked('The calculation of this node is still running. Stop it with dock_node_stop, or release the operation after it ends'),{running:true});
  const graph=await readReleaseGraph(operation,node,deadline,now);
  const second=await channel.observe({condition:'released node graph remains quiet',quietGraph:true,ready:quiet});
  requireValue(same(graph,await readReleaseGraph(operation,node,deadline,now))&&same(first.prepared_node_context,second.prepared_node_context),

@@ -16,6 +16,7 @@ import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, refusedBeforeAct, sourceCheckKnown, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
 import {isRecoverableInputOpening,settledRecoverableInputOpening,releasePendingNode,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
 import {endSourceRun} from './source-activation.mjs';
+import {launchGoesOn} from './node-execution-procedure.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
@@ -3975,6 +3976,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       // A browser call that may still run keeps the page.
       const browser=operation.lastReceipt?await readReceipt(operation,undefined,signal):null;
       if(browser&&browser.state!=='completed'||!await verifyWindow()||signal.aborted)return false;
+      // The scheme shows no lock on a node that is calculated itself, so the launch of this step is asked directly.
+      const run=operation.launchedRun;
+      if(run&&!run.over){
+        operation.deadline=now()+30000;
+        if(await run.channel.withSignal(signal,()=>launchGoesOn(run.channel)))return false;
+      }
       const failure={code:'STEP_OUTCOME_UNCONFIRMED',message:'The step stopped and its window is closed, but its result is not confirmed. '
         +'Observe the current scenario and do only what is missing, with a NEW operation_id.'};
       if(known)operation.outcome=nodeApplyOutcome(operation,await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,

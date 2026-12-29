@@ -537,13 +537,27 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
   return driver;
 }
 
+// Whether the launched node is still calculated. Loginom locks a node that waits for the nodes above it; one that is calculated
+// itself is not locked, and only its own state tells (live 28.12: a script under way passed for ended).
+export async function launchGoesOn(channel) {
+  for(let left=50;;left--) {
+    const s=await channel.readExistingProcesses(),state=s.native_state;
+    // A list of processes painted twice proves none of them, but the state of the node is its own.
+    if((s.verified===true||s.reason==='duplicate_rendered_record')&&typeof state?.running==='boolean'&&typeof state.locked==='boolean')return state.running||state.locked;
+    // The console is redrawn, or the lock changed between the two reads of the node.
+    requireValue(left&&(s.verified===true||['node_context_changed','console_store','process_root','console_not_ready'].includes(s.reason)),
+      'The state of the launched node could not be read: '+(s.reason??'native state'));
+    await new Promise(resolve=>setTimeout(resolve,200));
+  }
+}
+
 // The step that launched its node has stopped waiting, while the run goes on and holds the node. A request to stop it
 // identifies the run by the inventory taken before that launch, exactly as the step itself would have done.
 export async function stopLaunchedExecution(channel,node,known) {
-  const s=await channel.observe({condition:'launched node before its stop',ready:s=>s.prepared_node_context?.verified===true
+  await channel.observe({condition:'launched node before its stop',ready:s=>s.prepared_node_context?.verified===true
     &&s.prepared_node_context.surface==='graph'&&['document_id','workflow_id','node_id'].every(k=>s.prepared_node_context[k]===node[k])});
   // It has ended by itself: nothing to stop, and its result stays unverified.
-  if(s.prepared_node_context.locked===false)return null;
+  if(!await launchGoesOn(channel))return null;
   requireValue(channel.launchConfirmed===true&&channel.executionBaseline,'No confirmed launch of this step is known');
   const driver=createNodeExecutionProcedure(channel,node,{launched:channel.executionBaseline});
   await channel.recordStop(await driver.identify({known}));

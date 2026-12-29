@@ -4,7 +4,8 @@ import {createRedactor} from '../../lib/redact.mjs';
 import {actions} from './executor-fixture.mjs';
 
 // The real runtime and the real node drivers over a page that behaves like Loginom 7.4.2 while a launched node is
-// calculated: the node stays locked, the page is still and the process console was closed before the launch.
+// calculated: the page is still, the process console was closed before the launch, and a node that waits for a node above it
+// is locked, while one that is calculated itself is not and only runs (live 28.12).
 const origin='http://example.test',build='7.4.2';
 export const node={document_id:'doc',workflow_id:'wf',node_id:'group'},source={...node,node_id:'source'};
 const workflow_ref={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
@@ -33,7 +34,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
  const turn=(id,name)=>{const at=processes.findIndex(p=>p.process_id===id);processes[at]={...process(id,name),...(processes[at].owner?{owner:processes[at].owner}:{})};};
  // The launches of a session are numbered one after another.
  const group=empty?'1':'2',own=group+(upstream?'.2':'.1');
- const launch=()=>{locked=true;processes.push(process(group,'running'),
+ const launch=()=>{locked=upstream;processes.push(process(group,'running'),
   ...(upstream?[process(group+'.1','running'),process(own,'not_started',unowned?{}:{owner})]:[process(own,'running',{owner})]));
   if(foreignGroup)processes.push(process('3','running'),process('3.1','running'));};
  if(!empty)processes.push(process('1','completed'),process('1.1','completed'));
@@ -58,7 +59,8 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
  const output=()=>({origin,loginom_build:build,workflow_ref,dom_epoch:{document:'dom',revision},prepared_node_context:context(),wizard:{status:'absent'},navigation_context:{status:'observed'},
   scan:{complete:true},ui:{elements:elements(),dialogs:[],masks:[],truncated:{elements:false,masks:false,dialogs:false}}});
  let reads=0;
- const inventory=()=>flicker&&processes.some(p=>p.process_id===group)&&++reads%2?{verified:false,reason:'console_store'}:({verified:true,inventory_complete:true,root_id:'root',show_completed:true,processes:processes.map(p=>({...structuredClone(p),selected:p.record_id===menu||p.record_id===shown})),node_context:context()});
+ const inventory=()=>flicker&&processes.some(p=>p.process_id===group)&&++reads%2?{verified:false,reason:'console_store'}:({verified:true,inventory_complete:true,root_id:'root',show_completed:true,native_state:{active:false,running:processes.some(p=>p.owner&&p.progress_state.state==='running'),locked},
+  processes:processes.map(p=>({...structuredClone(p),selected:p.record_id===menu||p.record_id===shown})),node_context:context()});
  const press=action=>{
   const tid=tids[action.ref.slice(action.ref.lastIndexOf('-')+1)-1];
   gestures.push(action.verb+' '+tid);revision++;
@@ -103,13 +105,13 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
    return code.includes('output:{value:await (')?{...done,phase:'transport',output:{value:reply()}}:reply();
   }});
  t.after(async()=>{runtime.cancelNodeApply('run');await runtime.waitNodeApply('run',{timeoutMs:5000});});
- return {runtime,events,gestures,operation:()=>operation,launches:()=>gestures.filter(g=>g.startsWith('execute_graph_node')).length,own,
+ return {runtime,events,gestures,operation:()=>operation,scheme:()=>structuredClone(graph),launches:()=>gestures.filter(g=>g.startsWith('execute_graph_node')).length,own,
   cancelled:()=>gestures.filter(g=>g.startsWith('cancel_process')).length,processes:()=>processes,
   complete(){for(const p of processes.filter(p=>p.process_id.startsWith(group)))turn(p.process_id,'completed');locked=false;revision++;},
   // A person starts the node again; keep: the launch of the step stays in the history beside it.
   runAgain({keep=false}={}){const own=processes.filter(p=>p.process_id.startsWith(group));if(!keep)processes=processes.filter(p=>!own.includes(p));
-   for(const p of own)processes.push({...process(p.process_id.replace(group,String(+group+1)),'running'),...(p.owner?{owner:p.owner}:{})});locked=true;revision++;},
-  startOwn(){turn(group+'.1','completed');turn(own,'running');},
+   for(const p of own)processes.push({...process(p.process_id.replace(group,String(+group+1)),'running'),...(p.owner?{owner:p.owner}:{})});locked=upstream;revision++;},
+  startOwn(){locked=false;turn(group+'.1','completed');turn(own,'running');},
   // The step has pressed Execute and waits.
   async running(){runtime.startNodeApply({...(edit?editRequest:request()),...(limit?{budgets:{configure_ms:limit,execute_ms:limit,total_ms:limit}}:{})});await this.until(()=>this.launches()===1&&events.at(-1)?.phase==='node_observation_sample');},
   async until(condition){for(const end=Date.now()+10000;!condition();await new Promise(r=>setTimeout(r,20)))
