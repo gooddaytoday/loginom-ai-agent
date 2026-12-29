@@ -1059,19 +1059,15 @@ def _collect_storage_hashes(runner: SystemRunner, server_name: str) -> dict[str,
     return files
 
 
-def _build_shared_dirs_xml(dir_name: str, allowed_users: list[str]) -> bytes:
-    perms = "".join(f'\t\t\t<Item User="{u}"/>\n' for u in allowed_users)
-    xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        "<SharedDirectories>\n"
-        f'\t<Item Name="{dir_name}">\n'
-        "\t\t<Permissions>\n"
-        f"{perms}"
-        "\t\t</Permissions>\n"
-        "\t</Item>\n"
-        "</SharedDirectories>\n"
-    )
-    return xml.encode("utf-8")
+def _build_shared_dirs_xml(dir_names: list[str], allowed_users: list[str]) -> bytes:
+    root = ET.Element("SharedDirectories")
+    for dir_name in dir_names:
+        directory = ET.SubElement(root, "Item", Name=dir_name)
+        permissions = ET.SubElement(directory, "Permissions")
+        for username in allowed_users:
+            ET.SubElement(permissions, "Item", User=username)
+    ET.indent(root, space="\t")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
 def cmd_seed(
@@ -1089,26 +1085,29 @@ def cmd_seed(
         raise StandError(f"fixtures directory missing: {fixtures_dir}")
 
     task_id = task_dir.name
-    use_shared = shared_dir or (PRESEEDED_SHARED_DIR if task_id == "s13-collaboration-ro" else None)
+    use_shared = shared_dir or None
+    use_personal_ro = task_id == "s13-collaboration-ro" and use_shared is None
 
     tar_entries: list[tuple[str, bytes | None, int]] = []
     expected_records: list[dict] = []
 
-    if use_shared:
-        needs_shared_config = use_shared != meta.get("preseeded_shared_dir")
+    if use_shared or use_personal_ro:
+        storage_dir = use_shared or f"{user}/ro"
+        preseeded_shared_dir = meta.get("preseeded_shared_dir")
+        needs_shared_config = use_shared is not None and use_shared != preseeded_shared_dir
         # The preseeded directory already has the required owner and mode.
-        if needs_shared_config:
-            tar_entries.append((f"UserStorage/{use_shared}", None, 0o555))
+        if use_personal_ro or needs_shared_config:
+            tar_entries.append((f"UserStorage/{storage_dir}", None, 0o555))
         for item in sorted(fixtures_dir.iterdir()):
             if not item.is_file():
                 continue
             raw = item.read_bytes()
-            rel = f"UserStorage/{use_shared}/{item.name}"
+            rel = f"UserStorage/{storage_dir}/{item.name}"
             mode = 0o444 if not needs_shared_config or item.suffix.lower() == ".lgp" else 0o644
             tar_entries.append((rel, raw, mode))
             expected_records.append({
                 "container_path": f"/workdir/{rel}",
-                "studio_path": f"/{use_shared}/{item.name}",
+                "studio_path": f"/{storage_dir}/{item.name}",
                 "kind": "package" if item.suffix.lower() == ".lgp" else "input",
                 "name": item.name,
                 "sha256": hashlib.sha256(raw).hexdigest(),
@@ -1119,11 +1118,15 @@ def cmd_seed(
             runner.run(["docker", "stop", server_name])
         _docker_cp_tar(runner, server_name, "/workdir", build_tar_bytes(tar_entries, uid=0, gid=0))
         if needs_shared_config:
+            shared_dirs = [storage_dir]
+            if preseeded_shared_dir:
+                shared_dirs.insert(0, preseeded_shared_dir)
+            shared_config = _build_shared_dirs_xml(shared_dirs, [user, "qa_viewer"])
             _docker_cp_tar(
                 runner,
                 server_name,
                 "/workdir",
-                build_tar_bytes([("SharedDirectories.cfg", _build_shared_dirs_xml(use_shared, [user, "qa_viewer"]), 0o660)]),
+                build_tar_bytes([("SharedDirectories.cfg", shared_config, 0o660)]),
             )
             runner.run(["docker", "start", server_name])
             _wait_ready(runner, server_name, meta["port"])
