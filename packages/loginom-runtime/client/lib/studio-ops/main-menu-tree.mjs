@@ -1,6 +1,6 @@
 export async function mainMenuTree(ctx) {
-  const {ui, before, input, pick, tid, click, wait, clear, snapshot, sameView, unchanged, crumbText,
-    guard, markGesture, disabled, active, activeDialog} = ctx;
+  const {ui, before, input, pick, tid, click, wait, clear, snapshot, sameView, unchanged, breadcrumbPath,
+    markGesture, disabled, active, activeDialog} = ctx;
   const {need, all, one, inside, native, text} = ui;
   if (!input.command.startsWith('tree_')) return null;
   need(before.panel === 'navigator' && before.panelRoot, 'MAIN_MENU_NAVIGATOR_UNAVAILABLE');
@@ -40,9 +40,10 @@ export async function mainMenuTree(ctx) {
     const found = el && rendered(el);
     return found && samePath(found.path, path) ? found : null;
   };
+  const selectionModel = () => panelCmp?.getSelectionModel?.() ?? cmp?.getSelectionModel?.()
+    ?? view?.getSelectionModel?.();
   const selected = () => {
-    const list = (panelCmp?.getSelectionModel?.() ?? cmp?.getSelectionModel?.() ?? view?.getSelectionModel?.())
-      ?.getSelection?.();
+    const list = selectionModel()?.getSelection?.();
     return list?.length === 1 ? list[0] : null;
   };
   const owned = current => current && current.panelRoot === root && sameView(current) && ready();
@@ -77,26 +78,42 @@ export async function mainMenuTree(ctx) {
     'btnConfigureModelNode', 'btnSetNodeActive', 'btnRemoveNode', 'btnShowViews', 'btnEditVisibility',
     'btnAddSchedulerJobByNode', 'btnShowBaseNode', 'btnShowReferenceSource'];
   const contextRoot = () => one([...new Set(commands.map(name => pick('mn;' + name)?.closest('.x-menu')).filter(Boolean))]);
-  const openMenu = async current => {
-    guard();
-    need(owned(current) && clear(current) && row(input.path)?.record === record && !contextRoot(),
+  const sourcePath = breadcrumbPath(before);
+  const rowInView = current => owned(current) && samePath(breadcrumbPath(current), sourcePath) && row(input.path);
+  const ownsMenu = (current, menu) => rowInView(current)?.record === record && selected() === record
+    && menu && contextRoot() === menu && clear(current, {menu});
+  const openMenu = async () => {
+    let current = ctx.state();
+    const initial = rowInView(current);
+    need(initial?.record === record && clear(current) && !contextRoot(),
       'MAIN_MENU_TREE_CONTEXT_UNVERIFIED');
-    const point = ui.hitPoint(row(input.path).el);
+    // ExtJS opens a context menu without selecting the row under the pointer.
+    if (selected() !== record) {
+      const model = selectionModel();
+      need(typeof model?.select === 'function', 'MAIN_MENU_TREE_CONTEXT_UNVERIFIED');
+      need(ui.hitPoint(initial.el), 'MAIN_MENU_CONTROL_UNAVAILABLE');
+      markGesture();
+      model.select(record);
+      current = ctx.state();
+    }
+    const target = rowInView(current);
+    need(target?.record === record && selected() === record && clear(current) && !contextRoot(),
+      'MAIN_MENU_TREE_CONTEXT_UNVERIFIED');
+    const point = ui.hitPoint(target.el);
     need(point, 'MAIN_MENU_CONTROL_UNAVAILABLE');
     markGesture();
-    row(input.path).el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true,
+    target.el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true,
       button: 2, clientX: point.x, clientY: point.y}));
     return wait(next => {
       const menu = contextRoot();
-      return owned(next) && selected() === record && menu && clear(next, {menu}) && menu;
+      return ownsMenu(next, menu) && menu;
     });
   };
   if (input.command === 'tree_close') {
     need(record.data.node === ctx.prepared.packageNode, 'MAIN_MENU_PACKAGE_UNVERIFIED');
     return ctx.packageDriver(ctx, {
-      open: () => openMenu(before),
-      button: (current, menu) => owned(current) && selected() === record && contextRoot() === menu
-        && row(input.path)?.record === record && clear(current, {menu}) && inside(menu, 'mn;btnClosePackage'),
+      open: openMenu,
+      button: (current, menu) => ownsMenu(current, menu) && inside(menu, 'mn;btnClosePackage'),
     });
   }
   const packageJob = input.command === 'tree_form_cancel' && input.form === 'package_job';
@@ -113,7 +130,6 @@ export async function mainMenuTree(ctx) {
     const file = typeof publishFile === 'string' && '/' + publishFile.replaceAll('\\', '/').replace(/^\/+/, '');
     need(publishDraft ? !ctx.task.packagePath : file && file === ctx.task.packagePath, 'MAIN_MENU_PACKAGE_UNVERIFIED');
   }
-  const publishPath = publishDraft && before.crumbs.map(crumbText);
   function ownsJobTarget() {
     let node = record.data.node;
     if (packageJob) return pkg && node === pkg;
@@ -125,20 +141,20 @@ export async function mainMenuTree(ctx) {
   }
   if (job) need(input.path[1] === 'Пакеты' && Boolean(input.path[2]) && ownsJobTarget(),
     'MAIN_MENU_PACKAGE_UNVERIFIED');
-  const menu = await openMenu(before);
-  const item = (name, context = menu) => inside(context, 'mn;' + name);
+  const menu = await openMenu();
+  const item = (name, context = menu) => ownsMenu(ctx.state(), context) && inside(context, 'mn;' + name);
   const dismiss = context => {
     const current = ctx.state();
-    need(current && owned(current) && clear(current, {menu: context}) && selected() === record
-      && contextRoot() === context && typeof native(context)?.hide === 'function', 'MAIN_MENU_TREE_CONTEXT_UNVERIFIED');
+    need(ownsMenu(current, context) && typeof native(context)?.hide === 'function', 'MAIN_MENU_TREE_CONTEXT_UNVERIFIED');
     native(context).hide();
   };
   if (input.command.startsWith('tree_find')) {
     return ctx.findDriver(ctx, {item, owned, selected, record, recordPath, samePath});
   }
   if (input.command === 'tree_context') {
+    need(ownsMenu(ctx.state(), menu), 'MAIN_MENU_TREE_CONTEXT_UNVERIFIED');
     const context_menu = commands.flatMap(name => {
-      const el = item(name);
+      const el = inside(menu, 'mn;' + name);
       return el ? [{name, label: text(el), enabled: !disabled(el), checked: native(el)?.checked === true}] : [];
     });
     dismiss(menu);
@@ -148,14 +164,13 @@ export async function mainMenuTree(ctx) {
   if (input.command === 'tree_route') {
     const button = {show: 'btnShow', configure: 'btnConfigureModelNode', views: 'btnShowViews'}[input.route];
     const node = input.route === 'show' ? record.data.node : null;
-    const sourcePath = before.crumbs.map(crumbText);
     if (input.route !== 'show') {
       need(!samePath(sourcePath, input.destination) && input.path.every((part, index) => part === input.destination[index]),
         'MAIN_MENU_TREE_TARGET_UNVERIFIED');
     }
     click(item(button));
     return current => clear(current) && !contextRoot()
-      && samePath(current.crumbs.map(crumbText), input.destination) && (!node || current.node === node)
+      && samePath(breadcrumbPath(current), input.destination) && (!node || current.node === node)
       && {...snapshot(current), selection: input.path};
   }
   if (['tree_ports', 'tree_expand_to'].includes(input.command)) {
@@ -175,9 +190,9 @@ export async function mainMenuTree(ctx) {
       && text(toggle) === 'Отображать все порты', 'MAIN_MENU_TREE_PORTS_UNVERIFIED');
     if (control.checked !== input.open) click(toggle);
     else dismiss(menu);
-    const after = await wait(current => owned(current) && clear(current) && !contextRoot()
+    await wait(current => owned(current) && clear(current) && !contextRoot()
       && Boolean(row(input.destination)) === input.open && current);
-    const check = await openMenu(after);
+    const check = await openMenu();
     const checked = native(item('mn.ch', check))?.checked;
     dismiss(check);
     need(checked === input.open, 'MAIN_MENU_TREE_PORTS_UNVERIFIED');
@@ -200,9 +215,8 @@ export async function mainMenuTree(ctx) {
         'MAIN_MENU_TREE_TARGET_UNVERIFIED');
     }
     const packageFile = job ? pkg.PackageFileName : null;
-    const jobPath = job && before.crumbs.map(crumbText);
-    const jobSource = current => owned(current) && selected() === record && row(input.path)?.record === record
-      && ownsJobTarget() && pkg.PackageFileName === packageFile && samePath(current.crumbs.map(crumbText), jobPath);
+    const jobSource = current => rowInView(current)?.record === record && selected() === record
+      && ownsJobTarget() && pkg.PackageFileName === packageFile;
     const notices = () => all('[data-tid]').filter(el => /^toast(?:-\d+)?$/.test(tid(el) ?? ''));
     const existingNotices = job && new Map(notices().map(el => [el, text(el)]));
     const noNewNotice = () => notices().every(el => existingNotices.get(el) === text(el));
@@ -239,7 +253,7 @@ export async function mainMenuTree(ctx) {
       const warning = await wait(readWarning);
       click(warning.ok);
       return current => publishSource(current) && clear(current) && !active(warning.box) && !formWindow()
-        && samePath(current.crumbs.map(crumbText), publishPath) && {...snapshot(current), publish_result: 'save_required'};
+        && samePath(breadcrumbPath(current), sourcePath) && {...snapshot(current), publish_result: 'save_required'};
     }
     let quietSince = Date.now();
     let observedDialog = false;

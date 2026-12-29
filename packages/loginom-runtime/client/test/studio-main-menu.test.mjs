@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
@@ -50,10 +51,12 @@ function setup(options = {}) {
     const op = findStudioOp(lifecycle ? 'dock_main_menu_lifecycle' : 'dock_main_menu');
     assert.ok(op, 'main menu is registered in Dock');
     const operationId = settings.operationId ?? 'menu-' + command;
-    const {browserTask} = op.prepare({
+    const request = {
       operation_id: operationId, document_id: 'doc-1', workflow_id: 'wf-1',
       tab_tid: settings.tabTid ?? tabTid, command, ...args,
-    }, f.workspaceContext);
+    };
+    validateActionParameters(op.tool.inputSchema, request);
+    const {browserTask} = op.prepare(request, f.workspaceContext);
     const task = {...browserTask, operationId, deadline: Date.now() + (settings.deadlineMs ?? 2000)};
     const code = settings.verify ? '(' + op.verifyCode(task) + ')(page)' : op.browserCode(task);
     const result = await Function('page', 'return ' + code)(f.page);
@@ -267,6 +270,7 @@ function addressFixture() {
 
 test('reads the address editor and cancels with Escape in the same frame', async () => {
   const f = addressFixture();
+  f.nav.children[0].textContent = '';
   const result = await f.run('address_edit', {mode: 'read'});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.equal(result.output.editor_path, f.original);
@@ -274,19 +278,25 @@ test('reads the address editor and cancels with Escape in the same frame', async
   assert.deepEqual(result.output.breadcrumbs, ['Сервер', 'Пакеты', 'Черновик']);
 });
 
-test('transfers the exact Studio address through existing read, Up and apply without clipboard access', async () => {
+test('reuses the inspected path with an unlabelled server root for Up and exact address apply', async () => {
   const f = addressFixture();
+  f.nav.children[0].textContent = '';
   f.globals.navigator = {};
   Object.defineProperty(f.globals.navigator, 'clipboard', {get: () => assert.fail('User clipboard was accessed')});
-  const full = ['Сервер', 'Пакеты', 'Черновик'];
+  const inspected = await f.run('inspect');
+  assert.equal(inspected.status, 'SUCCEEDED', inspected.error?.code);
+  const full = inspected.output.breadcrumbs;
   const up = f.button(f.bar, prefix + ';up');
   up.rect = {x: 750, y: 10, width: 40, height: 28};
-  let destination = f.document.querySelectorAll('[data-tid="' + prefix + ';cnrNaviMode;b.s_' + full.join('>') + '"]')[0];
-  up.click = () => destination.remove();
+  let destination = f.nav.children.at(-1);
+  let movesUp = 0;
+  let submits = 0;
+  up.click = () => { movesUp++; destination.remove(); };
   f.edit.submit = address => {
+    submits++;
     assert.equal(address, f.original);
     f.edit.close();
-    destination = f.crumb(full, 'Черновик');
+    destination = f.crumb(['Сервер', 'Пакеты', 'Черновик'], 'Черновик');
   };
   const read = await f.run('address_edit', {mode: 'read'});
   assert.equal(read.status, 'SUCCEEDED', read.error?.code);
@@ -294,12 +304,72 @@ test('transfers the exact Studio address through existing read, Up and apply wit
   assert.equal(parent.status, 'SUCCEEDED', parent.error?.code);
   const restored = await f.run('address_apply', {address: read.output.editor_path, path: full});
   assert.equal(restored.status, 'SUCCEEDED', restored.error?.code);
-  assert.deepEqual(restored.output.breadcrumbs, full);
+  assert.deepEqual(restored.output.breadcrumbs, ['Сервер', 'Пакеты', 'Черновик']);
+  assert.equal(restored.output.tab_tid, tabTid);
+  assert.deepEqual([movesUp, submits], [1, 1]);
+});
+
+test('reuses a breadcrumb ancestor named Сервер and rejects a blank non-root segment', async () => {
+  const f = setup();
+  f.nav.children[0].textContent = '';
+  const nested = f.crumb(['Сервер', 'Пакеты', 'Черновик', 'Сервер'], 'Сервер');
+  const scenario = f.crumb(['Сервер', 'Пакеты', 'Черновик', 'Сервер', 'Сценарий'], 'Сценарий');
+  let visits = 0;
+  nested.click = () => { visits++; scenario.remove(); };
+  const {output} = await f.run('inspect');
+  const path = output.breadcrumbs.slice(0, -1);
+  const result = await f.run('breadcrumb', {path});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.deepEqual(result.output.breadcrumbs, ['Сервер', 'Пакеты', 'Черновик', 'Сервер']);
+
+  nested.textContent = '';
+  const blank = await f.run('inspect', {}, {operationId: 'unnamed-child'});
+  assert.deepEqual(blank.output.breadcrumbs, ['Сервер', 'Пакеты', 'Черновик', '']);
+  await assert.rejects(f.run('breadcrumb', {path: blank.output.breadcrumbs}), /string is too short/);
+  assert.equal(visits, 1);
+});
+
+test('keeps empty Enter distinct from a navigable server path', async () => {
+  const f = addressFixture();
+  const root = f.nav.children[0];
+  root.textContent = '';
+  const up = f.button(f.bar, prefix + ';up');
+  let submits = 0;
+  f.edit.submit = address => {
+    submits++;
+    assert.equal(address, '');
+    f.edit.close();
+    for (const crumb of [...f.nav.children].slice(1)) crumb.remove();
+    up.disabled = true;
+  };
+  const empty = await f.run('address_empty');
+  assert.equal(empty.status, 'SUCCEEDED', empty.error?.code);
+  assert.equal(empty.output.address_result, 'empty');
+  assert.deepEqual(empty.output.breadcrumbs, ['']);
+  assert.equal(empty.output.tab_tid, tabTid);
+  assert.equal(submits, 1);
+});
+
+test('submits an unknown address once and leaves the editor open', async () => {
+  const f = addressFixture();
+  f.nav.children[0].textContent = '';
+  const address = '\\Пакеты\\Неизвестный';
+  const submissions = [];
+  f.edit.submit = value => submissions.push(value);
+  const result = await f.run('address_reject', {address}, {deadlineMs: 4500});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(result.output.address_result, 'rejected');
+  assert.equal(result.output.editor_open, true);
+  assert.equal(result.output.tab_tid, tabTid);
+  assert.equal(f.edit.input.value, address);
+  assert.deepEqual(submissions, [address]);
 });
 
 for (const cancel_with of ['escape', 'cursor']) {
   test('discards the typed address via ' + cancel_with + ' and restores the active route and history', async () => {
     const f = addressFixture();
+    f.nav.children[0].textContent = '';
+    f.edit.submit = () => assert.fail('Submitting the address was not requested');
     const address = '\\Пакеты\\Другой';
     const back = f.button(f.bar, prefix + ';back');
     back.disabled = true;
@@ -366,6 +436,8 @@ test('body Backspace only runs on Packages with both histories unable to go back
 
 test('Backspace deletes the final character in the address editor and cancels without routing', async () => {
   const f = addressFixture();
+  f.nav.children[0].textContent = '';
+  f.edit.submit = () => assert.fail('Submitting the address was not requested');
   const address = '\\Пакеты\\ЧерновиК';
   f.page.keyboard = {async press(key) {
     assert.equal(key, 'Backspace');
@@ -400,7 +472,11 @@ function treeFixture(options = {}) {
   };
   const tree = f.add(root, 'MF;MapTreeForm;tree', {ext: view});
   let selected = null;
-  f.components.get(tree.id).getSelectionModel = () => ({getSelection: () => selected ? [selected] : []});
+  const selection = {
+    getSelection: () => selected ? [selected] : [],
+    select(record) { selected = record; },
+  };
+  f.components.get(tree.id).getSelectionModel = () => selection;
   const container = f.add(tree, 'test-record');
   const label = f.add(container, 'MF;MapTreeForm;colNavigation_Сервер>Пакеты;TreeText', {text: 'Пакеты'});
   const expander = f.add(container, 'MF;MapTreeForm;colNavigation_Сервер>Пакеты;TreeExpander');
@@ -410,7 +486,6 @@ function treeFixture(options = {}) {
   expander.click = () => { packages.data.expanded = !packages.data.expanded; };
   label.dispatchEvent = event => {
     assert.equal(event.type, 'contextmenu');
-    selected = packages;
     const menu = f.add(f.document.body, 'mn', {className: 'x-menu', ext: {}});
     menu.rect = {x: 600, y: 185, width: 150, height: 250};
     f.components.get(menu.id).hide = () => menu.remove();
@@ -474,6 +549,28 @@ test('inspects navigation commands for exactly the selected row and dismisses it
   assert.ok(result.output.context_menu.some(item => item.name === 'btnFindNode' && item.enabled));
   assert.equal(f.document.querySelectorAll('.x-menu').length, 0);
 });
+
+for (const changed of ['record', 'path', 'selection', 'scenario']) {
+  test('leaves the context menu untouched if its ' + changed + ' changes', async () => {
+    const f = treeFixture();
+    let menu;
+    let gestures = 0;
+    f.hooks.openFind = finder => {
+      menu = finder.parentElement;
+      finder.click = () => { gestures++; };
+      f.components.get(menu.id).hide = () => { gestures++; };
+      if (changed === 'record') f.rows.set(f.label.parentElement, {...f.packages});
+      if (changed === 'path') f.packages.data.text = 'Другая ветвь';
+      if (changed === 'selection') f.choose(f.packages.parentNode);
+      if (changed === 'scenario') f.controller.Node = {data: {node: {}}};
+    };
+    const result = await f.run('tree_find_cancel', {path: ['Сервер', 'Пакеты']}, {deadlineMs: 650});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(gestures, 0);
+    assert.equal(menu.isConnected, true);
+    assert.equal(f.document.querySelectorAll('[data-tid="MF;FindNodeForm"]').length, 0);
+  });
+}
 
 function findFixture() {
   const f = treeFixture();
@@ -674,8 +771,9 @@ function packageTreeFixture(packagePath, childLabel = null) {
   f.rows.set(row, record);
   label.rect = {x: 480, y: 210, width: 120, height: 28};
   const context = {};
-  label.dispatchEvent = () => {
-    f.choose(record);
+  label.click = () => assert.fail('Opening the target row was not requested');
+  label.dispatchEvent = event => {
+    assert.equal(event.type, 'contextmenu');
     const menu = f.add(f.document.body, 'mn', {className: 'x-menu', ext: {}});
     menu.rect = {x: 600, y: 185, width: 150, height: 250};
     context.open?.(menu);
@@ -686,6 +784,8 @@ function packageTreeFixture(packagePath, childLabel = null) {
 for (const packagePath of ['', '/analyst/example.lgp']) {
   test('tree publication ' + (packagePath ? 'cancels the owned saved package wizard' : 'acknowledges the exact draft warning'), async () => {
     const f = packageTreeFixture(packagePath);
+    const scenario = {parentNode: f.record, data: {text: 'Сценарий', node: f.controller.Node.data.node}};
+    f.choose(scenario);
     let gestures = 0;
     let warningName = 'Черновик';
     f.context.open = menu => {
@@ -693,6 +793,7 @@ for (const packagePath of ['', '/analyst/example.lgp']) {
       const publish = f.button(menu, 'mn;btnPublishPackage');
       publish.rect = {x: 620, y: 205, width: 110, height: 28};
       publish.click = () => {
+        assert.deepEqual(f.components.get(f.tree.id).getSelectionModel().getSelection(), [f.record]);
         gestures++;
         menu.remove();
         if (!packagePath) {
@@ -730,6 +831,7 @@ for (const packagePath of ['', '/analyst/example.lgp']) {
     const op = findStudioOp('dock_main_menu');
     const request = {...identity, operation_id: 'tree-publish', command: 'tree_form_cancel', path: f.path, form: 'publish'};
     const result = await runtime.runStudioOp(op, request);
+    assert.equal(result.output?.tab_tid, tabTid, result.error?.code);
     if (packagePath) {
       assert.equal(result.status, 'SUCCEEDED', result.error?.code);
       assert.equal(result.output.form_cancelled, 'publish');
@@ -1102,6 +1204,7 @@ test('opens the About tab and reads the edition and version from its own frame',
 
 test('context navigation confirms the requested address after selecting the native tree command', async () => {
   const f = treeFixture();
+  f.nav.children[0].textContent = '';
   f.hooks.openFind = finder => {
     const menu = finder.parentElement;
     const show = f.button(menu, 'mn;btnShow', {text: 'Перейти'});
