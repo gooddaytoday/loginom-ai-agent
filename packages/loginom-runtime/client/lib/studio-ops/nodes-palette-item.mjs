@@ -137,10 +137,20 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
       'The placed instance has a different node type');
     }
     const data = await native.GetData?.();
-    if (section === 'standard' || mode === 'derived') {
+    if (section === 'standard') {
+      const expectedVendor = match.record.data.vendor;
+      const vendor = await data?.Vendor;
+      const expectedIcon = match.record.data.iconCls;
+      const icon = native.FIconCls;
+      if (expectedIcon && icon) rt.need(icon === expectedIcon, 'The inserted node has a different component icon');
+      if (!expectedVendor || typeof expectedVendor !== 'object' || !vendor || typeof vendor !== 'object') return null;
+      const sameVendor = await globalThis.bg?.ObjectEquals?.(expectedVendor, vendor);
+      rt.need(sameVendor !== false, 'The inserted node has a different component vendor');
+      if (sameVendor !== true || typeof expectedIcon !== 'string' || !expectedIcon || !icon) return null;
+    } else if (mode === 'derived') {
       const vendor = await data?.Vendor;
       if (!vendor) return null;
-      const linked = mode === 'derived' ? await state.model.FModelUnit.GetReferringVendorItem?.(vendor) : null;
+      const linked = await state.model.FModelUnit.GetReferringVendorItem?.(vendor);
       const insertedGuid = (await linked?.VendorGuid) ?? (await vendor.Guid) ?? (await vendor.VendorGuid);
       rt.need(normalize(insertedGuid) === normalize(guid), 'The inserted node has a different component GUID');
     }

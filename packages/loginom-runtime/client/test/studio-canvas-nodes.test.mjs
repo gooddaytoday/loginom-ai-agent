@@ -2376,20 +2376,17 @@ test('PAL-80 toggles frequent items using the active standard settings menu', as
   assert.equal(menu.style.display, 'none');
 });
 
-for (const section of ['standard', 'derived']) test(section === 'standard' ?
-  'PAL-31 adds exactly the selected standard component from its own menu' :
-  'PAL-176 inspects and uses the numbered derived menu for the selected row', async () => {
-  const {run, base, document, sections, addElement, handlers, components, controller, graph, globals} = palettePanelFixture();
+async function paletteItemFixture({section = 'standard', path, data, node}) {
+  const studio = palettePanelFixture();
+  const {run, base, document, sections, addElement, handlers, components, controller, graph} = studio;
   const activeSection = sections[section];
   const derived = section === 'derived';
-  class ExecuteNode {}
-  globals.mx = {node:{ExecuteNode}};
   if (derived) await run('palette_panel', {action:'select_section', section});
-  const item = {data:{text:'Калькулятор', leaf:true, guid:'calc-guid'}, childNodes:[]};
-  activeSection.root.childNodes.push({data:{text:'Трансформация', leaf:false, expanded:true}, childNodes:[item]});
+  const item = {data:{text:path[1], leaf:true, ...data}, childNodes:[]};
+  activeSection.root.childNodes.push({data:{text:path[0], leaf:false, expanded:true}, childNodes:[item]});
   const table = addElement(activeSection.tree, 'table');
   const row = addElement(table, 'tr');
-  const target = addElement(row, 'span', {tid:base + ';colVendors_Компоненты>Трансформация>Калькулятор;TreeText'});
+  const target = addElement(row, 'span', {tid:base + ';colVendors_Компоненты>' + path.join('>') + ';TreeText'});
   for (let element = row; element !== document.body; element = element.parentElement)
     element.rect = {x:20, y:20, width:480, height:420};
   target.rect = {x:35, y:310, width:130, height:24};
@@ -2412,41 +2409,113 @@ for (const section of ['standard', 'derived']) test(section === 'standard' ?
   const diagram = controller.FController.FDiagram;
   diagram.FLinks = {FCollection:[]};
   handlers.set(insert, () => {
-    const node = Object.assign(derived ? new ExecuteNode() : {}, {
-      FGuid:'inserted-calc', FCell:{geometry:{x:72, y:72}},
-      FLabel:{FRawValue:derived ? 'Калькулятор (выполнение)' : 'Калькулятор'},
-      GetData:() => ({Vendor:{Guid:'calc-guid'}}),
-    });
+    node.FCell = {geometry:{x:72, y:72}};
     diagram.FNodes.FCollection.push(node);
     graph.getSelectionCells = () => [node.FCell];
     menu.style.display = 'none';
   });
+  return {...studio, address:{section, path, guid:data.guid}, diagram, menu,
+    addClicks:[target.getAttribute('data-tid'), target.getAttribute('data-tid'), insert.getAttribute('data-tid')]};
+}
 
-  if (derived) {
-    const inspection = await run('palette_item', {
-      action:'inspect_commands', section, path:['Трансформация', 'Калькулятор'], guid:'calc-guid',
-    });
-    assert.equal(inspection.status, 'SUCCEEDED', JSON.stringify(inspection));
-    assert.deepEqual(inspection.output.commands[0], {id:'mniAddExecNode',state:'available'});
-    assert.equal(menu.style.display, 'none');
-    assert.equal(diagram.FNodes.FCollection.length, 0);
-  }
-  const result = await run('palette_item', {
-    action:'add', section, path:['Трансформация', 'Калькулятор'], guid:'calc-guid', ...(derived ? {mode:'execute'} : {}),
+test('PAL-31 confirms Подмодель with distinct row and node GUIDs and a native vendor without GUIDs', async () => {
+  const path = ['Управление', 'Подмодель'];
+  const iconCls = 'bg-vendor-icon-modelgeneric';
+  const data = {guid:'submodel-row', iconCls, vendor:{component:'submodel'}};
+  const node = {
+    FGuid:'inserted-submodel', FIconCls:iconCls, FLabel:{FRawValue:'Подмодель'},
+    GetData:() => ({Vendor:Promise.resolve({component:'submodel'}), VendorMetadata:null}),
+  };
+  const {run, address, globals, clicks, addClicks} = await paletteItemFixture({path, data, node});
+  globals.bg.ObjectEquals = async (left, right) => left.component === right.component;
+  const result = await run('palette_item', {action:'add', ...address});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.guid, 'submodel-row');
+  assert.deepEqual(result.output.added, {node_id:'inserted-submodel', x:72, y:72, selected:true, label:'Подмодель'});
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(clicks, addClicks);
+});
+
+test('PAL-31 waits for delayed Калькулятор vendor and icon after a single add click', async () => {
+  const path = ['Трансформация', 'Калькулятор'];
+  const iconCls = 'bg-vendor-icon-calcdata';
+  const data = {guid:'calculator-row', iconCls, vendor:{component:'calculator'}};
+  let nativeVendor;
+  const node = {
+    FGuid:'inserted-calculator', FLabel:{FRawValue:'Калькулятор'},
+    GetData:() => ({Vendor:Promise.resolve(nativeVendor), VendorMetadata:null}),
+  };
+  const {run, address, globals, page, clicks, addClicks, expireBrowserDeadline} =
+    await paletteItemFixture({path, data, node});
+  globals.bg.ObjectEquals = async (left, right) => left.component === right.component;
+  let waits = 0;
+  page.waitForTimeout = async () => {
+    assert.deepEqual(clicks, addClicks);
+    waits++;
+    if (waits === 1) nativeVendor = {component:'calculator'};
+    if (waits === 2) node.FIconCls = iconCls;
+    if (waits > 2) await expireBrowserDeadline();
+  };
+  const result = await run('palette_item', {action:'add', ...address});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.added.node_id, 'inserted-calculator');
+  assert.equal(waits, 2);
+  assert.deepEqual(clicks, addClicks);
+});
+
+test('PAL-31 leaves conflicting or incomplete component evidence ambiguous', async t => {
+  const path = ['Управление', 'Подмодель'];
+  const iconCls = 'bg-vendor-icon-modelgeneric';
+  const vendor = {component:'submodel'};
+  const data = {guid:'submodel-row', iconCls, vendor};
+  const compareVendors = async (left, right) => left.component === right.component;
+  for (const [title, insertedVendor, insertedIcon, objectEquals, error] of [
+    ['different vendor with the same icon and label', {component:'other'}, iconCls, compareVendors, /different component vendor/],
+    ['different icon with the same vendor', vendor, 'bg-vendor-icon-calcdata', compareVendors, /different component icon/],
+    ['vendor identity cannot be proved', vendor, iconCls, undefined, /Timed out waiting/],
+  ]) await t.test(title, async () => {
+    const node = {
+      FGuid:'inserted-unconfirmed', FIconCls:insertedIcon, FLabel:{FRawValue:'Подмодель'},
+      GetData:() => ({Vendor:Promise.resolve(insertedVendor)}),
+    };
+    const {run, address, globals, page, clicks, addClicks, expireBrowserDeadline} =
+      await paletteItemFixture({path, data, node});
+    globals.bg.ObjectEquals = objectEquals;
+    page.waitForTimeout = expireBrowserDeadline;
+    const result = await run('palette_item', {action:'add', ...address});
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+    assert.match(result.error.message, error);
+    assert.equal(result.effect_possible, true);
+    assert.deepEqual(clicks, addClicks);
   });
+});
+
+test('PAL-176 inspects and uses the numbered derived menu for the selected row', async () => {
+  class ExecuteNode {}
+  const node = Object.assign(new ExecuteNode(), {
+    FGuid:'inserted-calc', FLabel:{FRawValue:'Калькулятор (выполнение)'},
+    GetData:() => ({Vendor:{Guid:'calc-guid'}}),
+  });
+  const {run, address, globals, diagram, menu, components, sections} = await paletteItemFixture({
+    section:'derived', path:['Трансформация', 'Калькулятор'], data:{guid:'calc-guid'}, node,
+  });
+  globals.mx = {node:{ExecuteNode}};
+  const inspection = await run('palette_item', {action:'inspect_commands', ...address});
+  assert.equal(inspection.status, 'SUCCEEDED', JSON.stringify(inspection));
+  assert.deepEqual(inspection.output.commands[0], {id:'mniAddExecNode',state:'available'});
+  assert.equal(menu.style.display, 'none');
+  assert.equal(diagram.FNodes.FCollection.length, 0);
+  const result = await run('palette_item', {action:'add', ...address, mode:'execute'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.added, {node_id:'inserted-calc', x:72, y:72, selected:true,
-    label:derived ? 'Калькулятор (выполнение)' : 'Калькулятор'});
+    label:'Калькулятор (выполнение)'});
   assert.equal(result.output.package_saved, false);
-  if (derived) {
-    components.get(menu.id).ownerCmp = {el:{dom:sections.standard.tree}};
-    const foreign = await run('palette_item', {
-      action:'inspect_commands', section, path:['Трансформация', 'Калькулятор'], guid:'calc-guid',
-    }, 'foreign-menu');
-    assert.match(foreign.error.message, /belongs to another Studio control/);
-    assert.equal(menu.style.display, '');
-    assert.equal(diagram.FNodes.FCollection.length, 1);
-  }
+  components.get(menu.id).ownerCmp = {el:{dom:sections.standard.tree}};
+  const foreign = await run('palette_item', {action:'inspect_commands', ...address}, 'foreign-menu');
+  assert.match(foreign.error.message, /belongs to another Studio control/);
+  assert.equal(menu.style.display, '');
+  assert.equal(diagram.FNodes.FCollection.length, 1);
 });
 
 test('palette inspect resolves native connection GUIDs for same-name rows before reading commands', async () => {
