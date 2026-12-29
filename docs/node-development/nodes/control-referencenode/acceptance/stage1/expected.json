@@ -1,0 +1,98 @@
+{
+  "package_path": "/own/control-referencenode-draft.lgp",
+  "nodes": [
+    {
+      "type": "control.reference_node"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "control.reference_node",
+      "output_node_label": "Результат по ссылке",
+      "output_port": 0,
+      "ordered": true,
+      "column_order": "exact",
+      "columns": [
+        {
+          "name": "X",
+          "label": "X",
+          "type": "integer"
+        },
+        {
+          "name": "Result",
+          "label": "Result",
+          "type": "integer"
+        }
+      ],
+      "rows": [
+        {
+          "X": 2,
+          "Result": 12
+        }
+      ]
+    }
+  ],
+  "reference_checks": {
+    "sources": {
+      "primary": {
+        "label": "Расчёт",
+        "comment": "Основной расчёт"
+      },
+      "control": {
+        "label": "Расчёт",
+        "comment": "Контрольный расчёт"
+      }
+    },
+    "source": "primary",
+    "input_port_count": 0,
+    "output_mapping_editable": false,
+    "phases": {
+      "r01": {
+        "input": "source.csv",
+        "source_rows": {
+          "primary": [
+            {
+              "X": 1,
+              "Result": 11
+            }
+          ],
+          "control": [
+            {
+              "X": 1,
+              "Result": 22
+            }
+          ]
+        },
+        "reference_rows": [
+          {
+            "X": 1,
+            "Result": 11
+          }
+        ]
+      },
+      "r02": {
+        "input": "replace.csv",
+        "source_rows": {
+          "primary": [
+            {
+              "X": 2,
+              "Result": 12
+            }
+          ],
+          "control": [
+            {
+              "X": 2,
+              "Result": 23
+            }
+          ]
+        },
+        "reference_rows": [
+          {
+            "X": 2,
+            "Result": 12
+          }
+        ]
+      }
+    }
+  }
+}

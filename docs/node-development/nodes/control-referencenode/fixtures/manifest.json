@@ -1,0 +1,30 @@
+{
+  "encoding": "utf-8",
+  "line_ending": "LF",
+  "delimiter": ",",
+  "decimal_separator": ".",
+  "header": true,
+  "null_marker": "?",
+  "input_columns": [
+    {"name": "X", "label": "X", "type": "integer"}
+  ],
+  "files": {
+    "source.csv": {
+      "bytes": 4,
+      "sha256": "9b03104d5964b01a10c56297cf353b1f7966a05456d22583087cfc6940037e25"
+    },
+    "replace.csv": {
+      "bytes": 4,
+      "sha256": "0ee6979d6b79f34c0e6bacb802b0b78bcb7e8440c58615e82c5f9dd40b3932d2"
+    }
+  },
+  "phases": {
+    "r01": "source.csv",
+    "r02": "replace.csv"
+  },
+  "sources": {
+    "primary": {"label": "Расчёт", "comment": "Основной расчёт", "addend": 10},
+    "control": {"label": "Расчёт", "comment": "Контрольный расчёт", "addend": 21}
+  },
+  "reference": {"label": "Результат по ссылке", "source": "primary"}
+}
