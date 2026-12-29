@@ -6,6 +6,7 @@ type CsvContract = {
   columns: Readonly<Record<string, string>>
   ordered: boolean
   realTolerances?: Readonly<Record<string, number>>
+  delimiter?: "," | ";"
 }
 
 export async function checkOracle(task: Pick<Task, "dir" | "oracle" | "oracleTolerance">, artifactDir: string, contract?: CsvContract) {
@@ -26,7 +27,7 @@ export async function checkOracle(task: Pick<Task, "dir" | "oracle" | "oracleTol
 export function compareCsv(expected: string, actual: string, tolerance = 0.01, contract?: CsvContract) {
   const reference = parseCsv(expected)
   if ("error" in reference) throw new Error(`Некорректный oracle CSV: ${reference.error}`)
-  const result = parseCsv(actual)
+  const result = parseCsv(actual, contract?.delimiter)
   if ("error" in result) return { passed: false, error: `Некорректный CSV результата: ${result.error}` }
   const left = reference.rows
   const right = result.rows
@@ -78,11 +79,11 @@ export function compareCsv(expected: string, actual: string, tolerance = 0.01, c
   return { passed: true, error: null }
 }
 
-function parseCsv(source: string) {
+function parseCsv(source: string, delimiter?: "," | ";") {
   const rows: string[][] = []
   const text = source.replace(/^\uFEFF/, "")
   const header = text.split(/\r?\n/, 1)[0]?.replace(/"(?:[^"]|"")*"/g, "") ?? ""
-  const separator = header.includes(";") && !header.includes(",") ? ";" : ","
+  const separator = delimiter ?? (header.includes(";") && !header.includes(",") ? ";" : ",")
   let row: string[] = []
   let field = ""
   let quoted = false

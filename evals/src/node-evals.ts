@@ -41,9 +41,7 @@ export async function assessNodeAttempt(input: { runDir: string; taskId: string;
       if (item.required && !checks.includes(item.id))
         throw Error(`unknown required ID: ${item.id}`)
     result = await Bun.file(path.join(directory, "result.json")).json() as AttemptResult
-    if (result.task_id !== input.taskId || result.attempt !== 1) throw Error("attempt identity differs")
-    if (!["completed", "failed", "timeout", "no_artifact"].includes(result.status) || result.harness_error || result.failure_kind === "provider" ||
-      result.judge_status !== "skipped" || result.pass !== null || result.score !== null) throw Error(`technical node result: ${result.status}`)
+    assertNodeResult(result, task.id)
     await assertNodeCleanup(directory, result, input.slot)
     if (result.status !== "completed") failures.push(`${prefix} ${result.status}`)
     if (result.status === "completed") {
@@ -62,6 +60,12 @@ export async function assessNodeAttempt(input: { runDir: string; taskId: string;
   return { verdict, code: errors.length ? 2 : failures.length ? 1 : 0, errors, failures,
     attempts: result ? [{ task_id: input.taskId, attempt: 1, status: result.status, session_id: result.session_id,
       cleanup: result.environment_cleanup?.status, infra_retry_initial: result.infra_retry?.initial ?? null, verdict }] : [] }
+}
+
+function assertNodeResult(result: AttemptResult, taskId: string) {
+  if (result.task_id !== taskId || result.attempt !== 1) throw Error("attempt identity differs")
+  if (!["completed", "failed", "timeout", "no_artifact"].includes(result.status) || result.harness_error || result.failure_kind === "provider" ||
+    result.judge_status !== "skipped" || result.pass !== null || result.score !== null) throw Error(`technical node result: ${result.status}`)
 }
 
 async function assertNodeCleanup(directory: string, result: AttemptResult, slot?: NodeSlot) {
@@ -87,9 +91,10 @@ export async function validateNodeAttempt(taskDir: string, attemptDir: string, p
   if (genericNodeCaseIds.includes(task.id)) {
     try {
       const result = await Bun.file(path.join(attemptDir, "result.json")).json() as AttemptResult
-      if (result.task_id !== task.id || result.status !== "completed") throw Error("completed attempt identity required")
+      assertNodeResult(result, task.id)
       await assertNodeCleanup(attemptDir, result)
-      return await validateNodeContent(task, taskDir, attemptDir, packagePath, result.session_id)
+      if (result.status !== "completed") return { errors: [], failures: [result.status] }
+      return await validateNodeContent(task, taskDir, attemptDir, packagePath ?? result.package_path ?? undefined, result.session_id)
     } catch (error) {
       return { errors: [error instanceof Error ? error.message : String(error)], failures: [] }
     }
@@ -107,7 +112,7 @@ async function validateNodeContent(task: NodeTask, taskDir: string, attemptDir: 
     if (!task.checklist.some(item => item.id === "graph" && item.required === true && item.requires_run === true))
       return { errors, failures: ["graph: requires_run=true required"] }
     if (typeof sessionId !== "string" || !sessionId.trim()) return { errors, failures: ["events: missing session_id"] }
-    return validateGenericNodeArtifacts(taskDir, attemptDir, task.id, sessionId)
+    return validateGenericNodeArtifacts(taskDir, attemptDir, task.id, sessionId, packagePath)
   }
   const failures = await Bun.file(path.join(attemptDir, "artifact/package.lgp")).exists() ? [] : ["missing artifact/package.lgp"]
   const required = new Set(task.checklist.filter(i => i.required).map(i => i.id))
