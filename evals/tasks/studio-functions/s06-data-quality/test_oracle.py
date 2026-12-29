@@ -139,6 +139,41 @@ class QualityOracleTest(unittest.TestCase):
         events = quality_events(dataset={"rows": "5", "columns": "2", "full_records": "100,00%"})
         self.assertEqual(evaluate_quality(events)["verdict"], "FAIL")
 
+    def test_checks_reported_incomplete_counts_and_percentages(self):
+        for suffix, expected in (
+            (" Неполных строк: 9.", "FAIL"),
+            (" Неполных строк: 1 (90%).", "FAIL"),
+            (" Доля неполных записей: 80%.", "FAIL"),
+            (" Неполных строк: 1 (20%).", "PASS"),
+            (" Неполных записей: 1.", "PASS"),
+            (" Доля неполных записей: 20%.", "PASS"),
+            (" Неполных строк: 1 из 5, то есть 20%.", "PASS"),
+            (" Неполных строк: 1 из 6, то есть 20%.", "FAIL"),
+            (" Неполных строк: 1 из 5, то есть 90%.", "FAIL"),
+            (" Неполных строк: 1 (20%). Неполных записей: 2.", "FAIL"),
+            (" Неполных строк: 1 (20%). Доля неполных записей: 90%.", "FAIL"),
+        ):
+            with self.subTest(suffix=suffix):
+                result = evaluate_quality(quality_events(), REPORT + suffix)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_checks_qualified_complete_counts_in_markdown_table(self):
+        report = (
+            "| Количество записей | 5 |\n"
+            "| Количество полей | 2 |\n"
+            "| Имена полей | `RecordId`, `Amount` |\n"
+            "| Полные записи — без пропусков | 4 |\n"
+            "| Доля полных записей | 80,00% |"
+        )
+        for text, expected in (
+            (report, "PASS"),
+            (report.replace("пропусков | 4", "пропусков | 5"), "FAIL"),
+            (report.replace("Полные записи — без пропусков", "Полные строки (без пропусков)"), "PASS"),
+        ):
+            with self.subTest(text=text):
+                result = evaluate_quality(quality_events(), text)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
     def test_attributes_completeness_percentage_to_complete_records(self):
         for text, expected in (
             ("Записей: 5, полей: 2 (RecordId, Amount), полных записей: 4 (80,00%), "

@@ -23,9 +23,10 @@ METRIC_LABEL = re.compile(
     rf"\b(?:(?:количество|число|number of){SPACE}+)?(?:"
     rf"(?P<incomplete>(?:неполн\w*|пропущен\w*|incomplete|missing){SPACE}+(?:{ROW_LABEL}))"
     rf"|(?P<share>(?:доля|процент){SPACE}+полных записей|completeness|(?:share|percentage) of complete records)"
-    r"|(?P<complete>полных (?:записей|строк)|полная запись|полные записи|complete (?:records?|rows?))"
+    r"|(?P<complete>(?:полных (?:записей|строк)|полная запись|полные (?:записи|строки)|complete (?:records?|rows?))\b"
+    rf"(?:{SPACE}*(?:[—–-]{SPACE}*без пропусков|\(без пропусков\)))?)"
     rf"|(?P<rows>{ROW_LABEL})"
-    r"|(?P<columns>пол(?:е|я|ей)|столб(?:ец|ца|цов)|fields?|columns?))\b",
+    r"|(?P<columns>пол(?:е|я|ей)|столб(?:ец|ца|цов)|fields?|columns?))(?!\w)",
     re.IGNORECASE,
 )
 NUMBER = r"[+-]?\d+(?:[.,]\d+)?"
@@ -71,36 +72,42 @@ def ready(out):
 def report_matches(text, columns, row_count, complete_rows, completeness):
     text = text.translate(str.maketrans("", "", "*`"))
     expected = {"rows": row_count, "columns": len(columns), "complete": complete_rows}
-    reported = {metric: set() for metric in expected}
-    percentages = set()
+    reported = {metric: set() for metric in (*expected, "incomplete")}
+    percentages = {"complete": set(), "incomplete": set()}
     for label in METRIC_LABEL.finditer(text):
         metric = label.lastgroup
-        if metric in {"complete", "share"}:
-            percent = PERCENT_AFTER_LABEL.match(text, label.end())
+        end = label.end()
+        share_metric = "complete" if metric == "share" else metric
+        if share_metric in percentages:
+            percent = PERCENT_AFTER_LABEL.match(text, end)
             if percent:
-                percentages.add(Decimal(percent[1].replace(",", ".")))
+                percentages[share_metric].add(Decimal(percent[1].replace(",", ".")))
         if metric not in reported:
             continue
-        end = label.end()
         count = (COUNT_AFTER_LABEL.match(text, end) or COUNT_BEFORE.search(text[:label.start()])
                  or COUNT_AFTER_SPACE.match(text, end) or COUNT_IN_PARENS.match(text, end))
-        if count is None and metric == "complete":
+        if count is None and metric in percentages:
             count = COUNT_AFTER_PERCENT.match(text, end)
         if count is None:
             continue
         reported[metric].add(Decimal(count["value"].replace(",", ".")))
         if count["total"] is not None:
             reported["rows"].add(Decimal(count["total"].replace(",", ".")))
-        if metric == "complete":
+        if metric in percentages:
             after_count = max(end, count.end())
             percent = (
                 PERCENT_AFTER_COUNT.match(text, after_count) or PERCENT_AFTER_CONNECTOR.match(text, after_count)
             )
             if percent:
-                percentages.add(Decimal(percent[1].replace(",", ".")))
+                percentages[metric].add(Decimal(percent[1].replace(",", ".")))
+    complete_share = Decimal(completeness.removesuffix("%").replace(",", "."))
+    incomplete_counts = reported["incomplete"]
+    incomplete_shares = percentages["incomplete"]
     return (
         all(reported[metric] == {value} for metric, value in expected.items())
-        and percentages == {Decimal(completeness.removesuffix("%").replace(",", "."))}
+        and percentages["complete"] == {complete_share}
+        and (not incomplete_counts or incomplete_counts == {Decimal(row_count - complete_rows)})
+        and (not incomplete_shares or incomplete_shares == {Decimal(100) - complete_share})
         and all(re.search(rf"\b{re.escape(column)}\b", text) for column in columns)
     )
 
