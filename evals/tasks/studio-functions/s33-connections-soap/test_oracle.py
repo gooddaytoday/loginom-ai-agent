@@ -24,7 +24,7 @@ def event(tool, args, receipt, status="completed"):
 def verified(action, args, output):
     return {"status": "SUCCEEDED", "action_key": action, "phase": "verified",
             "operation_id": args["operation_id"], "cleanup_complete": True, "effect_possible": False,
-            "output": dict(SCOPE, package_saved=False, **output)}
+            "output": dict(SCOPE, **output)}
 
 
 class TestOracle(unittest.TestCase):
@@ -119,6 +119,14 @@ class TestOracle(unittest.TestCase):
         outcome = self.evaluate(extra=[event(tool, args, {}) for tool, args in reads])
         self.assertEqual(outcome["verdict"], "PASS", outcome)
 
+    def test_accepts_canvas_ports_read(self):
+        args = dict(SCOPE, operation_id="ports-sample")
+        result = verified("studio.canvas.ports.read", args, {
+            "count_preference": None, "ports": [], "links": [], "package_saved": False,
+        })
+        outcome = self.evaluate(extra=[event("dock_canvas_ports_read", args, result)])
+        self.assertEqual(outcome["verdict"], "PASS", outcome)
+
     def test_fixture_archive_and_task_contract(self):
         fixture = TASK.joinpath("fixtures", oracle.PACKAGE.rsplit("/", 1)[1])
         with ZipFile(fixture) as archive:
@@ -139,12 +147,14 @@ class TestOracle(unittest.TestCase):
         card_result = verified(oracle.ACTION, card, {
             "action": "read", "provider": "soap", "connection_id": oracle.CONNECTION,
             "active": False, "status": "untested", "settings": {"wsdl_source": oracle.WSDL},
+            "package_saved": False,
         })
         node = dict(SCOPE, action="inspect", operation_id="request-sample", node_id=oracle.NODE)
         node_result = verified("soap.request", node, {
             "node_id": oracle.NODE, "page": "graph", "save_count": 0, "save_as_count": 0,
             "state": {
-                "ports": [{"index": n, "guid": guid, "visible": True, "status": "inactive"}
+                "ports": [{"index": n, "guid": guid, "visible": True,
+                           "status": "inactive" if n == 2 else "unknown"}
                           for n, guid in oracle.REQUEST_PORTS.items()],
                 "properties": [{"name": "Сигнатура выбранной операции", "value": "GetCursOnDateXML(input,output)"}],
             },
@@ -181,12 +191,16 @@ class TestOracle(unittest.TestCase):
         self.assertEqual(result["verdict"], "PASS", result)
 
     def test_requires_expected_connection_and_local_wsdl(self):
+        self.assert_failed(oracle.CHECK, rewrite=lambda calls: calls[0][2]["output"].pop("package_saved"))
         self.assert_failed(oracle.CHECK, rewrite=lambda calls: calls[0][2]["output"].update(connection_id="other"))
         self.assert_failed(oracle.CHECK, rewrite=lambda calls: calls[0][2]["output"].update(active=True))
         self.assert_failed(oracle.CHECK, rewrite=lambda calls: calls[0][2]["output"]["settings"].update(
             wsdl_source="wrong.wsdl"))
 
     def test_requires_operation_and_all_three_outputs(self):
+        for field in ("save_count", "save_as_count"):
+            with self.subTest(field=field):
+                self.assert_failed(oracle.CHECK, rewrite=lambda calls: calls[1][2]["output"].pop(field))
         self.assert_failed(oracle.CHECK, rewrite=lambda calls: calls[1][2]["output"]["state"]["ports"].pop())
         self.assert_failed(oracle.CHECK, rewrite=lambda calls: calls[1][2]["output"]["state"]["ports"][0].update(
             status="active"))

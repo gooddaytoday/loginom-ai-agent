@@ -21,6 +21,7 @@ FIXTURES = (PACKAGE,)
 
 READ_TOOLS = (
     "read", "glob", "grep", "skill", "todowrite", "dock_workspace_observe",
+    "dock_canvas_ports_read",
     "dock_operation_inspect", "dock_action_describe", "dock_diagnostics", "dock_scenario_preview",
 )
 READ_ACTIONS = {

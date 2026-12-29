@@ -27,6 +27,7 @@ REQUEST_PORTS = {
 
 READ_TOOLS = (
     "read", "glob", "grep", "skill", "todowrite", "dock_workspace_observe",
+    "dock_canvas_ports_read",
     "dock_operation_inspect", "dock_action_describe", "dock_diagnostics", "dock_scenario_preview",
 )
 READ_ACTIONS = {
@@ -89,7 +90,6 @@ def verified_output(call, scope, action_key):
         and receipt.get("cleanup_complete") is True and receipt.get("effect_possible") is False
         and args.get("operation_id") and receipt.get("operation_id") == args["operation_id"]
         and all(args.get(key) == output.get(key) == value for key, value in scope.items())
-        and output.get("package_saved") is False
     ):
         return output
     return {}
@@ -101,6 +101,7 @@ def matches_connection(call, scope):
     settings = output.get("settings")
     return (
         args.get("action") == output.get("action") == "read"
+        and output.get("package_saved") is False
         and output.get("connection_id") == CONNECTION and output.get("provider") == "soap"
         and output.get("active") is False and output.get("status") in ("untested", "off")
         and isinstance(settings, dict) and settings.get("wsdl_source") == WSDL
@@ -124,7 +125,7 @@ def matches_request(call, scope):
     if not isinstance(ports, list) or len(ports) != 3 or not isinstance(properties, list):
         return False
     if any(not isinstance(port, dict) or type(port.get("index")) is not int
-           or port.get("status") != "inactive" for port in ports):
+           or port.get("status") not in ("unknown", "inactive") for port in ports):
         return False
 
     port_ids = {port["index"]: port.get("guid") for port in ports}

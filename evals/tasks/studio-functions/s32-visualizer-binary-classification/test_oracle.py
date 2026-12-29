@@ -119,6 +119,14 @@ class TestOracle(unittest.TestCase):
         outcome = self.evaluate(extra=[event(tool, args, {}) for tool, args in reads])
         self.assertEqual(outcome["verdict"], "PASS", outcome)
 
+    def test_accepts_canvas_ports_read(self):
+        args = dict(SCOPE, operation_id="ports-sample")
+        result = verified("studio.canvas.ports.read", args, {
+            "count_preference": None, "ports": [], "links": [],
+        })
+        outcome = self.evaluate(extra=[event("dock_canvas_ports_read", args, result)])
+        self.assertEqual(outcome["verdict"], "PASS", outcome)
+
     def test_fixture_archive_and_task_contract(self):
         fixture = TASK.joinpath("fixtures", oracle.PACKAGE.rsplit("/", 1)[1])
         with ZipFile(fixture) as archive:
@@ -181,9 +189,19 @@ class TestOracle(unittest.TestCase):
         node, = root.findall("WorkFlow/Nodes/Item")
         view, = root.findall("ModelViews/Nodes/Item")
         link, = root.findall("ModelViews/Links/Item")
-        self.assertEqual(node.find("Component/Engine").get(xsi_type), "TBGLogRegressionEngine")
-        self.assertIsNone(node.find("Component/Engine/TrainingResults"))
-        self.assertEqual(view.find("Component/Engine").get(xsi_type), "TBGROCView")
+        engine = node.find("Component/Engine")
+        self.assertEqual(engine.get(xsi_type), "TBGLogRegressionEngine")
+        self.assertIsNone(engine.find("TrainingResults"))
+        for name in ("SimpleParamsParams", "RegularizationParams", "FactorSelectionParams",
+                     "StatisticsParams", "CalibrationParams"):
+            self.assertIsNotNone(engine.find(f"RegressionParams/{name}"))
+        view_engine = view.find("Component/Engine")
+        self.assertEqual(view_engine.get(xsi_type), "TBGROCView")
+        self.assertIsNotNone(view_engine.find("DataSets"))
+        self.assertEqual(list(view_engine.find("DataSets")), [])
+        self.assertIsNotNone(view_engine.find("VisualOptions"))
+        for series in ("TrainChart", "TestChart"):
+            self.assertEqual(view_engine.findtext(f'{series}[@ROCChartType="rvcROC"]/SerieVisible'), "true")
         self.assertEqual(link.find("SourcePort").attrib, {
             "NodeGuid": oracle.NODE,
             "PortGuid": node.find('ServiceOutputPorts/Item[@Name="ComponentOutputPort"]').get("Guid"),

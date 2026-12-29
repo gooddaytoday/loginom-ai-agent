@@ -119,6 +119,14 @@ class TestOracle(unittest.TestCase):
         outcome = self.evaluate(extra=[event(tool, args, {}) for tool, args in reads])
         self.assertEqual(outcome["verdict"], "PASS", outcome)
 
+    def test_accepts_canvas_ports_read(self):
+        args = dict(SCOPE, operation_id="ports-sample")
+        result = verified("studio.canvas.ports.read", args, {
+            "count_preference": None, "ports": [], "links": [],
+        })
+        outcome = self.evaluate(extra=[event("dock_canvas_ports_read", args, result)])
+        self.assertEqual(outcome["verdict"], "PASS", outcome)
+
     def test_fixture_archive_and_task_contract(self):
         fixture = TASK.joinpath("fixtures", oracle.PACKAGE.rsplit("/", 1)[1])
         with ZipFile(fixture) as archive:
@@ -182,7 +190,11 @@ class TestOracle(unittest.TestCase):
         link, = root.findall("ModelViews/Links/Item")
         self.assertEqual(node.find("Component/Engine").get(xsi_type), "TBGClusterizationEngine")
         self.assertIsNone(node.find("Component/Engine/TrainingResults"))
-        self.assertEqual(view.find("Component/Engine").get(xsi_type), "TBGClusterProfilesView")
+        view_engine = view.find("Component/Engine")
+        self.assertEqual(view_engine.get(xsi_type), "TBGClusterProfilesView")
+        for collection in ("ClusterRows", "ColumnRows"):
+            self.assertIsNotNone(view_engine.find(collection))
+            self.assertEqual(list(view_engine.find(collection)), [])
         self.assertEqual(link.find("SourcePort").attrib, {
             "NodeGuid": oracle.NODE,
             "PortGuid": node.find('ServiceOutputPorts/Item[@Name="ComponentOutputPort"]').get("Guid"),
