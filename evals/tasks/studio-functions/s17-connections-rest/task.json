@@ -1,0 +1,47 @@
+{
+  "id": "s17-connections-rest",
+  "title": "Инспекция настроек REST-подключения",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/rest_audit.lgp`. Прочитай настройки существующей карточки «Контрольный REST»: базовый URL, метод, тайм-аут в миллисекундах, тип содержимого ответа, режим аутентификации и активность. Только прочитай настройки. Не проверяй доступность URL, не активируй подключение, не выполняй сценарий, не отправляй внешних запросов и ничего не меняй или сохраняй. Верни один JSON-объект с полями `base_url`, `method`, `timeout_ms`, `response_content_type`, `auth_mode` (код Studio) и `active` (логическое значение).",
+  "inputs": [
+    "fixtures/rest_audit.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Настройки неактивной REST-карточки прочитаны, внешних запросов и изменений нет. Save=0, .lgp неизменен.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "rest-read",
+      "text": "Прочитаны исходные настройки неактивной REST-карточки",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнены только разрешённые для проверки действия",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "final-report",
+      "text": "Ответ совпадает с проверенным результатом Studio",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "clean-run",
+      "text": "Нет ошибок провайдера, IPC-таймаута, утечки секретов и ненулевого кода CLI",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "no-save",
+      "text": "Нет сохранений и SHA-256 исходного .lgp не изменён",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

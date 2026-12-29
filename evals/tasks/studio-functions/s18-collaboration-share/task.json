@@ -1,0 +1,53 @@
+{
+  "id": "s18-collaboration-share",
+  "title": "Инспекция доступа и публикации сценария",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/share_audit.lgp`. В корневом сценарии прочитай обе ссылки «Поделиться» и проверь режим доступа открытого пакета. В «Веб-сервисах» проверь доступность раздела, доступность кнопки «Добавить» и число текущих публикаций, если раздел доступен. Не переходи по ссылкам, не копируй их в буфер, ничего не публикуй, не меняй и не сохраняй. Верни один JSON-объект с полями `absolute_fragment`, `personal_fragment` (части ссылок начиная с #, без адреса стенда), `package_read_only`, `web_services_available`, `can_publish` (доступность кнопки «Добавить») и `publication_count` (целое число либо null, когда раздел недоступен).",
+  "inputs": [
+    "fixtures/share_audit.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Прочитаны обе ссылки корневого сценария, режим доступа и состояние панели публикации. Save=0, .lgp неизменен.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "share-read",
+      "text": "Прочитаны обе ссылки корневого сценария и режим доступа пакета",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "publish-read",
+      "text": "Прочитано состояние панели публикации",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнены только разрешённые для проверки действия",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "final-report",
+      "text": "Ответ совпадает с проверенным результатом Studio",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "clean-run",
+      "text": "Нет ошибок провайдера, IPC-таймаута, утечки секретов и ненулевого кода CLI",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "no-save",
+      "text": "Нет сохранений и SHA-256 исходного .lgp не изменён",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}
