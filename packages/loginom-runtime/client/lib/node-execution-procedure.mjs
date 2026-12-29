@@ -543,20 +543,23 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
 }
 
 // Whether this launch is still calculated. Loginom locks a node that waits for the nodes above it; one that is calculated
-// itself is not locked, and only its own state tells (live 28.12: a script under way passed for ended). Between the two, and
-// inside a submodel or a cycle, it is neither: then the group of the launch in the list of processes tells.
+// itself is not locked, and only its own state tells (live 28.12: a script under way passed for ended). Between the two it is
+// neither. An open process console then still shows the group of the launch. A closed one keeps the list from the time it was
+// closed (live 29.12), so there the node has to stay still for a second.
 export async function launchGoesOn({channel}) {
   const baseline=channel.executionBaseline;
-  const ownGroup=s=>s.verified===true&&s.root_id===baseline?.root_id&&s.processes.find(p=>p.parent_id===null&&isNextLaunch(baseline,{group_id:p.process_id}));
-  for(let left=50;;left--) {
+  for(let left=50,still=0;;left--) {
     const s=await channel.readExistingProcesses(),state=s.native_state;
     // A list of processes painted twice proves none of them, but the state of the node is its own.
     if((s.verified===true||s.reason==='duplicate_rendered_record')&&typeof state?.running==='boolean'&&typeof state.locked==='boolean') {
-      const group=ownGroup(s);
-      return state.running||state.locked||!!group&&group.state!=='completed'&&group.progress_state?.terminal!==true;
+      if(state.running||state.locked)return true;
+      const group=s.verified===true&&s.console_visible===true&&s.root_id===baseline?.root_id
+        &&s.processes.find(p=>p.parent_id===null&&isNextLaunch(baseline,{group_id:p.process_id}));
+      if(group)return group.state!=='completed'&&group.progress_state?.terminal!==true;
+      if(++still===5)return false;
     }
     // The console is redrawn, or the lock changed between the two reads of the node.
-    requireValue(left&&(s.verified===true||['node_context_changed','console_store','process_root','console_not_ready'].includes(s.reason)),
+    else requireValue(left&&(s.verified===true||['node_context_changed','console_store','process_root','console_not_ready'].includes(s.reason)),
       'The state of the launched node could not be read: '+(s.reason??'native state'));
     await new Promise(resolve=>setTimeout(resolve,200));
   }

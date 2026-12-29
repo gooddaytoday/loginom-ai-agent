@@ -96,7 +96,7 @@ export async function readNodeProcesses(page,binding,readNode=readPreparedNodeCo
       native_history:processes.map(({process_id,parent_id,caption,state,error})=>({process_id,parent_id,caption,state,error}))};
     return {verified:true,inventory_complete:true,root_id:String(root.internalId),show_completed:checked,
       filter_source:'cached_native_menu_check_state',processes,execution_freshness_verified:false,
-      ...native};
+      ...native,...(existingOutput?{console_visible:consoleVisible}:{})};
   },{nodeId:before.surface==='graph'?before.node_id:null,errorToast,existingOutput});
   const after=await readNode(page,binding);
   if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'node_context_changed'};

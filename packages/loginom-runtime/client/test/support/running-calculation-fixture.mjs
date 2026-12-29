@@ -22,7 +22,7 @@ export const editRequest={...request(),target:{kind:'existing',type:'transform.c
 // phases: what the driver of the node releases itself; the driver of a script leaves its launch out.
 // reply: what the browser answers to Execute: «unproved», the receipt cannot confirm the gesture that was made; «unclicked», nor whether it
 // was made at all; «lost», no answer, and the receipt is read later; «never», nor is the receipt; «unsent», read later, it says that nothing was done.
-// stale: a closed console keeps the list as it was when the launch began, and reads it anew once it is opened.
+// stale: a closed console keeps its list, as it was before the launch or right after it, and reads it anew once it is opened.
 // flicker: while the run goes on, every other read of the process console finds it being redrawn.
 export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,flicker=false,empty=false,phases,limit,reply:answer,stale=false}={}) {
  const events=[],gestures=[],receipts=new Map();
@@ -37,10 +37,10 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
  const turn=(id,name)=>{const at=processes.findIndex(p=>p.process_id===id);processes[at]={...process(id,name),...(processes[at].owner?{owner:processes[at].owner}:{})};};
  // The launches of a session are numbered one after another.
  const group=empty?'1':'2',own=group+(upstream?'.2':'.1');
- const launch=()=>{locked=upstream;processes.push(process(group,'running'),
+ const launch=()=>{if(stale==='before')frozen=structuredClone(processes);locked=upstream;processes.push(process(group,'running'),
   ...(upstream?[process(group+'.1','running'),process(own,'not_started',unowned?{}:{owner})]:[process(own,'running',{owner})]));
   if(foreignGroup)processes.push(process('3','running'),process('3.1','running'));
-  frozen=structuredClone(processes);};
+  if(stale==='after')frozen=structuredClone(processes);};
  if(!empty)processes.push(process('1','completed'),process('1.1','completed'));
  const context=()=>at===source&&removed?{verified:false}:({verified:true,...at,surface:'graph',tid:'MF;TF-1;ModelForm;'+at.node_id,locked});
  const cancellation=()=>{
@@ -63,7 +63,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
  const output=()=>({origin,loginom_build:build,workflow_ref,dom_epoch:{document:'dom',revision},prepared_node_context:context(),wizard:{status:'absent'},navigation_context:{status:'observed'},
   scan:{complete:true},ui:{elements:elements(),dialogs:[],masks:[],truncated:{elements:false,masks:false,dialogs:false}}});
  let reads=0;
- const inventory=()=>at===source&&removed?{verified:false,reason:'node_context'}:flicker&&processes.some(p=>p.process_id===group)&&++reads%2?{verified:false,reason:'console_store'}:({verified:true,inventory_complete:true,root_id:'root',show_completed:true,native_state:{active:false,running:processes.some(p=>p.owner&&p.progress_state.state==='running'),locked},
+ const inventory=()=>at===source&&removed?{verified:false,reason:'node_context'}:flicker&&processes.some(p=>p.process_id===group)&&++reads%2?{verified:false,reason:'console_store'}:({verified:true,inventory_complete:true,root_id:'root',show_completed:true,console_visible:open,native_state:{active:false,running:processes.some(p=>p.owner&&p.progress_state.state==='running'),locked},
   processes:(stale&&!open&&frozen||processes).map(p=>({...structuredClone(p),selected:p.record_id===menu||p.record_id===shown})),node_context:context()});
  const press=action=>{
   const tid=tids[action.ref.slice(action.ref.lastIndexOf('-')+1)-1];
@@ -125,11 +125,12 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
    for(const p of own)processes.push({...process(p.process_id.replace(group,String(+group+1)),'running'),...(p.owner?{owner:p.owner}:{})});locked=upstream;revision++;},
   startOwn(){locked=false;turn(group+'.1','completed');turn(own,'running');},
   // The node above has ended and the own one has not begun: neither its lock nor its state tells that the launch goes on.
-  between(){locked=false;turn(group+'.1','completed');revision++;},
+  between(){locked=false;turn(group+'.1','completed');turn(own,'not_started');revision++;},
   // A person deletes the source from the scheme.
   removeSource(){removed=true;graph.nodes=graph.nodes.filter(n=>n.ref!==source);graph.links=[];revision++;},
   // A person runs another node beside.
   otherRuns(){processes.push(process('3','running'),process('3.1','running'));revision++;},
+  openConsole(){open=true;revision++;},
   // A person presses Execute on the same node.
   personRuns(){launch();revision++;},
   // The step has pressed Execute and waits.

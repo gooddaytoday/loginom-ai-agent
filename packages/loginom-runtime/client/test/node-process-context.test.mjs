@@ -151,6 +151,9 @@ test('current-output inspection reads native activity behind a hidden console wi
  f.child.data.ModelNode=model;f.left.hidden=true;f.right.hidden=true;
  const r=await readNodeProcesses(f.page,{},f.readNode,false,true);
  assert.equal(r.verified,true);assert.deepEqual(r.native_state,{active:true,running:true,locked:true});
+ // Loginom does not update the list behind a hidden console, so the read says which of the two it is.
+ assert.equal(r.console_visible,false);f.left.hidden=f.right.hidden=false;
+ assert.equal((await readNodeProcesses(f.page,{},f.readNode,false,true)).console_visible,true);
  assert.equal(r.processes[1].rendered,false);assert.equal(r.execution_freshness_verified,false);
 });
  for(const [name,mutate] of Object.entries({

@@ -192,18 +192,19 @@ for(const edit of [false,true])test('a step with a run that goes on is not passe
  if(edit)assert.equal(await f.runtime.settleQuietStep('run',{...f.scheme(),workflow_ref:{workflow_id:'other'},nodes:[]},new AbortController().signal,async()=>true),false);
  f.complete();assert.equal(await pass(),true);assert.equal(f.runtime.hasUnsettledWork(),false);
 });
-// Between the end of the node above and the start of the own one, and inside a submodel or a cycle, the node is neither locked nor
-// running. Its launch in the list of processes still is.
-for(const edit of [false,true])test('a launch that goes on is not taken for ended by the state of its node alone'+(edit?': the run of a source':''),async t=>{
- const f=fixture(t,{edit});await f.running();f.runtime.cancelNodeApply('run');await settled(f);f.between();
- assert.match((await release(f,'release-1')).error.message,/still running/);
- assert.equal(await f.runtime.settleQuietStep('run',f.scheme(),new AbortController().signal,async()=>true),false);
+// Between the end of the node above and the start of the own one the node is neither locked nor running. An open process console
+// still shows its launch; a closed one keeps the list from before the launch (live 29.12), and there only a second look tells.
+for(const edit of [false,true])for(const console_ of ['open','closed'])test('a launch that goes on is not taken for ended by one look at its node, the process console '+console_+(edit?': the run of a source':''),async t=>{
+ const f=fixture(t,{edit,stale:'before'});await f.running();f.runtime.cancelNodeApply('run');await settled(f);
+ const gap=()=>{f.between();if(console_==='closed')setTimeout(()=>f.startOwn(),500);};
+ if(console_==='open')f.openConsole();
+ gap();assert.match((await release(f,'release-1')).error.message,/still running/);
+ gap();assert.equal(await f.runtime.settleQuietStep('run',f.scheme(),new AbortController().signal,async()=>true),false);
  const {outcome}=await f.runtime.stopNodeApply('run');assert.equal(outcome.status,'FAILED');free(f);
 });
-test('a closed console that still shows the ended launch does not hold its step: dock_node_stop reads the list anew',async t=>{
- const f=fixture(t,{upstream:false,stale:true});await f.running();f.runtime.cancelNodeApply('run');await settled(f);f.complete();
- const {outcome}=await f.runtime.stopNodeApply('run');
- assert.deepEqual([outcome.status,outcome.cleanup_complete,outcome.output.execution.status],['FAILED',true,'unknown']);
+test('a closed console that still shows the ended launch as running does not hold its step',async t=>{
+ const f=fixture(t,{upstream:false,stale:'after'});await f.running();f.runtime.cancelNodeApply('run');await settled(f);f.complete();
+ const done=await release(f,'release-1');assert.equal(done.status,'SUCCEEDED',done.error?.message);
  assert.equal(f.cancelled(),0);assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 // Sorting, Filter, CrossTable, Excel and others run a node while they prepare its settings, and wait for it without a stop.
