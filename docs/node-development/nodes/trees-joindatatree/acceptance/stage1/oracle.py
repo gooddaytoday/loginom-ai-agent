@@ -58,6 +58,12 @@ def read_tree(name, manifest):
     return schema, values
 
 
+def json_value(value):
+    if type(value) is int and abs(value) >= 2**53:
+        return str(value)
+    return value
+
+
 def merge_container(main, attached, receiver, skip_root):
     main_schema, main_values = main
     attached_schema, attached_values = attached
@@ -101,7 +107,9 @@ def merge_container(main, attached, receiver, skip_root):
             sources.extend(additions)
     return {"output": {
         "schema": [{"path": dest, **field} for dest, field, _, _ in sources],
-        "values": [[dest, values[src]] for dest, _, values, src in sources if src in values],
+        "values": [
+            [dest, json_value(values[src])] for dest, _, values, src in sources if src in values
+        ],
     }}
 
 
