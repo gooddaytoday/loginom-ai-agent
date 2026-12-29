@@ -25,7 +25,12 @@ def base_node_guid(unit, reference):
     return matches[0] if len(matches) == 1 else None
 
 
-def inspect_node(item, scope, unit, *, service=False):
+def xml_settings(element):
+    return {"tag": element.tag, "attributes": element.attrib,
+            "children": [xml_settings(child) for child in element]}
+
+
+def inspect_node(item, scope, unit, *, service=False, settings=False):
     component = item.find("./Component")
     engine = item.find("./Component/Engine")
     component_type = component.get(TYPE) if component is not None else None
@@ -76,6 +81,13 @@ def inspect_node(item, scope, unit, *, service=False):
     ]
     if special_ports:
         node["special_ports"] = special_ports
+    if settings and engine is not None:
+        node["engine_children"] = [xml_settings(child) for child in engine if child.tag != "ModelUnit"]
+        field_columns = (*input_columns, *engine.findall("./ColumnDefs/Item")) if node_type != "TBGImportTextFile" else input_columns
+        node["input_column_extensions"] = [
+            {"field": col.get("InputColumnInfoName") or col.get("Name"), **xml_settings(ext)}
+            for col in field_columns for ext in col.findall("./Extensions/Item/Extension")
+        ]
     return node
 
 
@@ -91,7 +103,7 @@ def inspect_links(workflow, collection, scope):
         }
 
 
-def inspect(package, unpacked):
+def inspect(package, unpacked, *, settings=False):
     nodes, links, model_units = [], [], []
     with zipfile.ZipFile(package) as archive:
         names = archive.namelist()
@@ -111,7 +123,7 @@ def inspect(package, unpacked):
                 scope = f"{unit}:{index}"
                 current_unit, parent_scope, owner = nested.get(workflow, (root, None, None))
                 for item in workflow.findall("./Nodes/Item"):
-                    nodes.append(inspect_node(item, scope, current_unit))
+                    nodes.append(inspect_node(item, scope, current_unit, settings=settings))
                     for model_unit in item.findall("./Component/Engine/ModelUnit"):
                         for child in model_unit.findall("./WorkFlow"):
                             nested[child] = (model_unit, scope, item.get("Guid"))
@@ -134,6 +146,6 @@ def inspect(package, unpacked):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(inspect(sys.argv[1], sys.argv[2])))
+        print(json.dumps(inspect(sys.argv[1], sys.argv[2], settings="--settings" in sys.argv[3:])))
     except (ValueError, ET.ParseError, zipfile.BadZipFile, KeyError) as error:
         print(json.dumps({"invalid": str(error)}))

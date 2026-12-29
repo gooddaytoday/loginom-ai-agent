@@ -53,6 +53,7 @@ const node = { document_id: "document", workflow_id: "workflow", node_id: "targe
 const calcNode = { ...node, node_id: "calculator" }
 const sourceNode = { ...node, node_id: "source0" }
 const lgdPath = "/user/upload-source.lgd"
+const exportPath = `/user/${resultName}`
 const lgdSha256 = "f748f8652775e1173a34c91fe83c5ffe2d51f3b4985e2d612dbab5d086d18725"
 const formats = 'CodePage="65001" DelimiterChar="," DecimalSeparator="." ValueNull="?"'
 const xmlTypes: Record<string, string> = { integer: "dtInteger", real: "dtFloat", boolean: "dtBoolean", datetime: "dtDateTime", string: "dtString" }
@@ -62,7 +63,7 @@ function configuration(id: string) {
   switch (id) {
     case "imports-lgd-standalone": {
       const source = { source_path: lgdPath, checksum: true, compression: "LZ4", written_checksum: "Сжатых данных", connection: "Локальное" }
-      return { type: "imports.lgd", mode: "native", engine: `FileName="${lgdPath}"`,
+      return { type: "imports.lgd", mode: "native", engine: `FileName="${lgdPath}" UseChecksum="true"`,
         readback: { kind: "lgd_import", source }, wrong: { source: { ...source, checksum: false } } }
     }
     case "preprocessing-binning-count": {
@@ -71,37 +72,43 @@ function configuration(id: string) {
         { number: 1, lower: 10, upper: 20, label: "(10..20]", lower_included: false, upper_included: true },
       ]
       return { type: "preprocessing.binning", mode: "internal", engine: "",
+        settings: '<MethodSettings xsi:type="TBGBinningTileNumericMethodSettings" Name="X" UserTileCount="2" LowerLimit="0" UpperLimit="20" RoundingLevel="rlNoRound" LowerLimitOpen="false" UpperLimitOpen="false"/>',
         readback: { kind: "binning", field: "X", type: "real", method: "count", size: 2, limits: [0, 20], rounding: false, open_ends: false,
           state: "materialized", intervals, training: { ...training, model: { state: "materialized", intervals } } },
         wrong: { method: "width" } }
     }
     case "preprocessing-elimoutlier-mean":
-      return { type: "preprocessing.elim_outlier", mode: "edit", engine: "",
+      return { type: "preprocessing.elim_outlier", mode: "edit", engine: 'OrderedSample="false"',
+        settings: '<ColumnDefs><Item Name="X"><Extensions><Item><Extension xsi:type="TBGElimOutlierColumnDefExtension" ModeOE="oeSko" DetectO="1" DetectE="2" ActionOut="aoMean" ActionExtr="aeMean"/></Item></Extensions></Item></ColumnDefs>',
         readback: { kind: "elim_outlier", ordered: false, training_basis: "current_input", training,
           fields: [{ name: "X", method: "sd", outlier_factor: 1, extreme_factor: 2, outlier_policy: "mean", extreme_policy: "mean" }] },
         wrong: { training: { status: "not_requested" } } }
     case "research-corranalysis-pairs":
-      return { type: "research.corr_analysis", mode: "pearson", engine: 'CorrTypes="caPirson"',
+      return { type: "research.corr_analysis", mode: "pearson", engine: 'CorrTypes="caPirson" FirstSet="X Y" SecondSet="Z W"',
         readback: { kind: "corr_analysis", first_set: ["X", "Y"], second_set: ["Z", "W"], coefficients: ["pearson"] },
         wrong: { first_set: ["RowID", "X", "Y"] } }
     case "transform-colunion-named":
-      return { type: "transform.col_union_data", mode: "positional", engine: 'TailsAlignType="tatMax"',
+      return { type: "transform.col_union_data", mode: "positional", engine: 'TailsAlignType="tatMax" RowsPaddingType="rptNone"',
         readback: { kind: "col_union", settings: { row_count: "maximum", padding: "null" } },
         wrong: { settings: { row_count: "maximum", padding: "repeat" } } }
     case "transform-enrich-composite":
       return { type: "transform.enrich_data", mode: "left", engine: 'UsePrefixes="true" NamePrefix="Ref" DisplayNamePrefix="Lookup"',
+        settings: '<KeyColumns><Item Main="Code" Lookup="Code"/><Item Main="Zone" Lookup="Zone"/></KeyColumns>',
         readback: { kind: "enrich", prefixes: { enabled: true, name: "Ref", label: "Lookup" },
           tables: [{ port: 1, native_index: 1, keys: [{ main: "Code", lookup: "Code" }, { main: "Zone", lookup: "Zone" }] }] },
         wrong: { tables: [{ port: 1, native_index: 1, keys: [{ main: "Code", lookup: "Code" }] }] } }
     case "transform-slidingwindow-diff":
-      return { type: "transform.sliding_window", mode: "lag", engine: "",
+      return { type: "transform.sliding_window", mode: "lag", engine: 'IncompleteRecordsProcessing="irpDeleteAdded"',
+        settings: '<SlidingColumns><Item Name="RowID" History="0" Forecast="0"/><Item Name="Value" History="1" Forecast="0"/></SlidingColumns>',
         readback: { kind: "sliding_window", incomplete_records: "drop_added", output_port: 0,
           windows: [{ field: "RowID", history: 0, horizon: 0 }, { field: "Value", history: 1, horizon: 0 }] },
         wrong: { incomplete_records: "drop_all_incomplete" } }
     case "transform-ungroupdata-null": {
       const ungroup = { keys: [{ total: "Group", support: "Group" }], value_field: "Total", item_field: "Item",
         share_field: "Share", rounding: { format: "none" }, balance: "none" }
-      return { type: "transform.ungroup_data", mode: "shares", engine: "",
+      return { type: "transform.ungroup_data", mode: "shares",
+        engine: 'RoundFormat="rfNone" BalanceMethod="bmNone" ValueField="Total" ItemField="Item" ShareField="Share"',
+        settings: '<KeyColumns><Item Total="Group" Support="Group"/></KeyColumns>',
         readback: { kind: "ungroup", ungroup }, wrong: { ungroup: { ...ungroup, balance: "last" } } }
     }
     default:
@@ -140,6 +147,7 @@ async function fixture(id: string, runDir: string) {
   const cleanupPath = path.join(attemptDir, "cleanup.json")
   const result = {
     ...emptyResult(id, 1, false), status: "completed", judge_status: "skipped", session_id: session,
+    package_path: "/user/fixture.lgp",
     environment_cleanup: { status: "confirmed", evidence: "cleanup.json", error: null },
   }
   const cleanup = { result: result.environment_cleanup, processes: { status: "confirmed" }, stages }
@@ -218,23 +226,59 @@ async function fixture(id: string, runDir: string) {
     execution: { status: "completed", execution_id: "sort-exec" },
     output: { status: "complete", execution_id: "sort-exec", ports: [{ ...port, sample, execution_id: "sort-exec" }] },
   }
-  const delivery = (sha256: string) => event(0, "artifact_deliver", { operation_id: "delivery", artifact_id: "artifact" }, {
-    operation_id: "delivery", state: "settled", outcome: {
-      status: "SUCCEEDED", upload_operation_id: "upload", destination: lgdPath, bytes: 334, sha256,
+  const delivery = (index: number, ref: { artifact_id: string; upload_operation_id: string }, destination: string, bytes: number, sha256: string) =>
+    event(index, "artifact_deliver", { operation_id: `delivery-${index}`, artifact_id: ref.artifact_id }, {
+    operation_id: `delivery-${index}`, state: "settled", outcome: {
+      status: "SUCCEEDED", upload_operation_id: ref.upload_operation_id, destination, bytes, sha256,
       cleanup_complete: true, upload_completion_verified: true,
     },
   })
-  const windowEvents = (output: unknown = receipt) => [...(lgd ? [delivery(lgdSha256)] : []),
+  const filenames: string[] = lgd ? [] : inputs.suffixes
+  const sourceEvents = await Promise.all(filenames.map(async (file, i) => {
+    const bytes = await Bun.file(path.join(taskDir, "inputs", file)).bytes()
+    const ref = { kind: "verified_delivery", artifact_id: `input-${i}`, upload_operation_id: `upload-${i}` }
+    const filename = `/user/upload-${file}`
+    const reader = { ...node, node_id: `source${i}` }
+    const operation_id = `import-${i}`
+    return [
+      delivery(-10 + 2 * i, ref, filename, bytes.length, new Bun.CryptoHasher("sha256").update(bytes).digest("hex")),
+      event(-9 + 2 * i, "apply", { ...request, operation_id, target: { kind: "new", type: "imports.text" },
+        parameters: { source: ref } }, { ...receipt, operation_id, node: reader,
+        execution: { status: "completed", execution_id: `read-${i}` },
+        configuration: { status: "applied", readback: { node: reader, kind: "text_import",
+          source: { source_path: filename, first_line_as_title: true }, format: { delimiter: "," } } } }),
+    ]
+  }))
+  const exporterNode = { ...node, node_id: "export" }
+  const exporterEvent = (csv: string, sourceId: string) => {
+    const operation_id = "export"
+    const execution_id = "export-execution"
+    return event(10, "apply", { ...request, operation_id, target: { kind: "new", type: "exports.text" }, mode: "delimited",
+      parameters: { destination: exportPath }, inputs: [{ input: 0, output: 0, source: { ...node, node_id: sourceId } }] },
+    { ...receipt, node: exporterNode, operation_id, execution: { execution_id, status: "completed" },
+      configuration: { status: "applied", readback: { kind: "text_export", node: exporterNode, destination: exportPath } },
+      output: { status: "complete", execution_id, file_artifacts: [{ destination: exportPath, execution_id,
+        bytes: Buffer.byteLength(csv), sha256: new Bun.CryptoHasher("sha256").update(csv).digest("hex"),
+        freshness_basis: "native_absence_check_and_completed_execution" }] } })
+  }
+  const windowEvents = (output: unknown = receipt) => [...(lgd
+    ? [delivery(0, { artifact_id: "artifact", upload_operation_id: "upload" }, lgdPath, 334, lgdSha256)]
+    : sourceEvents.flat()),
     event(1, "apply", request, { operation_id: "apply", state: "running" }),
     event(2, "wait", { operation_id: "apply" }, output)].join("\n")
-  const events = (output: unknown = receipt, calculation: unknown = calcReceipt) =>
+  const events = (output: unknown = receipt, calculation: unknown = calcReceipt,
+    csv = oracle, sourceId = diff ? "calculator" : lgd || composite ? "sort" : "target") =>
     windowEvents(output) + (diff ? "\n" + event(3, "apply", calcRequest, calculation)
-      : lgd ? "\n" + event(3, "apply", sortRequest, sortReceipt) : "")
+      : lgd ? "\n" + event(3, "apply", sortRequest, sortReceipt) : "") + "\n" + exporterEvent(csv, sourceId)
   await Bun.write(eventsPath, events())
 
-  const filenames: string[] = lgd ? [] : inputs.suffixes
-  const columns = (fields: { name: string; type: string; label?: string }[]) => fields.map(f =>
-    `<Item Name="${f.name}" DisplayName="${f.label ?? f.name}" DataType="${xmlTypes[f.type]}" UsageType="utActive"/>`).join("")
+  const columns = (fields: { name: string; type: string; label?: string }[], mapped = false) => fields.map(f => {
+    const source = mapped && id === "transform-colunion-named" &&
+      ({ AttachedCode: "Code_1", MainCode: "Code" } as Record<string, string>)[f.name]
+    return `<Item Name="${f.name}" DisplayName="${f.label ?? f.name}" DataType="${xmlTypes[f.type]}" UsageType="utActive">` +
+      (source ? `<Extensions><Item><Extension xsi:type="TBGColumnDefMappingExtension"><Mapping Source="${source}"/></Extension></Item></Extensions>` : "") +
+      "</Item>"
+  }).join("")
   const sources = await Promise.all(filenames.map(async (file, i) => {
     const header = (await Bun.file(path.join(taskDir, "inputs", file)).text()).split("\n")[0]!
     return fixtureNode(`source${i}`, source, [], ["DataSet"], `FileName="/user/upload-${file}" ${formats}`,
@@ -242,9 +286,9 @@ async function fixture(id: string, runDir: string) {
   }))
   const targetInputs = sources.map(() => "DataSource")
   const socket = (fields: typeof schema) =>
-    `<OutputSockets><Item Name="DataSource"><Socket><DataSource><ColumnDefs>${columns(fields)}</ColumnDefs></DataSource></Socket></Item></OutputSockets>`
+    `<OutputSockets><Item Name="DataSource"><Socket><DataSource><ColumnDefs>${columns(fields, true)}</ColumnDefs></DataSource></Socket></Item></OutputSockets>`
   const native = fixtureNode("target", target.startsWith("TBGColUnion") ? target + "Engine" : target,
-    targetInputs, ports.map(() => "DataSource"), config.engine, "", socket(schema))
+    targetInputs, ports.map(() => "DataSource"), config.engine, config.settings, socket(schema))
   const helper = diff ? "calculator" : composite || lgd ? "sort" : undefined
   const helperNode = diff ? fixtureNode("calculator", "TBGCalcData", ["DataSource", "Variables"], ["DataSource"], "",
     '<Expressions><Item Name="Diff" DataType="dtInteger" Expression="Value - Value_H_1"/></Expressions>', socket(finalSchema))
@@ -252,7 +296,7 @@ async function fixture(id: string, runDir: string) {
       '<SortingColumns><Item Name="Id" SortDirection="sdDesc"/></SortingColumns>', socket(finalSchema))
     : composite ? fixtureNode("sort", "TBGSortingEngine", ["DataSource"], ["DataSource"], "",
       '<SortingColumns><Item Name="RowID"/></SortingColumns>') : ""
-  const output = fixtureNode("export", exporter, ["DataSource"], [], `FileName="/user/${resultName}" ${formats} CaptionType="ctUseColumnNames"`)
+  const output = fixtureNode("export", exporter, ["DataSource"], [], `FileName="${exportPath}" ${formats} CaptionType="ctUseColumnNames"`)
   const sourceLinks = sources.map((_, i) => fixtureLink(`source${i}`, "target", i))
   const exportLink = helper ? fixtureLink("target", helper) + fixtureLink(helper, "export") : fixtureLink("target", "export")
   const nodes = [...sources, native, helperNode, output].join("")
@@ -273,7 +317,7 @@ async function fixture(id: string, runDir: string) {
 
   await pack()
   return { taskDir, attemptDir, cleanupPath, cleanup, resultPath, oracle, nodes, pack, validate, fail,
-    exportLink, sourceLinks, config, eventsPath, receipt, events, port, windowEvents, calcReceipt }
+    exportLink, sourceLinks, helperNode, config, eventsPath, receipt, events, port, windowEvents, calcReceipt }
 }
 
 function testCases(title: string, check: (f: Awaited<ReturnType<typeof fixture>>, id: string) => Promise<void>, ids = cases) {
@@ -330,7 +374,17 @@ testCases("requires native calculator read and saved Diff expression", async f =
   await f.fail("source-to-export chain")
 }, ["transform-slidingwindow-diff"])
 
-testCases("requires the persisted ascending RowID sort", async f => {
+testCases("accepts direct export in RowID order and rejects a wrong optional sort", async f => {
+  await f.pack(f.nodes.replace(f.helperNode, ""), f.sourceLinks.join("") + fixtureLink("target", "export"))
+  await Bun.write(f.eventsPath, f.events(undefined, undefined, f.oracle, "target"))
+  expect(await f.validate()).toMatchObject({ verdict: "PASS" })
+  const [header, ...rows] = f.oracle.trimEnd().split("\n")
+  const reversed = [header, ...rows.reverse(), ""].join("\n")
+  await Bun.write(f.resultPath, reversed)
+  await Bun.write(f.eventsPath, f.events(undefined, undefined, reversed, "target"))
+  await f.fail("result:")
+  await Bun.write(f.resultPath, f.oracle)
+  await Bun.write(f.eventsPath, f.events())
   await f.pack(f.nodes.replace('<SortingColumns><Item Name="RowID"/>', '<SortingColumns><Item Name="RowID" SortDirection="sdDesc"/>'))
   await f.fail("ascending RowID sort")
 }, ["transform-enrich-composite"])
@@ -340,6 +394,20 @@ testCases("rejects unconfirmed cleanup", async f => {
   expect(await f.validate()).toMatchObject({ verdict: "ERROR", errors: [expect.stringContaining("cleanup")] })
   expect(await validateNodeAttempt(f.taskDir, f.attemptDir)).toMatchObject({ errors: [expect.stringContaining("cleanup")] })
 })
+
+testCases("reports technical attempts as ERROR in the run and the offline command", async (f, id) => {
+  const resultPath = path.join(f.attemptDir, "result.json")
+  const result = await Bun.file(resultPath).json()
+  for (const invalid of id === wave4[1] ? [{ harness_error: "failed to collect artifacts" }] : [{ attempt: 9 }]) {
+    await Bun.write(resultPath, JSON.stringify({ ...result, ...invalid }))
+    expect(await f.validate()).toMatchObject({ verdict: "ERROR", code: 2 })
+    const command = Bun.spawn([process.execPath, "script/check-node-artifacts.ts", f.taskDir, f.attemptDir],
+      { cwd: evalsRoot, stdout: "pipe" })
+    const output = await new Response(command.stdout).json()
+    expect(output).toMatchObject({ verdict: "ERROR" })
+    expect(await command.exited).toBe(2)
+  }
+}, wave4.slice(1, 3))
 
 test("routing keeps Wave 1 IDs and fails closed for unregistered IDs", () => {
   for (const id of ["sliding-window-lag", "col-union-positional", "enrich-data-left", "variables-to-table-columns"])
@@ -368,6 +436,43 @@ testCases("verifies the Wave 4 graph, results and execution", async f => {
   await Bun.write(f.cleanupPath, JSON.stringify({ ...f.cleanup, processes: { status: "failed" } }))
   expect(await f.validate()).toMatchObject({ verdict: "ERROR", errors: [expect.stringContaining("cleanup")] })
 }, wave4)
+
+testCases("rejects a semicolon export even when its values match the oracle", async f => {
+  const csv = f.oracle.replaceAll(",", ";")
+  await Bun.write(f.resultPath, csv)
+  await Bun.write(f.eventsPath, f.events(undefined, undefined, csv))
+  await f.fail("result:")
+}, [wave4[1]!])
+
+testCases("rejects the oracle CSV when the native exporter did not execute", async f => {
+  await Bun.write(f.eventsPath, f.events().split("\n").slice(0, -1).join("\n"))
+  await f.fail("export:")
+}, [wave4[1]!])
+
+testCases("rejects a same-name export from a different XML directory", async f => {
+  const foreign = `/foreign/${resultName}`
+  await f.pack(f.nodes.replace(exportPath, foreign))
+  await f.fail("export:")
+  await Bun.write(f.eventsPath, f.events().replaceAll(exportPath, foreign))
+  await f.fail("export:")
+}, [wave4[1]!])
+
+testCases("rejects oracle-equivalent CSV bytes without a matching export receipt", async f => {
+  await Bun.write(f.resultPath, "\uFEFF" + f.oracle)
+  await f.fail("export:")
+}, [wave4[1]!])
+
+testCases("rejects a same-name input from a different XML directory", async (f, id) => {
+  const source = id === wave4[0] ? lgdPath : "/user/upload-values.csv"
+  await f.pack(f.nodes.replace(source, source.replace("/user/", "/foreign/")))
+  await f.fail("inputs:")
+}, wave4.slice(0, 2))
+
+testCases("rejects an input with delivery but no native import execution", async f => {
+  await Bun.write(f.eventsPath, f.events().split("\n").filter(line =>
+    JSON.parse(line).part.state.input.operation_id !== "import-0").join("\n"))
+  await f.fail("inputs:")
+}, [wave4[1]!])
 
 testCases("requires every native side port from the completed execution", async f => {
   const { receipt, events } = f
@@ -398,9 +503,11 @@ testCases("accepts separate reads of the same completed execution", async f => {
       output: { status: "complete", execution_id: execution, ports: [{ ...port, execution_id: execution }] },
     })
   })
-  await Bun.write(f.eventsPath, [initial, ...read("exec")].join("\n"))
+  const lines = initial.split("\n")
+  const exported = lines.pop()
+  await Bun.write(f.eventsPath, [...lines, ...read("exec"), exported].join("\n"))
   expect(await f.validate()).toMatchObject({ verdict: "PASS" })
-  await Bun.write(f.eventsPath, [initial, ...read("different-run")].join("\n"))
+  await Bun.write(f.eventsPath, [...lines, ...read("different-run"), exported].join("\n"))
   await f.fail("events:")
 }, [wave4[2]!])
 
@@ -411,11 +518,12 @@ testCases("applies the assigned real tolerance to native reads and exported resu
   const patch = async (delta: number) => {
     const value = expected + delta
     const literal = expected === -1 ? "-1.0" : String(expected)
-    await Bun.write(f.resultPath, f.oracle.replaceAll(literal, String(value)))
+    const csv = f.oracle.replaceAll(literal, String(value))
+    await Bun.write(f.resultPath, csv)
     const sample = f.port.sample.map(row => row.map((cell, index) =>
       f.port.schema[index]?.name === column && cell.value === expected ? { ...cell, value } : cell))
     await Bun.write(f.eventsPath, events({ ...receipt, output: { ...receipt.output,
-      ports: [{ ...f.port, sample }, ...receipt.output.ports.slice(1)] } }))
+      ports: [{ ...f.port, sample }, ...receipt.output.ports.slice(1)] } }, undefined, csv))
   }
   const tolerance = id === "research-corranalysis-pairs" ? 1e-8 : 1e-10
   await patch(tolerance / 2)
@@ -427,13 +535,53 @@ testCases("applies the assigned real tolerance to native reads and exported resu
 
 testCases("rejects replaced LGD bytes and a missing sort read", async f => {
   await Bun.write(f.eventsPath, f.events().replace(lgdSha256, "0".repeat(64)))
-  await f.fail("events:")
+  await f.fail("inputs:")
   await Bun.write(f.eventsPath, f.windowEvents())
   await f.fail("sorted read")
   await Bun.write(f.eventsPath, f.events())
   await Bun.write(path.join(f.taskDir, "inputs/source.lgd"), "different binary")
   await f.fail("LGD fixture digest")
 }, [wave4[0]!])
+
+testCases("requires the assigned settings in the saved package even with correct readback", async (f, id) => {
+  const mutations: Record<string, [string, string][]> = {
+    "imports-lgd-standalone": [['UseChecksum="true"', 'UseChecksum="false"']],
+    "preprocessing-binning-count": [
+      ['UserTileCount="2"', 'UserTileCount="3"'],
+      ['LowerLimit="0"', 'LowerLimit="-1"'],
+      ['UpperLimit="20"', 'UpperLimit="21"'],
+      ['RoundingLevel="rlNoRound"', 'RoundingLevel="rlInt"'],
+      ['UpperLimitOpen="false"', 'UpperLimitOpen="true"'],
+    ],
+    "preprocessing-elimoutlier-mean": [
+      ['DetectO="1"', 'DetectO="3"'], ['DetectE="2"', 'DetectE="5"'],
+      ['ModeOE="oeSko"', 'ModeOE="oeKvartil"'], ['ActionOut="aoMean"', 'ActionOut="aoNone"'],
+      ['ActionExtr="aeMean"', 'ActionExtr="aeNone"'], ['OrderedSample="false"', 'OrderedSample="true"'],
+    ],
+    "research-corranalysis-pairs": [
+      ['FirstSet="X Y"', 'FirstSet="X Z"'], ['SecondSet="Z W"', 'SecondSet="Y W"'],
+      ['CorrTypes="caPirson"', 'CorrTypes="caSpearmen"'],
+    ],
+    "transform-colunion-named": [
+      ['RowsPaddingType="rptNone"', 'RowsPaddingType="unknown"'],
+      ['Source="Code_1"', 'Source="Code"'],
+    ],
+    "transform-enrich-composite": [['Main="Zone" Lookup="Zone"', 'Main="Zone" Lookup="Code"']],
+    "transform-slidingwindow-diff": [
+      ['IncompleteRecordsProcessing="irpDeleteAdded"', 'IncompleteRecordsProcessing="unknown"'],
+      ['History="1"', 'History="2"'],
+    ],
+    "transform-ungroupdata-null": [
+      ['RoundFormat="rfNone"', 'RoundFormat="rfPrecision"'], ['BalanceMethod="bmNone"', 'BalanceMethod="bmLast"'],
+      ['Total="Group" Support="Group"', 'Total="Group" Support="Item"'], ['ShareField="Share"', 'ShareField="Total"'],
+    ],
+  }
+  for (const [saved, altered] of mutations[id]!) {
+    expect(f.nodes).toContain(saved)
+    await f.pack(f.nodes.replace(saved, altered))
+    await f.fail("engine:")
+  }
+}, [...cases, ...wave4])
 
 test("runner and artifact validator reject an unknown node eval before dispatch or artifact access", async () => {
   const runDir = await mkdtemp(path.join(os.tmpdir(), "unknown-node-eval-"))

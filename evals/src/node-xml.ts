@@ -3,7 +3,12 @@ import { evalsRoot } from "./config"
 import { nodeCase } from "./node-cases"
 import { crossTableBindings } from "./node-bindings"
 
+export const xsiType = "{http://www.w3.org/2001/XMLSchema-instance}type"
+type XmlSetting = { tag: string; attributes: Record<string, string>; children: XmlSetting[] }
+
 export type NodeXml = { scope: string; id: string; type: string; engine: Record<string, string>;
+  engine_children?: XmlSetting[];
+  input_column_extensions?: (XmlSetting & { field: string | null })[];
   component?: Record<string, string>;
   vendor_guid?: string;
   referenced_vendor_guid?: string;
@@ -35,9 +40,10 @@ export type PackageXml = {
 
 export const numericType = (type: string | undefined) => type !== undefined && ["dtFloat", "dtInteger"].includes(type)
 
-export async function readNodeXml(artifactDir: string): Promise<PackageXml | { invalid: string }> {
+export async function readNodeXml(artifactDir: string, settings = false): Promise<PackageXml | { invalid: string }> {
   const child = Bun.spawn(["python3", path.join(evalsRoot, "script/inspect-node-package.py"),
-    path.join(artifactDir, "package.lgp"), path.join(artifactDir, "unpacked")], { stdout: "pipe", stderr: "pipe" })
+    path.join(artifactDir, "package.lgp"), path.join(artifactDir, "unpacked"),
+    ...(settings ? ["--settings"] : [])], { stdout: "pipe", stderr: "pipe" })
   const [output, error, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
   if (exit !== 0) throw Error(`XML inspector failed: ${error}`)
   return JSON.parse(output)
