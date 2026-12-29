@@ -753,7 +753,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
           const current=await read(page,task),owners=current.nodes.filter(n=>n.ref.node_id===p.ref.node_id);
           if(owners.length!==1||owners[0].type!=='transform.col_union_data')throw Error('ColUnion input owner changed');
           if(owners[0].inputs.length>p.input)return 'created';
-        }else if(await page.locator('[data-tid^='+JSON.stringify(tid+';Input_Data-')+']').count()>p.input)return 'created';
+        }else if(await find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram').locator('[data-tid^='+JSON.stringify(tid+';Input_Data-')+']').count()>p.input)return 'created';
         if(await find(tid+';Input_Add;Data').count()===1)return 'choose';
         return null;
       });
@@ -1176,8 +1176,8 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
           if(tabs.length!==1||tabs[0]!==receipt.tab||!tabs[0].isConnected||!tabs[0].classList.contains('x-tab-active'))return 'tab';
           if(masks.length!==1||model.FView?.el?.dom!==masks[0]||!visible(masks[0]))return 'model_form';
           if(roots.length!==1||model.FDiagram?.FmxGraph?.container!==roots[0]||!masks[0].contains(roots[0]))return 'graph';
-          const sources=exact(e.getAttribute('data-tid'));
-          if(sources.length!==1||!roots[0].contains(sources[0]))return 'source';
+          const sources=exact(e.getAttribute('data-tid')).filter(e=>roots[0].contains(e));
+          if(sources.length!==1)return 'source';
           // Rebind only DOM drawings still owned by the same native controller,
           // workflow receipt and active tab. The full graph is checked before hover.
           element=sources[0];
@@ -1206,11 +1206,11 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
       const component=panel&&globalThis.Ext?.getCmp?.(panel.id);
       const roots=exact(request.workflow_ref.prefix+';ModelForm;cmpDiagram');
       const diagram=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController?.FDiagram;
-      const graph=diagram?.FmxGraph,root=roots[0],sources=exact(e.getAttribute('data-tid'));
+      const graph=diagram?.FmxGraph,root=roots[0],sources=exact(e.getAttribute('data-tid')).filter(e=>root?.contains(e));
       if(Date.now()>=deadline||location.origin!==origin||bg?.app?.Version!==build
         ||panels.length!==1||!panel.classList.contains('x-panel-status')||component?.el?.dom!==panel||component.modal===true
         ||!current.hit?.matches('.x-resizable-handle.x-resizable-handle-north')||current.hit.parentElement!==panel
-        ||roots.length!==1||graph?.container!==root||sources.length!==1||sources[0]!==element||!root.contains(element)
+        ||roots.length!==1||graph?.container!==root||sources.length!==1||sources[0]!==element
         ||[...document.querySelectorAll('[role="dialog"],[aria-modal="true"],.bg-mask-message,.x-mask-msg,.x-menu,.x-tip')].some(visible))return null;
       const owners=diagram.FNodes?.FCollection?.filter(n=>n.FGuid===sourceId);
       if(owners?.length!==1)return null;
@@ -1253,10 +1253,10 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
     try{
       const diagnostic=await page.evaluate(({sourceTid,rootTid})=>{
         const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
-        const roots=exact(rootTid),sources=exact(sourceTid);
-        if(roots.length!==1||sources.length!==1||!roots[0].contains(sources[0]))return {source_identity_changed:true,source_tid:sourceTid.slice(0,96),
-          root_matches:roots.length,source_matches:sources.length,
-          graph_source_matches:roots.length===1?sources.filter(e=>roots[0].contains(e)).length:null};
+        const roots=exact(rootTid),drawn=exact(sourceTid),sources=drawn.filter(e=>roots[0]?.contains(e));
+        if(roots.length!==1||sources.length!==1)return {source_identity_changed:true,source_tid:sourceTid.slice(0,96),
+          root_matches:roots.length,source_matches:drawn.length,
+          graph_source_matches:roots.length===1?sources.length:null};
         const e=sources[0],b=e.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2,hit=document.elementFromPoint(x,y);
         const describe=n=>n?{tag:n.tagName.toLowerCase().slice(0,24),tid:n.getAttribute('data-tid')?.slice(0,96)??null,
           role:n.getAttribute('role')?.slice(0,24)??null,class:n.getAttribute('class')?.slice(0,96)??null}:null;
