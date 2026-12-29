@@ -3110,7 +3110,9 @@ class MergeGateTest(unittest.TestCase):
             ("paren_tpl_comma_interp", "await import((`./helper.mjs?${0,1}`));\n", ["./helper.mjs?"]),
             ("tpl_comma_interp", "await import(`./helper.mjs?${0,1}`);\n", ["./helper.mjs?"]),
             ("paren_comma_two_tpls", "await import((`./decoy.mjs?${0,1}`, `./helper.mjs?${2,3}`));\n", ["./helper.mjs?"]),
-            ("nul_escape_before_superscript", "import './helper.mjs\\0\\u00b2';\n", ["./helper.mjs\x00\u00b2"]),
+            ("nul_escape_before_superscript", "import './helper.mjs\\0\u00b2';\n", ["./helper.mjs\x00\u00b2"]),
+            ("tpl_and_dynamic_import", "await import((`./decoy.mjs?${0,1}` && './helper.mjs'));\n", ["./decoy.mjs?", "./helper.mjs"]),
+            ("str_concat_and_dynamic_import", "await import(('./decoy.mjs' + '' && './helper.mjs'));\n", ["./decoy.mjs", "./helper.mjs"]),
         )
         for label, src, expected in edge_cases:
             with self.subTest(edge=label):

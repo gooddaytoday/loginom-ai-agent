@@ -859,26 +859,16 @@ def _extract_imports_from_tokens(tokens):
                     if not wraps_all or d != 0:
                         break
                     arg_tokens = arg_tokens[last_comma + 1:-1] if last_comma >= 0 else arg_tokens[1:-1]
-                if arg_tokens:
-                    if arg_tokens[0][0] == "STRING" and (len(arg_tokens) == 1 or arg_tokens[1] == ("PUNCT", "+")):
-                        add(arg_tokens[0][1])
-                    elif (
-                        arg_tokens[0][0] == "TEMPLATE_HEAD"
-                        and arg_tokens[0][1].startswith(("./", "../"))
-                        and ("?" in arg_tokens[0][1] or "#" in arg_tokens[0][1])
-                    ):
-                        add(arg_tokens[0][1])
-                    else:
-                        tpl_skip = 0
-                        for tk_kind, tk_val in arg_tokens:
-                            if tk_kind == "TEMPLATE_HEAD":
-                                if tpl_skip == 0 and tk_val.startswith(("./", "../")) and ("?" in tk_val or "#" in tk_val):
-                                    add(tk_val)
-                                tpl_skip += 1
-                            elif tk_kind == "TEMPLATE_TAIL":
-                                tpl_skip = max(0, tpl_skip - 1)
-                            elif tpl_skip == 0 and tk_kind == "STRING":
-                                add(tk_val)
+                tpl_skip = 0
+                for tk_kind, tk_val in arg_tokens:
+                    if tk_kind == "TEMPLATE_HEAD":
+                        if tpl_skip == 0 and tk_val.startswith(("./", "../")) and ("?" in tk_val or "#" in tk_val):
+                            add(tk_val)
+                        tpl_skip += 1
+                    elif tk_kind == "TEMPLATE_TAIL":
+                        tpl_skip = max(0, tpl_skip - 1)
+                    elif tpl_skip == 0 and tk_kind == "STRING":
+                        add(tk_val)
                 continue
             if nxt_kind == "STRING":
                 add(nxt_val)
