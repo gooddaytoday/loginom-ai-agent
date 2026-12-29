@@ -103,8 +103,8 @@ def project(merged, source_fields, record):
         source = source_by_name.get(name)
         output_name = output["name"]
         if source is None or field_shape(source) != field_shape(output) or name not in record:
-            if output["type"] != "container" and not output.get("array", False):
-                result[output_name] = None
+            if output["type"] != "container":
+                result[output_name] = [] if output.get("array", False) else None
             continue
         value = record[name]
         if output["type"] == "container":

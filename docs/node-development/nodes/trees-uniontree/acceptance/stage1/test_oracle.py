@@ -1,4 +1,4 @@
-"""Regression tests for the Studio field order recorded in discovery.md."""
+"""Regression tests for the Studio tree projection recorded in discovery.md."""
 
 import unittest
 
@@ -41,6 +41,21 @@ class FieldOrderTest(unittest.TestCase):
             ["tag", "before", "tag_1", "after"],
         )
         self.assertEqual(merged[2][1]["label"], "First integer tag")
+
+
+class ScalarArrayProjectionTest(unittest.TestCase):
+    def test_missing_scalar_arrays_are_empty_inside_existing_details(self):
+        runs = compute()["runs"]
+        for run, result in runs.items():
+            for record_index in (0, 1):
+                with self.subTest(run=run, record=record_index):
+                    self.assertEqual(result["values"][record_index]["details"].get("mark_2"), [])
+
+        self.assertNotIn("mark_1", runs["r01-r02"]["values"][0]["details"])
+        self.assertNotIn("details", runs["r01-r02"]["values"][3])
+        self.assertEqual(runs["r01-r02"]["values"][2]["details"]["mark_2"], ["blue"])
+        for record in runs["r02-replace"]["values"][2:]:
+            self.assertEqual(record["details"]["mark_2"], ["blue"])
 
 
 if __name__ == "__main__":
