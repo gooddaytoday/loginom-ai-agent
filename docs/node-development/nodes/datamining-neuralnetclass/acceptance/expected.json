@@ -1,0 +1,230 @@
+{
+  "component_id": "component.dataMining.NeuralnetClass",
+  "ordered": true,
+  "columns": [
+    {
+      "name": "RowID",
+      "type": "integer"
+    },
+    {
+      "name": "PredictedClass",
+      "type": "string"
+    }
+  ],
+  "posterior": {
+    "type": "real",
+    "finite": true,
+    "min": 0.0,
+    "max": 1.0,
+    "reopen_atol": 1e-08
+  },
+  "profiles": {
+    "multiclass": {
+      "holdout": {
+        "input": "holdout.csv",
+        "rows": 9
+      },
+      "runs": {
+        "initial": {
+          "fit_input": "train.csv",
+          "fit_sha256": "256b778ccc01fe8a4f11d51f4a1aa1fb1689452caffcc02445094a775c913206",
+          "train_rows": 36,
+          "train_class_counts": {
+            "A": 12,
+            "B": 12,
+            "C": 12
+          },
+          "rows": [
+            [
+              101,
+              "A"
+            ],
+            [
+              102,
+              "A"
+            ],
+            [
+              103,
+              "A"
+            ],
+            [
+              104,
+              "B"
+            ],
+            [
+              105,
+              "B"
+            ],
+            [
+              106,
+              "B"
+            ],
+            [
+              107,
+              "C"
+            ],
+            [
+              108,
+              "C"
+            ],
+            [
+              109,
+              "C"
+            ]
+          ]
+        },
+        "retrained": {
+          "fit_input": "replace.csv",
+          "fit_sha256": "e9fd3fe60ddeda45a9c29b2556162b865499473ce3b86ddec9602bc727230049",
+          "train_rows": 36,
+          "train_class_counts": {
+            "A": 12,
+            "B": 12,
+            "C": 12
+          },
+          "rows": [
+            [
+              101,
+              "B"
+            ],
+            [
+              102,
+              "B"
+            ],
+            [
+              103,
+              "B"
+            ],
+            [
+              104,
+              "A"
+            ],
+            [
+              105,
+              "A"
+            ],
+            [
+              106,
+              "A"
+            ],
+            [
+              107,
+              "C"
+            ],
+            [
+              108,
+              "C"
+            ],
+            [
+              109,
+              "C"
+            ]
+          ]
+        }
+      }
+    },
+    "binary": {
+      "holdout": {
+        "input": "binary/holdout.csv",
+        "rows": 9
+      },
+      "runs": {
+        "initial": {
+          "fit_input": "binary/train.csv",
+          "fit_sha256": "ddc1506b0452eb62fbd047a5c730e01e9736bf30518d137a58f90892640823a3",
+          "train_rows": 36,
+          "train_class_counts": {
+            "A": 24,
+            "B": 12
+          },
+          "rows": [
+            [
+              101,
+              "A"
+            ],
+            [
+              102,
+              "A"
+            ],
+            [
+              103,
+              "A"
+            ],
+            [
+              104,
+              "B"
+            ],
+            [
+              105,
+              "B"
+            ],
+            [
+              106,
+              "B"
+            ],
+            [
+              107,
+              "A"
+            ],
+            [
+              108,
+              "A"
+            ],
+            [
+              109,
+              "A"
+            ]
+          ]
+        },
+        "retrained": {
+          "fit_input": "binary/replace.csv",
+          "fit_sha256": "9de9a220c668f9cf3e04c332c065f2569aa08699e2194012a47f92892087d546",
+          "train_rows": 36,
+          "train_class_counts": {
+            "A": 24,
+            "B": 12
+          },
+          "rows": [
+            [
+              101,
+              "B"
+            ],
+            [
+              102,
+              "B"
+            ],
+            [
+              103,
+              "B"
+            ],
+            [
+              104,
+              "A"
+            ],
+            [
+              105,
+              "A"
+            ],
+            [
+              106,
+              "A"
+            ],
+            [
+              107,
+              "A"
+            ],
+            [
+              108,
+              "A"
+            ],
+            [
+              109,
+              "A"
+            ]
+          ]
+        }
+      }
+    }
+  },
+  "external_effects": []
+}
