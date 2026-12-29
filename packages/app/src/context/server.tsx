@@ -389,15 +389,27 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const legacyOpenKeys = new Set<string>()
     Persist.isolateServerCaches(platform, cacheScopesV2)
 
-    function hasIsolatedCaches(key: ServerConnection.Key) {
-      return cacheScopesV2.has(key) || cacheScopesV2.has(ServerScope.fromServerKey(key, props.canonicalLocalServer))
+    function hasIsolatedCaches(key: ServerConnection.Key, rawKey?: ServerConnection.Key) {
+      return (
+        cacheScopesV2.has(key) ||
+        cacheScopesV2.has(ServerScope.fromServerKey(key, props.canonicalLocalServer)) ||
+        (!!rawKey &&
+          rawKey !== key &&
+          (cacheScopesV2.has(rawKey) ||
+            cacheScopesV2.has(ServerScope.fromServerKey(rawKey, props.canonicalLocalServer))))
+      )
     }
 
-    function isolateServerCaches(key: ServerConnection.Key) {
+    function isolateServerCaches(key: ServerConnection.Key, rawKey?: ServerConnection.Key) {
       legacyOpenKeys.delete(key)
       legacyOpenKeys.delete(normalizedServerKey(key))
       cacheScopesV2.add(key)
       cacheScopesV2.add(ServerScope.fromServerKey(key, props.canonicalLocalServer))
+      if (rawKey && rawKey !== key) {
+        legacyOpenKeys.delete(rawKey)
+        cacheScopesV2.add(rawKey)
+        cacheScopesV2.add(ServerScope.fromServerKey(rawKey, props.canonicalLocalServer))
+      }
     }
 
     const [store, setStore, _, ready] = persisted(
@@ -433,26 +445,27 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
             }
           }
 
-          const openKeys = new Set<ServerConnection.Key>()
+          const openEntries: { key: ServerConnection.Key; rawKey: ServerConnection.Key }[] = []
           for (const entry of next.list) {
             const details = storedServerDetails(entry)
             if (!details) continue
+            const rawKey = ServerConnection.Key.make(details.url)
             const normalized = normalizeServerUrl(details.url)
-            const key = ServerConnection.Key.make(normalized ?? details.url)
-            const wasMigrated = migratedUrls.has(details.url) || migratedUrls.has(key)
+            const key = normalized ? ServerConnection.Key.make(normalized) : rawKey
+            const wasMigrated = migratedUrls.has(rawKey) || migratedUrls.has(key)
             if (wasMigrated || propsRequiresAuth(key)) {
-              isolateServerCaches(key)
+              isolateServerCaches(key, rawKey)
               continue
             }
             if (details.requiresAuth) {
-              if (!legacyOpenKeys.has(key)) isolateServerCaches(key)
+              if (!legacyOpenKeys.has(key)) isolateServerCaches(key, rawKey)
               continue
             }
-            if (normalized) openKeys.add(key)
+            if (normalized) openEntries.push({ key, rawKey })
           }
           // Resolve authenticated duplicates before trusting newly discovered open entries.
-          for (const key of openKeys) {
-            if (!hasIsolatedCaches(key)) legacyOpenKeys.add(key)
+          for (const entry of openEntries) {
+            if (!hasIsolatedCaches(entry.key, entry.rawKey)) legacyOpenKeys.add(entry.key)
           }
           return { ...next, cacheScopesV2: [...cacheScopesV2], legacyOpenKeys: [...legacyOpenKeys] }
         },
@@ -516,14 +529,25 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       const requiresAuth =
         servers.some((conn) => matches(conn) && serverRequiresAuth(conn)) ||
         store.list.some((entry) => isStoredMatch(entry) && storedServerDetails(entry)?.requiresAuth)
-      const list = store.list.filter((entry) => !isStoredMatch(entry))
+      const rawKeys = new Set<ServerConnection.Key>()
+      if (key !== normalized) rawKeys.add(key)
+      const list = store.list.filter((entry) => {
+        if (!isStoredMatch(entry)) return true
+        const rawKey = ServerConnection.Key.make(url(entry))
+        if (rawKey !== normalized) rawKeys.add(rawKey)
+        return false
+      })
       const activeRemoved =
         state.active === key || servers.some((conn) => ServerConnection.key(conn) === state.active && matches(conn))
       batch(() => {
         legacyOpenKeys.delete(normalized)
-        if (requiresAuth) isolateServerCaches(normalized)
+        if (requiresAuth) {
+          if (rawKeys.size === 0) isolateServerCaches(normalized)
+          for (const rawKey of rawKeys) isolateServerCaches(normalized, rawKey)
+        }
         setStore({ list, cacheScopesV2: [...cacheScopesV2], legacyOpenKeys: [...legacyOpenKeys] })
         setSessionCredentials(normalized, undefined)
+        for (const rawKey of rawKeys) setSessionCredentials(rawKey, undefined)
         invalidateServerHealthCache(normalized)
         if (normalized !== key) invalidateServerHealthCache(key)
         if (!activeRemoved) return

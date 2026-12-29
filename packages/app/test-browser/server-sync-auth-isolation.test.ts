@@ -11,7 +11,7 @@ import { createHomeSessionIndexCache } from "@/context/global-sync/home-session-
 import { currentRoute, type LayoutRoute } from "@/context/layout"
 import type { Platform } from "@/context/platform"
 import type { DirectorySDK } from "@/context/sdk"
-import { ServerConnection, ServerProvider, useServer } from "@/context/server"
+import { ServerConnection, ServerProvider, useServer, type SessionCredentials } from "@/context/server"
 import type { ServerSDK } from "@/context/server-sdk"
 import { createServerSyncContext } from "@/context/server-sync"
 import { createHomeSessionQueries } from "@/pages/home/home-session-queries"
@@ -1384,6 +1384,120 @@ describe("server sync auth isolation", () => {
     const initial = await launch(true)
     const restarted = await launch(false)
     expect([initial, restarted]).toEqual(Array(2).fill(["", "", "", "", "other branch"]))
+  })
+
+  describe("trailing-slash server caches", () => {
+    const url = ServerConnection.Key.make("https://migrated-slash.example.test")
+    const raw = ServerConnection.Key.make(`${url}/`)
+
+    function profile(list: { url: string; password?: string }[]) {
+      const stores = new Map<string, SyncStorage>()
+      const storage = (name = "default.dat") => {
+        const existing = stores.get(name)
+        if (existing) return existing
+        const next = makeMemoryStorage()
+        stores.set(name, next)
+        return next
+      }
+      const server = Persist.global("server")
+      storage(server.storage).setItem(server.key, JSON.stringify({ list }))
+      const platform: Platform = {
+        platform: "desktop",
+        openDirectoryPickerDialog: async () => null,
+        openExternal: () => undefined,
+        restart: async () => undefined,
+        notify: async () => undefined,
+        storage,
+      }
+
+      const launch = async (run: (app: ReturnType<typeof useServer>) => Promise<void>) => {
+        using platformSpy = spyOn(await import("@/context/platform"), "usePlatform").mockReturnValue(platform)
+        const started = Promise.withResolvers<ReturnType<typeof useServer>>()
+        const dispose = render(
+          () =>
+            createComponent(ServerProvider, {
+              defaultServer: raw,
+              get children() {
+                started.resolve(useServer())
+                return null
+              },
+            }),
+          document.createElement("div"),
+        )
+        try {
+          await run(await started.promise)
+        } finally {
+          dispose()
+        }
+      }
+
+      const seedCaches = (keys: ServerConnection.Key[]) =>
+        keys.flatMap((key) => {
+          const scope = ServerScope.fromServerKey(key)
+          return [
+            Persist.serverWorkspace(scope, "/repo", "vcs"),
+            Persist.serverWorkspace(scope, base64Encode("/repo"), "terminal"),
+          ].map((target) => {
+            storage(target.storage).setItem(target.key, '{"value":"legacy cache"}')
+            return target
+          })
+        })
+
+      const expectIsolated = async (targets: ReturnType<typeof seedCaches>) => {
+        for (const target of targets) {
+          using reads = spyOn(storage(target.storage), "getItem")
+          await createRoot(async (dispose) => {
+            try {
+              const [cache, , ready] = persisted(target, createStore({ value: "" }), platform)
+              await ready
+              expect(cache.value).toBe("")
+              expect(reads).toHaveBeenCalledWith(`${target.key}:v2`)
+              expect(reads).not.toHaveBeenCalledWith(target.key)
+            } finally {
+              dispose()
+            }
+          })
+        }
+      }
+      return { launch, seedCaches, expectIsolated }
+    }
+
+    test("isolates raw and normalized migrated scopes on boot and restart", async () => {
+      const { launch, seedCaches, expectIsolated } = profile([{ url: raw, password: "synthetic-only" }])
+      const targets = seedCaches([raw, url])
+      const check = (app: ReturnType<typeof useServer>) => {
+        expect(app.current).toEqual({ type: "http", http: { url: raw }, requiresAuth: true })
+        return expectIsolated(targets)
+      }
+      await launch(check)
+      await launch(check)
+    })
+
+    test("clears raw and normalized session credentials and isolates removed scopes", async () => {
+      const storedRaw = ServerConnection.Key.make(`${raw}/`)
+      const { launch, seedCaches, expectIsolated } = profile([{ url }, { url: storedRaw }])
+      const targets = seedCaches([raw, storedRaw, url])
+      using stores = spyOn(await import("solid-js/store"), "createStore")
+      await launch(async (app) => {
+        app.add({ type: "http", http: { url, password: "synthetic-only" } })
+        // add() normalizes the URL. Seed raw credentials in the real session store.
+        const credentials = stores.mock.results
+          .filter((result) => result.type === "return")
+          .map(
+            (result) => result.value as ReturnType<typeof createStore<Record<string, SessionCredentials | undefined>>>,
+          )
+          .find(([store]) => store[url]?.password === "synthetic-only")
+        expect(credentials).toBeDefined()
+        const [session, setSession] = credentials!
+        setSession(raw, { password: "synthetic-only" })
+        setSession(storedRaw, { password: "synthetic-only" })
+        app.remove(raw)
+        expect(app.list).toEqual([])
+        expect([session[url], session[raw], session[storedRaw]]).toEqual([undefined, undefined, undefined])
+        await expectIsolated(targets)
+      })
+      await launch(() => expectIsolated(targets))
+    })
   })
 
   test.each([
