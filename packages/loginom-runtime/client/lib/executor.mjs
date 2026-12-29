@@ -38,7 +38,7 @@ import {nodeOutputReadBudget,nodeOutputCleanupAllowance} from '../../src/call-ti
 import {readQualityPortOutput} from './quality-moda.mjs';
 import {linkedInputReceipt} from './user-results.mjs';
 import {confirmedTablePort,sampleFromReceipt} from './node-output-view.mjs';
-import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, NodeVariableInputError } from './node-apply.mjs';
+import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, nodePhaseMayHaveLaunched, NodeVariableInputError } from './node-apply.mjs';
 import { captionOnlyRename } from './node-read-contract.mjs';
 import {reconcileOutputMappingPhase} from './node-output-mapping-recovery.mjs';
 import {reconcileInputMappingPhase} from './node-input-mapping-recovery.mjs';
@@ -4342,9 +4342,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         requested_finish: request.finish, error: structuredClone(operation.outcome?.error ?? null),
         ...(operation.releaseRefused ? { ui_blocker: operation.releaseRefused.ui_blocker ?? operation.releaseRefused.message } : {}),
         how: 'Leave node views and visualizers through the scenario breadcrumb (Сценарий); never close workspace tabs or the package.',
-        required_result: 'Leave this node unlocked on the quiet graph with no wizard, dialog or mask open'
-          + (trigger.reason === 'REPEATED_PHASE_FAILURE' ? ', its settings and ports completed as in the original request'
-            + (request.finish === 'execute' ? ' and the node executed' : '') : '') + '.' } };
+        required_result: 'Leave this node unlocked on the quiet graph with no wizard, dialog or mask open.'
+          + (trigger.reason === 'REPEATED_PHASE_FAILURE'
+            ? nodePhaseMayHaveLaunched(trigger.step.phase, request.finish)
+              ? ' The original execution may already have started. Do not click Execute or start this node again.'
+              : ' Complete the settings and ports in the original request before returning to the graph.'
+            : '') } };
     },
     async browserRecoveryHandoff(operationId) {
       const operation = operations.get(operationId);
@@ -4416,9 +4419,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         node: structuredClone(result.node), request: structuredClone(request),
         configuration: structuredClone(result.configuration), execution: structuredClone(result.execution) };
       receipt.next_step = readable ? { tool: 'dock_node_read', original_operation_id: operation.id,
-        instruction: 'The step was completed in the browser and the runtime proved the node rests on the quiet graph. Execute and read '
-          + 'it with dock_node_read using a NEW operation_id and source_operation_id:"' + receipt.id + '"; the read establishes the '
-          + 'fresh execution and observed output schema. Do not re-apply the failed procedure.' } : result.next_step;
+        instruction: 'The runtime verified that the same node rests unlocked on the quiet graph. To read an already active result '
+          + 'or wait for an already running execution, call dock_node_read with a NEW operation_id and source_operation_id:"'
+          + receipt.id + '" and use the default execution policy. Do not re-apply the failed procedure.' } : result.next_step;
       const event = { operation_id: operation.id, action_key: 'node.apply', action_revision: request.contract_revision,
         phase: 'browser_recovery_receipt', receipt };
       const ack = await onRecord(event);
@@ -4654,6 +4657,18 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return session;
   }});
   function nodeReadPlan(args) {
+    if(args.execution==='execute'){
+      // Reading an active output preserves its execution and cannot settle an earlier unknown launch.
+      let sourceId=args.source_operation_id;
+      while(sourceId){
+        const operation=operations.get(sourceId), recovery=recoveryReceipts.get(sourceId);
+        if(operation&&recovery)throw Error('Cannot execute from an ambiguous source operation ID');
+        if(recovery?.execution?.status==='unknown')throw Error('Cannot execute after recovery with unknown execution');
+        const request=operation?.parameters??recovery?.request;
+        if(request?.mode!==NODE_READ_MODE||request.parameters.execution_policy!=='existing')break;
+        sourceId=request.parameters.source_operation_id;
+      }
+    }
     const {request:read,defaults}=planNodeRead(args,operations.get(args.source_operation_id)??recoveryReceipts.get(args.source_operation_id),{saves:[...operations.values()]});
     // Completed node receipts retain their original navigation. Follow our
     // verified Save chain, including a native-identity-verified reopen.

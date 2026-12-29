@@ -38,6 +38,7 @@ function fixture({ browserRecovery = true, release = blocked, releasePendingPhas
     finish: async mode => {
       calls.push('finish');
       if (state.receipt) state.receiptOptions('apply:finish', 'node.finish', 'signature');
+      if (state.acceptExecute && mode === 'execute') state.acceptExecute(state.operation.id);
       if (state.failFinish) throw Error('Wizard Done was not confirmed');
       return { verified: true, cleanup_complete: true, mode, effect_possible: true, execution_id: 'exec', execution_started: true };
     },
@@ -70,6 +71,7 @@ function fixture({ browserRecovery = true, release = blocked, releasePendingPhas
     nodeTargetAdapterFactory: () => adapter, nodeApplyHandlers: new Map([[nodeType, handler]]),
     nodeApplyDriverFactory: options => {
       state.receiptOptions = options.receiptOptions; state.operation = options.operation; state.readReceipt = options.readReceipt;
+      if (options.operation.parameters.mode === 'read_existing_output' && state.readDriver) return { ...drivers, ...state.readDriver(options.operation) };
       if (nodeType === 'programming.javascript') {
         const js = createJavascriptCodeNodeSupport({targetOrigin:'http://test',targetBuild:'7.4.2',redactor:createRedactor()})
           .nodeApplyDriverFactory(options);

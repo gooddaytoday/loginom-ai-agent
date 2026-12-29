@@ -1004,7 +1004,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   const nodeRemoved=editedDraft&&proof.node_removed===true;
   const verified=name=>state.phases.some(p=>p.phase===name);
   const committed=request.finish!=='close'&&(verified('finish')||handler.output_wizard==='separate'&&verified('node_finish')&&verified('output_mapping'));
-  const launch=!launchRefused&&(['materialization_start','materialization_execute','execute'].includes(pending.phase)||pending.phase==='finish'&&request.finish==='execute');
+  const launch=!launchRefused&&nodePhaseMayHaveLaunched(pending.phase,request.finish);
   const readingOnly=request.mode===NODE_READ_MODE||isUnchangedTextImportExecution(request)||handler?.unchangedExecution?.(request)===true||isUnchangedTransformExecution(request,handler);
   // Export release proves only workspace cleanup. An unconfirmed launch may
   // already have written a file; never infer its settings or offer a replay.
@@ -1137,6 +1137,10 @@ function preTargetRefusalInstruction(request,kind) {
       :'The source output editor read for the check was cancelled unchanged and the source activity was restored (re-executing it if needed). ')
     +'No phase is pending, so no inspection or release is needed. Correct the request as the error describes and submit it with a NEW operation_id and target:'
     +target+'.';
+}
+
+export function nodePhaseMayHaveLaunched(phase,finish) {
+  return ['materialization_start','materialization_execute','execute'].includes(phase)||phase==='finish'&&finish==='execute';
 }
 
 function correctNodeRequest(request,node,exportConflict=false) {

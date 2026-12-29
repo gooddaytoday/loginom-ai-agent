@@ -15,9 +15,11 @@ const activePhases = new Set(["handoff", "browser", "verify"])
 
 // The runtime reports the lease phase in every dock_browser_recovery reply and in browser replies that end an attempt.
 // The latest phase decides whether the same agent still owes this step a finish or stop (design 2026-10-19 §5). An
-// attempt is the call that started it; its reminder is a synthetic message that names that call.
-export function active(messages: Messages) {
-  const state = messages.reduce<{ operationID?: string; phase?: string; attempt?: string; reminded: boolean }>(
+// attempt is the call that started it; its reminder is a synthetic message that names that call. The Host stops an attempt
+// with the run that started it, so what came before the prompt of the current task says nothing of the page.
+export function active(messages: Messages, promptID?: string) {
+  const prompt = messages.findIndex((message) => message.type === "user" && message.id === promptID)
+  const state = messages.slice(Math.max(prompt, 0)).reduce<{ operationID?: string; phase?: string; attempt?: string; reminded: boolean }>(
     (current, message) => {
       if (message.type === "synthetic")
         return message.metadata?.browser_recovery_reminder === current.attempt && current.attempt !== undefined

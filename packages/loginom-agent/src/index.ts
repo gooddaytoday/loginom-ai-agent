@@ -598,7 +598,10 @@ export default (
     // Loginom page, one reminder per attempt keeps the same execution working. A synthetic message is not a prompt, so the
     // task and its grant stay. The second end stops the attempt instead of repeating the instruction.
     await ctx.session.hook("experimental.idle", async (event) => {
-      const recovery = BrowserRecovery.active(await ctx.session.context({ sessionID: event.sessionID }))
+      const recovery = BrowserRecovery.active(
+        await ctx.session.context({ sessionID: event.sessionID }),
+        await task(event.sessionID),
+      )
       if (!recovery) {
         const promptID = dashboard() ? undefined : await task(event.sessionID)
         if (!promptID) return

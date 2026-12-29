@@ -92,6 +92,15 @@ test("the reminder is counted once per attempt and a new start resets it", () =>
   expect(BrowserRecovery.active([start(), notice])?.reminded).toBe(false)
 })
 
+test("an attempt belongs to the task that started it", () => {
+  const prompt = (id: string): Message => ({ type: "user", id, time, text: "next" })
+  const messages = [prompt("msg_first"), start(), prompt("msg_second")]
+  expect(BrowserRecovery.active(messages, "msg_second")).toBeUndefined()
+  // A correction sent while the agent works joins the same task, and a compacted context may not hold the prompt.
+  expect(BrowserRecovery.active(messages, "msg_first")?.attempt).toBe("start-1")
+  expect(BrowserRecovery.active([start()], "msg_first")?.attempt).toBe("start-1")
+})
+
 test("a start that ended in stopped is not an active attempt", () => {
   expect(BrowserRecovery.active([start("start-1", "stopped")])).toBeUndefined()
 })
