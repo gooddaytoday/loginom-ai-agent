@@ -1,5 +1,6 @@
 """Contract tests for the notes lifecycle."""
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -52,6 +53,27 @@ class NotesOracleTest(unittest.TestCase):
         ):
             with self.subTest(events=events):
                 self.assertEqual(evaluate_smoke(oracle, events)["verdict"], "FAIL")
+
+    def test_audits_mutations_after_the_last_confirmed_read(self):
+        for action, status, effect, expected in (
+            ("annotation_create", "AMBIGUOUS", True, "FAIL"),
+            ("annotation_edit", "FAILED", False, "FAIL"),
+            ("annotation_delete", "NOT_APPLIED", True, "FAIL"),
+            ("future_action", "NOT_APPLIED", None, "FAIL"),
+            ("annotation_create", "NOT_APPLIED", False, "PASS"),
+        ):
+            with self.subTest(action=action, status=status, effect=effect):
+                event = note_event(action)
+                state = event["part"]["state"]
+                receipt = json.loads(state["output"])
+                receipt["status"] = status
+                if effect is not None:
+                    receipt["effect_possible"] = effect
+                state["output"] = json.dumps(receipt)
+                unconfirmed_read = note_event("read", annotations=[], comments=[])
+                unconfirmed_read["part"]["state"]["output"] = ""
+                result = evaluate_smoke(oracle, [*lifecycle(), event, unconfirmed_read])
+                self.assertEqual(result["verdict"], expected, result["failures"])
 
     def test_rejects_saved_oracle_fixture(self):
         self.assertEqual(evaluate_smoke(oracle, lifecycle(), changed_file=oracle.PACKAGE)["verdict"], "FAIL")

@@ -32,12 +32,12 @@ def quality_events(**read_override):
     ]
 
 
-def configure_event(**options):
+def configure_event(*, snapshot=None, **options):
     calc = quality_events()[0]["part"]["state"]
     return smoke_event("dock_visualizer_data_quality", {
         **{key: value for key, value in calc["input"].items() if key != "operation_id"},
         "action": "configure", **options,
-    }, json.loads(calc["output"])["output"])
+    }, {**json.loads(calc["output"])["output"], **(snapshot or {})})
 
 
 REPORT = "Количество записей: 5; количество полей: 2 (RecordId, Amount); полных записей: 4 (80%)."
@@ -97,6 +97,21 @@ class QualityOracleTest(unittest.TestCase):
                 result = evaluate_quality(events)
                 self.assertEqual(result["verdict"], expected, result["failures"])
 
+    def test_noop_configuration_preserves_the_ready_summary(self):
+        for snapshot, expected in (
+            ({}, "PASS"),
+            ({"changed": False, "summary_ready": True}, "PASS"),
+            ({"changed": True}, "FAIL"),
+            ({"ready": False}, "FAIL"),
+            ({"summary_ready": False}, "FAIL"),
+            ({"calculating": True}, "FAIL"),
+            ({"fields": [{"name": "Amount", "selected": False}]}, "FAIL"),
+        ):
+            with self.subTest(snapshot=snapshot):
+                event = configure_event(snapshot=snapshot, select_all=True, calculate=False)
+                result = evaluate_quality([*quality_events(), event])
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
     def test_checks_reported_counts_percentage_and_field_names(self):
         for text, expected in (
             (REPORT, "PASS"),
@@ -137,3 +152,11 @@ class QualityOracleTest(unittest.TestCase):
             with self.subTest(text=text):
                 result = evaluate_quality(quality_events(), text)
                 self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_accepts_completeness_after_a_connector_in_the_same_phrase(self):
+        report = "5 записей, 2 поля (RecordId, Amount). Полных записей: 4 из 5"
+        for connector in (", то есть ", " — ", ": ", " = "):
+            for suffix in ("", " Неполных записей: 1 (20%)."):
+                with self.subTest(connector=connector, suffix=suffix):
+                    result = evaluate_quality(quality_events(), f"{report}{connector}80%.{suffix}")
+                    self.assertEqual(result["verdict"], "PASS", result["failures"])

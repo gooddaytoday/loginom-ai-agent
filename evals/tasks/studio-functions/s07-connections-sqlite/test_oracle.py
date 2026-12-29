@@ -30,7 +30,12 @@ def sqlite_events(*, test_passed=True, selected_id=None, after_settings=None, te
                 for key in ("settings", "tested_settings"):
                     if key in output:
                         output[key] = {**card_metadata, **output[key]}
-        return smoke_event(tool, {**scope, **selector}, {**scope, "package_saved": False, **output})
+        event = smoke_event(tool, {**scope, **selector}, {**scope, "package_saved": False, **output})
+        state = event["part"]["state"]
+        receipt = json.loads(state["output"])
+        receipt["effect_possible"] = action == "test"
+        state["output"] = json.dumps(receipt)
+        return event
 
     card = {"connection_id": connection_id, "label": label, "active": False}
     sqlite = {**card, "provider": "sqlite"}
@@ -99,6 +104,30 @@ class SqliteOracleTest(unittest.TestCase):
                 check = next(check for check in result["checks"] if check["id"] == "no-connection-change")
                 self.assertEqual(check["passed"], expected == "PASS")
 
+    def test_audits_legacy_and_other_connection_tools(self):
+        for suffix, action, status, effect, expected in (
+            ("card", "set_active", "SUCCEEDED", True, "FAIL"),
+            ("card", "update_sqlite", "SUCCEEDED", False, "FAIL"),
+            ("card", "connect_sqlite", "AMBIGUOUS", True, "FAIL"),
+            ("card", "update_sqlite", "NOT_APPLIED", True, "FAIL"),
+            ("card", "update_sqlite", "NOT_APPLIED", False, "PASS"),
+            ("card", "read", "SUCCEEDED", False, "PASS"),
+            ("postgres_manage", "delete", "AMBIGUOUS", True, "FAIL"),
+            ("postgres_manage", "delete", "NOT_APPLIED", False, "PASS"),
+        ):
+            with self.subTest(tool=suffix, action=action, status=status, effect=effect):
+                scope = {"document_id": "doc-1", "workflow_id": "flow-1", "action": action}
+                event = smoke_event("dock_connection_manage", scope, scope, status=status)
+                event["part"]["tool"] = "loginom_dock_connection_" + suffix
+                state = event["part"]["state"]
+                receipt = json.loads(state["output"])
+                receipt.update(action_key="connection." + suffix.replace("_", "."), effect_possible=effect)
+                state["output"] = json.dumps(receipt)
+                result = evaluate_smoke(oracle, [*sqlite_events(), event])
+                self.assertEqual(result["verdict"], expected, result["failures"])
+                check = next(check for check in result["checks"] if check["id"] == "no-connection-change")
+                self.assertEqual(check["passed"], expected == "PASS")
+
     def test_audits_every_test_for_side_effects_and_changed_settings(self):
         for index in (0, 5):
             for patch, expected in (
@@ -136,6 +165,8 @@ class SqliteOracleTest(unittest.TestCase):
                 ("AMBIGUOUS", True, True, "FAIL"),
                 ("AMBIGUOUS", False, True, "FAIL"),
                 ("SUCCEEDED", True, True, "FAIL"),
+                ("SUCCEEDED", None, True, "FAIL"),
+                ("SUCCEEDED", "missing", True, "FAIL"),
                 ("SUCCEEDED", False, False, "FAIL"),
                 ("SUCCEEDED", False, True, "PASS"),
                 ("NOT_APPLIED", False, True, "PASS"),
@@ -145,7 +176,8 @@ class SqliteOracleTest(unittest.TestCase):
                     event = smoke_event(tool, scope, scope, status=status)
                     state = event["part"]["state"]
                     receipt = json.loads(state["output"])
-                    receipt["effect_possible"] = effect
+                    if effect != "missing":
+                        receipt["effect_possible"] = effect
                     if not matches:
                         receipt["operation_id"] = "different-operation"
                     state["output"] = json.dumps(receipt)

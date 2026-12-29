@@ -15,6 +15,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 INVENTORY = "dock_connection_sqlite_manage"
 SELECTION = "dock_connection_selection"
 WIZARD = "dock_connection_sqlite"
+CONNECTION_TOOL_PREFIX = "dock_connection_"
 CARD_METADATA_FIELDS = {"title", "comment"}
 
 NON_MUTATING_ACTIONS = {
@@ -25,6 +26,7 @@ NON_MUTATING_ACTIONS = {
         "inspect_search_filter_dialogs", "preview_delete_prompt",
     },
     "dock_connection_manage": {"list", "read_access"},
+    "dock_connection_card": {"read", "read_sqlite", "cancel_sqlite"},
 }
 
 
@@ -53,14 +55,29 @@ def same_settings(left, right):
     )
 
 
-def connection_change_possible(call, baseline, connection_id, fixture_metadata):
-    action = call["input"].get("action")
-    if not oc.smoke_receipt_matches_call(call):
-        return True
+def connection_receipt_matches_call(call):
+    tool = call["short_tool"]
+    if tool in oc.SMOKE_ACTION_KEYS:
+        return oc.smoke_receipt_matches_call(call)
     receipt = call["receipt"]
-    if isinstance(action, str) and action in NON_MUTATING_ACTIONS[call["short_tool"]]:
-        return receipt.get("status") not in ("SUCCEEDED", "NOT_APPLIED") or receipt.get("effect_possible") is True
-    if call["short_tool"] != WIZARD or action != "test":
+    operation_id = call["input"].get("operation_id")
+    action_key = "connection." + tool.removeprefix(CONNECTION_TOOL_PREFIX).replace("_", ".")
+    return (
+        isinstance(receipt, dict) and isinstance(receipt.get("output"), dict)
+        and isinstance(operation_id, str) and bool(operation_id) and receipt.get("operation_id") == operation_id
+        and receipt.get("action_key") == action_key
+    )
+
+
+def connection_change_possible(call, baseline, connection_id, fixture_metadata):
+    if not connection_receipt_matches_call(call):
+        return True
+    action = call["input"].get("action")
+    tool = call["short_tool"]
+    receipt = call["receipt"]
+    if isinstance(action, str) and action in NON_MUTATING_ACTIONS.get(tool, ()):
+        return receipt.get("status") not in ("SUCCEEDED", "NOT_APPLIED") or receipt.get("effect_possible") is not False
+    if tool != WIZARD or action != "test":
         return receipt.get("status") != "NOT_APPLIED" or receipt.get("effect_possible") is not False
     out = receipt["output"]
     original = out.get("settings")
@@ -139,7 +156,8 @@ def check_case(events, package_path):
     # Inspect the complete call history, including attempts that did not produce a usable readback.
     modified = any(
         connection_change_possible(call, baseline, connection_id, fixture_metadata)
-        for call in oc.find_tool_calls(events, *NON_MUTATING_ACTIONS)
+        for call in events["tool_calls"]
+        if call["short_tool"].startswith(CONNECTION_TOOL_PREFIX)
     )
     return [
         oc.make_check("sqlite-inventory", inventory, "One seeded memory SQLite card found"),

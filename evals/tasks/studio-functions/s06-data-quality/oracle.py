@@ -43,6 +43,10 @@ COUNT_AFTER_PERCENT = re.compile(
 )
 PERCENT_AFTER_LABEL = re.compile(rf"(?:{LABEL_SEPARATOR}|{SPACE}+)({NUMBER}){SPACE}*%")
 PERCENT_AFTER_COUNT = re.compile(rf"{SPACE}*\({SPACE}*({NUMBER}){SPACE}*%{SPACE}*\)")
+PERCENT_AFTER_CONNECTOR = re.compile(
+    rf"{SPACE}*(?:,{SPACE}*то{SPACE}+есть|[:=—–]){SPACE}*({NUMBER}){SPACE}*%",
+    re.IGNORECASE,
+)
 
 
 def fixture_summary():
@@ -88,7 +92,10 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
         if count["total"] is not None:
             reported["rows"].add(Decimal(count["total"].replace(",", ".")))
         if metric == "complete":
-            percent = PERCENT_AFTER_COUNT.match(text, max(end, count.end()))
+            after_count = max(end, count.end())
+            percent = (
+                PERCENT_AFTER_COUNT.match(text, after_count) or PERCENT_AFTER_CONNECTOR.match(text, after_count)
+            )
             if percent:
                 percentages.add(Decimal(percent[1].replace(",", ".")))
     return (
@@ -115,16 +122,20 @@ def check_case(events, package_path):
             continue
         action = inputs["action"]
         reply_card = card_key(out)
-        if action == "configure":
-            discarded = inputs.get("discard_dialog") is True
-            if discarded or inputs.get("calculate") is False:
-                selection_changed = any(inputs.get(key) for key in (
-                    "selected_fields", "select_fields", "deselect_fields", "select_all", "deselect_all",
-                ))
-                if card == reply_card and (not discarded or selection_changed):
+        if action == "configure" and (inputs.get("discard_dialog") is True or inputs.get("calculate") is False):
+            if card == reply_card:
+                fields = out.get("fields")
+                deselects_fields = (
+                    inputs.get("deselect_all") is True and not set(columns).issubset(inputs.get("select_fields") or ())
+                ) or (
+                    isinstance(fields, list)
+                    and any(isinstance(field, dict) and field.get("selected") is False for field in fields)
+                )
+                if (out.get("changed") is True or out.get("summary_ready") is False
+                        or out.get("ready") is False or out.get("calculating") is True or deselects_fields):
                     card = None
                     summary = {}
-                continue
+            continue
         if action in {"calculate", "configure"}:
             card = reply_card if ready(out) and out.get("view_guid") else None
             summary = {}

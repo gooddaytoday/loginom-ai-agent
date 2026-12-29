@@ -35,10 +35,12 @@ def check_case(events, package_path):
     # Keep readbacks between the actions that changed the canvas.
     reads = [[]]
     mutations = []
+    last_read = None
     for _, inputs, out in outputs:
         action = inputs["action"]
         if action == "read":
             reads[-1].append(out)
+            last_read = inputs
         elif action != "set_markdown":
             mutations.append((action, out))
             reads.append([])
@@ -59,10 +61,22 @@ def check_case(events, package_path):
                    and bool(reads[2]) and snapshot(reads[2][-1], note_id, UPDATED_TEXT))
         deleted = (bool(note_id) and deletion.get("deleted_ids") == [note_id]
                    and bool(reads[3]) and snapshot(reads[3][-1]))
+        if deleted:
+            # A later attempt can change the canvas even if it yielded no usable output.
+            for call in reversed(oc.find_tool_calls(events, "dock_scenario_notes")):
+                if call["input"] is last_read:
+                    break
+                if call["input"].get("action") in ("read", "set_markdown"):
+                    continue
+                receipt = call["receipt"] or {}
+                if (not oc.smoke_receipt_matches_call(call) or receipt.get("status") != "NOT_APPLIED"
+                        or receipt.get("effect_possible") is not False):
+                    deleted = False
+                    break
     return [
         oc.make_check("created-and-read", created, "Initial canvas and one created note read from Studio"),
         oc.make_check("edited-and-read", updated, "Same note ID and exact updated Markdown read from Studio"),
-        oc.make_check("deleted-and-read", deleted, "Same note removed and fresh canvas readback is empty"),
+        oc.make_check("deleted-and-read", deleted, "Same note removed, canvas read back empty and no later note changes possible"),
     ]
 
 
