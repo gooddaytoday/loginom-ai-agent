@@ -96,24 +96,26 @@ Loginom Studio 7.4.2 Enterprise, интерфейс ru-RU, режим `testable=
 - До изменения графа проверять тип порта, режим, источник, допустимость полей и типы связей. Отклонять процессы, автосвязь, управление удалением и агрегацией. После смены входа перечитывать связи по именам и текущим записям. Политика диагностики NULL на уровне данных требует отдельной проверки без риска повторной записи.
 - `finish: done` применяет настройки. `finish: execute` разрешает одну внешнюю запись. Readback должен содержать проверенные идентификаторы источника/объекта, связи и результат действия. Холодное открытие и восстановление результата не запускают экспорт. При неподтверждённом результате исполнения нужен внешний аудит перед любым повтором.
 - Переиспользовать выбор карточки и ссылки из `imports-warehouse-connection.mjs`. Обобщить только проверки владельца целевого порта, где сейчас зафиксирован `bg-vendor-icon-ddwimport`. Сохранить строгую identity карточки и проверку обоих концов ребра. Режимы импорта и экспортные операции используют собственные процедуры мастера.
-- Добавить обработчик и его подключение в `node-contracts.mjs` / `node-contracts.d.ts`, `node-api.mjs`, `node-support.mjs`, `node-result-schema.mjs` и `user-results.mjs` по необходимости результата. Покрыть новый узел адресными тестами и справочником `references/nodes/exports-warehouse.md`. В базе `exports-warehouse-guards.test.mjs` уже проверяет отсутствие выходного чтения и запрет повтора после release. `DW-WRITE-AUDIT` уже принимает блок `external_effects`, ведёт автоматические снимки и сверяет прирост счётчика с числом выполнений. Изменения в `studio-ops/*` и оснастке аудита для этого среза не требуются.
+- Добавить обработчик и его подключение в `node-contracts.mjs` / `node-contracts.d.ts`, `node-api.mjs`, `node-support.mjs`, `node-result-schema.mjs` и `user-results.mjs` по необходимости результата. Покрыть новый узел адресными тестами и справочником `references/nodes/exports.warehouse.md`. В базе `exports-warehouse-guards.test.mjs` уже проверяет отсутствие выходного чтения и запрет повтора после release. `DW-WRITE-AUDIT` уже принимает блок `external_effects`, ведёт автоматические снимки и сверяет прирост счётчика с числом выполнений. Изменения в `studio-ops/*` и оснастке аудита для этого среза не требуются.
 
 ### SQL для приватного `external_audit`
 
 `query`
 
 ```sql
+SET HEADING OFF;
 SELECT TRIM(PRODUCT_EXPORT) || '|' || CAST(AMOUNT AS VARCHAR(20)) AS KV
 FROM PRODUCT_EXPORT
-ORDER BY PRODUCT_EXPORT
+ORDER BY PRODUCT_EXPORT;
 ```
 
 `write_count_query`
 
 ```sql
+SET HEADING OFF;
 SELECT 'writes|' || CAST(COUNT(*) AS VARCHAR(20)) AS KV
 FROM TDDWCHANGELOG
-WHERE ENTITYID = 4
+WHERE ENTITYID = 4;
 ```
 
 Проекции проверены в SQL-предпросмотре Firebird 2.5.9. `parseIsqlKeyValueRows` ожидает одну пару на строку. Снимок счётчика содержит одну пару с целочисленным значением, а `run-check.py` сравнивает разность снимков до и после. Прямой вызов `isql` из этой среды недоступен. `acceptance/oracle.py --check` пересчитывает эффект из исходных строк и CSV без Studio и библиотек runtime. Модельный сценарий получает только `task.md` и CSV.

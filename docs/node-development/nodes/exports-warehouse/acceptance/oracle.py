@@ -17,7 +17,7 @@ def apply_last_write_wins(csv_path):
     after = dict(BEFORE)
     with csv_path.open(encoding="utf-8", newline="") as handle:
         for row in csv.DictReader(handle):
-            after[row["ProductKey"]] = str(int(row["Amount"]))
+            after[row["ProductKey"].strip()] = str(int(row["Amount"]))
     return dict(sorted(after.items()))
 
 
