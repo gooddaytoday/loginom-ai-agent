@@ -48,6 +48,8 @@ def _check_xlsx(xlsx_path: Path, expected: list[dict[str, str]]) -> tuple[bool, 
         return False, f"xlsx headers do not match fixture CSV: {header}"
     columns = {name: header.index(name.casefold()) for name in expected[0]}
     data_rows = [row for row in rows[1:] if any(cell is not None and str(cell).strip() != "" for cell in row)]
+    if any(cell is not None and str(cell).strip() != "" for row in data_rows for cell in row[len(header):]):
+        return False, "xlsx has non-empty cells outside header columns"
     if len(data_rows) != len(expected):
         return False, f"row_count mismatch: got={len(data_rows)} expected={len(expected)}"
     try:
@@ -127,13 +129,15 @@ def _check_final_top_ten(text: str, expected: list[dict[str, str]]) -> tuple[boo
             if matches(rows):
                 return True, success
 
-    labels = re.compile(r"(?:^|[\s,;])(orderid|region|category|amount)\s*[:=]\s*")
+    labels = re.compile(r"(?:^|[\s,;|/—–·•])(orderid|region|category|amount)\s*[:=]\s*")
+    trailing_separator = re.compile(r"(?:\s+[-—–/|·•]+|[,;|—–/·•]+)\s*$")
     rows = []
     for line in lines:
         parts = labels.split(line)
         names = parts[1::2]
         if len(names) == len(DATA_COLUMNS) and set(names) == DATA_COLUMNS:
-            values = [value.strip().rstrip(",;").rstrip() for value in parts[2::2]]
+            values = [trailing_separator.sub("", value).strip() for value in parts[2::2]]
+            values[-1] = values[-1].removesuffix(".").rstrip()
             rows.append(dict(zip(names, values)))
             if len(rows) == len(top_rows):
                 break

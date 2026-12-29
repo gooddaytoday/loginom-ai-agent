@@ -166,6 +166,7 @@ class TestS04Oracle(unittest.TestCase):
             (["#"], "PASS"),
             (["№"], "PASS"),
             (["#", "№"], "PASS"),
+            ([""], "FAIL"),
             (["Extra"], "FAIL"),
             (["#", "#"], "FAIL"),
             (["№", "№"], "FAIL"),
@@ -182,6 +183,16 @@ class TestS04Oracle(unittest.TestCase):
                 self.assertEqual(res["verdict"], verdict, res["failures"])
                 if verdict == "FAIL":
                     self.assertTrue(any(f.startswith("xlsx_matches_oracle:") for f in res["failures"]))
+
+    def test_xlsx_rejects_data_under_an_omitted_header_cell(self) -> None:
+        expected = oracle.oc.load_csv_rows(oracle.FIXTURE_CSV, delimiter=",")
+        ranked = sorted(expected, key=lambda row: float(row["Amount"]), reverse=True)
+        rows = [list(expected[0]), *[[*row.values(), 0] for row in ranked]]
+        with tempfile.TemporaryDirectory() as tmp:
+            xlsx = Path(tmp) / "table.xlsx"
+            _write_xlsx(xlsx, rows)
+            valid, detail = oracle._check_xlsx(xlsx, expected)
+            self.assertFalse(valid, detail)
 
     def test_final_answer_must_report_the_top_ten_complete_rows(self) -> None:
         fixture = Path(__file__).with_name("fixtures") / "sales_sample.csv"
@@ -258,11 +269,27 @@ class TestS04Oracle(unittest.TestCase):
                                    for row in data)
                 check(answer, valid)
 
-        for delimiter in (" ", "|", ","):
+        for delimiter in (" — ", "–", " - ", "|", "/", "·", "•"):
+            cases = ((rows, True), (swapped, False)) if delimiter == " — " else ((rows, True),)
+            for data, valid in cases:
+                with self.subTest(field_separator=delimiter, valid=valid):
+                    answer = "\n".join(
+                        f"{rank}. " + delimiter.join(f"{name}: {value}" for name, value in zip(columns, row))
+                        for rank, row in enumerate(data, 1)
+                    )
+                    check(answer, valid)
+
+        for delimiter in (" ", "|", ",", " — "):
             for data in (rows, swapped):
                 with self.subTest(headerless_delimiter=delimiter, swapped=data is swapped):
                     answer = "\n".join(delimiter.join(row) for row in data)
                     check(answer, False)
+
+    def test_final_answer_preserves_hyphenated_values_and_decimal_before_sentence_period(self) -> None:
+        expected = [{"OrderId": "617", "Region": "Северо-Запад", "Category": "ПО", "Amount": "24969.16"}]
+        text = "1. OrderId: 617 — Region: Северо-Запад — Category: ПО — Amount: 24969.16."
+        valid, detail = oracle._check_final_top_ten(text, expected)
+        self.assertTrue(valid, detail)
 
     def test_fail_without_an_open_detail_panel_with_rows(self) -> None:
         rows = [["OrderId", "Region", "Category", "Amount"], [2, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]
