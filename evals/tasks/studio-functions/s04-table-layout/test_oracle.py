@@ -85,7 +85,8 @@ def _write_xlsx(path: Path, rows: list[list[object]]) -> None:
 
 def _setup(
     tmp: Path, events: list[dict], xlsx_rows: list[list[object]] | None, *, export_view: str = "view-1",
-    export_hash: str | None = None, final_text: str = "| 2 | B | Y | 99 |\n| 3 | C | Z | 42.25 |\n| 1 | A | X | 10,50 |",
+    export_hash: str | None = None,
+    final_text: str = "| OrderId | Region | Category | Amount |\n| 2 | B | Y | 99 |\n| 3 | C | Z | 42.25 |\n| 1 | A | X | 10,50 |",
 ) -> tuple[dict, Path]:
     ep = tmp / "events.jsonl"
     sp = tmp / "stderr.txt"
@@ -158,12 +159,29 @@ def _detail_event(*, opened: bool = True, with_rows: bool = True) -> dict:
 
 
 class TestS04Oracle(unittest.TestCase):
-    def test_pass_case(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            rows = [["OrderId", "Region", "Category", "Amount"], [2.0, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]
-            kwargs, csv_path = _setup(Path(tmp), [_detail_event()], rows)
-            res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
-            self.assertEqual(res["verdict"], "PASS", res["failures"])
+    def test_xlsx_accepts_only_data_headers_and_unique_service_headers(self) -> None:
+        rows = [(2.0, "B", "Y", 99.0), (3, "C", "Z", 42.25), (1, "A", "X", 10.5)]
+        for service_headers, verdict in (
+            ([], "PASS"),
+            (["#"], "PASS"),
+            (["№"], "PASS"),
+            (["#", "№"], "PASS"),
+            (["Extra"], "FAIL"),
+            (["#", "#"], "FAIL"),
+            (["№", "№"], "FAIL"),
+            (["Region"], "FAIL"),
+        ):
+            with self.subTest(service_headers=service_headers), tempfile.TemporaryDirectory() as tmp:
+                header = ["OrderId", *service_headers, "Region", "Category", "Amount"]
+                data = [
+                    [order_id, *([rank] * len(service_headers)), region, category, amount]
+                    for rank, (order_id, region, category, amount) in enumerate(rows, 1)
+                ]
+                kwargs, csv_path = _setup(Path(tmp), [_detail_event()], [header, *data])
+                res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
+                self.assertEqual(res["verdict"], verdict, res["failures"])
+                if verdict == "FAIL":
+                    self.assertTrue(any(f.startswith("xlsx_matches_oracle:") for f in res["failures"]))
 
     def test_final_answer_must_report_the_top_ten_complete_rows(self) -> None:
         fixture = Path(__file__).with_name("fixtures") / "sales_sample.csv"
@@ -172,6 +190,8 @@ class TestS04Oracle(unittest.TestCase):
         ranked = sorted(data, key=lambda row: float(row[3]), reverse=True)
         xlsx_rows = [header, *[[int(order_id), region, category, float(amount)]
                                for order_id, region, category, amount in ranked]]
+        table_header = "| OrderId | Region | Category | Amount |"
+        divider = "| ---: | :--- | --- | ---: |"
         lines = []
         for index, (order_id, region, category, amount) in enumerate(ranked[:10]):
             value = f"{float(amount):,.2f}"
@@ -180,10 +200,10 @@ class TestS04Oracle(unittest.TestCase):
             lines.append(f"| {order_id} | {region} | {category} | {value} |")
         for label, answer, verdict in (
             ("empty", [], "FAIL"),
-            ("missing tenth row", lines[:9], "FAIL"),
-            ("missing cell", [lines[0].replace(ranked[0][2], ""), *lines[1:]], "FAIL"),
-            ("wrong order", lines[::-1], "FAIL"),
-            ("all rows", lines, "PASS"),
+            ("missing tenth row", [table_header, divider, *lines[:9]], "FAIL"),
+            ("missing cell", [table_header, divider, lines[0].replace(ranked[0][2], ""), *lines[1:]], "FAIL"),
+            ("wrong order", [table_header, divider, *lines[::-1]], "FAIL"),
+            ("all rows", [table_header, divider, *lines], "PASS"),
         ):
             with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
                 kwargs, _ = _setup(Path(tmp), [_detail_event()], xlsx_rows, final_text="\n".join(answer))
@@ -191,6 +211,58 @@ class TestS04Oracle(unittest.TestCase):
                 self.assertEqual(res["verdict"], verdict, res["failures"])
                 if verdict == "FAIL":
                     self.assertTrue(any(f.startswith("final_top_ten:") for f in res["failures"]))
+
+    def test_final_answer_binds_values_to_headers_or_labels(self) -> None:
+        fixture = Path(__file__).with_name("fixtures") / "sales_sample.csv"
+        with fixture.open(encoding="utf-8", newline="") as handle:
+            columns, *data = csv.reader(handle)
+        ranked = sorted(data, key=lambda row: float(row[3]), reverse=True)
+        xlsx_rows = [columns, *[[int(order_id), region, category, float(amount)]
+                                for order_id, region, category, amount in ranked]]
+        rows = ranked[:10]
+        swapped = [[order_id, category, region, amount] if order_id == "617"
+                   else [order_id, region, category, amount] for order_id, region, category, amount in rows]
+        self.assertNotEqual(swapped, rows)
+
+        def table(delimiter: str, header: list[str], data: list[list[str]]) -> str:
+            return "\n".join(delimiter.join(row) for row in (header, *data))
+
+        def check(answer: str, valid: bool) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                kwargs, _ = _setup(Path(tmp), [_detail_event()], xlsx_rows, final_text=answer)
+                res = oracle.evaluate(**kwargs, exit_code=0, csv_path=fixture)
+                self.assertEqual(res["verdict"], "PASS" if valid else "FAIL", res["failures"])
+                if not valid:
+                    self.assertTrue(any(f.startswith("final_top_ten:") for f in res["failures"]))
+
+        for delimiter in ("|", ",", "\t", ";"):
+            for data, valid in ((rows, True), (swapped, False)):
+                with self.subTest(delimiter=delimiter, valid=valid):
+                    check(table(delimiter, columns, data), valid)
+
+        reordered = [[str(rank), amount, category, order_id, region]
+                     for rank, (order_id, region, category, amount) in enumerate(rows, 1)]
+        check(table(" | ", ["rank", "AMOUNT", "category", "OrderId", "REGION"], reordered), True)
+        quoted_amounts = [[f'"{float(amount):,.2f}"', category, order_id, region]
+                          for order_id, region, category, amount in rows]
+        check(table(",", ["Amount", "Category", "OrderId", "Region"], quoted_amounts), True)
+
+        for labels, separator, data, valid in (
+            (columns, "=", rows, True),
+            (columns, ": ", rows, True),
+            (columns, "=", swapped, False),
+            (["OtherOrderId", *columns[1:]], "=", rows, False),
+        ):
+            with self.subTest(labels=labels, separator=separator, valid=valid):
+                answer = "\n".join(" ".join(f"{name}{separator}{value}" for name, value in zip(labels, row))
+                                   for row in data)
+                check(answer, valid)
+
+        for delimiter in (" ", "|", ","):
+            for data in (rows, swapped):
+                with self.subTest(headerless_delimiter=delimiter, swapped=data is swapped):
+                    answer = "\n".join(delimiter.join(row) for row in data)
+                    check(answer, False)
 
     def test_fail_without_an_open_detail_panel_with_rows(self) -> None:
         rows = [["OrderId", "Region", "Category", "Amount"], [2, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]

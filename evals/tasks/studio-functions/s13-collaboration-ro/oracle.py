@@ -37,7 +37,7 @@ def evaluate(
     leaks = oc.detect_secret_leaks([events["raw_text"], stderr_text, events["final_text"]], secrets)
 
     read_commands = {
-        "dock_collaboration_autosave": {"read"},
+        "dock_collaboration_autosave": {"read", "recovery_files"},
         "dock_collaboration_workspace": {
             "inspect_state", "inspect_publish", "inspect_password_dialog", "inspect_library_candidates",
         },

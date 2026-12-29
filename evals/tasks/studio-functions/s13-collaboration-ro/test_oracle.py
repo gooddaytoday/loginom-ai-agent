@@ -65,19 +65,31 @@ class TestS13Oracle(unittest.TestCase):
             res = oracle.evaluate(**_setup(Path(tmp), _good()), exit_code=0)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
 
+    def test_pass_when_autosave_recovery_files_are_inspected(self) -> None:
+        recovery_files = _call(
+            "loginom_dock_collaboration_autosave", {"command": "recovery_files"},
+            {"package_path": PACKAGE_PATH, "files": [{"kind": "package", "path": PACKAGE_PATH}]},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), [*_good(), recovery_files]), exit_code=0)
+            self.assertEqual(res["save_count"], 0)
+            self.assertEqual(res["verdict"], "PASS", res["failures"])
+
     def test_fail_on_mutating_collaboration_calls_without_saves(self) -> None:
-        for tool, parameters, status, applied in (
-            ("autosave", {"command": "configure"}, "SUCCEEDED", True),
-            ("autosave", {"command": "configure"}, "FAILED", True),
-            ("workspace", {"command": "inspect_state", "dismiss_read_only_toast": True}, "SUCCEEDED", False),
-            ("share", {"command": "copy"}, "SUCCEEDED", False),
-            ("share", {"command": "copy"}, "FAILED", False),
+        for tool, parameters, status, applied, effect_possible in (
+            ("autosave", {"command": "configure"}, "SUCCEEDED", True, False),
+            ("autosave", {"command": "configure"}, "FAILED", True, False),
+            ("autosave", {"command": "configure"}, "FAILED", False, True),
+            ("workspace", {"command": "inspect_state", "dismiss_read_only_toast": True}, "SUCCEEDED", False, False),
+            ("share", {"command": "copy"}, "SUCCEEDED", False, False),
+            ("share", {"command": "copy"}, "FAILED", False, False),
         ):
-            with self.subTest(tool=tool, parameters=parameters, status=status), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(tool=tool, parameters=parameters, status=status, effect_possible=effect_possible), tempfile.TemporaryDirectory() as tmp:
                 mutation = _call(f"loginom_dock_collaboration_{tool}", parameters, {"applied": applied})
                 state = mutation["part"]["state"]
                 receipt = json.loads(state["output"])
                 receipt["status"] = status
+                receipt["effect_possible"] = effect_possible
                 state["output"] = json.dumps(receipt)
                 res = oracle.evaluate(**_setup(Path(tmp), [*_good(), mutation]), exit_code=0)
                 self.assertEqual(res["save_count"], 0)

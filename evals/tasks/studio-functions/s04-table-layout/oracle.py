@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import csv
 import re
 import sys
 from pathlib import Path
@@ -13,6 +14,8 @@ import oracle_common as oc
 
 TASK_ID = "s04-table-layout"
 FIXTURE_CSV = Path(__file__).resolve().parent / "fixtures" / "sales_sample.csv"
+DATA_COLUMNS = {"orderid", "region", "category", "amount"}
+SERVICE_HEADERS = {"#", "№"}
 
 
 def _to_float(val: object) -> float:
@@ -40,8 +43,8 @@ def _check_xlsx(xlsx_path: Path, expected: list[dict[str, str]]) -> tuple[bool, 
     if len(rows) < 2:
         return False, f"xlsx too short: rows={len(rows)}"
     header = [str(cell or "").strip().casefold() for cell in rows[0]]
-    expected_header = [name.casefold() for name in expected[0]]
-    if sorted(header) != sorted(expected_header):
+    headers = set(header)
+    if len(headers) != len(header) or headers - SERVICE_HEADERS != {name.casefold() for name in expected[0]}:
         return False, f"xlsx headers do not match fixture CSV: {header}"
     columns = {name: header.index(name.casefold()) for name in expected[0]}
     data_rows = [row for row in rows[1:] if any(cell is not None and str(cell).strip() != "" for cell in row)]
@@ -77,38 +80,66 @@ def _amount_pattern(amount: str) -> str:
     return "(?:" + "|".join(variants) + ")"
 
 
+def _table_cells(line: str, delimiter: str) -> list[str]:
+    if delimiter == "|":
+        cells = line.strip().removeprefix("|").removesuffix("|").split("|")
+    else:
+        try:
+            cells = next(csv.reader([line], delimiter=delimiter, skipinitialspace=True, strict=True))
+        except csv.Error:
+            return []
+    return [cell.strip() for cell in cells]
+
+
 def _check_final_top_ten(text: str, expected: list[dict[str, str]]) -> tuple[bool, str]:
     if not text.strip() or not expected:
         return False, "final answer or fixture rows are missing"
     top_rows = sorted(expected, key=lambda row: _to_float(row["Amount"]), reverse=True)[:10]
-    # Keep one full record per line in the same order as the sorted table.
-    lines = iter(text.translate(str.maketrans("", "", "*`")).casefold().splitlines())
-    for rank, row in enumerate(top_rows, 1):
-        amount = re.compile(r"(?<![\w+-])(?<!\d[.,])" + _amount_pattern(row["Amount"]) + r"(?!\w|[.,]\d)")
-        fields = [
-            re.compile(r"(?<!\w)(?<!\d[.,])" + re.escape(row[name].strip().casefold()) + r"(?!\w|[.,]\d)")
-            for name in ("OrderId", "Region", "Category")
-        ]
-        for line in lines:
-            line = re.sub(r"^\s*\d+[.)]\s+", "", line)
-            if "|" in line:
-                cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-                if len(cells) == 5 and cells[0] == str(rank):
-                    cells = cells[1:]
-                if len(cells) == 4 and any(
-                    amount.fullmatch(cell)
-                    and all(any(field.fullmatch(value) for value in cells[:index] + cells[index + 1:])
-                            for field in fields)
-                    for index, cell in enumerate(cells)
-                ):
+    lines = text.translate(str.maketrans("", "", "*`")).casefold().splitlines()
+    success = f"reported_rows={len(top_rows)}"
+
+    def matches(rows: list[dict[str, str]]) -> bool:
+        return len(rows) == len(top_rows) and all(
+            all(actual.get(name.casefold()) == row[name].strip().casefold() for name in ("OrderId", "Region", "Category"))
+            and re.fullmatch(_amount_pattern(row["Amount"]), actual.get("amount", ""))
+            for actual, row in zip(rows, top_rows)
+        )
+
+    for index, line in enumerate(lines):
+        for delimiter in "|,\t;":
+            if delimiter not in line:
+                continue
+            header = _table_cells(line, delimiter)
+            names = set(header)
+            if len(names) != len(header) or names - (SERVICE_HEADERS | {"rank"}) != DATA_COLUMNS:
+                continue
+            start = index + 1
+            if delimiter == "|" and start < len(lines):
+                divider = _table_cells(lines[start], delimiter)
+                if len(divider) == len(header) and all(re.fullmatch(r":?-+:?", cell) for cell in divider):
+                    start += 1
+            rows = []
+            for data_line in lines[start:start + len(top_rows)]:
+                cells = _table_cells(data_line, delimiter)
+                if len(cells) != len(header):
                     break
-            else:
-                found = amount.search(line)
-                if found and all(field.search(line[:found.start()] + " " + line[found.end():]) for field in fields):
-                    break
-        else:
-            return False, f"missing or out-of-order row at rank {rank}"
-    return True, f"reported_rows={len(top_rows)}"
+                rows.append(dict(zip(header, cells)))
+            if matches(rows):
+                return True, success
+
+    labels = re.compile(r"(?:^|[\s,;])(orderid|region|category|amount)\s*[:=]\s*")
+    rows = []
+    for line in lines:
+        parts = labels.split(line)
+        names = parts[1::2]
+        if len(names) == len(DATA_COLUMNS) and set(names) == DATA_COLUMNS:
+            values = [value.strip().rstrip(",;").rstrip() for value in parts[2::2]]
+            rows.append(dict(zip(names, values)))
+            if len(rows) == len(top_rows):
+                break
+    if matches(rows):
+        return True, success
+    return False, "missing, incorrect or out-of-order rows under the reported headers or labels"
 
 
 def evaluate(
