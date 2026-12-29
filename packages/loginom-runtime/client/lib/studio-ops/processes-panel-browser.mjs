@@ -87,12 +87,16 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
       while (/[.,;!?)}\]]/.test(value[next] ?? '')) next++;
       const gap = whitespace.test(value[next]);
       if (lineEnd(value[next])) return {end: index, closed: true};
-      candidate = gap || reasonAt(value, next) ? index : -1;
-      separated = candidate !== -1 && (next > index + 1 || reasonAt(value, next));
-      if (gap && !separated) {
+      const reason = reasonAt(value, next);
+      let reliable = reason || (gap && next > index + 1);
+      if (gap && !reliable) {
         while (!lineEnd(value[next]) && whitespace.test(value[next])) next++;
-        separated = value[next] === '(';
+        reliable = value[next] === '(';
       }
+      // An apostrophe in the reason can precede a letter or a space.
+      if (separated && !reliable) continue;
+      candidate = gap || reason ? index : -1;
+      separated = reliable;
     }
     // Whitespace alone can follow an apostrophe in a truncated filename.
     return separated ? {end: candidate, closed: true} : {end: index, closed: false};

@@ -577,9 +577,7 @@ test('copies exactly the cleaned technical details only on explicit request', as
   }
 });
 
-async function assertQuotedPathRedacted(path, reason, prefix = 'Read ') {
-  const message = `${prefix}'${path}'${reason}`;
-  const cleaned = `${prefix}'[redacted-path]'${reason}`;
+async function assertProcessErrorRedacted(message, cleaned) {
   const {f} = mountProcessError(message, message + '\nTestError');
   const inspected = await f.run('inspect');
   assert.equal(inspected.status, 'SUCCEEDED', JSON.stringify(inspected.error));
@@ -611,8 +609,36 @@ async function assertQuotedPathRedacted(path, reason, prefix = 'Read ') {
   });
 }
 
+async function assertQuotedPathRedacted(path, reason, prefix = 'Read ') {
+  await assertProcessErrorRedacted(`${prefix}'${path}'${reason}`, `${prefix}'[redacted-path]'${reason}`);
+}
+
 test('redacts the full quoted path with an apostrophe and colon in its name', async () => {
   await assertQuotedPathRedacted(['', 'fixture', "Owner's log: April.xlsx"].join('/'), ': access denied');
+});
+
+test('preserves the full reason with an apostrophe after a quoted path', async () => {
+  const path = ['', 'fixture', 'April.xlsx'].join('/');
+  await assertQuotedPathRedacted(path, ": can't open the workbook.");
+  await assertQuotedPathRedacted(['', 'fixture', "O'Brien", 'April.xlsx'].join('/'), ": can't open.");
+  await assertQuotedPathRedacted(path, ": users' table locked.");
+});
+
+test('redacts through the last reliable quoted path boundary', async () => {
+  await assertQuotedPathRedacted(['', 'fixture', "April.xlsx': 'other"].join('/'), ': detail');
+});
+
+test('redacts a quoted path with an apostrophe before whitespace through its verified end', async () => {
+  const path = ['', 'fixture', "a' b.xlsx"].join('/');
+  await assertProcessErrorRedacted(`Read '${path}`, "Read '[redacted-path]");
+  await assertQuotedPathRedacted(path, ' (disk I/O)');
+  await assertQuotedPathRedacted(path, '');
+});
+
+test('redacts both single-quoted paths in one message', async () => {
+  const first = ['', 'fixture', 'April.xlsx'].join('/');
+  const second = ['', 'fixture', "a' b.xlsx"].join('/');
+  await assertProcessErrorRedacted(`Tried '${first}' and '${second}'`, "Tried '[redacted-path]' and '[redacted-path]'");
 });
 
 test('preserves the diagnostic suffix containing a slash after a quoted path', async () => {
