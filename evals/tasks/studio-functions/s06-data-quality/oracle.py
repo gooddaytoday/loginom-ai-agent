@@ -142,6 +142,14 @@ def check_case(events, package_path):
             if out is not None and card == card_key(out) and out.get("active_tab") == "summary":
                 summary = out
             continue
+        if action == "view":
+            # Switching tabs or units can have a UI effect and keep the calculation valid.
+            if (out is not None and card == card_key(out) and ready(out)
+                    and out.get("changed") is not True and out.get("summary_ready") is not False):
+                continue
+            card = None
+            summary = {}
+            continue
         receipt = call["receipt"] or {}
         if out is not None and action in ("calculate", "configure"):
             reply_card = card_key(out)

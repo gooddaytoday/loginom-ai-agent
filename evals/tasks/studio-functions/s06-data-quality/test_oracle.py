@@ -136,8 +136,6 @@ class QualityOracleTest(unittest.TestCase):
             ("configure", {"status": "FAILED", "effect_possible": False}, "FAIL"),
             ("configure", {"effect_possible": False}, "PASS"),
             ("configure", {"effect_possible": True}, "FAIL"),
-            ("view", {"effect_possible": True}, "FAIL"),
-            ("view", {"effect_possible": False}, "PASS"),
             ("read", None, "PASS"),
         ):
             with self.subTest(action=action, receipt_patch=receipt_patch):
@@ -148,6 +146,33 @@ class QualityOracleTest(unittest.TestCase):
                     del state["output"]
                 else:
                     state["output"] = json.dumps({**json.loads(state["output"]), **receipt_patch})
+                result = evaluate_quality(quality_events() + [event])
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_view_preserves_the_summary_only_with_confirmed_ready_card(self):
+        for snapshot, receipt_patch, expected in (
+            ({}, {}, "PASS"),
+            ({}, {"effect_possible": False}, "PASS"),
+            ({"ready": False}, {}, "FAIL"),
+            ({"calculating": True}, {}, "FAIL"),
+            ({"changed": True}, {"effect_possible": False}, "FAIL"),
+            ({"summary_ready": False}, {}, "FAIL"),
+            ({"view_guid": "another-card"}, {}, "FAIL"),
+            ({}, {"status": "AMBIGUOUS"}, "FAIL"),
+            ({}, {"status": "FAILED"}, "FAIL"),
+            ({}, {"operation_id": "unrelated-operation"}, "FAIL"),
+            ({}, None, "FAIL"),
+        ):
+            with self.subTest(snapshot=snapshot, receipt_patch=receipt_patch):
+                event = configure_event(
+                    action="view", tab="summary", units="absolute",
+                    snapshot={"units": "absolute", "dataset": None, "fields": None, **snapshot},
+                )
+                state = event["part"]["state"]
+                if receipt_patch is None:
+                    del state["output"]
+                else:
+                    state["output"] = json.dumps({**json.loads(state["output"]), "effect_possible": True, **receipt_patch})
                 result = evaluate_quality(quality_events() + [event])
                 self.assertEqual(result["verdict"], expected, result["failures"])
 
