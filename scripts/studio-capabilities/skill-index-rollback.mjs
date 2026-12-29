@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {join, posix} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {basename, dirname, join, resolve} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const DOMAIN_FILES = [
   ['registry-storage.mjs', 'STORAGE_STUDIO_OPS'],
@@ -66,8 +66,13 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   ) {
     throw new Error('Root registry.mjs is not a complete 12-domain aggregator; rollback already applied?');
   }
+  const expectedOpsFiles = new Set([
+    ...DOMAIN_FILES.map(([fileName]) => fileName),
+    ...DOMAIN_FILES.map(([fileName]) => fileName.replace(/\.mjs$/, '.manifest.json')),
+    'core-reserved-identities.json',
+  ]);
   const suffix = rootSrc.slice(suffixIdx + 3);
-  if (suffixReferencesDeletedRegistryFile(suffix)) {
+  if (suffixReferencesDeletedRegistryFile(suffix, rootPath, expectedOpsFiles)) {
     throw new Error('Root registry.mjs suffix references a domain registry file');
   }
 
@@ -75,11 +80,6 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   if (missingDomainFiles.length > 0) {
     throw new Error(`Missing domain registry files before rollback: ${missingDomainFiles.join(', ')}`);
   }
-  const expectedOpsFiles = new Set([
-    ...DOMAIN_FILES.map(([fileName]) => fileName),
-    ...DOMAIN_FILES.map(([fileName]) => fileName.replace(/\.mjs$/, '.manifest.json')),
-    'core-reserved-identities.json',
-  ]);
   const unexpectedDomainFiles = readdirSync(opsDir)
     .filter(name => /^registry-.+\.(?:mjs|manifest\.json)$/.test(name) && !expectedOpsFiles.has(name))
     .toSorted();
@@ -260,10 +260,8 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
 
   // --- Phase 2: All validations succeeded; apply writes and removals. ---
   writeFileSync(rootPath, monoRegistry, 'utf8');
-  for (const name of readdirSync(opsDir)) {
-    if (/^registry-.+\.(?:mjs|manifest\.json)$/.test(name) || name === 'core-reserved-identities.json') {
-      rmSync(join(opsDir, name), {force: true});
-    }
+  for (const name of expectedOpsFiles) {
+    rmSync(join(opsDir, name), {force: true});
   }
   if (pendingWrites.length > 0) {
     mkdirSync(join(skillDir, 'references'), {recursive: true});
@@ -279,7 +277,11 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   return report;
 }
 
-const DELETED_REGISTRY_FILE_RE = /^(?:registry-.+\.(?:mjs|manifest\.json)|core-reserved-identities\.json)$/;
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete',
+  'new', 'of', 'await', 'yield', 'else', 'do', 'export', 'default',
+]);
+const PAREN_REGEX_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
 
 function unescapeJsLiteral(raw) {
   return raw.replace(/\\(?:\r\n|[\r\n]|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))/g, (match, uBrace, u4, x2, ch) => {
@@ -301,24 +303,42 @@ function unescapeJsLiteral(raw) {
   });
 }
 
-function referencesDeletedRegistryFile(value) {
-  const clean = value.split(/[?#]/, 1)[0].replaceAll('\\', '/');
-  const base = posix.basename(posix.normalize(clean));
-  return DELETED_REGISTRY_FILE_RE.test(base);
+function referencesDeletedRegistryFile(value, rootUrl, resolvedOpsDir, expectedOpsFiles) {
+  if (!value || !value.trim()) return false;
+  let resolvedPath;
+  try {
+    const url = new URL(value, rootUrl);
+    if (url.protocol !== 'file:') return false;
+    resolvedPath = fileURLToPath(url);
+  } catch {
+    return false;
+  }
+  if (resolve(dirname(resolvedPath)) !== resolvedOpsDir) return false;
+  const base = basename(resolvedPath);
+  return expectedOpsFiles.has(base) || /^registry-.+\.(?:mjs|manifest\.json)$/.test(base);
 }
 
-function suffixReferencesDeletedRegistryFile(suffix) {
+function suffixReferencesDeletedRegistryFile(suffix, rootPath, expectedOpsFiles) {
   const literals = [];
   collectStringLiterals(suffix, 0, suffix.length, literals, false);
-  return literals.some(raw => referencesDeletedRegistryFile(unescapeJsLiteral(raw)));
+  const rootUrl = pathToFileURL(rootPath);
+  const resolvedOpsDir = resolve(dirname(rootPath));
+  return literals.some(raw => referencesDeletedRegistryFile(unescapeJsLiteral(raw), rootUrl, resolvedOpsDir, expectedOpsFiles));
 }
 
 function collectStringLiterals(src, start, end, out, stopOnBrace) {
   let i = start;
   let braceDepth = 0;
+  let canStartRegex = true;
+  let lastKeyword = '';
+  const parenRegexStack = [];
   while (i < end) {
     const ch = src[i];
     const next = src[i + 1];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
     if (ch === '/' && next === '/') {
       i += 2;
       while (i < end && src[i] !== '\n' && src[i] !== '\r') i += 1;
@@ -330,12 +350,47 @@ function collectStringLiterals(src, start, end, out, stopOnBrace) {
       i += 2;
       continue;
     }
+    if (ch === '/') {
+      if (canStartRegex) {
+        let j = i + 1;
+        let inClass = false;
+        let closed = false;
+        while (j < end && src[j] !== '\n' && src[j] !== '\r') {
+          if (src[j] === '\\') {
+            if (j + 1 < end && src[j + 1] !== '\n' && src[j + 1] !== '\r') {
+              j += 2;
+              continue;
+            }
+            break;
+          }
+          if (src[j] === '[') inClass = true;
+          else if (src[j] === ']') inClass = false;
+          else if (src[j] === '/' && !inClass) {
+            closed = true;
+            j += 1;
+            break;
+          }
+          j += 1;
+        }
+        if (closed) {
+          while (j < end && /[A-Za-z]/.test(src[j])) j += 1;
+          i = j;
+          canStartRegex = false;
+          lastKeyword = '';
+          continue;
+        }
+      }
+      i += 1;
+      canStartRegex = true;
+      lastKeyword = '';
+      continue;
+    }
     if (ch === "'" || ch === '"') {
       const quote = ch;
       let j = i + 1;
-      while (j < end) {
+      while (j < end && src[j] !== '\n' && src[j] !== '\r') {
         if (src[j] === '\\') {
-          j += 2;
+          j += src[j + 1] === '\r' && src[j + 2] === '\n' ? 3 : 2;
           continue;
         }
         if (src[j] === quote) break;
@@ -343,6 +398,8 @@ function collectStringLiterals(src, start, end, out, stopOnBrace) {
       }
       out.push(src.slice(i + 1, j));
       i = j + 1;
+      canStartRegex = false;
+      lastKeyword = '';
       continue;
     }
     if (ch === '`') {
@@ -351,7 +408,7 @@ function collectStringLiterals(src, start, end, out, stopOnBrace) {
       let quasiStart = j;
       while (j < end) {
         if (src[j] === '\\') {
-          j += 2;
+          j += src[j + 1] === '\r' && src[j + 2] === '\n' ? 3 : 2;
           continue;
         }
         if (src[j] === '$' && src[j + 1] === '{') {
@@ -373,16 +430,73 @@ function collectStringLiterals(src, start, end, out, stopOnBrace) {
         j += 1;
       }
       i = j;
+      canStartRegex = false;
+      lastKeyword = '';
       continue;
     }
-    if (stopOnBrace) {
-      if (ch === '{') {
-        braceDepth += 1;
-      } else if (ch === '}') {
-        if (braceDepth === 0) return i + 1;
-        braceDepth -= 1;
-      }
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      i += 2;
+      lastKeyword = '';
+      continue;
     }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < end && /[A-Za-z0-9_$]/.test(src[j])) j += 1;
+      const word = src.slice(i, j);
+      lastKeyword = word;
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
+      i = j;
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1;
+      while (j < end && /[0-9A-Za-z_.]/.test(src[j])) j += 1;
+      lastKeyword = '';
+      canStartRegex = false;
+      i = j;
+      continue;
+    }
+    if (ch === '(') {
+      parenRegexStack.push(PAREN_REGEX_KEYWORDS.has(lastKeyword));
+      lastKeyword = '';
+      canStartRegex = true;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      canStartRegex = Boolean(parenRegexStack.pop());
+      lastKeyword = '';
+      i += 1;
+      continue;
+    }
+    if (ch === ']') {
+      canStartRegex = false;
+      lastKeyword = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '{') {
+      if (stopOnBrace) braceDepth += 1;
+      canStartRegex = true;
+      lastKeyword = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '}') {
+      if (stopOnBrace && braceDepth === 0) return i + 1;
+      if (stopOnBrace) braceDepth -= 1;
+      canStartRegex = true;
+      lastKeyword = '';
+      i += 1;
+      continue;
+    }
+    if (',;:?=!&|^~+-*%<>['.includes(ch)) {
+      canStartRegex = true;
+      lastKeyword = '';
+      i += 1;
+      continue;
+    }
+    lastKeyword = '';
     i += 1;
   }
   return i;

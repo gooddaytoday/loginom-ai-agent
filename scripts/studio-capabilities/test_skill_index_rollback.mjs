@@ -201,9 +201,13 @@ test('rollback rejects obfuscated/extra suffix references and unexpected domain 
   const cases = [
     ["export const extra = () => import('./registry-extra.v2.mjs');\n", /suffix references a domain registry/],
     ["import './registry-stor\\u0061ge.mjs';\n", /suffix references a domain registry/],
+    ["import './registry-stor%61ge.mjs';\n", /suffix references a domain registry/],
+    ["import './registry-storage.mjs ';\n", /suffix references a domain registry/],
     ["import './sub/../registry-storage.mjs?v=1';\n", /suffix references a domain registry/],
     ["export const load = name => import(`./registry-${name}.mjs`);\n", /suffix references a domain registry/],
     ["import './core-reserved-identities.json';\n", /suffix references a domain registry/],
+    ["const re = /'/g;\nimport './registry-storage.mjs';\n", /suffix references a domain registry/],
+    ["if (typeof globalThis === 'object') /'/g;\nimport './registry-storage.mjs';\n", /suffix references a domain registry/],
   ];
   for (const [suffix, pattern] of cases) {
     const dir = cloneFixture(t);
@@ -228,11 +232,11 @@ test('rollback rejects obfuscated/extra suffix references and unexpected domain 
   assert.equal(readFileSync(regUnexpectedPath, 'utf8'), regUnexpectedBefore);
   assert.equal(readdirSync(opsUnexpected).filter(n => /^registry-.+\.mjs$/.test(n)).length, 13);
 
-  // Positive case: unrelated filename containing registry-storage.mjs substring and comments mentioning it must succeed.
+  // Positive case: subdir core-reserved-identities.json, unrelated filename, division, and comment mentioning registry-storage.mjs must succeed.
   const dirOk = cloneFixture(t);
   const opsOk = join(dirOk, 'packages/loginom-runtime/client/lib/studio-ops');
   const regOkPath = join(opsOk, 'registry.mjs');
-  const okSuffix = "\nexport const helperPath = './other-registry-storage.mjs'; // registry-storage.mjs comment\n";
+  const okSuffix = "\nimport './fixtures/core-reserved-identities.json' with { type: 'json' };\nexport const ratio = 1 / 2;\nexport const helperPath = './other-registry-storage.mjs'; // registry-storage.mjs comment\n";
   writeFileSync(regOkPath, `${readFileSync(regOkPath, 'utf8')}${okSuffix}`, 'utf8');
   const report = rollbackStudioRouting(dirOk, {with2249: false});
   assert.equal(report.symbols, 106);
