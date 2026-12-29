@@ -13,6 +13,7 @@ import {readPreparedNodeContext} from '../lib/node-context.mjs';
 import {readUserVariablesSnapshot} from '../lib/crosstable-variables.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {installLogoutMenu} from './support/logout-menu.mjs';
 
 for (const [label,status,effect_possible,proofOverrides,refusal] of [
  ['possible effect','AMBIGUOUS',true,{},/does not prove/],
@@ -207,8 +208,8 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   map.HasRunningNodes=()=>false;map.FServerConnection.Session.IsPackageModified=async()=>false;
   map.ClosePackage=async node=>{assert.equal(node,map.PackageNodes.Items(0));closed++;map.PackageNodes.Count=0;page.active=false;return true;};
   page.waitForFunction=async fn=>{for(let i=0;i<8;i++){if(fn())return;await Promise.resolve();}throw Error('Native close did not settle');};
-  page.locator=s=>({locator(){return this;},async waitFor(){},async click(){if(s.includes('btnLogOut'))loggedOut=true;},
-   async innerText(){return 'save-user';},async isVisible(){return !loggedOut;}});
+  page.locator=()=>({locator(){return this;},async waitFor(){},async click(){},async isVisible(){return !loggedOut;}});
+  installLogoutMenu(page,page.context.document,()=>map.FServerConnection.UserName,()=>{loggedOut=true;});
   const cleanup=await page.execute(makePackageCleanupCode({sessionId:'save-session',documentId:'doc',account:'save-user',packagePath:path,
    loginomUrl:'https://loginom.invalid/app',loginomBuild:'7.4.2',tabTid:continuation.workflow_ref.tab_tid}));
   assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify(cleanup));assert.equal(closed,1);assert.equal(loggedOut,true);assert.equal(page.saveWrites,1);
@@ -1134,8 +1135,8 @@ test('ambiguous REST reopen then overwrite and native cleanup: '+fault,async()=>
   for(let i=0;i<8;i++){if(fn())return;await Promise.resolve();}
   throw Error('External native close did not settle');
  };
- page.locator=selector=>({locator(){return this;},async waitFor(){},
-  async click(){if(selector.includes('btnLogOut'))loggedOut=true;},async innerText(){return 'save-user';},async isVisible(){return !loggedOut;}});
+ page.locator=()=>({locator(){return this;},async waitFor(){},async click(){},async isVisible(){return !loggedOut;}});
+ installLogoutMenu(page,page.context.document,()=>m.FServerConnection.UserName,()=>{loggedOut=true;});
  const cleanup=await page.execute(makePackageCleanupCode({sessionId:'save-session',documentId:'doc',account:'save-user',
   packagePath:path,loginomUrl:'https://loginom.invalid/app',loginomBuild:'7.4.2',
   tabTid:second?.output.workflow_continuations[0]?.workflow_ref.tab_tid??oldTab.getAttribute('data-tid')}));

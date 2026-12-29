@@ -7,6 +7,7 @@ import {makePackageCleanupCode,parsePackageCleanupResult} from '../lib/package-c
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {compactActionResult} from '../lib/user-results.mjs';
 import {closeManagedResources} from '../../src/managed-resources-close.mjs';
+import {installLogoutMenu} from './support/logout-menu.mjs';
 
 const ids={document_id:'document',workflow_id:'scenario'};
 const workflow_ref={workflow_id:ids.workflow_id,prefix:'MF;TF',tab_tid:'scenario-tab',navigation_path:[]};
@@ -668,9 +669,12 @@ test('CLI shutdown handles a released scenario launch with cancellation '+cancel
   page.locator=query=>({
     locator:()=>page.locator(query),
     waitFor:async({state})=>assert.ok(state==='detached'?!tab.isConnected:loggedOut),
-    innerText:async()=>map.FServerConnection.UserName,
     isVisible:async()=>!loggedOut,
-    click:async()=>{if(query.includes('btnLogOut')){calls.push(['logout']);loggedOut=true;}},
+    click:async()=>assert.match(query,/btnAvatar/),
+  });
+  installLogoutMenu(page,browser.document,()=>map.FServerConnection.UserName,()=>{
+    calls.push(['logout']);
+    loggedOut=true;
   });
   page.waitForTimeout=ms=>ms<=100?new Promise(resolve=>setTimeout(resolve,ms)):new Promise(()=>{});
   page.waitForFunction=async fn=>{

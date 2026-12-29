@@ -23,6 +23,7 @@ import {createActionRuntime} from '../lib/executor.mjs';
 import {closeManagedResources} from '../../src/managed-resources-close.mjs';
 import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
+import {installLogoutMenu} from './support/logout-menu.mjs';
 
 const op=findStudioOp('dock_derived_component');
 const origin='https://studio.example';
@@ -523,11 +524,13 @@ function fixture({
         assert.equal(state,'detached');assert.equal(tab.isConnected,false);
       }};
       if (tid==='MF;cntMain;tlbMainToolbar;btnAvatar') return {click:async()=>shutdown.push('avatar'),isVisible:async()=>conn.Connected};
-      if (tid==='MF;AppMenuForm;p.h;p.t') return {innerText:async()=>conn.UserName};
-      if (tid==='MF;AppMenuForm;btnLogOut') return {click:async()=>{shutdown.push('logout');conn.Connected=false;}};
       if (tid==='LoginForm;Login;edtUsername') return {locator:()=>({waitFor:async()=>assert.equal(conn.Connected,false)})};
       throw Error('Unexpected shutdown locator: '+tid);
     };
+    installLogoutMenu(page,context.document,()=>conn.UserName,()=>{
+      shutdown.push('logout');
+      conn.Connected=false;
+    });
   }
   const observe={action_key:'workspace.observe',action_revision:'1',operation_id:'read-ui',phase:'observed',status:'SUCCEEDED',
     effect_possible:false,error:null,trace:[],output:{origin,loginom_build:'7.4.2',authenticated:true,workflow_ref:workflowRef,ui:{elements:[]}}};

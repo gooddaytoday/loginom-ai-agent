@@ -5,6 +5,7 @@ import {createActionRuntime} from '../lib/executor.mjs';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {installLogoutMenu} from './support/logout-menu.mjs';
 
 const prefix='MF;TF';
 const diagramTid=prefix+';ModelForm;cmpDiagram';
@@ -139,6 +140,7 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
     get activeElement(){return stage==='form'?formGrid:null;},elementFromPoint:()=>stage==='preview'?firstCell:hit};
   const location={origin:'https://example.test',pathname:'/'};
   const context=vm.createContext({document,location,Ext:{getCmp:id=>components.get(id)},innerWidth:100,innerHeight:100,TextEncoder,
+    getComputedStyle:el=>({visibility:el.checkVisibility()?'visible':'hidden'}),
     bg:{app:{Version:'7.4.2',ModelForm:model.constructor,Application:{FInstance:{FMainForm:main}}},
       IBGDataTree:{__riid:101},select:value=>value,selectAsync:async value=>callback=>{callback(value);}}});
   const BrowserMap=vm.runInContext('Map',context);
@@ -171,14 +173,13 @@ function fixture({kind='table',values=[17],dataType=typeof values[0]==='string'?
     locator(selector){
       return {locator:()=>({waitFor:async()=>assert.equal(loggedOut,true)}),
         waitFor:async({state})=>{assert.equal(state,'detached');assert.equal(document.contains(tab),false);},
-        innerText:async()=>connection.UserName,isVisible:async()=>!loggedOut,
-        click:async()=>{
-          if(selector.includes('btnAvatar'))return;
-          assert.match(selector,/MF;AppMenuForm;btnLogOut/);
-          effects.push('logout');
-          loggedOut=true;
-        }};
+        isVisible:async()=>!loggedOut,
+        click:async()=>assert.match(selector,/btnAvatar/)};
     }};
+  installLogoutMenu(page,document,()=>connection.UserName,()=>{
+    effects.push('logout');
+    loggedOut=true;
+  });
   vm.runInContext('Date',context).now=()=>Date.now()+elapsed;
   hit=selectionOverlay?highlight:portEl;
   const workspace={loginomUrl:'https://example.test/',metadata:{workspaceReady:true,sessionId:'session',workflowRef:ref,
