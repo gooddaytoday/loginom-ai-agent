@@ -168,8 +168,14 @@ class TestOracle(unittest.TestCase):
         with ZipFile(Path(__file__).with_name("fixtures") / PACKAGE) as archive:
             return ET.fromstring(archive.read("Unit_0/Unit.xml"))
 
+    def test_seed_places_xsd_card_only_in_connections(self):
+        unit = self.fixture_unit()
+        item = f'Item[@Guid="{CARD}"]'
+        self.assertIsNotNone(unit.find(f"Connections/Nodes/{item}"), "XSD card missing from Connections/Nodes")
+        self.assertIsNone(unit.find(f"WorkFlow/Nodes/{item}"), "XSD card present in WorkFlow/Nodes")
+
     def test_seed_contains_the_card_and_both_schema_files(self):
-        card = self.fixture_unit().find(f'WorkFlow/Nodes/Item[@Guid="{CARD}"]')
+        card = self.fixture_unit().find(f'Connections/Nodes/Item[@Guid="{CARD}"]')
         self.assertIsNotNone(card)
         paths = card.findall("Component/Engine/Connection/XSDFiles/I")
         self.assertEqual([item.text for item in paths], [f"/qa_designer/inputs/{name}" for name in INPUT_FILES])
