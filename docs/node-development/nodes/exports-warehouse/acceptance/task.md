@@ -1,3 +1,4 @@
-Загрузи данные из приложенного файла `products-input.csv` в измерение Product тестового хранилища Deductor Warehouse (Firebird).
-Выполни загрузку в хранилище один раз (это задание именно на запись данных, а не только на настройку узла).
+Импортируй `products-input.csv` как CSV с заголовком и разделителем-запятой.
+Загрузи строки в изолированное измерение ProductExport (`PRODUCT_EXPORT`) тестового хранилища Deductor Warehouse (Firebird). Свяжи `ProductKey` с ключом ProductExport, а `Amount` с атрибутом Amount.
+Выполни экспорт один раз.
 Сохрани пакет в {{PACKAGE_PATH}}.

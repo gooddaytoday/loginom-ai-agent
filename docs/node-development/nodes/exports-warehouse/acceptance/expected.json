@@ -1,5 +1,5 @@
 {
-  "package_path": "/own/exports-warehouse-draft.lgp",
+  "package_path": "/own/exports-warehouse.lgp",
   "nodes": [
     {"type": "exports.warehouse"}
   ],
