@@ -954,6 +954,21 @@ test("a record without the agent's words shows the settings themselves, three li
   ])
 })
 
+const further = "Остальные правки копии — ниже, в списке «Другие изменения в копии»."
+
+test("a finding whose nodes are as they were points to the edits of the copy that belong to no finding", async ({ page }) => {
+  await fixedCopy(page, [totals], { review: "changes", items: [totalsFixed] })
+  await expect(finding(resultCard(page), "totals")).toContainText(`${noEdits} ${further}`)
+  await expect(resultCard(page).getByRole("button", { name: /^Другие изменения в копии/ })).toBeVisible()
+})
+
+test("a finding whose nodes are as they were points nowhere when every edit of the copy has its finding", async ({ page }) => {
+  const changed = { ...source, nodes: [{ label: "Импорт продаж", guid: "fc23ee66-98eb-4909-97f6-ec3cf3ccb07d" }] }
+  await fixedCopy(page, [changed, totals], { review: "encoding", items: [sourceUnchecked, totalsFixed] })
+  await expect(finding(resultCard(page), "totals")).toContainText(noEdits)
+  await expect(resultCard(page).getByText(further)).toHaveCount(0)
+})
+
 test("a new name alone does not pass for a fix, unless the name was the finding", async ({ page }) => {
   const node = { label: "Все товарные строки", guid: "fb12eb1c-3a45-42b6-9bd2-2b3dea38de4e" }
   const wrong = about("rows", "Строки считаются дважды", node)
