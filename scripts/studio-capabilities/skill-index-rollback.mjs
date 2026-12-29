@@ -28,15 +28,14 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   const skillDir = join(repoRoot, 'packages/product/skills/loginom-automation');
   const studioDir = join(skillDir, 'references/studio');
 
-  // 1. Dynamically merge ALL current domain registries (preserving multi-symbol imports & post-PR1 ops).
+  // --- Phase 1: Validate ALL inputs and construct outputs strictly in memory before touching disk. ---
   const rootPath = join(opsDir, 'registry.mjs');
+  if (!existsSync(rootPath)) {
+    throw new Error('Missing root registry.mjs');
+  }
   const rootSrc = readFileSync(rootPath, 'utf8');
   if (!/\.\.\.[A-Z_]+_STUDIO_OPS/.test(rootSrc)) {
     throw new Error('Root registry.mjs is not a domain aggregator; rollback already applied?');
-  }
-  const missingDomainFiles = DOMAIN_FILES.map(([fileName]) => fileName).filter(fileName => !existsSync(join(opsDir, fileName)));
-  if (missingDomainFiles.length > 0) {
-    throw new Error(`Missing domain registry files before rollback: ${missingDomainFiles.join(', ')}`);
   }
   const freezeMarker = 'export const STUDIO_OPS = Object.freeze([';
   const freezeIdx = rootSrc.indexOf(freezeMarker);
@@ -45,28 +44,55 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     throw new Error('Cannot parse root registry.mjs aggregator');
   }
   const suffix = rootSrc.slice(suffixIdx + 3);
+
+  const missingDomainFiles = DOMAIN_FILES.map(([fileName]) => fileName).filter(fileName => !existsSync(join(opsDir, fileName)));
+  if (missingDomainFiles.length > 0) {
+    throw new Error(`Missing domain registry files before rollback: ${missingDomainFiles.join(', ')}`);
+  }
+
   const groupedImports = new Map();
   const orderedSymbols = [];
-  for (const [fileName] of DOMAIN_FILES) {
+  for (const [fileName, expectedExport] of DOMAIN_FILES) {
     const filePath = join(opsDir, fileName);
     const text = readFileSync(filePath, 'utf8');
-    const declIdx = text.indexOf('export const ');
-    const importsPart = declIdx >= 0 ? text.slice(0, declIdx) : text;
+    const declMarker = `export const ${expectedExport} = Object.freeze([`;
+    const declIdx = text.indexOf(declMarker);
+    const endIdx = declIdx >= 0 ? text.indexOf(']);', declIdx + declMarker.length) : -1;
+    if (declIdx < 0 || endIdx < 0) {
+      throw new Error(`Invalid domain registry ${fileName}: missing ${declMarker} ... ]);`);
+    }
+    const importsPart = text.slice(0, declIdx);
+    const domainSymbols = new Set();
     for (const line of importsPart.split('\n')) {
+      if (!line.trim()) continue;
       const m = line.match(/^import\s+\{\s*([^}]+)\s*\}\s+from\s+(['"])(\.\/[A-Za-z0-9_-]+\.mjs)\2;$/);
-      if (!m) continue;
+      if (!m) {
+        throw new Error(`Invalid import line in ${fileName}: ${line}`);
+      }
       const modPath = m[3];
       const existing = groupedImports.get(modPath) ?? [];
       for (const sym of m[1].split(',').map(s => s.trim()).filter(Boolean)) {
+        if (domainSymbols.has(sym)) {
+          throw new Error(`Duplicate symbol ${sym} in ${fileName}`);
+        }
+        domainSymbols.add(sym);
         if (!existing.includes(sym)) existing.push(sym);
       }
       groupedImports.set(modPath, existing);
     }
-    const bodyMatch = text.match(/Object\.freeze\(\[([\s\S]*?)\]\);/);
-    if (bodyMatch) {
-      for (const sym of bodyMatch[1].split(',').map(s => s.trim()).filter(Boolean)) {
-        if (!orderedSymbols.includes(sym)) orderedSymbols.push(sym);
-      }
+    const bodySymbols = text
+      .slice(declIdx + declMarker.length, endIdx)
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (bodySymbols.length === 0) {
+      throw new Error(`Domain registry ${fileName} has no operations`);
+    }
+    if (bodySymbols.length !== domainSymbols.size || bodySymbols.some(s => !domainSymbols.has(s))) {
+      throw new Error(`Domain registry ${fileName} entries do not match imports`);
+    }
+    for (const sym of bodySymbols) {
+      if (!orderedSymbols.includes(sym)) orderedSymbols.push(sym);
     }
   }
   if (orderedSymbols.length === 0) {
@@ -74,18 +100,17 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   }
   const importLines = [...groupedImports.entries()].map(([mod, syms]) => `import {${syms.join(', ')}} from '${mod}';`);
   const monoRegistry = `${importLines.join('\n')}\nexport const STUDIO_OPS = Object.freeze([\n${orderedSymbols.map(s => `  ${s},`).join('\n')}\n]);${suffix}`;
-  writeFileSync(rootPath, monoRegistry, 'utf8');
 
-  for (const name of readdirSync(opsDir)) {
-    if (/^registry-.+\.(?:mjs|manifest\.json)$/.test(name) || name === 'core-reserved-identities.json') {
-      rmSync(join(opsDir, name), {force: true});
-    }
+  if (!existsSync(studioDir)) {
+    throw new Error('Missing references/studio directory');
+  }
+  const indexFiles = readdirSync(studioDir).filter(name => /^index-.+\.md$/.test(name)).toSorted();
+  if (indexFiles.length === 0) {
+    throw new Error('No index-*.md files found before rollback');
   }
 
-  // 2. Dynamically collect ALL studio reference routes from every index-*.md (preserving post-PR1 refs).
   const routes = [];
   const seenTargets = new Set();
-  const indexFiles = readdirSync(studioDir).filter(name => /^index-.+\.md$/.test(name)).toSorted();
   for (const indexName of indexFiles) {
     const content = readFileSync(join(studioDir, indexName), 'utf8');
     for (const line of content.split('\n')) {
@@ -113,6 +138,9 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   }
 
   const skillPath = join(skillDir, 'SKILL.md');
+  if (!existsSync(skillPath)) {
+    throw new Error('Missing SKILL.md');
+  }
   const skillTxt = readFileSync(skillPath, 'utf8');
   const startMarker = '## Studio Operations\n';
   const tableMarker = '| Domain | Index |\n';
@@ -139,12 +167,12 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     requiredSkillCapDelta: 0,
   };
 
+  const pendingWrites = [];
+  let nextSkill;
   if (!with2249) {
     const rows = routes.map(r => `| ${r.area} | ${r.refCell.replace(LINK_RE, (_, t) => _.replace(`(${t})`, `(references/studio/${t})`))} |`);
     const section = `## Studio Operations\n${preservedPreamble}| Area | Reference |\n| --- | --- |\n${rows.join('\n')}\n`;
-    const nextSkill = skillTxt.slice(0, sIdx) + section + skillTxt.slice(eIdx);
-    writeFileSync(skillPath, nextSkill, 'utf8');
-    report.skillBytes = Buffer.byteLength(nextSkill, 'utf8');
+    nextSkill = skillTxt.slice(0, sIdx) + section + skillTxt.slice(eIdx);
   } else {
     // Split overflow cleanly across references/studio-operations.md, -part2.md, etc. (each <= 6 000 B).
     const header = '# Studio Operations\n\n| Area | Reference |\n| --- | --- |\n';
@@ -162,7 +190,6 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     }
     chunks.push(current);
     const refsDir = join(skillDir, 'references');
-    mkdirSync(refsDir, {recursive: true});
     for (let i = 0; i < chunks.length; i += 1) {
       const fileName = i === 0 ? 'studio-operations.md' : `studio-operations-part${i + 1}.md`;
       const footer = i + 1 < chunks.length ? `\nContinued in [part ${i + 2}](studio-operations-part${i + 2}.md).\n` : '';
@@ -170,22 +197,35 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
       if (Buffer.byteLength(body, 'utf8') > maxRefBytes) {
         throw new Error(`Rollback chunk ${fileName} exceeds ${maxRefBytes} B`);
       }
-      writeFileSync(join(refsDir, fileName), body, 'utf8');
+      pendingWrites.push([join(refsDir, fileName), body]);
       report.splitFiles.push(fileName);
     }
     const section = `## Studio Operations\n${preservedPreamble}See [Studio operations](references/studio-operations.md).\n`;
-    const nextSkill = skillTxt.slice(0, sIdx) + section + skillTxt.slice(eIdx);
-    writeFileSync(skillPath, nextSkill, 'utf8');
-    report.skillBytes = Buffer.byteLength(nextSkill, 'utf8');
+    nextSkill = skillTxt.slice(0, sIdx) + section + skillTxt.slice(eIdx);
+  }
+  report.skillBytes = Buffer.byteLength(nextSkill, 'utf8');
+  if (report.skillBytes > maxSkillBytes) {
+    report.requiredSkillCapDelta = report.skillBytes - maxSkillBytes;
   }
 
+  // --- Phase 2: All validations succeeded; apply writes and removals. ---
+  writeFileSync(rootPath, monoRegistry, 'utf8');
+  for (const name of readdirSync(opsDir)) {
+    if (/^registry-.+\.(?:mjs|manifest\.json)$/.test(name) || name === 'core-reserved-identities.json') {
+      rmSync(join(opsDir, name), {force: true});
+    }
+  }
+  if (pendingWrites.length > 0) {
+    mkdirSync(join(skillDir, 'references'), {recursive: true});
+    for (const [dest, body] of pendingWrites) {
+      writeFileSync(dest, body, 'utf8');
+    }
+  }
+  writeFileSync(skillPath, nextSkill, 'utf8');
   for (const indexName of indexFiles) {
     rmSync(join(studioDir, indexName), {force: true});
   }
 
-  if (report.skillBytes > maxSkillBytes) {
-    report.requiredSkillCapDelta = report.skillBytes - maxSkillBytes;
-  }
   return report;
 }
 

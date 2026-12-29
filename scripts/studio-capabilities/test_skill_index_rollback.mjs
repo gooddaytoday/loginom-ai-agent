@@ -147,3 +147,26 @@ test('rollback preserves mandatory skill contracts and refuses repeated executio
     assert.equal(readFileSync(regPath, 'utf8'), regBefore);
   }
 });
+
+test('rollback validates SKILL.md and every domain registry before mutating any file', t => {
+  for (const with2249 of [false, true]) {
+    // 1. Malformed / already-reverted SKILL.md must not touch registry.mjs or delete domain files.
+    const d1 = cloneFixture(t);
+    const ops1 = join(d1, 'packages/loginom-runtime/client/lib/studio-ops');
+    const reg1Before = readFileSync(join(ops1, 'registry.mjs'), 'utf8');
+    const skill1Path = join(d1, 'packages/product/skills/loginom-automation/SKILL.md');
+    writeFileSync(skill1Path, readFileSync(skill1Path, 'utf8').replace('| Domain | Index |\n', '| Area | Reference |\n'), 'utf8');
+    assert.throws(() => rollbackStudioRouting(d1, {with2249}), /domain table in SKILL\.md/);
+    assert.equal(readFileSync(join(ops1, 'registry.mjs'), 'utf8'), reg1Before);
+    assert.equal(readdirSync(ops1).filter(n => /^registry-.+\.mjs$/.test(n)).length, 12);
+
+    // 2. Empty / corrupted single domain registry must not touch registry.mjs or delete domain files.
+    const d2 = cloneFixture(t);
+    const ops2 = join(d2, 'packages/loginom-runtime/client/lib/studio-ops');
+    const reg2Before = readFileSync(join(ops2, 'registry.mjs'), 'utf8');
+    writeFileSync(join(ops2, 'registry-storage.mjs'), 'export const STORAGE_STUDIO_OPS = Object.freeze([]);\n', 'utf8');
+    assert.throws(() => rollbackStudioRouting(d2, {with2249}), /registry-storage\.mjs has no operations/);
+    assert.equal(readFileSync(join(ops2, 'registry.mjs'), 'utf8'), reg2Before);
+    assert.equal(readdirSync(ops2).filter(n => /^registry-.+\.mjs$/.test(n)).length, 12);
+  }
+});
