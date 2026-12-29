@@ -609,6 +609,28 @@ describe("loginom.product Host lease (G3, spike S2)", () => {
   )
 
   it.live(
+    "G4: a browser recovery attempt of a stopped task is not brought up in the next one",
+    () =>
+      Effect.gen(function* () {
+        const clicks: { report?: (data: unknown) => void } = {}
+        const test = yield* boot({ sent: [], clicks })
+        const id = yield* test.create("stopped browser recovery")
+        const start = { tool: "loginom_dock_browser_recovery", input: { action: "start", operation_id: "op-1" } }
+        const turn = yield* test.wizard(id, script(start, { tool: "hold" }, { text: "end" })).pipe(Effect.forkChild)
+        yield* until(() => Effect.succeed(test.holding.length === 1 || undefined))
+        clicks.report?.({ sessionID: id, action: "stop" })
+        yield* Fiber.join(turn)
+        const before = (yield* test.requests(id)).length
+
+        yield* test.wizard(id, script({ text: "end" }, { text: "end again" }))
+        const next = (yield* test.requests(id)).slice(before)
+        expect(next).toHaveLength(1)
+        expect(JSON.stringify(next)).not.toContain(BrowserRecovery.reminder("op-1"))
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "S2 kill -9: the next server finds the killed server's lease at start, before any Location, and recovers it",
     () =>
       Effect.gen(function* () {
