@@ -667,11 +667,13 @@ function advance(state: State, event: Event): Transition {
       const recovered =
         state.type === "refreshing" && (confirmed || (submitted && (waiting(status) || status.recoveryPending)))
 
+      // A change that the person took back is no edit: the form goes on with what was saved.
       const edited =
-        (state.type === "applying" && state.edited) ||
-        (state.type === "refreshing" && (state.edited || (!state.background && !recovered)))
+        ((state.type === "applying" && state.edited) ||
+          (state.type === "refreshing" && (state.edited || (!state.background && !recovered)))) &&
+        changed(state)
 
-      const kept = "draft" in state && edited && changed(state) ? state.draft : form(status).draft
+      const kept = edited ? state.draft : form(status).draft
       const draft = { ...kept, url: fixedAddress(status) ?? kept.url }
 
       if (waiting(status)) {

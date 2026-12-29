@@ -364,6 +364,16 @@ test("a connection saved while the agent works is not called unsaved, and later 
 
   const edited = transition(polled, { type: "edit", patch: { username: "third" } }).state
   expect(view(edited)).toMatchObject({ dirty: true, summary: "unsaved" })
+
+  // A change taken back leaves the saved connection in the form, not the one that the agent still works with.
+  const back = transition(edited, { type: "edit", patch: { username: "reviewer" } }).state
+  const read = transition(back, { type: "status", now: 3000, attempt: back.attempt, result }).state
+  expect(view(read)).toMatchObject({
+    dirty: false, summary: undefined, waitingTasks: 1, draft: { url: "https://next.example/app/", username: "reviewer" },
+  })
+  const applied = { ok: true, value: { ...analyst, revision: 4, generation: 3, url: "https://next.example/app/", username: "reviewer", folder: "/reviewer" } } as const
+  const done = transition(read, { type: "status", now: 4000, attempt: read.attempt, result: applied }).state
+  expect(view(done)).toMatchObject({ dirty: false, summary: "saved", connected: { username: "reviewer" } })
 })
 
 test("a notice that could not be dismissed says nothing of the sign-in", () => {
