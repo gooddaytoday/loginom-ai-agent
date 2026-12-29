@@ -87,7 +87,7 @@ export async function mainMenuAddress(ctx) {
     const editor = addressPart(current.nav, current.prefix + ';cnrEditMode');
     const owner = native(editor);
     if (!active(editor) || owner?.ownerCt !== panel || disabled(editor)) return null;
-    const root = addressPart(editor, current.prefix + ';cnrEditMode;inputItem');
+    const root = addressPart(editor, current.prefix + ';inputItem');
     const cmp = native(root);
     const el = cmp?.inputEl?.dom;
     return cmp?.ownerCt === owner && cmp.getXType?.() === 'combobox' && active(root) && !disabled(root)

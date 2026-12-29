@@ -270,10 +270,10 @@ function addressFixture(suffix = 3, original = '\\Пакеты\\Черновик
   };
   edit.open = () => {
     const editor = f.add(f.nav, prefix + ';cnrEditMode', {ext: {ownerCt: panelComponent}});
-    const field = f.add(editor, prefix + ';cnrEditMode;inputItem', {
+    const field = f.add(editor, prefix + ';inputItem', {
       ext: {getXType: () => 'combobox', ownerCt: f.components.get(editor.id)},
     });
-    const input = f.addElement(field, 'input', {tid: prefix + ';cnrEditMode;test-input'});
+    const input = f.addElement(field, 'input');
     input.type = 'text';
     let value = original;
     Object.defineProperty(input, 'value', {
@@ -282,6 +282,7 @@ function addressFixture(suffix = 3, original = '\\Пакеты\\Черновик
     });
     input.rect = {x: 640, y: 10, width: 300, height: 28};
     f.components.get(field.id).inputEl = {dom: input};
+    f.add(field, prefix + ';inputItem;trg_picker');
     input.focus = () => { gestures.focus++; f.document.activeElement = input; };
     input.setSelectionRange = (start, end) => { input.selectionStart = start; input.selectionEnd = end; };
     input.dispatchEvent = event => {
@@ -421,6 +422,26 @@ const unavailableAddressCases = {
       f.main.Items.Workspace.getActiveTab = () => card;
     });
   },
+  'open editor missing the exact field': f => {
+    f.edit.open();
+    f.edit.field.remove();
+  },
+  'open editor with the former field path': f => {
+    f.edit.open();
+    f.edit.field.setAttribute('data-tid', prefix + ';cnrEditMode;inputItem');
+  },
+  'open editor with the exact field only outside it': f => {
+    f.edit.open();
+    f.panel.appendChild(f.edit.field);
+  },
+  'open editor with the exact field only in the inactive card': f => {
+    f.edit.open();
+    addInactiveAddress(f).el.dom.appendChild(f.edit.field);
+  },
+  'open editor with a second hidden exact field': f => {
+    f.edit.open();
+    f.add(f.edit.root, prefix + ';inputItem').style.display = 'none';
+  },
   'open editor with a foreign Ext owner': f => {
     f.edit.open();
     f.components.get(f.edit.field.id).ownerCt = f.components.get(f.panel.id);
@@ -448,6 +469,20 @@ for (const [command, args] of Object.entries(addressCommands)) {
     const f = moduleAddressFixture(7);
     f.edit.open();
     assertAddressResult(await f.run(command, args), f, command, []);
+  });
+
+  test(command + ' reports the opening click when the editor field cannot be verified', async () => {
+    const f = moduleAddressFixture(3);
+    const click = f.toggle.click;
+    f.toggle.click = () => {
+      click();
+      f.edit.field.remove();
+    };
+    const result = await f.run(command, args, {deadlineMs: 650});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.error?.code, 'MAIN_MENU_UNCONFIRMED');
+    assert.equal(result.effect_possible, true);
+    assert.deepEqual(f.gestures, {clicks: [f.toggle], keys: [], focus: 0, inputs: 0, writes: 0, saves: 0});
   });
 
   for (const [name, change] of Object.entries(unavailableAddressCases)) {
