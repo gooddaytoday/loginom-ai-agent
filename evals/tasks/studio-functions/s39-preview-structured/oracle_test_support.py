@@ -1,0 +1,55 @@
+"""Drive the oracle CLI with CLI event records and independent seed evidence."""
+
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+SCOPE = {"document_id": "doc-1", "workflow_id": "wf-1"}
+
+
+class OracleCase:
+    def operation(self, tool, key, inputs, output):
+        operation_id = tool + "-1"
+        return self.tool(tool, {**SCOPE, "operation_id": operation_id, **inputs}, {
+            "status": "SUCCEEDED", "action_key": key, "phase": "verified",
+            "operation_id": operation_id, "cleanup_complete": True, "effect_possible": False,
+            "output": {**SCOPE, "package_saved": False, **output},
+        })
+
+    @staticmethod
+    def tool(name, inputs, receipt=None):
+        state = {"status": "completed", "input": inputs, "output": json.dumps(receipt or {})}
+        return {"type": "tool_use", "part": {"type": "tool", "tool": "loginom_" + name, "state": state}}
+
+    def evaluate(self, calls, *, changed=False, answer=None):
+        case = Path(sys.modules[type(self).__module__].__file__).resolve().parent
+        package = "/qa_designer/packages/" + self.PACKAGE
+        storage_path = "/workdir/UserStorage" + package
+        fixture_sha = hashlib.sha256((case / "fixtures" / self.PACKAGE).read_bytes()).hexdigest()
+        prepare = self.tool("dock_prepare", {"intent": "open_package", "package_path": package}, {
+            "prepared": True, "workspace": {
+                "status": "READY", "package_ref": {"path": package, "persisted": True},
+                "document_id": SCOPE["document_id"], "workflow_ref": {"workflow_id": SCOPE["workflow_id"]},
+            },
+        })
+        final = {"type": "text", "part": {"text": json.dumps(self.ANSWER if answer is None else answer)}}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            events, seed, inspect = (root / name for name in ("events.jsonl", "seed.json", "inspect.json"))
+            events.write_text("\n".join(map(json.dumps, [prepare, *calls, final])), encoding="utf-8")
+            seed.write_text(json.dumps({"task_id": case.name, "files": [{
+                "container_path": storage_path, "studio_path": package, "kind": "package", "sha256": fixture_sha,
+            }]}), encoding="utf-8")
+            inspect.write_text(json.dumps({"storage_files": {
+                storage_path: {"sha256": "0" * 64 if changed else fixture_sha},
+            }}), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-B", str(case / "oracle.py"), "--events", str(events),
+                 "--seed-manifest", str(seed), "--stand-inspect", str(inspect), "--exit-code", "0"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertTrue(result.stdout, result.stderr)
+            return result.returncode, json.loads(result.stdout)

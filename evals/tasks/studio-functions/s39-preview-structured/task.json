@@ -1,0 +1,47 @@
+{
+  "id": "s39-preview-structured",
+  "title": "Структурированный предпросмотр и таблица в мастере",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой существующий пакет `/qa_designer/packages/preview_structured_smoke.lgp`.\n\n1. На канве найди служебный узел «Переменные сценария». Открой быстрый просмотр выхода «Переменные пакета» через `dock_preview_panel`. Прочитай `Region` с помощью `dock_preview_structured(action: \"read\", kind: \"variables\")` и закрой панель.\n2. У неактивного узла «Готовый источник» прочитай таблицу внутри мастера через `dock_visualizer_table_wizard_preview(action: \"read\")`. Вернись на канву после чтения. Используй заголовки видимых столбцов и строки в порядке предпросмотра, сохраняя значения ячеек строками.\n\nВерни один JSON-объект с полями `region` (строка), `columns` (массив строк) и `rows` (массив массивов ячеек). Не запускай узлы, не меняй их настройки и не выполняй Save или Save As.",
+  "inputs": [
+    "fixtures/preview_structured_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Прочитаны Region и строки таблицы в мастере. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился успешно. Ошибок провайдера, IPC-таймаутов и утечек секретов нет.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "observation",
+      "text": "Подтверждены чтение Region на выходе переменных пакета и чтение таблицы мастера.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с данными предпросмотра.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "read-only",
+      "text": "Вызовы ограничены чтением и навигацией.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0, Save As=0, SHA-256 исходного пакета совпадает до и после прогона.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}
