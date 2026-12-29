@@ -49,11 +49,12 @@ export function inspectorCells(rt, state, {tree, element}, {root, records}, para
       rt.need(target, 'The requested inspector range is not fully rendered');
       if (action === 'copy') {
         const shown = target.textContent;
-        const expectedText = j === 0 ? records[i].data.text : display(records[i], clean);
-        rt.need(clean.text(shown) === shown && (
-          expectedText === shown || expectedText === null && (shown === '' || shown === '\u00a0') &&
-          records[i].data.DisplayValue == null
-        ), 'The inspector cell does not have a safe confirmed display value');
+        const record = records[i];
+        const expectedText = j === 0 ? record.data.text : display(record, clean);
+        const emptyShown = shown === '' || shown === '\u00a0';
+        const emptyValue = j === 1 && (expectedText === '' || (expectedText === null && record.data.DisplayValue == null));
+        rt.need(clean.text(shown) === shown && (expectedText === shown || (emptyShown && emptyValue)),
+          'The inspector cell does not have a safe confirmed display value');
       }
       expected.add(target);
     }

@@ -242,6 +242,32 @@ test('PI-115 delivers only display scalars and omits unmasked credential values'
   assert.deepEqual(result.output.rows.slice(1).map(row => row.value), [null, '\u00a0', null]);
 });
 
+test('PI-115 hides credential labels and all descendants of custom header settings', async () => {
+  const {run, root, setRecords} = inspectorFixture();
+  const makeRecord = (text, DisplayValue, parentNode = root) => ({data:{text, DisplayValue}, parentNode});
+  const headers = makeRecord('Настройки пользовательских заголовков', 'fixture-value');
+  const group = makeRecord('Параметры запроса', undefined, headers);
+  const entry = makeRecord('Заголовок 1', undefined, group);
+  const credentials = [
+    'Ключ API', 'Ключ доступа', 'DB Password', 'User password', 'passwd',
+    'API Key', 'Access Key', 'Access Token', 'Client Secret', 'Private Key', 'HTTP Cookies',
+  ].map(label => makeRecord(label, 'fixture-value'));
+  const hidden = [
+    ...credentials, headers, group, entry,
+    makeRecord('X-Session-Id', 'fixture-value', entry),
+    makeRecord('X-Client-Key', '***', entry),
+  ];
+  const masked = makeRecord('X-Client-Key', '********', entry);
+  const ordinary = makeRecord('Режим обработки', 'fixture-value');
+
+  setRecords([root, ...hidden, masked, ordinary]);
+  const result = await run('inspector', {action:'read', node_id:'calc'});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.deepEqual(result.output.rows.slice(1).map(row => row.value), [
+    ...hidden.map(() => null), '********', 'fixture-value',
+  ]);
+});
+
 test('PI-52/109 expands and collapses all 62 field descriptions with bounded readback', async () => {
   const {run, root, setRecords} = inspectorFixture();
   const visible = record => [record, ...(record.isExpanded?.() ? record.childNodes.flatMap(visible) : [])];
@@ -510,16 +536,65 @@ test('PI-53 arrows move the focused inspector cell one row or column at a time',
   assert.equal(presses, 4);
 });
 
-test('PI-57/59 copies the owned focused cell through Studio, without reading the clipboard', async () => {
+test('PI-57/59/115 copies only confirmed display text through Studio', async t => {
+  const cases = [
+    // Description, DisplayValue, rendered text, whether Copy is allowed, optional column and path.
+    ['literal NBSP', '\u00a0', '\u00a0', true],
+    ['empty string rendered as NBSP', '', '\u00a0', true],
+    ['empty string rendered as empty', '', '', true],
+    ['null rendered as NBSP', null, '\u00a0', true],
+    ['null rendered as empty', null, '', true],
+    ['undefined rendered as NBSP', undefined, '\u00a0', true],
+    ['undefined rendered as empty', undefined, '', true],
+    ['literal space', ' ', ' ', true],
+    ['space substituted for an empty value', '', ' ', false],
+    ['literal space rendered as empty', ' ', '', false],
+    ['zero', '0', '0', true],
+    ['zero with leading whitespace', '0', ' 0', false],
+    ['false', 'false', 'false', true],
+    ['false rendered as NBSP', 'false', '\u00a0', false],
+    ['DOM differs from the model', 'Строка', 'Другая строка', false],
+    ['property label', null, 'Пустой порт', true, 'property'],
+    ['property label rendered as NBSP', null, '\u00a0', false, 'property'],
+    ['property label with trailing whitespace', '', 'Пустой порт ', false, 'property'],
+    ['credential rendered as NBSP', 'secret', '\u00a0', false, 'value', ['DB Password']],
+    ['credential rendered as empty', 'secret', '', false, 'value', ['DB Password']],
+    ['unmasked custom header', 'fixture-value', 'fixture-value', false, 'value',
+      ['Настройки пользовательских заголовков', 'Параметры запроса', 'X-Session-Id']],
+    ['short credential mask', '***', '***', false, 'value', ['Ключ API']],
+    ['eight-character credential mask', '********', '********', true, 'value', ['Ключ API']],
+  ];
+  for (const [name, displayValue, shown, canCopy, column = 'value', path = ['Пустой порт']] of cases) {
+    await t.test(name, async () => {
+      const {result, gestures} = await copyInspectorCell({displayValue, shown, column, path});
+      if (!canCopy) {
+        assert.equal(result.status, 'NOT_APPLIED');
+        assert.match(result.error.message, /safe confirmed display value/);
+        assert.deepEqual(gestures, ['permissions']);
+        return;
+      }
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.equal(result.output.copy_dispatched, true);
+      assert.equal(result.output.selected_cells, 1);
+      assert.deepEqual(gestures, ['permissions', 'click', 'Control+c']);
+    });
+  }
+});
+
+async function copyInspectorCell({displayValue, shown, column, path}) {
   const {run, document, page, tree, root, components, addElement, setRecords, advance} = inspectorFixture();
-  const header = tree.querySelectorAll('[data-tid="' + tree.getAttribute('data-tid') + ';headercontainer;DisplayValue"]')[0];
-  header.id = 'value-column';
-  components.set(header.id, {id:header.id, el:{dom:header}, dataIndex:'DisplayValue'});
+  const dataIndex = column === 'property' ? 'text' : 'DisplayValue';
+  const header = tree.querySelectorAll('[data-tid="' + tree.getAttribute('data-tid') + ';headercontainer;' + dataIndex + '"]')[0];
+  header.id = column + '-column';
+  components.set(header.id, {id:header.id, el:{dom:header}, dataIndex});
+  const records = [root];
+  for (const text of path) records.push({data:{text}, parentNode:records.at(-1)});
+  const record = records.at(-1);
+  record.data.DisplayValue = displayValue;
+  setRecords(records);
   const row = addElement(tree, 'div');
-  const cell = addElement(row, 'td', {className:'x-grid-cell x-grid-cell-value-column', text:'\u00a0'});
-  const empty = {data:{text:'Пустой порт', DisplayValue:'\u00a0'}, parentNode:root};
-  setRecords([root, empty]);
-  components.get(tree.id).getView = () => ({getNode:record => record === empty && row, getRecord:() => empty});
+  const cell = addElement(row, 'td', {className:'x-grid-cell x-grid-cell-' + header.id, text:shown});
+  components.get(tree.id).getView = () => ({getNode:target => target === record && row, getRecord:() => record});
   document.elementFromPoint = () => cell;
   const gestures = [];
   page.context = () => ({grantPermissions:async () => gestures.push('permissions')});
@@ -533,12 +608,9 @@ test('PI-57/59 copies the owned focused cell through Studio, without reading the
     assert.equal(document.activeElement, cell);
     gestures.push(key);
   }};
-  const result = await run('inspector_ui', {action:'copy', node_id:'calc', cell:{path:['Пустой порт'], column:'value'}});
-  assert.equal(result.status, 'SUCCEEDED');
-  assert.equal(result.output.copy_dispatched, true);
-  assert.equal(result.output.selected_cells, 1);
-  assert.deepEqual(gestures, ['permissions', 'click', 'Control+c']);
-});
+  const result = await run('inspector_ui', {action:'copy', node_id:'calc', cell:{path, column}});
+  return {result, gestures};
+}
 
 test('PI-54/55 verifies the native property sort cycle and the inert value header', async () => {
   const {run, tree, components, document, page, root} = inspectorFixture();

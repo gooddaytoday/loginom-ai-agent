@@ -123,9 +123,11 @@ export function inspectorDisplay(record, clean) {
   if (typeof raw !== 'string' && typeof raw !== 'boolean' && !Number.isFinite(raw)) return null;
   const value = String(raw);
   if (!/^\*{8}$/.test(value)) {
+    const sensitiveName = /парол|секрет|токен|authorization|credential|connection string|строка подключения|ключ\s*(?:api|доступ)|настройки пользовательских заголовков/i;
+    const credentialLabel = /\b(?:password|passwd|secret|token|cookies?|(?:api|access|private)[\s_-]?key)\b/i;
     for (let parent = record; parent; parent = parent.parentNode) {
       const name = parent.data?.text ?? '';
-      if (clean.secretField(name) || /парол|секрет|токен|authorization|credential|connection string|строка подключения/i.test(name)) return null;
+      if (clean.secretField(name) || sensitiveName.test(name) || credentialLabel.test(name)) return null;
     }
   }
   return clean.text(value);
