@@ -206,6 +206,14 @@ test('a later launch of the same node by a person is never cancelled: '+name,asy
  const f=fixture(t,{upstream:false,...(empty&&{empty})});await cancelled(f);f.complete();f.runAgain({keep});
  await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/not confirmed as stopped/);assert.equal(f.cancelled(),0);
 });
+// The number of the launch is known from its step: what else runs by then does not make it ambiguous.
+test('a launch identified by its step is stopped although another node was started beside it',async t=>{
+ const f=fixture(t,{upstream:false});await f.running();await f.until(()=>f.operation().launchedRun.execution_id);f.otherRuns();
+ f.runtime.cancelNodeApply('run');await settled(f);
+ const {outcome}=await f.runtime.stopNodeApply('run');
+ assert.deepEqual(outcome.output.execution,{status:'cancelled',execution_id:'doc:root:2',stop_verified:true});free(f);
+ assert.equal(f.processes().find(p=>p.process_id==='3').progress_state.state,'running');
+});
 // The run ends by itself while it is being stopped.
 const once=(f,condition,act)=>{let done=false;f.gestures.push=function(x){Array.prototype.push.call(this,x);if(!done&&condition(x)){done=true;queueMicrotask(act);}return this.length;};};
 const consoleOpened=x=>x.startsWith('click')&&x.endsWith('btnProgress'),menuOpened=x=>x.startsWith('right_click ConsoleForm;ProgressForm;colProcess_');
@@ -232,4 +240,28 @@ test('a second dock_node_stop beside the first is refused and does not disturb i
  const first=Promise.resolve(f.runtime.stopNodeApply('run'));first.catch(()=>{});await new Promise(r=>setTimeout(r,30));
  await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/already being stopped/);
  assert.equal((await first).outcome.output.execution.status,'cancelled');free(f);
+});
+// The gesture of the launch was made, but its receipt proves nothing (live: the lock of the node changed as the scheme was read
+// right after Execute), or no reply came at all. The run goes on all the same.
+for(const reply of ['unproved','lost'])for(const edit of [false,true])test('a launch whose reply is '+reply+' is known, not passed over, and stopped'+(edit?': the run of a source':''),async t=>{
+ const f=fixture(t,{reply,edit,upstream:false});await f.running();
+ const left=(await settled(f)).outcome;assert.equal(left.status,'AMBIGUOUS');if(!edit)assert.equal(left.output.execution.status,'pending');
+ assert.equal(await f.runtime.settleQuietStep('run',f.scheme(),new AbortController().signal,async()=>true),false);
+ const refused=await release(f,'release-1').catch(error=>({error}));assert.match(refused.error.message,/still running|dock_node_stop/);
+ assert.equal((await f.runtime.inspect({operationId:'run'})).output.next_steps[0].tool,'dock_node_stop');
+ const {state,outcome}=await f.runtime.stopNodeApply('run');
+ assert.equal(state,'settled');assert.deepEqual([outcome.status,outcome.cleanup_complete,outcome.output.execution.status],['FAILED',true,edit?'not_requested':'cancelled']);free(f);
+});
+test('a launch that its late receipt denies leaves nothing to stop, and the run of a person goes on',async t=>{
+ const f=fixture(t,{reply:'unsent',upstream:false});await f.running();assert.equal((await settled(f)).outcome.status,'AMBIGUOUS');f.personRuns();
+ const {outcome}=await f.runtime.stopNodeApply('run');
+ assert.deepEqual([outcome.status,outcome.cleanup_complete,outcome.output.execution.status],['FAILED',true,'unknown']);
+ assert.equal(f.cancelled(),0);assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+// Nothing says that Execute was pressed: the next launch of this node may be a person's.
+for(const reply of ['unclicked','never'])test('a launch that may not have been made is never stopped by guess, and its step is free once nothing runs: '+reply,async t=>{
+ const f=fixture(t,{reply,upstream:false});await f.running();await settled(f);if(reply==='unclicked')f.personRuns();
+ await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/not confirmed as stopped.*process console/);assert.equal(f.cancelled(),0);
+ f.complete();if(reply==='never')return;
+ const {outcome}=await f.runtime.stopNodeApply('run');assert.deepEqual([outcome.status,outcome.cleanup_complete],['FAILED',true]);assert.equal(f.runtime.hasUnsettledWork(),false);
 });

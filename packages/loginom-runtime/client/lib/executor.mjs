@@ -29,7 +29,7 @@ import { makeWorkspaceUiCode, validateUiAction, uiActionSchema } from './workspa
 import { createObservationPages } from './observation-pages.mjs';
 import { editedDraftAdvice, makeWorkspaceBootstrapCode, packageReadOnlyAdvice, retainedDraftCaptureCode, verifyRetainedDraft, verifyRetainedStep } from './workspace.mjs';
 import {readPreparedNodeContext} from './node-context.mjs';
-import { createNodeProcedure } from './node-procedure.mjs';
+import { createNodeProcedure,launchMade } from './node-procedure.mjs';
 import {collectRunCode} from './browser-unload-dialog.mjs';
 import {connectionBackText,connectionLostText,createConnectionWatch,sessionLostText} from './connection-recovery.mjs';
 import {answerClientError,withClientErrors} from './client-error-window.mjs';
@@ -3443,8 +3443,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const hasPendingPreflightClose=operation=>!!operation.preflightCloseReceipt&&operation.preflightCloseReceipt===operation.lastReceipt;
   const inspectNodeReleaseReceipt=async(operation,signal)=>{
     if(!operation.transportUncertain)return;
-    const close=hasPendingPreflightClose(operation);
-    if(!close&&!isRecoverableInputOpening(operation))return;
+    const close=hasPendingPreflightClose(operation),run=operation.launchedRun,launch=!!run?.unanswered&&run.unanswered===operation.lastReceipt?.operation_id;
+    if(!close&&!launch&&!isRecoverableInputOpening(operation))return;
     running=true;
     try{
       // A lost MCP reply can leave a completed browser receipt. Inspection
@@ -3452,10 +3452,18 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       // rebind and close the port wizard if it is open.
       const state=await readReceipt(operation,operation.lastReceipt,signal).catch(()=>null);
       signal?.throwIfAborted();
-      if(state?.state!=='completed'||!close&&!settledRecoverableInputOpening(operation,state.receipt))return;
+      if(state?.state!=='completed'||!close&&!launch&&!settledRecoverableInputOpening(operation,state.receipt))return;
       await remember(operation,'receipt_recovered',state.receipt);
       operation.transportUncertain=false;
       operation.cleanupConfirmed=state.receipt.cleanup_complete===true;
+      if(launch){
+        delete run.unanswered;run.made=launchMade(state.receipt);
+        // The page answers late that nothing was pressed: this step has no run.
+        if(state.receipt.effect_possible===false){
+          delete operation.launchedRun;
+          if(!run.source)operation.nodeApply.execution={status:'not_requested',execution_id:null};
+        }
+      }
     }finally{running=false;}
   };
   // A call that a lost connection stopped is judged by its own end, never by a repeat: the page keeps the run, and Loginom
@@ -4018,7 +4026,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     const draftKey=await checkDraftBeforeRelease(operation,signal);
     if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
-    if(operation.transportUncertain&&(hasPendingPreflightClose(operation)||isRecoverableInputOpening(operation))){
+    if(operation.transportUncertain&&(hasPendingPreflightClose(operation)||isRecoverableInputOpening(operation)||operation.launchedRun?.unanswered)){
       await inspectNodeReleaseReceipt(operation,signal);
       signal?.throwIfAborted();
       if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');

@@ -59,8 +59,18 @@ export function captureExecutionBaseline(snapshot,node) {
         ...(completed?{}:{terminal:p.progress_state?.verified===true&&p.progress_state.terminal===true})};}),launch_verified:false};
 }
 
-export function identifyNewExecution(baseline,snapshot) {
+// known: the identity that the step gave its launch before it left. Other launches beside that one, or a shorter history, no longer matter.
+export function identifyNewExecution(baseline,snapshot,known) {
   const roots=inventory(snapshot,baseline.node,baseline.root_id).filter(p=>p.parent_id===null);
+  const identity=group=>({group_id:group.process_id,group_record_id:group.record_id,root_id:baseline.root_id,
+    node:structuredClone(baseline.node),execution_id:baseline.node.document_id+':'+baseline.root_id+':'+group.process_id,
+    owner_verified:false,completed:false});
+  if(known){
+    const own=roots.find(p=>identity(p).execution_id===known);
+    requireValue(own&&!baseline.roots.some(old=>old.process_id===own.process_id||old.record_id===own.record_id),
+      'The launch of this step is not in the process history any more');
+    return identity(own);
+  }
   const missing=baseline.roots.filter(old=>!roots.some(p=>p.process_id===old.process_id&&p.record_id===old.record_id));
   const fresh=roots.filter(p=>!baseline.roots.some(old=>old.process_id===p.process_id));
   // Loginom keeps the last 20 groups and may evict the oldest finished entry,
@@ -74,9 +84,7 @@ export function identifyNewExecution(baseline,snapshot) {
   requireValue(missing.length===0||rolling,'Previous process history disappeared or changed');
   requireValue(fresh.length===1,'Exactly one new execution group is required');
   requireValue(!baseline.roots.some(old=>old.record_id===fresh[0].record_id),'Execution record was reused');
-  return {group_id:fresh[0].process_id,group_record_id:fresh[0].record_id,root_id:baseline.root_id,
-    node:structuredClone(baseline.node),execution_id:baseline.node.document_id+':'+baseline.root_id+':'+fresh[0].process_id,
-    owner_verified:false,completed:false};
+  return identity(fresh[0]);
 }
 
 // Loginom numbers the launches of a session one after another, from one. A launch looked for only when its stop is asked for

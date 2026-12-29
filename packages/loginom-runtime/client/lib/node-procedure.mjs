@@ -132,11 +132,12 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
   let snapshotWizardConfirmation = null;
   // Regions of this node's page that a scan refused as too large.
   const tooLarge = new Set();
-  let launchConfirmed = false;
+  // A launch of the prepared node was sent: its process may be under way and the console repaints.
+  let launchIssued = false;
   let executionBaseline,launchEvidence,ownedErrorToast,reportedErrorToast;
   let launchConsoleControl;
   const rememberConsoleControl = state => {
-    if(launchConfirmed||!preparedNodeContext||state.prepared_node_context?.surface!=='graph')return;
+    if(launchIssued||!preparedNodeContext||state.prepared_node_context?.surface!=='graph')return;
     const buttons=state.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnProgress');
     if(buttons.length===1&&buttons[0].ref&&buttons[0].signature&&buttons[0].enabled===true
       &&buttons[0].allowed_actions.includes('click'))
@@ -593,7 +594,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
       if(settleProcessConsole!==undefined&&(!readProcessControls||readProcesses||!preparedNodeContext
         ||typeof settleProcessConsole.ref!=='string'||!settleProcessConsole.signature))
         throw Error('Process console settlement requires its prepared control');
-      if(settleProcessConsole?.quiet&&!launchConfirmed)throw Error('Console epoch settlement requires a confirmed launch');
+      if(settleProcessConsole?.quiet&&!launchIssued)throw Error('Console epoch settlement requires a launch');
       if(pollExecution&&(!readProcesses||settleOutputPort||settleWizard))
         throw Error('Execution polling requires a bounded process observation');
       readOutputs ||= !!tablePage || !!tableDialog;
@@ -1447,6 +1448,21 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
       const step = nextStep(), id = operation.id + ':n' + step;
       const before = snapshot;
       const launchStartedAt=now(),priorPreflight=operation.nodeApply?.target_preflight_effect_possible;
+      // The node is calculated from this gesture on; its process is identified later, for a long run much later. Until its end is
+      // confirmed the run is kept with the channel that launched it: a later stop works through that channel, whether or not the step
+      // still waits and whatever its driver releases itself. A reply that was lost or proves nothing does not undo the gesture;
+      // made: the receipt says that it took place.
+      const keepLaunch=receipt=>{
+        if(!preparedNodeContext||!['execute_graph_node','execute_wizard'].includes(action.verb))return;
+        rememberConsoleControl(before);launchIssued=true;
+        const run=operation.nodeApply;if(!run)return;
+        const own=['document_id','workflow_id','node_id'].every(k=>run.node?.[k]===preparedNodeContext.node[k]);
+        operation.launchedRun={channel,node:structuredClone(preparedNodeContext.node),started_at:new Date(launchStartedAt).toISOString(),
+          ...(own?{}:{source:true,prior:priorPreflight}),...(receipt?{made:launchMade(receipt)}:{unanswered:id})};
+        if(own&&['finish','materialization_start'].includes(run.pending?.phase)&&run.execution?.status==='not_requested')
+          run.execution={status:'pending',execution_id:null,started_at:operation.launchedRun.started_at};
+        if(!own)onLaunch?.(operation.launchedRun);
+      };
       snapshot = null;
       const signature = digest([id, action, evidenceSnapshot,...(processControl?[processControl]:[]),
         ...(preserveJoinMapping?[{preserve_join_mapping:true}]:[]),...(variablesUnionInputChange?[{variables_union_input_change:true}]:[])]);
@@ -1511,17 +1527,20 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
       catch (error) {
         operation.transportUncertain = true;
         operation.cleanupConfirmed = false;
+        keepLaunch();
         throw error;
       }
       if (result.operation_id !== id || result.action_key !== 'ui.act') {
         operation.transportUncertain = true;
         operation.cleanupConfirmed = false;
+        keepLaunch();
         await entry('node_step_completed', { step, internal_operation_id: id, outcome: structuredClone(result) });
         throw new Error('Node procedure receipt identity differs; inspect the original browser receipt');
       }
       operation.cleanupConfirmed = result.cleanup_complete === true;
       if(result.effect_possible===false&&result.cleanup_complete===true)operation.nodeChangePossible=changedBefore;
       operation.nodeEffectPossible ||= result.effect_possible === true;
+      if(result.status==='SUCCEEDED'||result.effect_possible===true)keepLaunch(result);
       if(result.effect_possible===true
         &&['confirm_wizard_deactivation','finish_wizard','execute_wizard','deactivate_graph_node','execute_graph_node'].includes(action.verb))
         noteTargetPreflightEffect();
@@ -1545,20 +1564,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
       const trainingLaunch=action.verb==='click'&&trainCommands.length===1&&trainCommands[0].ref===action.ref;
       if(preparedNodeContext&&(['execute_graph_node','execute_wizard'].includes(action.verb)||trainingLaunch)){
         rememberConsoleControl(before);
-        launchConfirmed=true;
+        launchIssued=true;
         launchEvidence=executionBaseline?{baseline:structuredClone(executionBaseline),browser_document:before.dom_epoch.document,
           operation_id:id,started_at:launchStartedAt,toast_absent:before.ui.dialogs.length===0}:undefined;
-        // The node of the step is calculated from here on; its process is identified later, for a long run much later.
-        // Until its end is confirmed the run is kept with the channel that launched it: a later stop works through that channel,
-        // whether or not the step still waits and whatever its driver releases itself.
-        const run=operation.nodeApply,own=['document_id','workflow_id','node_id'].every(k=>run?.node?.[k]===preparedNodeContext.node[k]);
-        const launched={channel,node:structuredClone(preparedNodeContext.node),started_at:new Date(launchStartedAt).toISOString(),...(own?{}:{source:true,prior:priorPreflight})};
-        if(!trainingLaunch&&run){
-          operation.launchedRun=launched;
-          if(own&&['finish','materialization_start'].includes(run.pending?.phase)&&run.execution?.status==='not_requested')
-            run.execution={status:'pending',execution_id:null,started_at:launched.started_at};
-          if(!own)onLaunch?.(launched);
-        }
       }
       // Only the explicitly verified readback above supplies fresh refs.
       return structuredClone(result);
@@ -1572,12 +1580,12 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
         throw new Error('A bound action resolver and domain identity are required');
       }
       let binding, intent, bodyRefreshes = 0, launchGeometryRefreshed = false, covered, coveredLooks = 0;
-      const quietConsole=settleProcessConsole&&launchConfirmed;
+      const quietConsole=settleProcessConsole&&launchIssued;
       // Only the driver's own console-row gestures of the launched prepared node opt in.
-      const processGesture=launchedProcessGesture===true&&launchConfirmed&&!!preparedNodeContext;
+      const processGesture=launchedProcessGesture===true&&launchIssued&&!!preparedNodeContext;
       // D60: before the launch, the node's own console menu gestures (grid right click, filter click or Escape)
       // get the same quiet-console refresh; only a refusal before the gesture is ever refreshed.
-      const menuGesture=consoleMenuGesture===true&&!launchConfirmed&&!!preparedNodeContext;
+      const menuGesture=consoleMenuGesture===true&&!launchIssued&&!!preparedNodeContext;
       const initialPage=initialObservation?.wizard?.import_columns?.page;
       const initialOutputPage=initialObservation?.wizard?.output_columns?.page;
       for (let attempt = 0; quietConsole || attempt < (processGesture||menuGesture ? 8 : 3) + coveredLooks; attempt++) {
@@ -1815,7 +1823,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
     get stopRequested() { return operation.stopSignal?.aborted===true; },
     get uncertain() { return operation.transportUncertain===true; },
     get executionBaseline() { return executionBaseline&&structuredClone(executionBaseline); },
-    get launchConfirmed() { return launchConfirmed; },
+    get launchIssued() { return launchIssued; },
     // Execution drivers can be recreated between JS materialization/finish.
     // Retain the pre-launch control; never recapture its replacement afterwards.
     get launchConsoleControl() { return launchConsoleControl&&structuredClone(launchConsoleControl); },
@@ -1827,6 +1835,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
   };
   return Object.freeze(channel);
 }
+
+// The receipt of a launch says that its gesture took place, whatever could be read after it.
+export const launchMade=receipt=>receipt.status==='SUCCEEDED'||Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='ui_gesture_applied'&&['execute_graph_node','execute_wizard'].includes(e.verb));
 
 const timeScanRefusal=(receipt,actionKey)=>scanRefusal(receipt,actionKey)&&receipt.trace.some(e=>e.event==='ui_scan_limit'&&e.limit_kind==='time');
 function scanRefusal(receipt,actionKey) {

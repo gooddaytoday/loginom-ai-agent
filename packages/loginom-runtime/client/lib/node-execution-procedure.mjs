@@ -93,7 +93,7 @@ export async function revealExecutionControl(channel,node,initial,process,tid,ve
 
 export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false,verifyFailedChild=false,retainReadWait=false,launched:launchedFrom}={}) {
   let baseline=launchedFrom,execution,stopPromise,readWaitBinding,consoleControl,launchSucceeded=false,launchAttempted=false,deactivationAttempted=false,failedChildAttempted=false;
-  const launched=()=>launchSucceeded||channel.launchConfirmed===true;
+  const launched=()=>launchSucceeded||channel.launchIssued===true;
   const observe=(condition,ready=()=>true,extra={})=>channel.observe({condition,readProcesses:true,ready,...extra});
   const control=(s,tid,verb='click')=>{const current=typeof tid==='function'?tid(s):tid;
     return typeof current==='string'&&current.length?s.ui.elements.filter(e=>consoleTid(e.tid,current)&&e.allowed_actions.includes(verb)):[];};
@@ -413,8 +413,8 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
         if(!processes(s))return false;
         return s.node_processes.processes.some(p=>p.parent_id===null&&!old.has(p.process_id));
       },{pollExecution:true});
-      const found=identifyNewExecution(baseline,s.node_processes);
-      requireValue(known?found.execution_id===known:channel.stopRequested!==true||isNextLaunch(baseline,found),
+      const found=identifyNewExecution(baseline,s.node_processes,known);
+      requireValue(known||channel.stopRequested!==true||isNextLaunch(baseline,found),
         'The launch of this step is not in the process history any more, and the launch found there is another one');
       execution=found;
       return structuredClone(execution);
@@ -558,12 +558,13 @@ export async function launchGoesOn(channel) {
 
 // The step that launched its node has stopped waiting, while the run goes on and holds the node. A request to stop it
 // identifies the run by the inventory taken before that launch, exactly as the step itself would have done.
-export async function stopLaunchedExecution(channel,node,known) {
+export async function stopLaunchedExecution({channel,node,made,execution_id:known}) {
   await channel.observe({condition:'launched node before its stop',ready:s=>s.prepared_node_context?.verified===true
     &&s.prepared_node_context.surface==='graph'&&['document_id','workflow_id','node_id'].every(k=>s.prepared_node_context[k]===node[k])});
   // It has ended by itself: nothing to stop, and its result stays unverified.
   if(!await launchGoesOn(channel))return null;
-  requireValue(channel.launchConfirmed===true&&channel.executionBaseline,'No confirmed launch of this step is known');
+  requireValue(channel.launchIssued===true&&channel.executionBaseline,'No launch of this step is known');
+  requireValue(made,'Loginom did not confirm that this step has launched the calculation, so the one under way may be started by a person');
   const driver=createNodeExecutionProcedure(channel,node,{launched:channel.executionBaseline});
   await channel.recordStop(await driver.identify({known}));
   return driver.stopRetained();

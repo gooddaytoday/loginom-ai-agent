@@ -361,7 +361,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  // Beside its own run, a step can leave a run of another node that it needed for its settings.
  const failure=await endSourceRun(operation,{deadline});
  if(operation.stopSignal?.aborted&&runGoesOn(operation)){
-  const stopped=await stopLaunchedExecution(channel,node,operation.launchedRun.execution_id);
+  const stopped=await stopLaunchedExecution(operation.launchedRun);
   // A run that has ended by itself was not read: its result stays unknown, and so does that of an earlier launch of this step.
   state.execution=stopped?{status:'cancelled',execution_id:stopped.execution_id,stop_verified:true}
    :{status:'unknown',execution_id:operation.launchedRun.execution_id??null};
@@ -535,7 +535,7 @@ export async function endSourceRun(operation,{signal,deadline}){
  if(!run?.source)return undefined;
  operation.deadline=deadline;
  if(!run.over)await run.channel.withSignal(signal,async()=>{
-  if(operation.stopSignal?.aborted)run.stopped=!!await stopLaunchedExecution(run.channel,run.node,run.execution_id);
+  if(operation.stopSignal?.aborted)run.stopped=!!await stopLaunchedExecution(run);
   else if(await launchGoesOn(run.channel))
    throw Object.assign(new NodeReleaseBlocked('The calculation of '+sourceName(run)+' is still running. '
     +'Stop it with dock_node_stop, or release the operation after it ends'),{running:true});

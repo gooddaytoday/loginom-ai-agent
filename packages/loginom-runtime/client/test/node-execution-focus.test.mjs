@@ -47,7 +47,7 @@ test('confirmed launch polls past baseline groups before identifying the new gro
   node_processes:{verified:true,inventory_complete:true,show_completed:true,root_id:'root',node_context:{...node,verified:true},processes:[...baselineGroups,
    ...(identifySamples>=3?[{process_id:'9',record_id:'group',parent_id:null,state:'completed',error:false}]:[])]},
   ui:{elements:opened?[el(grid,['right_click']),el('ConsoleForm;btnClose'),...(menu?[el('mnContextMenu;mniShowCompletedProcesses',['click','press'])]:[])]:[el(button)]}});
- const channel={get launchConfirmed(){return launched;},observe:async o=>{
+ const channel={get launchIssued(){return launched;},observe:async o=>{
   if(!opened&&!launched&&o.readProcessControls)captured=true;
   if(o.pollExecution){
    while(identifySamples<3){

@@ -20,8 +20,10 @@ export const editRequest={...request(),target:{kind:'existing',type:'transform.c
 // edit: a calculator is changed whose source has not run in this session, so that source is run first.
 // closed: that source permits no action, as a script did on 28.12, so its run cannot begin.
 // phases: what the driver of the node releases itself; the driver of a script leaves its launch out.
+// reply: what the browser answers to Execute: «unproved», the receipt cannot confirm the gesture that was made; «unclicked», nor whether it
+// was made at all; «lost», no answer, and the receipt is read later; «never», nor is the receipt; «unsent», read later, it says that nothing was done.
 // flicker: while the run goes on, every other read of the process console finds it being redrawn.
-export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,flicker=false,empty=false,phases,limit}={}) {
+export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,flicker=false,empty=false,phases,limit,reply:answer}={}) {
  const events=[],gestures=[],receipts=new Map();
  const launched=edit?source:node;
  let shown=null,at=launched,locked=false,open=false,menu=null,selected=false,revision=1,processes=[];
@@ -66,7 +68,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   gestures.push(action.verb+' '+tid);revision++;
   if(tid===progress)open=true;
   else if(tid==='ConsoleForm;btnClose'){open=false;menu=null;}
-  else if(action.verb==='execute_graph_node')launch();
+  else if(action.verb==='execute_graph_node'){if(!['unclicked','unsent'].includes(answer))launch();}
   else if(action.verb==='cancel_process'){
    const p=processes.find(p=>p.record_id===menu),group=p.parent_id??p.process_id;menu=null;locked=false;
    for(const c of processes.filter(c=>c.parent_id===group&&c.progress_state.state==='running'))turn(c.process_id,p.parent_id?'cancelled':'parent_cancelled');
@@ -91,11 +93,19 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
    at=code.includes(JSON.stringify(source))?source:node;
    const reply=()=>{
     if(code.includes('"receipt_read":true'))return {...done,action_key:'operation.receipt',operation_id:'run',phase:'observed',effect_possible:false,
-     output:{state:'completed',receipt:receipts.get(operation.lastReceipt.operation_id)}};
+     output:receipts.has(operation.lastReceipt.operation_id)?{state:'completed',receipt:structuredClone(receipts.get(operation.lastReceipt.operation_id))}:{state:'running'}};
     if(code.includes('async function runNodeProcessControl(')||code.includes('"mode":"act"')){
      const step=events.findLast(e=>e.phase==='node_step_prepared');press(step.action);
      const receipt={...done,action_key:'ui.act',operation_id:step.internal_operation_id,phase:'completed',effect_possible:true,cleanup_complete:true,
-      output:{gesture_applied:true}};receipts.set(receipt.operation_id,receipt);return structuredClone(receipt);
+      output:{gesture_applied:true}};
+     if(answer&&step.action.verb==='execute_graph_node'){
+      if(['unproved','unclicked'].includes(answer))Object.assign(receipt,{status:'AMBIGUOUS',phase:'observing',error:{code:'PREPARED_NODE_CONTEXT_CHANGED',message:'The node surface changed during observation'}});
+      if(answer==='unproved')receipt.trace=[{event:'ui_gesture_applied',verb:'execute_graph_node'}];
+      if(answer==='unsent')Object.assign(receipt,{status:'NOT_APPLIED',phase:'preconditions',effect_possible:false,error:{code:'UI_CONTROL_COVERED',message:'covered'}});
+      if(answer!=='never')receipts.set(receipt.operation_id,receipt);
+      if(['lost','never','unsent'].includes(answer))throw Error('The browser reply was lost');
+     }
+     receipts.set(receipt.operation_id,receipt);return structuredClone(receipt);
     }
     if(code.includes('const nativeProcesses=await ('))return {nativeProcesses:inventory(),result:{...done,output:output()}};
     if(code.includes('"mode":"observe"'))return {...done,output:output()};
@@ -112,8 +122,14 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   runAgain({keep=false}={}){const own=processes.filter(p=>p.process_id.startsWith(group));if(!keep)processes=processes.filter(p=>!own.includes(p));
    for(const p of own)processes.push({...process(p.process_id.replace(group,String(+group+1)),'running'),...(p.owner?{owner:p.owner}:{})});locked=upstream;revision++;},
   startOwn(){locked=false;turn(group+'.1','completed');turn(own,'running');},
+  // The node above has ended and the own one has not begun: neither its lock nor its state tells that the launch goes on.
+  between(){locked=false;turn(group+'.1','completed');revision++;},
+  // A person runs another node beside.
+  otherRuns(){processes.push(process('3','running'),process('3.1','running'));revision++;},
+  // A person presses Execute on the same node.
+  personRuns(){launch();revision++;},
   // The step has pressed Execute and waits.
-  async running(){runtime.startNodeApply({...(edit?editRequest:request()),...(limit?{budgets:{configure_ms:limit,execute_ms:limit,total_ms:limit}}:{})});await this.until(()=>this.launches()===1&&events.at(-1)?.phase==='node_observation_sample');},
+  async running(){runtime.startNodeApply({...(edit?editRequest:request()),...(limit?{budgets:{configure_ms:limit,execute_ms:limit,total_ms:limit}}:{})});await this.until(()=>this.launches()===1&&(events.at(-1)?.phase==='node_observation_sample'||runtime.nodeApplyStatus('run').state==='settled'));},
   async until(condition){for(const end=Date.now()+10000;!condition();await new Promise(r=>setTimeout(r,20)))
    if(Date.now()>end)throw Error('Waited in vain: '+JSON.stringify([gestures,runtime.nodeApplyStatus('run').outcome?.error,events.at(-1)?.phase,events.at(-1)?.condition]));}};
 }
