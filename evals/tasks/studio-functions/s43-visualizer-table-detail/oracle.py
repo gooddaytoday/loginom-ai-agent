@@ -5,7 +5,7 @@ import csv
 import sys
 from pathlib import Path
 
-from wave14_readonly import activate_importer, obj, oc, run, scope, verified_output
+from wave14_readonly import activate_importer, in_workspace, journal_receipt, obj, oc, run, verified_output
 
 
 FIXTURES = {
@@ -65,7 +65,7 @@ def readback(calls, workspace):
         source = list(csv.DictReader(file))
     detail = reports = False
     for call in calls:
-        tool, args, receipt = call["short_tool"], call["input"], obj(call["receipt"])
+        tool, args = call["short_tool"], call["input"]
         if not matches_target(args):
             continue
         if tool == DETAIL and args.get("action") == "read":
@@ -74,11 +74,12 @@ def readback(calls, workspace):
                 detail |= detail_matches(output, source)
         if tool == REPORTS and args.get("action") == "report_show" and args.get("group_path") in (None, []):
             # Reports.xml is empty. A clean native refusal verifies the absence of this placement.
-            reports |= (workspace is not None and scope(args) == workspace and call["status"] == "completed"
+            receipt = journal_receipt(call)
+            reports |= (in_workspace(args, workspace) and call["status"] in ("completed", "error")
                         and receipt.get("action_key") == "visualizer.table.manage"
-                        and isinstance(args.get("operation_id"), str) and bool(args["operation_id"])
                         and receipt.get("operation_id") == args["operation_id"]
                         and receipt.get("status") == "NOT_APPLIED" and receipt.get("phase") == "preconditions"
+                        and receipt.get("output") == {}
                         and obj(receipt.get("error")).get("code") == "TABLE_REPORT_NOT_FOUND"
                         and receipt.get("effect_possible") is False and receipt.get("cleanup_complete") is True)
     return [

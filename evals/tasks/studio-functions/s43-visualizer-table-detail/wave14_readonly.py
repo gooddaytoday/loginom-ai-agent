@@ -11,7 +11,8 @@ READ_TOOLS = frozenset({
     "read", "skill", "dock_workspace_observe", "dock_canvas_ports_read",
     "dock_operation_inspect", "dock_action_describe", "dock_diagnostics",
 })
-SAVE_FIELDS = ("save", "save_as", "save_count", "save_as_count", "package_saved", "save_completed")
+SAVE_COUNTERS = ("save", "save_as")
+SAVE_FIELDS = (*SAVE_COUNTERS, "save_count", "save_as_count", "package_saved", "save_completed")
 WORKSPACE_KEYS = {"operation_id", "document_id", "workflow_id"}
 
 
@@ -34,7 +35,7 @@ def activate_importer(call, workspace, node):
     return (call["short_tool"] == "dock_scenario_execution" and in_workspace(args, workspace)
             and args.get("mode") == "activate_node" and args.get("node_id") == node
             and set(args) <= WORKSPACE_KEYS | {"mode", "node_id", "wait_ms", "confirm_external_effects"}
-            and args.get("confirm_external_effects", False) is False)
+            and isinstance(args.get("confirm_external_effects", False), bool))
 
 
 def prepared_scope(call, package):
@@ -80,8 +81,25 @@ def has_save_marker(value):
         return any(has_save_marker(item) for item in value)
     if not isinstance(value, dict):
         return False
-    return (any(isinstance(value.get(key), (int, float)) and value[key] > 0 for key in SAVE_FIELDS)
+    return (any(isinstance(value.get(key), (int, float)) and value[key] > 0
+                and (key not in SAVE_COUNTERS or not isinstance(value[key], bool)) for key in SAVE_FIELDS)
             or any(has_save_marker(item) for item in value.values()))
+
+
+def journal_receipt(call):
+    # OpenCode records the Dock receipt as the error message for NOT_APPLIED and other refusals.
+    if call["status"] == "error" and isinstance(call["error"], str):
+        return obj(oc.first_json_object(call["error"]))
+    return obj(call["receipt"])
+
+
+def has_save_evidence(call):
+    receipt = journal_receipt(call)
+    if call["short_tool"] == "dock_operation_inspect":
+        outcome = obj(obj(receipt.get("output")).get("outcome"))
+        if outcome.get("action_key") in ("package.save", "package.save_as"):
+            return True
+    return has_save_marker(receipt) or oc.count_save_calls({"tool_calls": [call]}) > 0
 
 
 def seed_hashes(case_dir, fixtures, seed, inspection):
@@ -111,10 +129,7 @@ def evaluate(case_file, fixtures, admit_profile, readback, *, events_path, stder
     provider_errors = oc.detect_provider_errors(events, stderr, archive_dir)
     timeouts = oc.detect_ipc_timeouts(events, stderr)
     secrets = oc.detect_secret_leaks([events["raw_text"], stderr], oc.load_literal_secrets(secrets_file))
-    save_count = sum(
-        has_save_marker(call["receipt"]) or oc.count_save_calls({"tool_calls": [call]}) > 0
-        for call in calls
-    )
+    save_count = sum(has_save_evidence(call) for call in calls)
     unchanged, hash_detail = seed_hashes(
         case_dir, fixtures, obj(oc.load_optional_json(seed_manifest_path)), oc.load_optional_json(stand_inspect_path),
     )

@@ -37,6 +37,18 @@ class VariablesCopyOracleTest(OracleTest):
     def test_reads_inventory_and_both_endpoints(self):
         self.assertEqual(self.evaluate()["verdict"], "PASS")
 
+    def test_opens_the_seeded_module_for_inspection(self):
+        self.events.insert(1, operation("dock_module_scenario_open", "module.scenario.open", "open-check",
+                                        {"module_label": "Проверка"}, {
+                                            "document_id": WORKSPACE["document_id"],
+                                            "workflow_ref": {"workflow_id": WORKSPACE["workflow_id"]},
+                                        }))
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+
+    def test_rejects_opening_another_module(self):
+        self.reject_tool("dock_module_scenario_open", {"operation_id": "other", "module_label": "Другой"})
+
     def test_requires_target_readback(self):
         self.events.pop(-2)
         self.assert_rejected("copy-readback")

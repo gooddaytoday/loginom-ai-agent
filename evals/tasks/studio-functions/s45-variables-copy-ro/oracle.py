@@ -19,6 +19,8 @@ EXPECTED_CELLS = {
 def admit_profile(call):
     tool, args = call["short_tool"], call["input"]
     keys = {"operation_id", "document_id"}
+    if tool == "dock_module_scenario_open":
+        return args.get("module_label") == "Проверка" and set(args) <= {"operation_id", "module_label", "module_id"}
     if tool == "dock_package_variable_list":
         return set(args) <= keys | {"filter"}
     if tool == "dock_scenario_variable_read":

@@ -34,7 +34,8 @@ class TableDetailOracleTest(OracleTest):
         self.assertEqual(self.evaluate()["verdict"], "PASS")
 
     def test_activates_only_the_seeded_importer_before_reading(self):
-        target = {**WORKSPACE, "node_id": NODE, "mode": "activate_node"}
+        target = {**WORKSPACE, "node_id": NODE, "mode": "activate_node",
+                  "confirm_external_effects": True}
         self.events.insert(1, operation("dock_scenario_execution", "scenario.execution", "activate",
                                         target, {**target, "result": "completed", "nodes": [
                                             {"node_id": target["node_id"], "status": 4},
@@ -50,13 +51,36 @@ class TableDetailOracleTest(OracleTest):
     def test_rejects_broader_execution_before_reading(self):
         for override in ({"node_id": "other-node"}, {"mode": "activate_from"}, {"mode": "activate_all"},
                          {"workflow_id": "other-workflow"}, {"document_id": "other-document"},
-                         {"confirm_external_effects": True}):
+                         {"confirm_external_effects": 1}, {"confirm_external_effects": "true"}):
             with self.subTest(override=override):
                 self.events.insert(1, event("dock_scenario_execution", {**ACTIVATION, **override}, {}))
                 try:
                     self.assert_rejected("read-only")
                 finally:
                     self.events.pop(1)
+
+    def test_accepts_studio_not_applied_receipt_in_tool_error(self):
+        state = self.events[-2]["part"]["state"]
+        state["status"] = "error"
+        state["error"] = state.pop("output")
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+
+    def test_rejects_unconfirmed_report_errors(self):
+        state = self.events[-2]["part"]["state"]
+        state["status"] = "error"
+        receipt = json.loads(state.pop("output"))
+        for override in (
+            {"operation_id": "another-operation"}, {"action_key": "visualizer.cube_filters"},
+            {"status": "FAILED"}, {"phase": "unverified"}, {"effect_possible": True},
+            {"cleanup_complete": False}, {"error": {"code": "VISUALIZER_PREFLIGHT"}},
+            {"output": None}, {"output": {"in_reports": True}},
+        ):
+            with self.subTest(override=override):
+                state["error"] = json.dumps({**receipt, **override})
+                self.assert_rejected("table-reports")
+        state["error"] = "TABLE_REPORT_NOT_FOUND"
+        self.assert_rejected("table-reports")
 
     def test_requires_report_lookup(self):
         self.events.pop(-2)
@@ -74,6 +98,36 @@ class TableDetailOracleTest(OracleTest):
 
     def test_rejects_output_save_as(self):
         self.reject_save("save_as", 1)
+
+    def test_rejects_fractional_and_inspected_saves(self):
+        for key in ("save", "save_as"):
+            for count in (0.5, 1):
+                with self.subTest(key=key, count=count):
+                    self.reject_save(key, count)
+                    self.reject_at_each_position(
+                        event("dock_operation_inspect", {"operation_id": "inspected"}, {
+                            "status": "SUCCEEDED", "output": {"outcome": {"output": {key: count}}},
+                        }),
+                        "no-save",
+                    )
+        for action in ("package.save", "package.save_as"):
+            with self.subTest(action=action):
+                self.reject_at_each_position(
+                    event("dock_operation_inspect", {"operation_id": "inspected"}, {
+                        "status": "SUCCEEDED", "output": {"outcome": {"action_key": action, "output": {}}},
+                    }),
+                    "no-save",
+                )
+
+    def test_booleans_and_nonpositive_save_counters_are_not_save_evidence(self):
+        self.events.append(event("dock_operation_inspect", {"operation_id": "inspected"}, {
+            "status": "SUCCEEDED",
+            "output": {"save": True, "save_as": -0.5, "outcome": {"action_key": "visualizer.table.detail",
+                       "output": {"save": False, "save_as": 0.0}}},
+        }))
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+        self.assertEqual(report["save_count"], 0)
 
     def test_rejects_other_save_markers(self):
         for key, value in (("save_count", 1), ("save_as_count", 1), ("package_saved", True), ("save_completed", True)):

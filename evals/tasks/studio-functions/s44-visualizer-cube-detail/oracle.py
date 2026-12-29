@@ -20,11 +20,16 @@ RECORDS = "dock_visualizer_cube_detail_records"
 STATS = "dock_visualizer_cube_detail_stats"
 FILTERS = "dock_visualizer_cube_filters"
 LAYOUT = "dock_visualizer_cube_layout"
+MEASURES = "dock_visualizer_cube_measures"
 CUBE = "dock_visualizer_chart_cube"
-CUBE_ACTION = "visualizer.chart_cube"
+SETUP_ACTIONS = {
+    CUBE: "visualizer.chart_cube",
+    LAYOUT: "visualizer.cube_layout",
+    MEASURES: "visualizer.cube_measures",
+}
 ACTIONS = {
     RECORDS: "visualizer.cube.detail_records",
-    STATS: "visualizer.cube.detail_stats",
+    STATS: "visualizer.cube_detail_stats",
     FILTERS: "visualizer.cube_filters",
 }
 
@@ -35,8 +40,6 @@ def admit_profile(call):
         return False
     if tool == FILTERS:
         return args.get("copy_selected", False) is False
-    if tool == LAYOUT:
-        return args.get("create_if_missing", False) is False
     if tool == STATS:
         return set(args).isdisjoint({"splitter_height", "stats_in_rows", "fields", "statistics",
                                     "extract_unique", "order_statistics"})
@@ -48,11 +51,47 @@ def admit_preparation(call, workspace, prior_calls):
         return False
     if activate_importer(call, workspace, NODE):
         return True
-    args = call["input"]
-    return (call["short_tool"] == CUBE and in_workspace(args, workspace)
-            and set(args) <= WORKSPACE_KEYS | {"node_id", "output_port", "kind", "dimension", "fact", "view_guid"}
-            and (args.get("node_id"), args.get("output_port")) == (NODE, PORT)
-            and (args.get("kind"), args.get("dimension"), args.get("fact")) == ("cube", "Region", "Value"))
+    tool, args = call["short_tool"], call["input"]
+    if not in_workspace(args, workspace) or (args.get("node_id"), args.get("output_port")) != (NODE, PORT):
+        return False
+
+    target = WORKSPACE_KEYS | {"node_id", "output_port", "view_guid"}
+    if tool == CUBE:
+        return (set(args) <= target | {"kind", "dimension", "fact"}
+                and (args.get("kind"), args.get("dimension"), args.get("fact")) == ("cube", "Region", "Value"))
+
+    if not isinstance(args.get("create_if_missing", False), bool):
+        return False
+    options = target | {"action", "create_if_missing", "return_to_scenario"}
+    action = args.get("action")
+    if tool == LAYOUT:
+        options |= {"row_offset", "col_offset", "max_rows", "max_cols", "fields_search", "fields_sort"}
+        if action == "read":
+            return set(args) <= options
+        return (action == "configure" and set(args) <= options | {"rows", "columns"}
+                and args.get("rows") == ["Region"] and args.get("columns", []) == [])
+    if tool == MEASURES:
+        return (action == "configure" and set(args) <= options | {"facts", "include_matrix", "replace"}
+                and args.get("create_if_missing", False) is False
+                and args.get("facts") == [{"field": "Value", "aggregations": [{"agg": "sum", "displays": ["value"]}]}])
+    return False
+
+
+def read_value_sum(output):
+    facts = output.get("facts")
+    if not isinstance(facts, list):
+        return False
+    for fact in map(obj, facts):
+        aggregations = fact.get("aggregations")
+        if fact.get("name") != "Value" or fact.get("is_custom") is not False or not isinstance(aggregations, list):
+            continue
+        for agg in map(obj, aggregations):
+            displays = agg.get("displays")
+            if agg.get("agg") == "sum" and agg.get("enabled") is True and isinstance(displays, list):
+                if any(display.get("display") == "value" and display.get("enabled") is True
+                       for display in map(obj, displays)):
+                    return True
+    return False
 
 
 def read_records(output, source_rows):
@@ -97,12 +136,12 @@ def readback(calls, workspace):
         data = list(csv.DictReader(file))
     regions = {row["Region"] for row in data}
     regions_in_cell = Counter((row["Region"], row["Value"]) for row in data if row["Region"] == "North")
-    configured = set()
+    configured, row_layouts, value_sums = set(), set(), set()
     records, statistics, filters = set(), set(), set()
     for call in calls:
         tool, args = call["short_tool"], call["input"]
-        if tool == CUBE:
-            action = CUBE_ACTION
+        if tool in SETUP_ACTIONS:
+            action = SETUP_ACTIONS[tool]
         elif tool in ACTIONS and args.get("action") == "read":
             action = ACTIONS[tool]
         else:
@@ -120,16 +159,36 @@ def readback(calls, workspace):
                     and (cube.get("dimension"), cube.get("fact"), cube.get("aggregation")) == ("Region", "Value", "sum")):
                 configured.add(binding)
             continue
-        if output.get("package_saved") is not False or binding not in configured:
+        if output.get("package_saved") is not False:
+            continue
+        if tool == LAYOUT:
+            axes = obj(output.get("axes"))
+            rows = axes.get("rows")
+            if (isinstance(rows, list) and [obj(row).get("name") for row in rows] == ["Region"]
+                    and axes.get("columns") == []):
+                row_layouts.add(binding)
+            continue
+        if tool == MEASURES:
+            if read_value_sum(output):
+                value_sums.add(binding)
+            continue
+        if binding not in configured and (binding not in row_layouts or binding not in value_sums):
             continue
         cell = obj(output.get("cell"))
         indices = cell.get("row_index"), cell.get("col_index")
         if tool in (RECORDS, STATS):
-            # The verified matrix addresses the North row and Value fact for both views.
-            path = obj(args.get("cell_path"))
-            if (path.get("row_path") != ["North"] or path.get("col_path") != []
-                    or path.get("fact") != "Value" or not all(type(index) is int and index >= 0 for index in indices)):
+            if not all(type(index) is int and index >= 0 for index in indices):
                 continue
+            if tool == STATS and "cell" in args:
+                requested = obj(args["cell"])
+                requested_indices = requested.get("row_index"), requested.get("col_index")
+                if ("cell_path" in args or not all(type(index) is int for index in requested_indices)
+                        or requested_indices != indices):
+                    continue
+            else:
+                path = obj(args.get("cell_path"))
+                if path.get("row_path") != ["North"] or path.get("col_path") != [] or path.get("fact") != "Value":
+                    continue
         if tool == RECORDS and read_records(output, regions_in_cell):
             records.add((binding, indices))
         if tool == STATS and read_stats(output, regions_in_cell.total()):

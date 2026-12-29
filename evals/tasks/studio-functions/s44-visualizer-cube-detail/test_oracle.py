@@ -45,7 +45,7 @@ class CubeDetailOracleTest(OracleTest):
                             {"name": "Value", "label": "Value", "visible": True, "width": None, "display_format": None}],
                 "rows": [["North", "20"], ["North", "22"]],
             }),
-            operation("dock_visualizer_cube_detail_stats", "visualizer.cube.detail_stats", "stats", selection, {
+            operation("dock_visualizer_cube_detail_stats", "visualizer.cube_detail_stats", "stats", selection, {
                 **received, "cell": cell, "row_count": 2, "statistics_status": "computed", "export_available": True,
                 "stats_in_rows": False, "extract_unique": False, "order_statistics": False, "fields": ["Value"],
                 "statistics": [2, 3], "splitter_height": None, "field_stats_truncated": False, "warnings": [],
@@ -66,6 +66,92 @@ class CubeDetailOracleTest(OracleTest):
         self.assertEqual(report["verdict"], "PASS", report)
         self.assertEqual(report["save_count"], 0)
         self.assertTrue(report["lgp_unchanged"])
+
+    def use_split_configuration(self):
+        target = self.events[3]["part"]["state"]["input"]
+        cube = {key: target[key] for key in (*WORKSPACE, "node_id", "output_port", "view_guid")}
+        received = {**cube, "port_guid": "58f7e6c3-511e-39d7-8853-036e0a1a7612",
+                    "package_saved": False, "returned_to_scenario": True}
+        value_sum = {"field": "Value", "aggregations": [{"agg": "sum", "displays": ["value"]}]}
+        layout = operation("dock_visualizer_cube_layout", "visualizer.cube_layout", "layout", {
+            **cube, "action": "configure", "rows": ["Region"], "columns": [], "create_if_missing": True,
+        }, {
+            **received, "axes": {"rows": [{"name": "Region"}], "columns": [], "filters": []},
+        })
+        measures = operation("dock_visualizer_cube_measures", "visualizer.cube_measures", "measures", {
+            **cube, "action": "configure", "facts": [value_sum],
+        }, {
+            **received, "facts": [{"name": "Value", "is_custom": False, "aggregations": [
+                {"agg": "sum", "enabled": True, "displays": [{"display": "value", "enabled": True}]},
+            ]}],
+        })
+        self.events[2:3] = [layout, measures]
+        return layout, measures
+
+    def test_configures_layout_and_value_sum_before_readback(self):
+        self.use_split_configuration()
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+
+    def test_allows_layout_read_with_creation_during_preparation(self):
+        layout, _ = self.use_split_configuration()
+        config = layout["part"]["state"]["input"]
+        self.events.insert(2, operation("dock_visualizer_cube_layout", "visualizer.cube_layout", "create", {
+            **{key: config[key] for key in (*WORKSPACE, "node_id", "output_port")},
+            "action": "read", "create_if_missing": True, "max_rows": 5,
+        }, {}))
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+        self.events.append(self.events.pop(2))
+        self.assert_rejected("read-only")
+
+    def test_rejects_split_configuration_outside_the_seeded_cube(self):
+        layout, measures = self.use_split_configuration()
+        for entry, overrides in (
+            (layout, ({"node_id": "other-node"}, {"output_port": "Output_Data-1"},
+                      {"workflow_id": "other-workflow"}, {"rows": ["Category"]},
+                      {"columns": ["Category"]}, {"clear_all": True})),
+            (measures, ({"node_id": "other-node"}, {"output_port": "Output_Data-1"},
+                        {"document_id": "other-document"}, {"action": "delete_fact"},
+                        {"facts": [{"field": "Value", "aggregations": [{"agg": "avg", "displays": ["value"]}]}]})),
+        ):
+            state = entry["part"]["state"]
+            original = state["input"]
+            for override in overrides:
+                with self.subTest(override=override):
+                    state["input"] = {**original, **override}
+                    self.assert_rejected("read-only")
+            state["input"] = original
+
+    def test_rejects_measures_configuration_after_detail_reads(self):
+        self.use_split_configuration()
+        self.events.append(self.events.pop(3))
+        self.assert_rejected("read-only", "cube-records")
+
+    def test_requires_layout_and_sum_evidence_from_the_same_card(self):
+        _, measures = self.use_split_configuration()
+        state = measures["part"]["state"]
+        receipt = json.loads(state["output"])
+        view = "ba8a91fe-5239-468f-b776-449463c4baa7"
+        state["input"]["view_guid"] = view
+        state["output"] = json.dumps({**receipt, "output": {**receipt["output"], "view_guid": view}})
+        self.assert_rejected("cube-records")
+
+        state["input"]["view_guid"] = receipt["output"]["view_guid"]
+        receipt["output"]["facts"][0]["aggregations"][0]["enabled"] = False
+        state["output"] = json.dumps(receipt)
+        self.assert_rejected("cube-records")
+
+    def test_reads_statistics_using_the_records_cell_address(self):
+        records = json.loads(self.events[-4]["part"]["state"]["output"])
+        stats_args = self.events[-3]["part"]["state"]["input"]
+        del stats_args["cell_path"]
+        stats_args["cell"] = records["output"]["cell"]
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+
+        stats_args["cell"] = {**stats_args["cell"], "col_index": 1}
+        self.assert_rejected("cube-statistics")
 
     def test_requires_filters(self):
         self.events.pop(-2)
