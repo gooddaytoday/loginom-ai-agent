@@ -1,0 +1,245 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+function fixture() {
+  const studio = createStudioFixture({readOnly:true});
+  const {addElement, controller, document, page, workspaceContext} = studio;
+  const {workflowRef} = workspaceContext.studioWorkspace.metadata;
+  const prefix = workflowRef.prefix;
+  const base = prefix + ';ModelForm';
+  const form = addElement(document.body, 'div', {tid:base});
+  const canvas = addElement(form, 'div', {tid:base + ';cmpDiagram'});
+  canvas.rect = {x:0, y:80, width:800, height:600};
+  Object.assign(canvas, {scrollLeft:0, scrollTop:0});
+  controller.FController.FView.el.dom = form;
+  let cells = [];
+  const nodes = [];
+  const graph = {
+    container:canvas, getSelectionCells:() => cells, view:{getState:cell => ({shape:{node:cell.drawing}})},
+    getCellAt(x, y) {
+      return nodes.find(({FCell}) => {
+        const rect = FCell.drawing.rect;
+        return x >= rect.x && x <= rect.x + rect.width
+          && y >= rect.y - canvas.rect.y && y <= rect.y + rect.height - canvas.rect.y;
+      })?.FCell;
+    },
+  };
+  function addNode(id, label, x, stroke) {
+    const tid = prefix + ';Graph;' + label;
+    const drawing = addElement(canvas, 'g', {tid});
+    drawing.rect = {x, y:150, width:64, height:50};
+    const border = addElement(drawing, 'rect', {attrs:{stroke}});
+    border.rect = drawing.rect;
+    const node = {FGuid:id, FCell:{drawing}};
+    nodes.push(node);
+    return {node, border, drawing, icon(name, image, y = 152) {
+      const group = addElement(canvas, 'g', {tid:tid + ';' + name});
+      group.rect = {x:x + 68, y, width:12, height:12};
+      const icon = addElement(group, 'image', {attrs:{href:'/assets/' + image + '.svg'}});
+      icon.rect = group.rect;
+      return {group, icon};
+    }};
+  }
+  controller.FController.FDiagram = {FmxGraph:graph, FNodes:{FCollection:nodes},
+    SelectItems:() => assert.fail('Inspection must leave selection alone')};
+  const button = (name, tooltip, ext = {}) => addElement(form, 'button', {
+    tid:base + ';' + name, attrs:{'data-qtip':tooltip}, ext,
+  });
+  button('btnWorkFlow', '', {pressed:true});
+  studio.main.Save = studio.main.SaveAs = () => assert.fail('Inspection must not save');
+  page.mouse = {click:() => assert.fail('Inspection must not click'), move:() => assert.fail('Inspection must not hover')};
+  page.keyboard = {press:() => assert.fail('Inspection must not press keys')};
+  const runtime = createActionRuntime({
+    pinned:{actions:new Map(), selectors:new Map()}, ...workspaceContext,
+    execute:code => runInNewContext(code, {})(page),
+  });
+  let id = 0;
+  return {...studio, addNode, button, canvas, form, graph, nodes, prefix, select:selection => { cells = selection; },
+    run(params = {}) {
+      const op = findStudioOp('dock_interactive_mode_inspect');
+      assert.ok(op?.enabled({userProfile:true}), 'Interactive inspector is registered in the user profile');
+      assert.equal(op.tool.annotations.readOnlyHint, true);
+      assert.equal(op.mutates_package, false);
+      return runtime.runStudioOp(op, {
+        document_id:studio.prep.id, workflow_id:workflowRef.workflow_id, operation_id:'interactive-' + ++id, ...params,
+      }).catch(error => runtime.requestFailure(error));
+    },
+  };
+}
+
+test('reads commands and live DOM tooltips for current selection in a read-only scenario', async () => {
+  const f = fixture();
+  const first = {FGuid:'node-a', FCell:{}};
+  const second = {FGuid:'node-b', FCell:{}};
+  f.nodes.push(first, second);
+  f.select([first.FCell]);
+  const toggle = f.button('btnToggleActivateCurrent', 'Выполнить узел (F9)', {tooltip:'Деактивировать узел'});
+  const teach = f.button('btnRetrain', 'Обучить узел');
+  const mode = f.button('btnBatchMode', 'Настроить режим активации узла');
+  f.button('btnActivateAll', 'Выполнить все');
+  const before = await f.run();
+  assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before.error));
+  assert.equal(before.effect_possible, false);
+  assert.equal(before.output.package_saved, false);
+  assert.deepEqual(before.output.selection, {cell_count:1, node_ids:['node-a']});
+  assert.deepEqual(before.output.commands.btnToggleActivateCurrent,
+    {visible:true, availability:'available', tooltip:'Выполнить узел (F9)'});
+  assert.equal(before.output.commands.btnRetrain.availability, 'available');
+  assert.equal(before.output.commands.btnBatchMode.availability, 'available');
+  assert.equal(before.output.target, null);
+
+  toggle.setAttribute('data-qtip', 'Деактивировать узел');
+  assert.equal((await f.run()).output.commands.btnToggleActivateCurrent.tooltip, 'Деактивировать узел');
+  toggle.disabled = true;
+  teach.setAttribute('aria-disabled', 'true');
+  mode.style.display = 'none';
+  for (const cells of [[], [first.FCell, second.FCell], [{}]]) {
+    f.select(cells);
+    const after = await f.run();
+    assert.equal(after.status, 'SUCCEEDED', JSON.stringify(after.error));
+    assert.deepEqual(after.output.selection, {
+      cell_count:cells.length, node_ids:cells.length === 2 ? ['node-a', 'node-b'] : [],
+    });
+    assert.equal(after.output.commands.btnToggleActivateCurrent.availability, 'disabled');
+    assert.equal(after.output.commands.btnRetrain.availability, 'disabled');
+    assert.deepEqual(after.output.commands.btnBatchMode,
+      {visible:false, availability:'unavailable', tooltip:'unknown'});
+    assert.equal(after.output.commands.btnActivateAll.availability, 'available');
+  }
+});
+
+test('observes an exact target independently of the selected node', async () => {
+  const f = fixture();
+  const selected = f.addNode('node-a', 'SameLabel', 100, '#71b1e4');
+  const target = f.addNode('node-b', 'SameLabel@0', 260, '#39b54a');
+  f.select([selected.node.FCell]);
+  f.button('btnToggleActivateCurrent', 'Выполнить узел');
+  selected.icon('Output_Data-0', 'output_table_inactive');
+  target.icon('Output_Data-0', 'output_table_active');
+  target.icon('Output_Var-1', 'output_variable_warning', 170);
+  target.icon('Output_Data-10', 'output_table_inactive', 188);
+  target.icon('Input_Data-0', 'input_table_error', 206);
+  const result = await f.run({node_id:'node-b'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.selection, {cell_count:1, node_ids:['node-a']});
+  assert.equal(result.output.commands.btnToggleActivateCurrent.tooltip, 'Выполнить узел');
+  assert.equal(result.output.target.node_id, 'node-b');
+  assert.equal(result.output.target.execution, 'active');
+  assert.deepEqual(result.output.target.outputs, [
+    {port:'Output_Data-0', state:'active'},
+    {port:'Output_Data-10', state:'inactive'},
+    {port:'Output_Var-1', state:'warning'},
+  ]);
+});
+
+test('reports running, completed, error and unknown from separate SVG signals', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');
+  const data = target.icon('Output_Data-0', 'output_table_inactive');
+  const stop = target.icon('ControlStop', 'stop', 170);
+  f.select([target.node.FCell]);
+  const read = async () => {
+    const result = await f.run({node_id:'node-b'});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    return result.output.target;
+  };
+
+  assert.deepEqual(await read(), {node_id:'node-b', border:'selected', execution:'running',
+    stop_visible:true, status_icon_visible:false, outputs:[{port:'Output_Data-0', state:'inactive'}]});
+
+  stop.group.remove();
+  data.icon.setAttribute('href', '/assets/output_table_active.svg?theme=current');
+  const complete = await read();
+  assert.equal(complete.stop_visible, false);
+  assert.equal(complete.execution, 'active');
+
+  target.border.setAttribute('stroke', '#39b54a');
+  data.icon.setAttribute('href', '/assets/output_table_inactive.svg');
+  const duringRedraw = await read();
+  assert.equal(duringRedraw.border, 'active');
+  assert.equal(duringRedraw.execution, 'unknown');
+  assert.equal(duringRedraw.outputs[0].state, 'inactive');
+
+  target.border.setAttribute('stroke', '#9a9faf');
+  assert.equal((await read()).execution, 'inactive');
+
+  target.border.setAttribute('stroke', '#ff0000');
+  target.icon('Status', 'status', 170);
+  data.icon.setAttribute('href', '/assets/output_table_warning.svg');
+  const failed = await read();
+  assert.equal(failed.execution, 'error');
+  assert.equal(failed.status_icon_visible, true);
+  assert.equal(failed.outputs[0].state, 'warning');
+
+  // Selection hides the stroke state. The generic status icon and a warning are inconclusive.
+  target.border.setAttribute('stroke', '#71b1e4');
+  assert.equal((await read()).execution, 'unknown');
+
+  data.icon.setAttribute('href', '/assets/output_table_error.svg');
+  assert.equal((await read()).execution, 'error');
+
+  data.icon.setAttribute('href', '/assets/output_table_hover.svg');
+  const uncertain = await read();
+  assert.equal(uncertain.execution, 'unknown');
+  assert.equal(uncertain.outputs[0].state, 'unknown');
+});
+
+test('refuses an obscured graph even without a node target', async () => {
+  const f = fixture();
+  f.addNode('node-b', 'Worker', 260, '#39b54a');
+  const cover = f.addElement(f.document.body, 'div');
+  cover.rect = f.canvas.rect;
+  for (const params of [{}, {node_id:'node-b'}]) {
+    const result = await f.run(params);
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+    assert.equal(result.error.code, 'INTERACTIVE_MODE_GRAPH_UNAVAILABLE');
+    assert.match(result.error.message, /uncover/i);
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(result.output, {});
+  }
+});
+
+test('refuses labels, foreign drawings, and inaccessible targets without leaking their content', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'Worker', 260, '#39b54a');
+  const foreign = f.addElement(f.document.body, 'g', {tid:'MF;TF-2;Graph;Worker'});
+  foreign.rect = {x:480, y:150, width:64, height:50};
+  for (const node_id of ['Worker', 'missing']) {
+    const refused = await f.run({node_id});
+    assert.equal(refused.status, 'NOT_APPLIED');
+    assert.equal(refused.error.code, 'INTERACTIVE_MODE_NODE_NOT_FOUND');
+    assert.match(refused.error.message, /exact node_id/);
+  }
+  target.node.FCell.drawing = foreign;
+  let refused = await f.run({node_id:'node-b'});
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.error.code, 'INTERACTIVE_MODE_NODE_UNAVAILABLE');
+
+  target.node.FCell.drawing = target.drawing;
+  const cover = f.addElement(f.document.body, 'div');
+  cover.rect = target.drawing.rect;
+  refused = await f.run({node_id:'node-b'});
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.error.code, 'INTERACTIVE_MODE_NODE_UNAVAILABLE');
+  assert.match(refused.error.message, /reveal/i);
+  assert.deepEqual(refused.output, {});
+});
+
+test('rejects mismatched preparation and stops safely at a foreign modal', async () => {
+  const f = fixture();
+  const rejected = await f.run({workflow_id:'wf-other'});
+  assert.equal(rejected.error.code, 'REQUEST_REJECTED');
+  assert.match(rejected.error.message, /dock_prepare.*document_id.*workflow_id/);
+  assert.equal(rejected.effect_possible, false);
+  f.showErrorDialog('synthetic dialog contents');
+  const blocked = await f.run();
+  assert.equal(blocked.status, 'NOT_APPLIED');
+  assert.equal(blocked.error.code, 'INTERACTIVE_MODE_GRAPH_UNAVAILABLE');
+  assert.match(blocked.error.message, /dismiss any dialog/i);
+  assert.doesNotMatch(JSON.stringify(blocked), /synthetic dialog contents/);
+});
