@@ -12,6 +12,10 @@ import {xmlExportParametersSchema} from './exports-xml-parameters.mjs';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const nodeId=value=>typeof value==='string'&&value.length>0&&value.length<=128;
 const verified=value=>({verified:true,cleanup_complete:true,effect_possible:false,...value});
+const xsdRequired='A verified native XSD edge to this XML node is required';
+const tableRequired='The XML node requires one verified table source and no variable input';
+
+class XmlBindingRefusal extends Error {}
 
 export function createXmlExportNodeSupport({targetOrigin,targetBuild}){
  const handler={
@@ -22,6 +26,8 @@ export function createXmlExportNodeSupport({targetOrigin,targetBuild}){
     throw Error('Add the XML export node and link a distinct XSD connection before using xsd mode');
    if(request.finish!=='close')
     throw Error('XML export requires native root and mapping verification before Done or Execute; use Close to inspect the prepared node');
+   if(request.target.position!==undefined||request.target.label!==undefined)
+    throw Error('XML export inspection does not accept a target position or label');
    if(request.inputs.length||request.variable_inputs?.length||request.mappings.length
     ||request.read.ports.length||request.read.variable_ports?.length||request.read.sample_rows!==0
     ||request.read.require_exact_numbers||request.read.coverage!==undefined)
@@ -42,14 +48,20 @@ export function createXmlExportNodeSupport({targetOrigin,targetBuild}){
    ctx.signal?.throwIfAborted();
    const edge=graph?.xsd_connection_link;
    if(graph?.complete!==true||graph.document_id!==document_id||!same(graph.workflow_ref,workflow_ref)
-    ||!Array.isArray(graph.foreign_links)||graph.foreign_links.length||graph.rest_connection_links?.length
-    ||edge?.source!==parameters.xsd_source_node_id||edge.target!==target.ref.node_id
-    ||edge.output!=='Output_Connection-0'||edge.input!=='Input_Connection-3'
-    ||![edge.native_link_guid,edge.source_port_guid,edge.target_port_guid].every(nodeId))
-    throw Error('A verified native XSD edge to this XML node is required');
-   const table=graph.links?.filter(link=>link.target===target.ref.node_id&&link.input===0);
-   if(table?.length!==1||graph.variable_links?.some(link=>link.target===target.ref.node_id))
-    throw Error('The XML node requires one verified table source and no variable input');
+    ||!Array.isArray(graph.foreign_links))
+    throw Error(xsdRequired);
+   if(graph.foreign_links.length||graph.rest_connection_links?.length)
+    throw new XmlBindingRefusal(xsdRequired);
+   if(!edge||![edge.source,edge.target,edge.output,edge.input,
+    edge.native_link_guid,edge.source_port_guid,edge.target_port_guid].every(nodeId))
+    throw Error(xsdRequired);
+   if(edge.source!==parameters.xsd_source_node_id||edge.target!==target.ref.node_id
+    ||edge.output!=='Output_Connection-0'||edge.input!=='Input_Connection-3')
+    throw new XmlBindingRefusal(xsdRequired);
+   if(!Array.isArray(graph.links))throw Error(tableRequired);
+   const table=graph.links.filter(link=>link.target===target.ref.node_id&&link.input===0);
+   if(table.length!==1||graph.variable_links?.some(link=>link.target===target.ref.node_id))
+    throw new XmlBindingRefusal(tableRequired);
    return {xsd:edge,table:table[0]};
   };
   const enter=ctx=>{
@@ -67,7 +79,7 @@ export function createXmlExportNodeSupport({targetOrigin,targetBuild}){
      expectedBinding=await readBinding(ctx);
      return verified({binding:expectedBinding});
     }catch(error){
-     if(!ctx.signal?.aborted&&!operation.transportUncertain)
+     if(error instanceof XmlBindingRefusal&&!ctx.signal?.aborted&&!operation.transportUncertain)
       error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
      throw error;
     }
