@@ -5,7 +5,8 @@ import {
   auditReferenceHistory, parseExpectedOutputs, selectColdOutputReads, verifyColdReferenceGraph, verifyReferenceTable,
 } from '../expected-outputs.mjs';
 import {coldProcessObservation, runColdExecution} from '../cold-reader-policy.mjs';
-import {alignReadSchema, buildNodeReadRequest} from '../../../packages/loginom-runtime/client/lib/node-read-contract.mjs';
+import {alignReadSchema, NODE_READ_MODE} from '../../../packages/loginom-runtime/client/lib/node-read-contract.mjs';
+import {calculatorConfigurationReadback} from '../../../packages/loginom-runtime/client/lib/calculator-readback.mjs';
 
 const expected=JSON.parse(readFileSync(new URL(
   '../../../docs/node-development/nodes/control-referencenode/acceptance/stage1/expected.json',import.meta.url)));
@@ -16,14 +17,14 @@ test('Reference Node requires both phases of native evidence',()=>{
   assert.throws(()=>auditReferenceHistory([],expected,[]),/REFERENCE_PHASES_MISSING/);
 });
 
-function coldEvidence(){
+function coldEvidence(document_id='cold'){
   const graph={
-    complete:true,document_id:'cold',workflow_ref:{workflow_id:'flow'},
+    complete:true,document_id,workflow_ref:{workflow_id:'flow'},
     nodes:[
-      {ref:owner('reference','cold'),type:'control.reference_node',label:expected.outputs[0].output_node_label,inputs:[],outputs:[0]},
-      {ref:owner('import','cold'),type:'imports.text'},
-      ...['primary','control'].map(role=>({ref:owner(role,'cold'),type:'transform.calculator',
-        label:expected.reference_checks.sources[role].label})),
+      {ref:owner('reference',document_id),type:'control.reference_node',label:expected.outputs[0].output_node_label,inputs:[],outputs:[0]},
+      {ref:owner('import',document_id),type:'imports.text',inputs:[],outputs:[0]},
+      ...['primary','control'].map(role=>({ref:owner(role,document_id),type:'transform.calculator',
+        label:expected.reference_checks.sources[role].label,inputs:[0],outputs:[0]})),
     ],
     links:['primary','control'].map(target=>({source:'import',target,output:0,input:0})),
     foreign_links:[],
@@ -40,6 +41,12 @@ test('cold graph rejects a reference to the other same-label calculator',()=>{
   assert.throws(()=>verifyColdReferenceGraph(graph,native,expected),/COLD_REFERENCE_SOURCE_IDENTITY/);
 });
 
+test('cold graph refuses changed comments even when the saved native target is correct',()=>{
+  const {graph,native}=coldEvidence();
+  [native.comments.primary,native.comments.control]=[native.comments.control,native.comments.primary];
+  assert.throws(()=>verifyColdReferenceGraph(graph,native,expected),/COLD_REFERENCE_SOURCE_IDENTITY/);
+});
+
 test('the saved reference must have no input or incoming edge and one table output',()=>{
   const {graph,native}=coldEvidence();
   graph.links.push({source:'primary',target:'reference',input:0,output:0});
@@ -53,121 +60,108 @@ function owner(node_id,document_id='warm'){
   return {document_id,workflow_id:'flow',node_id};
 }
 
-function history({enrichCalculator=false}={}){
+function history({enrich=false,savedSchema=false}={}){
   const events=[],replies=[];
   const table=expected.outputs[0];
-  const savedFields=table.columns.map((field,index)=>({
-    index,...field,data_kind:index===0?'Дискретный':'Непрерывный',source_name:field.name,excluded:false,
+  const schema=table.columns.map((field,index)=>({index,...field}));
+  const savedFields=schema.map((field,index)=>({
+    ...field,record_id:'field-'+index,data_kind:index===0?'Дискретный':'Непрерывный',
   }));
-  let executedControl;
-  const operation=(id,type,role,{readback,parameters={},inputs=[],resultPort,group,launch=false,existing=false}={})=>{
-    const node=owner(role);
+  let retainedReferenceSchema;
+  const operation=(id,type,role,{readback,parameters={},inputs=[],rows,group,existing=false}={})=>{
+    const node=owner(role),context={...node,verified:true};
     const event=(phase,fields)=>events.push({phase,operation_id:id,...fields});
     const request={
       target:{kind:existing?'existing':'new',type,...(existing?{ref:node}:{})},
-      finish:launch?'execute':'done',inputs,mappings:[],parameters,
+      finish:group?'execute':'done',inputs,mappings:[],parameters,
     };
-    if(enrichCalculator&&id==='control-r02'){
-      Object.assign(request,buildNodeReadRequest({
-        operation_id:id,source_operation_id:'control-r01',execution:'execute',
-      },executedControl));
+    if(savedSchema&&id==='reference-r02'){
+      request.mode=NODE_READ_MODE;
+      request.parameters={source_operation_id:'reference-r01',execution_policy:'execute',
+        schemas:[{port:0,schema:structuredClone(retainedReferenceSchema)}]};
     }
     event('node_apply_prepared',{request});
     const phases=[];
     const complete=(phase,value)=>{
       const receipt={phase,receipt_id:id+':'+phase,status:'verified',value:{verified:true,cleanup_complete:true,...value}};
       event('node_phase_completed',{receipt});
-      phases.push({phase,receipt_id:receipt.receipt_id,status:receipt.status});
-      return id+':'+phase;
+      phases.push(receipt);
+      return receipt.receipt_id;
     };
-    if(readback)readback={...readback,node,receipt_ids:[complete('configure',{})]};
-    if(enrichCalculator&&role==='control'&&readback){
-      Object.assign(readback,{scope:'observed_before_verified_finish',values_are:'observed_ui_values',
-        output_mapping:{port:0,fields:savedFields}});
-      readback.receipt_ids.push(complete('output_mapping',{source_identity_verified:true,native_mapping:{
-        verified:true,inventory_complete:true,source_identity_verified:true,
-        node_context:{...node,verified:true,output_port:{direction:'output',port:0}},target_fields:savedFields,
-      }}));
-    }
-    if(enrichCalculator&&id==='control-r02')complete('source',{
-      source_kind:'completed_local_node',source_operation_id:'control-r01',
-    });
     if(readback?.kind==='text_import'){
       const destination=readback.source.source_path;
       const fixture=destination.endsWith('replace.csv')?'replace.csv':'source.csv';
       complete('source',{source:{destination,...files[fixture]}});
     }
-    const result={operation_id:id,status:'SUCCEEDED',cleanup_complete:true,node,phases,
+    if(request.mode===NODE_READ_MODE)complete('source',{
+      source_kind:'completed_local_node',source_operation_id:'reference-r01',
+    });
+    const graph=coldEvidence('warm').graph;
+    if(id==='reference-r01')graph.nodes[0].outputs=[];
+    const target=graph.nodes.find(n=>n.ref.node_id===role);
+    event('node_target_checkpoint',{internal_provenance:'node_target_v1',
+      target_state:{completed:true,targetId:role,final_graph:graph,result:{node:target}}});
+    complete('target',{node,target:{node:target}});
+    if(type==='transform.calculator'){
+      const mapping=(direction,fields)=>({
+        verified:true,inventory_complete:true,source_identity_verified:true,autosync:false,
+        node_context:{...context,[direction+'_port']:{direction,port:0}},
+        source_fields:fields,target_fields:fields.map(source=>({...source,source,excluded:false})),
+      });
+      complete('input_mapping',{native_mapping:mapping('input',savedFields.slice(0,1)),
+        source_identity_verified:true,finish:{settings_applied:true,node_context:context}});
+      complete('configure',{configuration:{verified:true,inventory_complete:true,mode:'expression',node_context:context,
+        expressions:[{...schema[1],index:0,formula:role==='primary'?'X + 10':'X + 21',description:'',
+          replace:false,intermediate:false,cached:false}],input_fields:schema.slice(0,1)},
+        syntax_validation:{status:'accepted_by_loginom_next',node_context:context}});
+      const done={mode:'done',settings_applied:true,node_context:context,execution_started:false,execution_id:null};
+      complete('node_finish',done);
+      complete('output_mapping',{native_mapping:mapping('output',savedFields),source_identity_verified:true});
+      complete('finish',done);
+      readback=calculatorConfigurationReadback({node,phases,operation_id:id});
+    }else if(readback)readback={...readback,node,receipt_ids:[complete('configure',{})]};
+    const result={operation_id:id,status:'SUCCEEDED',cleanup_complete:true,node,execution:{status:'not_requested',execution_id:null},
       configuration:readback?{status:'applied',readback}:{status:'not_requested'}};
-    if(resultPort){
-      const execution_id='warm:root:'+group;
-      const process_id=group+'.'+(role==='primary'?1:2);
-      if(launch){
-        const internal_operation_id=id+':launch';
-        event('node_step_prepared',{internal_operation_id,action:{verb:'execute_graph_node'}});
-        event('node_step_completed',{internal_operation_id,outcome:{status:'SUCCEEDED',cleanup_complete:true,
-          trace:[{event:'ui_gesture_applied',verb:'execute_graph_node'}]}});
-      }
-      const finishId=complete('finish',{execution_id,execution_started:launch});
-      if(enrichCalculator&&role==='control'&&readback)readback.receipt_ids.push(finishId);
-      if(role==='primary'){
-        const progress_state={state:'completed',verified:true,source:'native_progress_record'};
-        event('node_existing_execution_observed',{outcome:{
-          verified:true,inventory_complete:true,show_completed:true,root_id:'root',
-          node_context:{...node,verified:true,surface:'graph'},native_state:{active:true,running:false,locked:false},
-          processes:[
-            {process_id:String(group),record_id:'group-'+group,parent_id:null,
-              children_loaded:true,progress_state,error:false},
-            {process_id,record_id:'process-'+process_id,parent_id:String(group),progress_state,error:false,
-              owner:{verified:true,node_id:role,source:'native_process_model_identity'}},
-          ],
-        }});
-      }
+    if(group){
+      const execution_id='warm:root:'+group,process_id=group+'.2';
+      const internal_operation_id=id+':launch';
+      event('node_step_prepared',{internal_operation_id,action:{verb:'execute_graph_node'}});
+      event('node_step_completed',{internal_operation_id,outcome:{operation_id:internal_operation_id,status:'SUCCEEDED',cleanup_complete:true,
+        trace:[{event:'ui_gesture_applied',verb:'execute_graph_node'}]}});
+      complete('finish',{execution_id,execution_started:true});
       complete('execute',{status:'completed',owner_verified:true,execution_id,group_id:String(group),
         process_id,process_record_id:'process-'+process_id});
-      const port={port:0,port_guid:role+'-port',execution_id,fresh:true,freshness_basis:'completed_execution_port_source',
-        schema:table.columns.map((field,index)=>({index,...field})),sample_complete:true,row_count:resultPort.length,sample_rows:resultPort.length,
-        precision:{numbers_verified:true,limitations:[]},sample:resultPort.map(row=>table.columns.map(c=>({
+      const port={port:0,port_guid:'reference-port',execution_id,fresh:true,freshness_basis:'completed_execution_port_source',
+        schema,sample_complete:true,row_count:rows.length,sample_rows:rows.length,
+        precision:{numbers_verified:true,limitations:[]},sample:rows.map(row=>table.columns.map(c=>({
           type:c.type,precision:'exact_integer',is_null:false,value:String(row[c.name]),
         })))};
-      event('node_port_output_read',{outcome:{verified:true,cleanup_complete:true,node_context:{...node,verified:true},output:structuredClone(port)}});
+      event('node_port_output_read',{outcome:{verified:true,cleanup_complete:true,node_context:context,output:structuredClone(port)}});
       result.execution={status:'completed',execution_id};
-      const retained=enrichCalculator&&role==='control'
-        ?readback?savedFields:request.parameters.schemas[0].schema
-        :null;
-      const aligned=retained&&alignReadSchema(port.schema,retained);
-      const returnedPort=aligned?{...port,schema:readback
-        ?aligned.map((field,index)=>({...port.schema[index],data_kind:field.data_kind}))
-        :aligned}:port;
-      result.output={status:'complete',execution_id,evidence_ref:complete('read',{execution_id,ports:[returnedPort]}),ports:[returnedPort]};
-      if(enrichCalculator&&id==='control-r01'){
-        executedControl={parameters:request,outcome:{status:'SUCCEEDED',cleanup_complete:true,output:result}};
-      }
+      const retained=savedFields.map(({index,name,label,type,data_kind})=>({index,name,label,type,data_kind}));
+      const saved=request.parameters.schemas?.[0].schema??retained;
+      const returnedPort=enrich?{...port,schema:alignReadSchema(port.schema,saved)}:port;
+      if(id==='reference-r01')retainedReferenceSchema=returnedPort.schema;
+      result.output={status:'complete',execution_id,
+        evidence_ref:complete('read',{execution_id,ports:[returnedPort]}),ports:[returnedPort]};
     }
+    result.phases=phases.map(({phase,receipt_id,status})=>({phase,receipt_id,status}));
     event('node_checkpoint',{result});
     replies.push({operation_id:id,line:replies.length+1});
   };
   for(const [index,name] of ['r01','r02'].entries()){
-    const phase=expected.reference_checks.phases[name],group=2*index+1;
+    const phase=expected.reference_checks.phases[name];
     operation('import-'+name,'imports.text','import',{existing:index>0,readback:{
       kind:'text_import',source:{source_path:'/own/attachment-prefix-'+phase.input},
       output_mapping:{fields:[{...table.columns[0],source_name:'X'}]},
     }});
     if(index===0)for(const role of ['primary','control']){
-      const executeControl=enrichCalculator&&role==='control';
-      operation(executeControl?'control-r01':'configure-'+role,'transform.calculator',role,{
-        readback:{kind:'calculator'},inputs:[{input:0,output:0,source:owner('import')}],
-        ...(executeControl?{group:group+1,launch:true,resultPort:phase.source_rows.control}:{}),
-      });
+      operation('configure-'+role,'transform.calculator',role,{inputs:[{input:0,output:0,source:owner('import')}]});
     }
-    operation('reference-'+name,'control.reference_node','reference',{group,launch:true,existing:index>0,
+    operation('reference-'+name,'control.reference_node','reference',{group:index+1,existing:index>0,
       ...(index===0?{parameters:{source_ref:owner('primary')},readback:{kind:'reference_node',mode:'local_table',
         source_ref:owner('primary'),input_port_count:0,output_mapping_editable:false}}:{}),
-      resultPort:phase.reference_rows});
-    operation('primary-'+name,'transform.calculator','primary',{group,existing:true,resultPort:phase.source_rows.primary});
-    if(!enrichCalculator||index>0){
-      operation('control-'+name,'transform.calculator','control',{group:group+1,launch:true,existing:true,resultPort:phase.source_rows.control});
-    }
+      rows:phase.reference_rows});
   }
   events.push({phase:'completed',operation_id:'save',action_key:'package.save_as',outcome:{
     status:'SUCCEEDED',cleanup_complete:true,output:{package_ref:{path:expected.package_path}},
@@ -176,74 +170,137 @@ function history({enrichCalculator=false}={}){
   return structuredClone({events,replies});
 }
 
-test('both phases accept complete native reads of reference, primary and control',()=>{
+test('both phases accept complete native reads from the only executed node, the reference',()=>{
   const {events,replies}=history();
   const proof=auditReferenceHistory(events,expected,replies,files);
   assert.equal(proof.status,'PASS');
   assert.deepEqual(Object.keys(proof.phases),['r01','r02']);
-  assert.equal(proof.phases.r02.reads.reference.execution_id,proof.phases.r02.reads.primary.execution_id);
+  assert.deepEqual(Object.keys(proof.phases.r02.reads),['reference']);
 });
 
-test('warm audit accepts calculator data_kind added by alignReadSchema on Execute and saved-schema reread',()=>{
-  const {events,replies}=history({enrichCalculator:true});
-  const proof=auditReferenceHistory(events,expected,replies,files);
-  assert.equal(proof.status,'PASS');
-  assert.equal(proof.phases.r01.reads.control.operation_id,'control-r01');
-  assert.equal(proof.phases.r02.reads.control.operation_id,'control-r02');
+test('warm audit refuses matching reference data with the wrong native calculator formula',()=>{
+  const {events,replies}=history();
+  const configure=events.find(e=>e.operation_id==='configure-primary'&&e.receipt?.phase==='configure');
+  const checkpoint=events.find(e=>e.operation_id==='configure-primary'&&e.phase==='node_checkpoint');
+  configure.receipt.value.configuration.expressions[0].formula='X + 21';
+  checkpoint.result.configuration.readback.expressions[0].formula='X + 21';
+  assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_CALCULATOR_CONFIGURATION/);
+});
+
+test('warm audit accepts data_kind added by alignReadSchema from the verified primary mapping',()=>{
+  for(const savedSchema of [false,true]){
+    const {events,replies}=history({enrich:true,savedSchema});
+    assert.equal(auditReferenceHistory(events,expected,replies,files).status,'PASS');
+  }
 });
 
 for(const [fault,substitute] of Object.entries({
-  'source operation':({request,source})=>{
-    request.parameters.source_operation_id=source.source_operation_id='primary-r01';
-  },
-  'source receipt':({source})=>{source.source_operation_id='primary-r01';},
-  'retained schema':({request,read})=>{
-    request.parameters.schemas[0].schema[0].data_kind='Непрерывный';
-    read.value.ports[0].schema[0].data_kind='Непрерывный';
-  },
-  'read receipt ID':({read})=>{read.receipt_id='control-r01:read';},
+  'source operation':({request,source})=>{request.parameters.source_operation_id=source.source_operation_id='configure-primary';},
+  'source receipt':({source})=>{source.source_operation_id='configure-control';},
+  'saved schema':({request})=>{request.parameters.schemas[0].schema[0].label='Different X';},
+  'read receipt ID':({read})=>{read.receipt_id='reference-r01:read';},
   'unproved data_kind':({read})=>{read.value.ports[0].schema[0].data_kind='Непрерывный';},
   'port GUID':({read})=>{read.value.ports[0].port_guid='primary-port';},
-  'cell value':({read})=>{read.value.ports[0].sample[0][1].value='12';},
-  'saved field identity':({request})=>{request.parameters.schemas[0].schema[0].label='Different X';},
+  'cell value':({read})=>{read.value.ports[0].sample[0][1].value='23';},
 })){
   test('warm audit refuses substituted '+fault+' on an enriched read',()=>{
-    const {events,replies}=history({enrichCalculator:true});
-    const current=events.filter(e=>e.operation_id==='control-r02');
+    const {events,replies}=history({enrich:true,savedSchema:true});
+    const current=events.filter(e=>e.operation_id==='reference-r02');
     const receipt=phase=>current.find(e=>e.receipt?.phase===phase).receipt;
     substitute({request:current[0].request,source:receipt('source').value,read:receipt('read')});
     assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_(READ|PHASE)_RECEIPT/);
   });
 }
 
-test('warm audit refuses data_kind without the calculator mapping receipt that attests it',()=>{
-  const {events,replies}=history({enrichCalculator:true});
-  const mapped=events.findIndex(e=>e.operation_id==='control-r01'&&e.receipt?.phase==='output_mapping');
-  events.splice(mapped,1);
-  assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_PHASE_RECEIPT/);
-});
-
 test('a second Execute gesture cannot hide behind one completed reference phase',()=>{
   const {events,replies}=history();
   const stepIndex=events.findIndex(e=>e.operation_id==='reference-r02'&&e.phase==='node_step_prepared');
   const repeated=structuredClone(events.slice(stepIndex,stepIndex+2));
   for(const entry of repeated)entry.internal_operation_id+='-repeat';
+  repeated[1].outcome.operation_id=repeated[1].internal_operation_id;
   events.splice(stepIndex+2,0,...repeated);
   assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_LAUNCH_COUNT/);
 });
 
-test('a process in the right group belonging to another node cannot prove primary execution',()=>{
+test('a standalone Execute under an operation without a node checkpoint is refused',()=>{
   const {events,replies}=history();
-  const evidence=events.find(e=>e.phase==='node_existing_execution_observed'&&e.operation_id==='primary-r02');
-  evidence.outcome.processes[1].owner.node_id='control';
-  assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_SOURCE_PROCESS/);
+  const repeated=structuredClone(events.find(e=>e.operation_id==='reference-r02'&&e.phase==='node_step_completed').outcome);
+  repeated.operation_id='extra-ui-execute';
+  events.push({phase:'completed',action_key:'ui.act',operation_id:repeated.operation_id,outcome:repeated});
+  assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_LAUNCH_COUNT/);
+});
+
+test('a standalone prepared Execute without a proved refusal is rejected',()=>{
+  const {events,replies}=history();
+  const operation_id='extra-ui-execute';
+  events.push({phase:'prepared',action_key:'ui.act',operation_id,parameters:{action:{verb:'execute_graph_node'}}});
+  assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_LAUNCH_COUNT/);
+  events.push({phase:'completed',action_key:'ui.act',operation_id,outcome:{
+    operation_id,status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+  }});
+  assert.equal(auditReferenceHistory(events,expected,replies,files).status,'PASS');
+});
+
+test('a calculator Execute is refused even under its original Done operation',()=>{
+  const {events,replies}=history();
+  const stepIndex=events.findIndex(e=>e.operation_id==='reference-r01'&&e.phase==='node_step_prepared');
+  const launch=structuredClone(events.slice(stepIndex,stepIndex+2));
+  for(const e of launch){
+    e.operation_id='configure-primary';
+    e.internal_operation_id='extra-calculator-execute';
+  }
+  launch[1].outcome.operation_id=launch[1].internal_operation_id;
+  events.splice(stepIndex,0,...launch);
+  assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_LAUNCH_COUNT/);
+});
+
+test('warm audit rejects a graph with one calculator relinked after the CSV change',()=>{
+  const {events,replies}=history();
+  const target=events.find(e=>e.operation_id==='reference-r02'&&e.phase==='node_target_checkpoint');
+  target.target_state.final_graph.links.find(e=>e.target==='control').source='primary';
+  assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_IMPORT_LINK/);
+});
+
+test('warm audit rejects changing the target to control or enabling reference output mapping',()=>{
+  for(const update of [
+    binding=>{binding.source_ref=owner('control');},
+    binding=>{binding.output_mapping_editable=true;},
+    binding=>{binding.input_port_count=1;},
+  ]){
+    const {events,replies}=history();
+    const configured=events.find(e=>e.operation_id==='reference-r01'&&e.phase==='node_checkpoint');
+    update(configured.result.configuration.readback);
+    assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_SOURCE_BINDING/);
+  }
 });
 
 test('the replacement filename cannot stand in for the frozen input bytes',()=>{
+  for(const [phase,wrong] of [['r01','replace.csv'],['r02','source.csv']]){
+    const {events,replies}=history();
+    const receipt=events.find(e=>e.operation_id==='import-'+phase&&e.receipt?.phase==='source');
+    receipt.receipt.value.source.sha256=files[wrong].sha256;
+    assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_IMPORT_SOURCE/);
+  }
+});
+
+test('warm audit refuses changing the import node when switching CSV',()=>{
   const {events,replies}=history();
-  const replacement=events.find(e=>e.operation_id==='import-r02'&&e.receipt?.phase==='source');
-  replacement.receipt.value.source.sha256=files['source.csv'].sha256;
-  assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_IMPORT_SOURCE/);
+  const checkpoint=events.find(e=>e.operation_id==='import-r02'&&e.phase==='node_checkpoint');
+  checkpoint.result.node=owner('new-import');
+  assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_PHASE_ORDER_OR_IDENTITY/);
+});
+
+test('both phases reject complete native data from the control formula',()=>{
+  for(const name of ['r01','r02']){
+    const {events,replies}=history();
+    const current=events.filter(e=>e.operation_id==='reference-'+name);
+    const observed=current.find(e=>e.phase==='node_port_output_read').outcome.output;
+    const read=current.find(e=>e.receipt?.phase==='read').receipt.value.ports[0];
+    for(const port of [observed,read]){
+      port.sample[0][1].value=String(expected.reference_checks.phases[name].source_rows.control[0].Result);
+    }
+    assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_PORT_CONTENT/);
+  }
 });
 
 test('a checkpoint cannot replace the actual second-phase native port read',()=>{
@@ -262,13 +319,18 @@ test('matching table values do not admit a port read from a different workflow',
 
 // Run the cold entry point's read loop with only the browser channel and driver replaced.
 const coldSource=readFileSync(new URL('../cold-check.mjs',import.meta.url),'utf8');
+const savedReferenceStart=coldSource.indexOf('async function observeSavedReference(');
+const savedReferenceEnd=coldSource.indexOf('const args = parseArgs(',savedReferenceStart);
+assert.ok(savedReferenceStart>0&&savedReferenceEnd>savedReferenceStart);
+const observeSavedReference=new Function('verifyColdReferenceGraph',
+  'return '+coldSource.slice(savedReferenceStart,savedReferenceEnd))(verifyColdReferenceGraph);
 const readLoopStart=coldSource.indexOf('  const actual=[],ownedExecutions=[];');
 const readLoopEnd=coldSource.indexOf('  let conditionBranchActivity',readLoopStart);
 assert.ok(readLoopStart>0&&readLoopEnd>readLoopStart);
 const runCold=new Function('fixture',`return (async()=>{
-  const {reference,reads,expected,expectedOutputs,channelFor,createNodeProcedure,createNodeExecutionProcedure,
-    coldProcessObservation,runColdExecution,verifyReferenceTable,state,load,record}=fixture;
-  const referenceChecks=expected.reference_checks,sampling=null,staticSources=null,prepared={},origin='https://example.test';
+  const {reference,reads,expected,expectedOutputs,createNodeProcedure,createNodeExecutionProcedure,
+    coldProcessObservation,runColdExecution,verifyReferenceTable,state,record}=fixture;
+  const sampling=null,staticSources=null,prepared={},origin='https://example.test';
   const execute=()=>{throw Error('Unexpected browser call');};
   ${coldSource.slice(readLoopStart,readLoopEnd)}
   }
@@ -276,17 +338,16 @@ const runCold=new Function('fixture',`return (async()=>{
 })()`);
 
 function coldRunFixture({stale=false}={}){
-  const {graph,native}=coldEvidence(),{events}=history();
-  const nodes=verifyColdReferenceGraph(graph,native,expected);
-  const reference={nodes,portGuids:Object.fromEntries(['reference','primary','control'].map(role=>[role,role+'-port']))};
+  const {graph,native}=coldEvidence(),{events,replies}=history();
+  const reference_audit=auditReferenceHistory(events,expected,replies,files);
+  const coldExpected={...expected,reference_audit};
+  const nodes=verifyColdReferenceGraph(graph,native,coldExpected);
+  const reference={nodes,portGuid:native.output_port_guid};
   const {outputs:expectedOutputs}=parseExpectedOutputs(expected);
   const launches=[],reads=[];
   const event=(role,phase)=>events.find(e=>e.operation_id===role+'-r02'&&e.phase===phase);
-  const processes=event('primary','node_existing_execution_observed').outcome;
-  processes.node_context.document_id='cold';
   const state={referenceAudit:{reads:{}}};
   const channelFor=node=>({
-    readExistingProcesses:async()=>processes,
     readOutputPort:async()=>{
       reads.push(node.node_id);
       const outcome=structuredClone(event(node.node_id,'node_port_output_read').outcome);
@@ -300,7 +361,7 @@ function coldRunFixture({stale=false}={}){
     },
   });
   const run=()=>runCold({
-    expected,expectedOutputs,reference,state,channelFor,coldProcessObservation,runColdExecution,verifyReferenceTable,
+    expected:coldExpected,expectedOutputs,reference,state,coldProcessObservation,runColdExecution,verifyReferenceTable,
     reads:selectColdOutputReads(graph,expectedOutputs),
     createNodeProcedure:({preparedNodeContext})=>channelFor(preparedNodeContext.node),
     createNodeExecutionProcedure:(_,node)=>({
@@ -312,33 +373,51 @@ function coldRunFixture({stale=false}={}){
         return {...receipt,execution_id:receipt.execution_id.replace('warm:','cold:')};
       },
     }),
-    load:()=>import('../../../packages/loginom-runtime/client/lib/node-execution-evidence.mjs'),
     record:async()=>{},
   });
-  return {run,launches,reads,processes};
+  return {run,launches,reads};
 }
 
-test('cold executes only the saved reference and reads its primary from that same execution',async()=>{
+test('cold executes and reads only the saved reference',async()=>{
   const {run,launches,reads}=coldRunFixture();
   const result=await run();
   assert.deepEqual(launches,['reference']);
-  assert.deepEqual(reads,['reference','primary']);
-  assert.deepEqual(Object.keys(result.audit.reads),['reference','primary']);
-  assert.equal(result.audit.reads.primary.execution.execution_id,result.actual[0].execution.execution_id);
-});
-
-test('cold refuses proof missing a native owner or belonging to the other calculator without a retry',async()=>{
-  for(const owner of [undefined,{verified:true,node_id:'control',source:'native_process_model_identity'}]){
-    const {run,launches,reads,processes}=coldRunFixture();
-    processes.processes[1].owner=owner;
-    await assert.rejects(run,/No native execution record belongs to this node/);
-    assert.deepEqual(launches,['reference']);
-    assert.deepEqual(reads,['reference']);
-  }
+  assert.deepEqual(reads,['reference']);
+  assert.deepEqual(Object.keys(result.audit.reads),['reference']);
+  assert.equal(result.audit.reads.reference.execution.execution_id,result.actual[0].execution.execution_id);
 });
 
 test('cold refuses the old CSV values even after executing the correct reference',async()=>{
   const {run,launches}=coldRunFixture({stale:true});
   await assert.rejects(run,/REFERENCE_PORT_CONTENT/);
   assert.deepEqual(launches,['reference']);
+});
+
+test('cold refuses the old saved import path before running the reference',async()=>{
+  const {graph,native}=coldEvidence(),{events,replies}=history();
+  const reference_audit=auditReferenceHistory(events,expected,replies,files);
+  const workflow_ref={...graph.workflow_ref,tab_tid:'scenario',prefix:'scenario'};
+  const targetCalls=[];
+  let closed=false;
+  const helpers={
+    selectPreparedGraphNode:async()=>{},
+    openPreparedWizard:async()=>{},
+    closePreparedWizard:async()=>{
+      closed=true;
+      return {verified:true,cleanup_complete:true,settings_applied:false};
+    },
+    isTextImportSourceReady:()=>true,
+  };
+  await assert.rejects(observeSavedReference({
+    graph,prepared:{document_id:graph.document_id,workflow_ref},expected:{...expected,reference_audit},
+    origin:'https://example.test',execute:async()=>native,load:async()=>helpers,
+    channelFor:node=>{
+      targetCalls.push(node.node_id);
+      return {observe:async()=>({prepared_node_context:{surface:'graph'},wizard:{import_source:{fields:{
+        source_path:{value:reference_audit.phases.r01.source},
+      }}}})};
+    },
+  }),/COLD_REFERENCE_IMPORT_SOURCE/);
+  assert.deepEqual(targetCalls,['import']);
+  assert.equal(closed,true);
 });

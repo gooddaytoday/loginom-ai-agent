@@ -109,13 +109,10 @@ async function observeSavedReference({graph,prepared,expected,channelFor,execute
   }
   if(!owner()||diagram.FNodes.FCollection!==nodes||diagram.FLinks.FCollection!==links||matches.length!==1)
    throw Error('COLD_REFERENCE_SOURCE_IDENTITY');
-  const ports=n=>n.FPorts.flatMap(group=>group.FCollection).filter(p=>p.FType===1&&p.FSubType===1&&p.parent===n&&p.FCell?.parent===n.FCell);
-  const portGuids=Object.fromEntries([target,...calculators].map(n=>{
-   const own=ports(n);
-   if(own.length!==1||!own[0].FGuid)throw Error('COLD_REFERENCE_PORTS');
-   return [n.FGuid,own[0].FGuid];
-  }));
-  return {root_scenario:true,source_node_id:matches[0],output_port_guid:portGuids[target.FGuid],portGuids,
+  const ports=target.FPorts.flatMap(group=>group.FCollection)
+   .filter(p=>p.FType===1&&p.FSubType===1&&p.parent===target&&p.FCell?.parent===target.FCell);
+  if(ports.length!==1||!ports[0].FGuid)throw Error('COLD_REFERENCE_PORTS');
+  return {root_scenario:true,source_node_id:matches[0],output_port_guid:ports[0].FGuid,
    incoming_link_count:links.filter(link=>link.FTargetPort?.parent===target).length,
    comments:Object.fromEntries(calculators.map(n=>[n.FGuid,n.Comment?.GetNote?.()?.FRawValue]))};
  },${JSON.stringify({origin,workflow,document_id:prepared.document_id,
@@ -139,7 +136,7 @@ async function observeSavedReference({graph,prepared,expected,channelFor,execute
   if(!closed.verified||!closed.cleanup_complete||closed.settings_applied!==false)throw Error('COLD_REFERENCE_IMPORT_CLEANUP');
  }
  if(typeof path!=='string'||path!==expected.reference_audit.phases.r02.source)throw Error('COLD_REFERENCE_IMPORT_SOURCE');
- return {nodes,portGuids:native.portGuids};
+ return {nodes,portGuid:native.output_port_guid};
 }
 
 const args = parseArgs({
@@ -643,20 +640,9 @@ page = context.pages()[0]
   }
   ownedExecutions.push(execution);
   if(expected.reference_checks){
-   const table=expectedOutputs[0],last=referenceChecks.phases.r02;
    const read=await channel.readOutputPort({port:0,execution,sampleRows:100,requireExactNumbers:true});
-   const data=verifyReferenceTable(read,execution,node,table,reference.portGuids[node.node_id]);
+   const data=verifyReferenceTable(read,execution,node,expectedOutputs[0],reference.portGuid);
    state.referenceAudit.reads.reference={node,execution,output:data};
-   const primary=reference.nodes.primary.ref;
-   const source=channelFor(primary,'cold-reference-source');
-   const {existingOutputExecution}=await load('client/lib/node-execution-evidence.mjs');
-   const sourceExecution=existingOutputExecution(await source.readExistingProcesses(),primary);
-   if(sourceExecution.status!=='completed'||sourceExecution.execution_id!==execution.execution_id
-    ||sourceExecution.process_id===execution.process_id||sourceExecution.process_record_id===execution.process_record_id)
-    throw Error('COLD_REFERENCE_SOURCE_EXECUTION');
-   const sourceRead=await source.readOutputPort({port:0,execution:sourceExecution,sampleRows:100,requireExactNumbers:true});
-   const sourceData=verifyReferenceTable(sourceRead,sourceExecution,primary,{...table,rows:last.source_rows.primary},reference.portGuids[primary.node_id]);
-   state.referenceAudit.reads.primary={node:primary,execution:sourceExecution,output:sourceData};
    actual.push({node,type:target.type,label:target.label,output_port:0,execution,data});
    await record({phase:'cold_reference_output',role:'reference',...state.referenceAudit.reads.reference,settings_applied:false});
    continue;

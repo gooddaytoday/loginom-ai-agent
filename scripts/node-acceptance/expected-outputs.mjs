@@ -1,7 +1,7 @@
 import {sameJsonValues,sameRestEchoValues} from './tree-conversion.mjs';
 import {isDeepStrictEqual} from 'node:util';
-import {existingOutputExecution} from '../../packages/loginom-runtime/client/lib/node-execution-evidence.mjs';
-import {alignReadSchema,buildNodeReadRequest,NODE_READ_MODE} from '../../packages/loginom-runtime/client/lib/node-read-contract.mjs';
+import {calculatorConfigurationReadback} from '../../packages/loginom-runtime/client/lib/calculator-readback.mjs';
+import {alignReadSchema,NODE_READ_MODE} from '../../packages/loginom-runtime/client/lib/node-read-contract.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 // Read the first CSV record, including quoted separators/newlines and UTF-8 BOM.
 // The complete downloaded file is checked by the scenario's file oracle.
@@ -531,6 +531,18 @@ const refKeys=['document_id','workflow_id','node_id'];
 const evidenceId=value=>typeof value==='string'&&value.length>0;
 const sameReferenceOwner=(a,b)=>refKeys.every(key=>evidenceId(a?.[key])&&a[key]===b?.[key]);
 
+function verifyReferenceLinks(graph,nodes,prefix){
+ const target=nodes.reference,referenceId=target.ref.node_id;
+ need(target.inputs?.length===0&&!target.variable_inputs?.length
+  &&![...graph.links,...graph.variable_links??[]].some(link=>link.target===referenceId),
+  prefix+'PORTS_OR_INCOMING_LINK');
+ for(const calculator of [nodes.primary,nodes.control]){
+  const links=graph.links.filter(link=>link.target===calculator.ref.node_id);
+  need(links.length===1&&links[0].source===nodes.import.ref.node_id&&links[0].input===0&&links[0].output===0
+   &&!(graph.variable_links??[]).some(link=>link.target===calculator.ref.node_id),prefix+'IMPORT_LINK');
+ }
+}
+
 export function verifyColdReferenceGraph(graph,native,expected){
  const owner={document_id:graph.document_id,workflow_id:graph.workflow_ref?.workflow_id};
  const one=(predicate)=>{
@@ -539,27 +551,21 @@ export function verifyColdReferenceGraph(graph,native,expected){
    'COLD_REFERENCE_GRAPH_OWNER');
   return found[0];
  };
- need(graph.complete===true&&native?.root_scenario===true,'COLD_REFERENCE_ROOT_SCENARIO');
+ need(graph.complete===true&&native?.root_scenario===true&&Array.isArray(graph.links),'COLD_REFERENCE_ROOT_SCENARIO');
  const table=expected.outputs[0],checks=expected.reference_checks;
  const reference=one(n=>n.type===referenceType&&n.label===table.output_node_label);
  const input=one(n=>n.type==='imports.text');
  const sources=Object.fromEntries(Object.entries(checks.sources).map(([role,source])=>[role,
-  one(n=>n.type===calculatorType&&n.label===source.label&&native.comments[n.ref.node_id]===source.comment)]));
+  one(n=>n.type===calculatorType&&n.label===source.label&&native.comments?.[n.ref.node_id]===source.comment)]));
  const nodes={reference,import:input,...sources};
  need(native.source_node_id===sources[checks.source].ref.node_id,'COLD_REFERENCE_SOURCE_IDENTITY');
  const pinned=expected.reference_audit?.nodes;
  need(!pinned||Object.entries(nodes).every(([role,n])=>n.ref.node_id===pinned[role]),'COLD_REFERENCE_SAVED_NODE_CHANGED');
- need(reference.inputs?.length===checks.input_port_count&&isDeepStrictEqual(reference.outputs,[0])
-  &&!(reference.output_kinds??[]).some(kind=>kind!=='data')&&!reference.variable_inputs?.length
-  &&!reference.variable_outputs?.length&&evidenceId(native.output_port_guid)
-  &&native.incoming_link_count===0&&!graph.links.some(link=>link.target===reference.ref.node_id)
-  &&!(graph.variable_links??[]).some(link=>link.target===reference.ref.node_id),
+ need(isDeepStrictEqual(reference.outputs,[0])
+  &&!(reference.output_kinds??[]).some(kind=>kind!=='data')
+  &&!reference.variable_outputs?.length&&evidenceId(native.output_port_guid)&&native.incoming_link_count===0,
  'COLD_REFERENCE_PORTS_OR_INCOMING_LINK');
- for(const source of Object.values(sources)){
-  const links=graph.links.filter(link=>link.target===source.ref.node_id);
-  need(links.length===1&&links[0].source===input.ref.node_id&&links[0].input===0&&links[0].output===0,
-   'COLD_REFERENCE_IMPORT_LINK');
- }
+ verifyReferenceLinks(graph,nodes,'COLD_REFERENCE_');
  need(!graph.nodes.some(n=>n.type.startsWith('exports.')),'COLD_REFERENCE_UNEXPECTED_EXPORT');
  return nodes;
 }
@@ -587,15 +593,21 @@ export function verifyReferenceTable(observed,execution,node,want,portGuid){
 }
 
 // A prepared launch without a proved no-effect refusal may have run.
+const referenceLaunchVerb=verb=>verb==='execute_graph_node'||verb==='execute_wizard';
+const referenceGestures=outcome=>outcome?.trace?.filter(t=>t.event==='ui_gesture_applied'&&referenceLaunchVerb(t.verb))??[];
 function referenceLaunches(entries){
- return entries.filter(e=>e.phase==='node_step_prepared'&&['execute_graph_node','execute_wizard'].includes(e.action?.verb))
-  .flatMap(step=>{
+ const prepared=entries.filter(e=>e.phase==='node_step_prepared'&&referenceLaunchVerb(e.action?.verb));
+ need(entries.filter(e=>e.phase==='node_step_completed'&&referenceGestures(e.outcome).length)
+  .every(e=>prepared.some(p=>p.internal_operation_id===e.internal_operation_id)),'REFERENCE_LAUNCH_UNCONFIRMED');
+ return prepared.flatMap(step=>{
    const results=entries.filter(e=>e.phase==='node_step_completed'&&e.internal_operation_id===step.internal_operation_id);
    const outcome=results.length===1?results[0].outcome:null;
-   const gestures=outcome?.trace?.filter(t=>t.event==='ui_gesture_applied'&&t.verb===step.action.verb)??[];
+   const gestures=referenceGestures(outcome);
+   need(evidenceId(step.internal_operation_id)&&outcome?.operation_id===step.internal_operation_id
+    &&results[0].index>step.index,'REFERENCE_LAUNCH_UNCONFIRMED');
    if(!gestures.length&&outcome?.status==='NOT_APPLIED'&&outcome.effect_possible===false&&outcome.cleanup_complete===true)return [];
-   need(evidenceId(step.internal_operation_id)&&gestures.length===1&&outcome.status==='SUCCEEDED'
-    &&outcome.cleanup_complete===true&&results[0].index>step.index,'REFERENCE_LAUNCH_UNCONFIRMED');
+   need(gestures.length===1&&gestures[0].verb===step.action.verb&&outcome.status==='SUCCEEDED'
+    &&outcome.cleanup_complete===true,'REFERENCE_LAUNCH_UNCONFIRMED');
    return [step];
   });
 }
@@ -603,21 +615,27 @@ function referenceLaunches(entries){
 export function auditReferenceHistory(events,expected,replies,files){
  const {outputs:[table]}=parseExpectedOutputs(expected),checks=expected.reference_checks;
  need(table.output_node_type===referenceType&&table.output_port===0&&checks?.source==='primary'
-  &&checks.phases?.r01&&checks.phases.r02,'REFERENCE_ORACLE_INVALID');
+  &&checks.input_port_count===0&&checks.output_mapping_editable===false
+  &&['r01','r02'].every(name=>{
+   const want=checks.phases?.[name];
+   return Array.isArray(want?.source_rows?.control)&&Array.isArray(want.source_rows.primary)
+    &&isDeepStrictEqual(want.reference_rows,want.source_rows.primary)
+    &&!isDeepStrictEqual(want.reference_rows,want.source_rows.control);
+  })&&isDeepStrictEqual(table.rows,checks.phases.r02.reference_rows),'REFERENCE_ORACLE_INVALID');
  const operations=new Map();
  for(const [index,event] of events.entries()){
   if(!evidenceId(event.operation_id))continue;
   if(!operations.has(event.operation_id))operations.set(event.operation_id,[]);
   operations.get(event.operation_id).push({...event,index});
  }
- const calls=[],referenceSteps=[];
+ const calls=[],launches=[];
  for(const [id,entries] of operations){
+  launches.push(...referenceLaunches(entries));
   const prepared=entries.filter(e=>e.phase==='node_apply_prepared');
   if(!prepared.length)continue;
   need(prepared.length===1,'REFERENCE_DUPLICATE_PREPARATION');
   const {request,index}=prepared[0];
   need(!request.target?.type?.startsWith('exports.'),'REFERENCE_UNEXPECTED_EXPORT');
-  if(request.target?.type===referenceType)referenceSteps.push(...referenceLaunches(entries));
   const checkpoints=entries.filter(e=>e.phase==='node_checkpoint'&&e.result?.status==='SUCCEEDED');
   if(!checkpoints.length)continue;
   need(checkpoints.length===1,'REFERENCE_DUPLICATE_CHECKPOINT');
@@ -631,8 +649,20 @@ export function auditReferenceHistory(events,expected,replies,files){
  const executing=refs.filter(c=>c.request.finish==='execute');
  need(imports.length===2&&executing.length===2,'REFERENCE_PHASES_MISSING');
  const [initial,replacement]=imports,[first,second]=executing;
- need(referenceSteps.length===2&&[first,second].every(call=>referenceSteps.filter(step=>
-  step.operation_id===call.id&&step.index>call.index&&step.index<call.completed).length===1),'REFERENCE_LAUNCH_COUNT');
+ const standaloneLaunch=[...operations].some(([id,entries])=>{
+  if(launches.some(step=>step.internal_operation_id===id))return false;
+  const ui=entries.filter(e=>e.action_key==='ui.act');
+  if(ui.some(e=>referenceGestures(e.outcome).length))return true;
+  return ui.some(e=>e.phase==='prepared'&&referenceLaunchVerb(e.parameters?.action?.verb))
+   &&!ui.some(e=>e.outcome?.operation_id===id&&e.outcome.status==='NOT_APPLIED'
+    &&e.outcome.effect_possible===false&&e.outcome.cleanup_complete===true);
+ });
+ need(launches.length===2&&[first,second].every(call=>launches.filter(step=>
+  step.operation_id===call.id&&step.index>call.index&&step.index<call.completed).length===1)
+  &&!standaloneLaunch
+  &&!events.some(e=>e.phase==='node_phase_completed'&&e.receipt?.value?.execution_started===true
+   &&(e.receipt.phase!=='finish'||e.operation_id!==first.id&&e.operation_id!==second.id)),
+ 'REFERENCE_LAUNCH_COUNT');
  const node=first.result.node,importNode=initial.result.node;
  need(initial.completed<first.index&&first.completed<replacement.index&&replacement.completed<second.index
   &&sameReferenceOwner(importNode,replacement.result.node)&&replacement.request.target.kind==='existing'
@@ -643,14 +673,15 @@ export function auditReferenceHistory(events,expected,replies,files){
    &&!c.request.mappings?.length&&!c.result.replaced_links?.length),
  'REFERENCE_PHASE_ORDER_OR_IDENTITY');
 
- const phase=(call,name)=>{
+ const phaseReceipt=(call,name)=>{
   const receipts=call.entries.filter(e=>e.phase==='node_phase_completed'&&e.receipt?.phase===name);
   const receipt=receipts[0]?.receipt;
   need(receipts.length===1&&receipts[0].index>call.index&&receipts[0].index<call.completed
    &&receipt.receipt_id===call.id+':'+name&&receipt.status==='verified'
    &&receipt.value?.verified===true&&receipt.value.cleanup_complete===true,'REFERENCE_PHASE_RECEIPT');
-  return receipt.value;
+  return receipts[0];
  };
+ const phase=(call,name)=>phaseReceipt(call,name).receipt.value;
  const readback=call=>{
   const read=call.result.configuration?.readback;
   need(sameReferenceOwner(read?.node,call.result.node)&&Array.isArray(read.receipt_ids)&&read.receipt_ids.length>0
@@ -664,77 +695,103 @@ export function auditReferenceHistory(events,expected,replies,files){
  const binding=readback(configured[0]),primary=binding.source_ref;
  need(binding.kind==='reference_node'&&binding.mode==='local_table'
   &&binding.input_port_count===checks.input_port_count&&binding.output_mapping_editable===checks.output_mapping_editable
-  &&sameReferenceOwner(configured[0].request.parameters?.source_ref,primary),'REFERENCE_SOURCE_BINDING');
+  &&sameReferenceOwner(configured[0].request.parameters?.source_ref,primary)
+  &&refs.every(c=>c.request.parameters?.source_ref===undefined||sameReferenceOwner(c.request.parameters.source_ref,primary)),
+ 'REFERENCE_SOURCE_BINDING');
  const calculators=calls.filter(c=>c.request.target?.type===calculatorType&&c.result.configuration?.status==='applied');
  const sources=calculators.filter(c=>sameReferenceOwner(c.result.node,primary));
  const controls=calculators.filter(c=>!sameReferenceOwner(c.result.node,primary));
  need(sources.length===1&&controls.length===1,'REFERENCE_CALCULATOR_CONFIGURATION');
+ const authorizedConfig=new Set([configured[0].id,...calculators.map(call=>call.id)]);
+ need([...operations.values()].every(entries=>{
+  const prepared=entries.find(e=>e.phase==='node_apply_prepared');
+  if(![referenceType,calculatorType].includes(prepared?.request.target?.type)||authorizedConfig.has(prepared.operation_id))return true;
+  return !entries.some(e=>e.phase==='node_phase_completed'&&e.receipt?.phase==='configure');
+ }),'REFERENCE_RECONFIGURED');
  const control=controls[0].result.node;
  const owners={reference:node,primary,control,import:importNode};
  need(Object.values(owners).every(ref=>ref?.document_id===node.document_id&&ref.workflow_id===node.workflow_id&&evidenceId(ref.node_id))
   &&new Set(Object.values(owners).map(ref=>ref.node_id)).size===4,'REFERENCE_WORKFLOW_OWNER');
- for(const calc of [...sources,...controls]){
-  need(calc.completed<first.index&&readback(calc).kind==='calculator'
+ const columns=fields=>fields.filter(f=>f.excluded!==true).map(({name,label,type})=>({name,label,type}));
+ let primarySchema;
+ for(const [role,calc,formula] of [['primary',sources[0],/^X\s*\+\s*10$/],['control',controls[0],/^X\s*\+\s*21$/]]){
+  need(calc.completed<first.index&&calc.request.finish==='done'
    &&calc.request.inputs?.length===1&&calc.request.inputs[0].input===0&&calc.request.inputs[0].output===0
-   &&sameReferenceOwner(calc.request.inputs[0].source,importNode),'REFERENCE_CALCULATOR_LINK');
+   &&!calc.request.variable_inputs?.length&&sameReferenceOwner(calc.request.inputs[0].source,importNode),
+  'REFERENCE_CALCULATOR_LINK');
+  const read=readback(calc);
+  const phases=['input_mapping','configure','node_finish','output_mapping','finish'].map(name=>({
+   phase:name,receipt_id:calc.id+':'+name,status:'verified',value:phase(calc,name),
+  }));
+  const native=calculatorConfigurationReadback({node:owners[role],phases,operation_id:calc.id});
+  const [expression]=native.expressions;
+  need(isDeepStrictEqual(read,native)&&native.syntax==='expression'&&native.expressions.length===1
+   &&formula.test(expression.formula.trim())&&['name','label','type'].every(key=>expression[key]===table.columns[1][key])
+   &&!expression.replace&&!expression.intermediate
+   &&isDeepStrictEqual(columns(native.input_mapping.fields),[table.columns[0]])
+   &&isDeepStrictEqual(columns(native.output_mapping.fields),table.columns)
+   &&native.input_mapping.fields[0].source_name===table.columns[0].name
+   &&native.output_mapping.fields.every(field=>field.excluded||field.source_name===field.name),
+  'REFERENCE_CALCULATOR_CONFIGURATION');
+  if(role==='primary')primarySchema=native.output_mapping.fields.filter(f=>!f.excluded)
+   .map(({name,label,type,data_kind},index)=>({index,name,label,type,data_kind}));
  }
- need([...operations.values()].every(entries=>{
-  const prepared=entries.find(e=>e.phase==='node_apply_prepared');
-  return !sameReferenceOwner(prepared?.request.target?.ref,primary)||prepared.index<first.index||referenceLaunches(entries).length===0;
- }),'REFERENCE_INDEPENDENT_PRIMARY_LAUNCH');
 
  const matchesPortReceipt=(call,native)=>{
   const port=call.result.output.ports[0];
   if(isDeepStrictEqual(port,native))return true;
-  if(call.request.target.type!==calculatorType||!Array.isArray(native?.schema)||!native.schema.length)return false;
-  const configured=calculators.find(c=>sameReferenceOwner(c.result.node,call.result.node));
-  if(!configured)return false;
+  if(!Array.isArray(native?.schema)||primarySchema.some(field=>!evidenceId(field.data_kind)))return false;
   try{
-   const configuration=readback(configured),mapping=configuration.output_mapping;
-   const {native_mapping:observed,source_identity_verified}=phase(configured,'output_mapping');
-   const node=observed?.node_context;
-   if(mapping?.port!==0||!configuration.receipt_ids.includes(configured.id+':output_mapping')
-    ||observed?.verified!==true||observed.inventory_complete!==true
-    ||source_identity_verified!==true||observed.source_identity_verified!==true||node?.verified!==true
-    ||!sameReferenceOwner(node,call.result.node)||node.output_port?.direction!=='output'||node.output_port.port!==0
-    ||!Array.isArray(mapping.fields)||!Array.isArray(observed.target_fields))return false;
-   const schema=fields=>fields.filter(f=>f.excluded!==true).map(({name,label,type,data_kind},index)=>({index,name,label,type,data_kind}));
-   const saved=schema(mapping.fields);
-   if(!isDeepStrictEqual(saved,schema(observed.target_fields))||saved.some(f=>!evidenceId(f.data_kind)))return false;
-   const aligned=alignReadSchema(native.schema,saved);
+   const aligned=alignReadSchema(native.schema,primarySchema);
    if(call.request.mode===NODE_READ_MODE){
     const id=call.request.parameters.source_operation_id;
-    const source=calls.find(c=>c.id===id);
+    const source=calls.find(c=>c.id===id&&c.completed<call.index&&c.request.target?.type===referenceType
+     &&sameReferenceOwner(c.result.node,node));
     const admission=phase(call,'source');
-    if(admission.source_kind!=='completed_local_node'||admission.source_operation_id!==id
-     ||!source||source.completed>=call.index||source.request.target.type!==calculatorType
-     ||!sameReferenceOwner(source.result.node,call.result.node)
-     ||!sameReferenceOwner(call.request.target.ref,call.result.node))return false;
-    const ran=phase(source,'execute');
-    if(ran.status!=='completed'||ran.owner_verified!==true||!evidenceId(ran.execution_id)
-     ||ran.execution_id!==source.result.execution?.execution_id)return false;
-    if(source.result.output?.ports?.length){
-     const savedRead=phase(source,'read');
-     if(source.result.output.evidence_ref!==source.id+':read'||savedRead.execution_id!==ran.execution_id
-      ||source.result.output.execution_id!==ran.execution_id||!isDeepStrictEqual(savedRead.ports,source.result.output.ports))return false;
-    }
-    const retained=buildNodeReadRequest({operation_id:call.id,source_operation_id:id,read:{ports:[0]}},{
-     parameters:source.request,outcome:{status:'SUCCEEDED',cleanup_complete:true,output:source.result},
-    }).parameters.schemas;
-    if(!isDeepStrictEqual(call.request.parameters.schemas,retained)
+    if(!source||admission.source_kind!=='completed_local_node'||admission.source_operation_id!==id
+     ||!sameReferenceOwner(call.request.target.ref,node))return false;
+    const saved=phase(source,'read'),prior=source.result.output;
+    if(prior?.evidence_ref!==id+':read'||!isDeepStrictEqual(saved.ports,prior.ports)
+     ||saved.execution_id!==phase(source,'execute').execution_id)return false;
+    const retained=call.request.parameters.schemas;
+    if(!isDeepStrictEqual(retained,[{port:0,schema:prior.ports[0]?.schema}])
      ||!isDeepStrictEqual(aligned,alignReadSchema(native.schema,retained[0].schema)))return false;
-   }else if(call!==configured)return false;
-   // Preserve the whole native receipt. Only missing data_kind may be filled.
-   const enriched=native.schema.map((field,index)=>Object.hasOwn(field,'data_kind')
+   }
+   // The reference inherits the verified primary schema. Preserve the rest of the native read verbatim.
+   const schema=native.schema.map((field,index)=>Object.hasOwn(field,'data_kind')
     ?field:{...field,data_kind:aligned[index].data_kind});
-   return isDeepStrictEqual(port,{...native,schema:enriched});
+   return isDeepStrictEqual(port,{...native,schema});
   }catch{return false;}
+ };
+
+ const nativeGraph=(call,launch)=>{
+  const snapshots=call.entries.filter(e=>e.phase==='node_target_checkpoint'&&e.internal_provenance==='node_target_v1'
+   &&e.target_state?.completed===true&&e.index>call.index&&e.index<launch.index);
+  const target=snapshots.at(-1)?.target_state;
+  const graph=target?.final_graph;
+  need(target?.targetId===node.node_id&&sameReferenceOwner(target.result?.node?.ref,node)
+   &&graph?.complete===true&&graph.document_id===node.document_id&&graph.workflow_ref?.workflow_id===node.workflow_id
+   &&Array.isArray(graph.nodes)&&Array.isArray(graph.links),'REFERENCE_GRAPH_OWNER');
+  const members={};
+  for(const [role,ref] of Object.entries(owners)){
+   const matches=graph.nodes.filter(n=>n.ref?.node_id===ref.node_id);
+   const member=matches[0];
+   const type=role==='import'?'imports.text':role==='reference'?referenceType:calculatorType;
+   const label=role==='reference'?table.output_node_label:checks.sources[role]?.label;
+   need(matches.length===1&&sameReferenceOwner(member.ref,ref)&&member.type===type
+    &&(label===undefined||member.label===label),'REFERENCE_GRAPH_OWNER');
+   members[role]=member;
+  }
+  verifyReferenceLinks(graph,members,'REFERENCE_');
+  need(!graph.nodes.some(n=>n.type.startsWith('exports.')),'REFERENCE_UNEXPECTED_EXPORT');
  };
 
  const proofs={};
  for(const [name,importCall,refCall,until] of [
   ['r01',initial,first,replacement.index],['r02',replacement,second,Infinity],
  ]){
+  const launch=launches.find(step=>step.operation_id===refCall.id);
+  nativeGraph(refCall,launch);
   const want=checks.phases[name],source=readback(importCall).source?.source_path;
   const admitted=phase(importCall,'source').source,fixture=files?.[want.input];
   const importFields=importCall.result.configuration.readback.output_mapping?.fields;
@@ -745,47 +802,39 @@ export function auditReferenceHistory(events,expected,replies,files){
    &&admitted.bytes===fixture.bytes&&admitted.sha256===fixture.sha256&&importFields?.length===1
    &&['name','label','type'].every(key=>importFields[0][key]===inputColumn[key])
    &&importFields[0].source_name===inputColumn.name,'REFERENCE_IMPORT_SOURCE');
-  const execution=phase(refCall,'execute');
-  const finish=phase(refCall,'finish');
-  need(finish.execution_started===true&&finish.execution_id===execution.execution_id
-   &&refCall.result.execution?.execution_id===execution.execution_id&&evidenceId(execution.group_id),
+  const executed=phaseReceipt(refCall,'execute'),finished=phaseReceipt(refCall,'finish');
+  const execution=executed.receipt.value,finish=finished.receipt.value;
+  const completion=refCall.entries.find(e=>e.phase==='node_step_completed'&&e.internal_operation_id===launch.internal_operation_id);
+  need(completion.index<finished.index&&finished.index<executed.index
+   &&finish.execution_started===true&&finish.execution_id===execution.execution_id&&execution.status==='completed'
+   &&execution.owner_verified===true&&refCall.result.execution?.status==='completed'
+   &&refCall.result.execution.execution_id===execution.execution_id&&evidenceId(execution.group_id),
   'REFERENCE_EXECUTION_RECEIPT');
-  const reads={};
-  for(const [role,rows] of Object.entries({reference:want.reference_rows,...want.source_rows})){
-   const candidates=calls.filter(c=>c.completed>importCall.completed&&c.completed<until
-    &&sameReferenceOwner(c.result.node,owners[role])&&c.result.output?.ports?.length);
-   let matched;
-   for(const call of candidates){
-    const portReads=call.entries.filter(e=>e.phase==='node_port_output_read'&&e.index>call.index&&e.index<call.completed);
-    const observed=portReads[0]?.outcome,receipt=phase(call,'execute'),read=phase(call,'read');
-    need(portReads.length===1&&call.result.output.ports.length===1&&call.result.output.status==='complete'
-     &&matchesPortReceipt(call,observed?.output)
-     &&call.result.execution?.execution_id===receipt.execution_id
-     &&call.result.output.execution_id===receipt.execution_id
-     &&read.execution_id===receipt.execution_id&&isDeepStrictEqual(read.ports,call.result.output.ports)
-     &&call.result.output.evidence_ref===call.id+':read','REFERENCE_READ_RECEIPT');
-    if(role!=='control'&&receipt.execution_id!==execution.execution_id)continue;
-    if(role==='primary'){
-     const nativeOwner=call.entries.some(e=>{
-      if(e.phase!=='node_existing_execution_observed'||e.index>=portReads[0].index)return false;
-      try{
-       const native=existingOutputExecution(e.outcome,primary);
-       return native.status==='completed'&&['execution_id','process_id','process_record_id'].every(key=>native[key]===receipt[key]);
-      }catch{return false;}
-     });
-     need(nativeOwner&&receipt.group_id===execution.group_id&&receipt.process_id!==execution.process_id
-      &&receipt.process_record_id!==execution.process_record_id,'REFERENCE_SOURCE_PROCESS');
-    }
-    const port=verifyReferenceTable(observed,receipt,owners[role],{...table,rows});
-    matched={operation_id:call.id,port_guid:port.port_guid,execution_id:receipt.execution_id,process_record_id:receipt.process_record_id};
-   }
-   need(matched,'REFERENCE_PHASE_READ_MISSING:'+name+':'+role);
-   reads[role]=matched;
+  const candidates=calls.filter(c=>(c===refCall||c.index>refCall.completed)&&c.completed<until
+   &&c.request.target?.type===referenceType&&sameReferenceOwner(c.result.node,node)&&c.result.output?.ports?.length);
+  let matched;
+  for(const call of candidates){
+   const portReads=call.entries.filter(e=>e.phase==='node_port_output_read'&&e.index>call.index&&e.index<call.completed);
+   const observed=portReads[0]?.outcome,ran=phaseReceipt(call,'execute'),readPhase=phaseReceipt(call,'read');
+   const receipt=ran.receipt.value,read=readPhase.receipt.value;
+   need(portReads.length===1&&ran.index<portReads[0].index&&portReads[0].index<readPhase.index
+    &&call.result.output.ports.length===1&&call.result.output.status==='complete'
+    &&matchesPortReceipt(call,observed?.output)
+    &&call.result.execution?.execution_id===receipt.execution_id
+    &&call.result.output.execution_id===receipt.execution_id
+    &&read.execution_id===receipt.execution_id&&isDeepStrictEqual(read.ports,call.result.output.ports)
+    &&call.result.output.evidence_ref===call.id+':read','REFERENCE_READ_RECEIPT');
+   need(['execution_id','group_id','process_id','process_record_id'].every(key=>receipt[key]===execution[key]),
+    'REFERENCE_PORT_EXECUTION');
+   const port=verifyReferenceTable(observed,receipt,node,{...table,rows:want.reference_rows});
+   matched={operation_id:call.id,port_guid:port.port_guid,execution_id:receipt.execution_id,
+    group_id:receipt.group_id,process_record_id:receipt.process_record_id};
   }
-  proofs[name]={source,reads};
+  need(matched,'REFERENCE_PHASE_READ_MISSING:'+name+':reference');
+  proofs[name]={source,reads:{reference:matched}};
  }
  need(proofs.r01.source!==proofs.r02.source,'REFERENCE_IMPORT_SOURCE');
- need(Object.keys(proofs.r01.reads).every(role=>proofs.r01.reads[role].execution_id!==proofs.r02.reads[role].execution_id),
+ need(['execution_id','process_record_id'].every(key=>proofs.r01.reads.reference[key]!==proofs.r02.reads.reference[key]),
   'REFERENCE_EXECUTION_REUSED');
  const saves=replies.filter(r=>r.save_requested);
  const saved=events.filter(e=>e.phase==='completed'&&['package.save_checkpoint','package.save_as'].includes(e.action_key)
