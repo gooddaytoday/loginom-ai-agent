@@ -1,0 +1,158 @@
+{
+  "contract": "exports-xml Stage 0 proposal",
+  "nodes": [
+    {
+      "type": "exports.xml",
+      "mode": "xsd"
+    }
+  ],
+  "xml": {
+    "schema": "schema.xsd",
+    "namespace": "urn:loginom:fixtures:exports-xml",
+    "root": "Export",
+    "record_path": "Export/Row",
+    "fields": [
+      {
+        "source": "Id",
+        "path": "@Id",
+        "type": "xs:int"
+      },
+      {
+        "source": "Text",
+        "path": "@Text",
+        "type": "xs:string"
+      },
+      {
+        "source": "Occurred",
+        "path": "Timing/Value",
+        "type": "xs:dateTime"
+      },
+      {
+        "source": "Amount",
+        "path": "Details/Value",
+        "type": "xs:decimal"
+      }
+    ],
+    "null_text": "omit_attribute",
+    "empty_text": "empty_attribute",
+    "null_amount": "xsi:nil",
+    "datetime_timezone": "omit",
+    "encoding": "UTF-8",
+    "bom": true,
+    "indent": true,
+    "escape_attribute_whitespace": true,
+    "escape_quotes": true
+  },
+  "duplicate_policy": {
+    "kind": "preserve_all_in_input_order",
+    "case": "duplicates",
+    "key": "@Text",
+    "value": "Details/Value"
+  },
+  "files": [
+    {
+      "case": "xml-source",
+      "input": "xml-source.csv",
+      "destination": "stage0-xml-source.xml",
+      "format": "xml",
+      "row_count": 3,
+      "rows": [
+        {
+          "@Id": 1,
+          "@Text": "Текст \"двойные\" и 'одинарные'\tтабуляция\nперенос & конец",
+          "Timing/Value": "2024-02-29T12:30:00.000",
+          "Details/Value": "10"
+        },
+        {
+          "@Id": 2,
+          "@Text": null,
+          "Timing/Value": "2024-02-29T12:30:00.000",
+          "Details/Value": null
+        },
+        {
+          "@Id": 3,
+          "@Text": "",
+          "Timing/Value": "2024-02-29T12:30:00.000",
+          "Details/Value": "25"
+        }
+      ],
+      "reference_bytes": {
+        "size_bytes": 665,
+        "sha256": "2fe388899d595f45c42dbe1d8809e2a43635892b7dc36afded49c9a4f3a230ce"
+      }
+    },
+    {
+      "case": "duplicates",
+      "input": "duplicates.csv",
+      "destination": "stage0-duplicates.xml",
+      "format": "xml",
+      "row_count": 2,
+      "rows": [
+        {
+          "@Id": 1,
+          "@Text": "A",
+          "Timing/Value": "2024-02-29T12:30:00.000",
+          "Details/Value": "15"
+        },
+        {
+          "@Id": 2,
+          "@Text": "A",
+          "Timing/Value": "2024-02-29T12:30:00.000",
+          "Details/Value": "5"
+        }
+      ],
+      "reference_bytes": {
+        "size_bytes": 411,
+        "sha256": "82ff7dd92f800f21122b62950dca0996a18cd8c6517c8a765a224a2a5cb5108c"
+      }
+    },
+    {
+      "case": "empty",
+      "input": "empty.csv",
+      "destination": "stage0-empty.xml",
+      "format": "xml",
+      "row_count": 0,
+      "rows": [],
+      "reference_bytes": {
+        "size_bytes": 156,
+        "sha256": "93c2b33af3074520fe92e53566fc790da2459977587dc1882663e4d88f2d294c"
+      }
+    },
+    {
+      "case": "replace",
+      "input": "replace.csv",
+      "destination": "stage0-replace.xml",
+      "format": "xml",
+      "row_count": 2,
+      "rows": [
+        {
+          "@Id": 4,
+          "@Text": "Замена",
+          "Timing/Value": "2024-02-29T12:30:00.000",
+          "Details/Value": "2.50"
+        },
+        {
+          "@Id": 5,
+          "@Text": "",
+          "Timing/Value": "2024-02-29T12:30:00.000",
+          "Details/Value": "0"
+        }
+      ],
+      "reference_bytes": {
+        "size_bytes": 423,
+        "sha256": "cdbacb441d0859e4dc2567d9c576a523222137d047edcd1164d0d541704502c2"
+      }
+    }
+  ],
+  "external_effects": {
+    "kind": "create_xml",
+    "scope": "private_run_directory",
+    "before": "destination_absent",
+    "after": "one_new_complete_xsd_valid_file_at_exact_destination",
+    "writes_per_case": 1,
+    "overwrite_allowed": false,
+    "other_file_changes_allowed": false,
+    "cold_execute_forbidden": true,
+    "retry_requires_reconciliation": true
+  }
+}
