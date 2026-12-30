@@ -7,13 +7,15 @@ import { createStudioFixture } from './support/studio-fixture.mjs';
 
 const id = suffix => '10000000-0000-4000-8000-' + String(suffix).padStart(12, '0');
 
-function scenarioFixture(kind = 'inherited', { missingBase = false, compatibility = true, markerDelay = 240 } = {}) {
+function scenarioFixture(kind = 'inherited', {
+  missingBase = false, compatibility = true, markerDelay = 240, wizardLoad = 'immediate',
+} = {}) {
   const ui = createStudioFixture();
   const { globals, controller, components, document, workflow, workspaceContext } = ui;
   const ref = workspaceContext.studioWorkspace.metadata.workflowRef;
   const prefix = ref.prefix;
   const model = controller.FController;
-  const handlers = new Map(), clicks = [];
+  const handlers = new Map(), clicks = [], fills = [];
   const cmp = el => components.get(el.id);
   const el = (parent, tid, caption = '', click, className = '') => {
     const node = ui.addElement(parent, 'div', { tid, text: caption, ext: {}, className });
@@ -75,7 +77,7 @@ function scenarioFixture(kind = 'inherited', { missingBase = false, compatibilit
     ConnectionTimeout: 20, BusyTimeout: 0,
   };
 
-  let directBound = false, boundName = '', ignoreErrors = false;
+  let directBound = false, boundName = '', ignoreErrors = false, advanceWizard;
   function open() {
     if (missingBase) {
       const dialog = el(document.body, 'msgbox-1', '', undefined, 'x-message-box');
@@ -94,6 +96,7 @@ function scenarioFixture(kind = 'inherited', { missingBase = false, compatibilit
     controller.Node.data.node = Object.assign(new app.WizardTreeNode(), { ParentNode: owner });
     controller.FController = { FModelNode: owner.FModelNode, FView: { el: { dom: root } } };
     const close = () => {
+      advanceWizard = null;
       root.remove();
       controller.Node.data.node = workflow;
       controller.FController = model;
@@ -202,7 +205,12 @@ function scenarioFixture(kind = 'inherited', { missingBase = false, compatibilit
       handlers.set(inputTimeout, value => { timeoutValue = Math.round(Number(value.replace(',', '.'))); });
       return;
     }
+    const loading = wizardLoad === 'staged' || wizardLoad === 'stalled';
+    const queue = { IsEmpty: !loading, FLast: loading ? {} : null };
+    if (wizardLoad !== 'missing_queue') cmp(root)[Symbol('LockQueue')] = queue;
+    if (wizardLoad === 'ambiguous_queue') cmp(root)[Symbol('LockQueue')] = queue;
     const draft = { ...values };
+    if (loading) Object.assign(draft, { DatabasePath: '', WithoutClient: false, ConnectionTimeout: null, LoginPrompt: false });
     const pTid = wTid + ';OracleUniDACDBConnectionWizard';
     const panel = el(root, pTid);
     const field = (parent, tid, value, options = {}) => {
@@ -221,6 +229,23 @@ function scenarioFixture(kind = 'inherited', { missingBase = false, compatibilit
     const inputs = {};
     for (const [name, value] of Object.entries(draft)) {
       inputs[name] = field(panel, pTid + ';ped' + name + ';ValueControl', value, { disabled: name === 'LoginPrompt' });
+    }
+    if (wizardLoad === 'staged') {
+      const openedAt = tick;
+      advanceWizard = () => {
+        const elapsed = tick - openedAt;
+        if (elapsed >= 80) inputs.DatabasePath.value = values.DatabasePath;
+        if (elapsed >= 160) inputs.WithoutClient.value = values.WithoutClient;
+        if (elapsed >= 240) {
+          inputs.ConnectionTimeout.value = values.ConnectionTimeout;
+          queue.IsEmpty = true;
+        }
+        if (elapsed >= 320) {
+          inputs.LoginPrompt.value = values.LoginPrompt;
+          queue.FLast = null;
+          advanceWizard = null;
+        }
+      };
     }
     const directTid = pTid + ';pedWithoutClient';
     const pickerTid = directTid + ';VariableControl';
@@ -276,6 +301,7 @@ function scenarioFixture(kind = 'inherited', { missingBase = false, compatibilit
     },
     async waitForTimeout(ms) {
       tick += ms;
+      advanceWizard?.();
       if (validateAt && tick >= validateAt) cache[output.FCell.id][importerInput.FCell.id] = compatibility;
       if (markAt && tick >= markAt && pointer.x === 250) {
         graph.connectionHandler.marker.validState = { cell: importerInput.FCell };
@@ -294,7 +320,11 @@ function scenarioFixture(kind = 'inherited', { missingBase = false, compatibilit
         const node = locate();
         clicks.push(node.getAttribute('data-tid'));
         await handlers.get(node)();
-      }, fill: async input => handlers.get(locate())(input), press: async () => {} };
+      }, fill: async input => {
+        const node = locate();
+        fills.push(node.getAttribute('data-tid'));
+        handlers.get(node)(input);
+      }, press: async () => {} };
     },
     mouse: {
       async move(x, y) {
@@ -343,7 +373,7 @@ function scenarioFixture(kind = 'inherited', { missingBase = false, compatibilit
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page) });
-  return { values, clicks, edges, otherEdge, releases, async run(action, args = {}) {
+  return { values, clicks, fills, edges, otherEdge, releases, async run(action, args = {}) {
     const op = findStudioOp('dock_connection_oracle_scenario');
     assert.ok(op, 'Oracle scenario operation must be registered');
     const result = await runtime.runStudioOp(op, {
@@ -369,15 +399,69 @@ test('reads an inherited Oracle node by GUID and discards the wizard without rev
   assert.ok(!fixture.clicks.some(tid => tid.endsWith(';btnDone')));
 });
 
+test('reads inherited Oracle settings only after the native wizard finishes loading them', async () => {
+  const fixture = scenarioFixture('inherited', { wizardLoad: 'staged' });
+  const address = '127.0.0.1:1/SYNTHETIC_SERVICE';
+  Object.assign(fixture.values, { DatabasePath: address, WithoutClient: true, ConnectionTimeout: 27 });
+  const result = await fixture.run('read_inherited', { expect_address: address });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual({
+    address_matched: result.output.address_matched,
+    connection_string_present: result.output.settings.connection_string_present,
+    without_client: result.output.settings.without_client,
+    connection_timeout: result.output.settings.connection_timeout,
+    login_prompt: result.output.settings.login_prompt,
+  }, {
+    address_matched: true, connection_string_present: true, without_client: true, connection_timeout: 27, login_prompt: true,
+  });
+  assert.equal(result.output.settings.password_editable, false);
+  assert.equal(result.output.settings.editable.login_prompt, false);
+  assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_SERVICE/);
+  assert.ok(!fixture.clicks.some(tid => tid.endsWith(';btnDone')));
+
+  const mismatch = await fixture.run('read_inherited', { expect_address: 'SYNTHETIC_OTHER' });
+  assert.equal(mismatch.status, 'SUCCEEDED', JSON.stringify(mismatch));
+  assert.equal(mismatch.output.address_matched, false);
+  assert.deepEqual(mismatch.output.settings, result.output.settings);
+});
+
+test('reads loaded empty OCI settings without an expected address', async () => {
+  const fixture = scenarioFixture('inherited', { wizardLoad: 'staged' });
+  Object.assign(fixture.values, { DatabasePath: '', ConnectionTimeout: null });
+  const result = await fixture.run('read_inherited');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(Object.hasOwn(result.output, 'address_matched'), false);
+  assert.equal(result.output.settings.connection_string_present, false);
+  assert.equal(result.output.settings.without_client, false);
+  assert.equal(result.output.settings.connection_timeout, null);
+  assert.equal(result.output.settings.login_prompt, true);
+});
+
 test('applies a local inherited address override and verifies it by reopening the same node', async () => {
-  const fixture = scenarioFixture();
+  const fixture = scenarioFixture('inherited', { wizardLoad: 'staged' });
   const result = await fixture.run('update_inherited', { address: '127.0.0.1:1:SYNTHETIC_SID' });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.address_matched, true);
+  assert.equal(result.output.settings.connection_timeout, 20);
+  assert.equal(result.output.settings.login_prompt, true);
   assert.equal(result.effect_possible, true);
   assert.equal(fixture.values.DatabasePath, '127.0.0.1:1:SYNTHETIC_SID');
   assert.equal(fixture.clicks.filter(tid => tid.endsWith(';btnSetup')).length, 2);
+  assert.equal(fixture.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
   assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_SID/);
+});
+
+test('closes the inherited wizard without editing if its readiness cannot be proved', async () => {
+  for (const wizardLoad of ['stalled', 'missing_queue', 'ambiguous_queue']) {
+    const fixture = scenarioFixture('inherited', { wizardLoad });
+    const result = await fixture.run('update_inherited', { address: 'SYNTHETIC_OVERRIDE' });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.effect_possible, false);
+    assert.equal(fixture.values.DatabasePath, 'SYNTHETIC_TNS');
+    assert.deepEqual(fixture.fills, []);
+    assert.ok(fixture.clicks.some(tid => tid.endsWith(';btnClose')));
+    assert.ok(!fixture.clicks.some(tid => tid.endsWith(';btnDone')));
+  }
 });
 
 test('inspects an Oracle import consumer only after checking its connection-port edge', async () => {
@@ -479,7 +563,7 @@ test('releases an expired Oracle drag without a valid target marker even when co
 });
 
 test('binds Direct to a variable and verifies the effective mode after reopening, then restores a literal', async () => {
-  const fixture = scenarioFixture();
+  const fixture = scenarioFixture('inherited', { wizardLoad: 'staged' });
   const bound = await fixture.run('bind_direct', { variable_name: 'SYNTHETIC_MODE', expect_direct: true });
   assert.equal(bound.status, 'SUCCEEDED', JSON.stringify(bound));
   assert.equal(bound.output.direct.bound, true);
@@ -491,14 +575,35 @@ test('binds Direct to a variable and verifies the effective mode after reopening
   assert.equal(literal.output.direct.effective, true);
 });
 
+test('does not confirm or inspect a Direct binding before the inherited wizard is ready', async () => {
+  const fixture = scenarioFixture('inherited', { wizardLoad: 'stalled' });
+  const literal = await fixture.run('bind_direct', { expect_direct: false });
+  assert.equal(literal.status, 'NOT_APPLIED', JSON.stringify(literal));
+  assert.equal(literal.effect_possible, false);
+  const variables = await fixture.run('inspect_variables', { variable_field: 'without_client' });
+  assert.equal(variables.status, 'NOT_APPLIED', JSON.stringify(variables));
+  assert.ok(!fixture.clicks.some(tid => /;(SwitchButton|btnDone)$/.test(tid)));
+});
+
 test('resets inherited configuration and verifies the expected base address after opening', async () => {
-  const fixture = scenarioFixture();
+  const fixture = scenarioFixture('inherited', { wizardLoad: 'staged' });
   await fixture.run('update_inherited', { address: 'SYNTHETIC_OVERRIDE' });
   const result = await fixture.run('reset_inherited', { expect_address: 'SYNTHETIC_TNS' });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.address_matched, true);
   assert.equal(fixture.values.DatabasePath, 'SYNTHETIC_TNS');
   assert.equal(result.effect_possible, true);
+});
+
+test('reports an unverified reset as ambiguous when the inherited wizard never finishes loading', async () => {
+  const fixture = scenarioFixture('inherited', { wizardLoad: 'stalled' });
+  fixture.values.DatabasePath = 'SYNTHETIC_OVERRIDE';
+  const result = await fixture.run('reset_inherited', { expect_address: '' });
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+  assert.equal(fixture.values.DatabasePath, 'SYNTHETIC_TNS');
+  assert.equal(fixture.clicks.filter(tid => tid.endsWith(';mniResetConfiguration')).length, 1);
+  assert.ok(fixture.clicks.some(tid => tid.endsWith(';btnClose')));
 });
 
 test('cancels the synthetic import activation and verifies that the field tree is still empty', async () => {

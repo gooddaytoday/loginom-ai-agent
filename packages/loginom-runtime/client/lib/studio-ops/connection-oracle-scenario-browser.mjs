@@ -2,6 +2,7 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
   canvasSurface, canvasNodeBody, bindEditors, consumerSurface, variableSurface, bindTest, guid, spec) {
   const request = task.parameters;
   const { action, document_id, workflow_id } = request;
+  const consumerAction = action === 'inspect_consumer' || action === 'update_consumer';
   let handle, abortedGraph, clean = true, failure, output = {}, restoring = false, pending = false, changed = false;
   const send = (name, value) => handle.evaluate((dispatch, args) => dispatch(...args), [name, value]);
   const wait = step => poll(page, Math.min(Date.now() + 4500, task.deadline - (restoring ? 0 : 8000)), step);
@@ -26,6 +27,7 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
       await until('graph');
       throw Error('ORACLE_SCENARIO_BASE_MISSING');
     }
+    if (!consumerAction) await until('oracleReady');
   };
   const close = async () => {
     await click('wizardButton', 'btnClose');
@@ -445,6 +447,14 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
     if (consumerAction) return consumerSurface(ui, root, wizardTid, locator, task.parameters, variableSurface, spec)(command, value);
     const panel = exact(wizardTid + ';OracleUniDACDBConnectionWizard', root);
     if (!ui.native(panel)) return null;
+    if (command === 'oracleReady') {
+      // Visible editors can still contain defaults while the native wizard queue is busy.
+      const wizard = ui.native(root);
+      if (!wizard || !ui.visible(panel)) return null;
+      const locks = Object.getOwnPropertySymbols(wizard).filter(symbol => symbol.description === 'LockQueue');
+      const queue = locks.length === 1 ? wizard[locks[0]] : null;
+      return queue?.IsEmpty === true && !queue.FLast;
+    }
     if (command === 'wizardButton' && value === 'btnDone') {
       const done = exact(wizardTid + ';btnDone', root);
       return ui.text(done) === 'Готово' && locator(done);
