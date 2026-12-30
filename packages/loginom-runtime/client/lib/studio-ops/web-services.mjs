@@ -31,6 +31,7 @@ const publicationForm = studioObjectSchema({
   namespace_mode: namespaceMode, namespace: string, publish_mcp_server: bool,
   auto_refresh: bool, auto_refresh_disabled: bool, file_locked: bool, file_name: nullableString,
 });
+const namespacePreview = studioObjectSchema({namespace_mode: namespaceMode, namespace: string});
 const destination = studioObjectSchema({
   kind: navigation, file_name: string, global_node_id: string,
 }, ['kind', 'file_name']);
@@ -60,11 +61,16 @@ export const webServicesOp = {
   connectionGuard: 'in-receipt',
   tool: {
     name: 'dock_web_services',
-    description: 'Read or manage the Studio 7.4.2 Web Services publication registry. See references/studio/web-services.md. ' +
-      'Apply or finish only on an explicit user request. This tool never saves a package.',
+    description: 'Before add, list or refresh without file_name. Check the exact path in publications[].file_name. ' +
+      'List with file_name only for the context menu of exactly one existing publication. ' +
+      'web_services_available: false means unavailable, never an empty registry. ' +
+      'On add/cancel_form (form: add), set compare_namespace_modes: true for four previews. ' +
+      'MCP verified in refreshed cell and reopened edit form. Apply/finish only on user request. ' +
+      'Never saves packages. See references/studio/web-services.md.',
     inputSchema: studioObjectSchema({
       operation_id: STUDIO_ID_SCHEMA, ...identity, file_name: text, name: text, namespace: text,
       namespace_mode: namespaceMode, custom_namespace: text, publish_mcp_server: bool,
+      compare_namespace_modes: bool,
       package_source: {enum: ['open', 'file', 'packages_list']},
       form: {enum: ['add', 'edit']}, apply: bool, confirm: bool, navigation, global_node_id: text,
     }, ['operation_id', ...Object.keys(identity)]),
@@ -78,6 +84,8 @@ export const webServicesOp = {
       buttons: studioObjectSchema({btnAdd: buttonState, btnRefresh: buttonState, ...menuFields}),
       menu: studioObjectSchema(menuFields), selection: {type: 'array', items: text},
       publication, form: publicationForm, destination,
+      namespace_previews: {type: 'array', items: namespacePreview},
+      mcp_cell: {enum: ['', '●']}, reopened_form: publicationForm,
       cancelled: bool, removed: bool, remaining_match_count: count, warning: text,
     }, [...Object.keys(identity), 'package_saved']),
   },
@@ -108,6 +116,10 @@ export const webServicesOp = {
     if ((request.namespace_mode === 'custom') !== (request.custom_namespace !== undefined)) {
       throw Error('Provide custom_namespace exactly when namespace_mode is custom');
     }
+    if (request.compare_namespace_modes !== undefined &&
+        (!adding || !file || request.namespace_mode !== 'custom')) {
+      throw Error('compare_namespace_modes requires an add form, file_name and a custom namespace');
+    }
     if (!requiresFile && !adding && command !== 'list' && file !== undefined ||
         (request.name !== undefined || request.namespace !== undefined) && (!file || adding)) {
       throw Error('Specify the identity of an existing publication only for a targeted command');
@@ -134,6 +146,20 @@ export const webServicesOp = {
     const writing = removed || formCommand && !cancelled || command === 'update_publication';
     const selectedPublication = ['expand', 'collapse', 'update_publication'].includes(command) ||
       formCommand && !cancelled;
+    const mcp = parameters.publish_mcp_server;
+    if (formCommand && !cancelled && mcp !== undefined &&
+        (output.mcp_cell !== (mcp ? '●' : '') || output.publication?.publish_mcp_server !== mcp ||
+          output.reopened_form?.file_name !== file || output.reopened_form.file_locked !== true ||
+          output.reopened_form.publish_mcp_server !== mcp)) {
+      throw Error('Web Services result does not verify the requested MCP setting');
+    }
+    if (parameters.compare_namespace_modes === true &&
+        (output.namespace_previews?.map(item => item.namespace_mode).join(',') !==
+          'custom,common,package,package_version,custom' ||
+          output.namespace_previews[3].namespace !== output.namespace_previews[4].namespace ||
+          output.form?.namespace !== parameters.custom_namespace)) {
+      throw Error('Web Services result does not verify the namespace comparison');
+    }
     if (typeof output.web_services_available !== 'boolean' || command !== 'list' && !output.web_services_available ||
         writing !== result.effect_possible ||
         finishing && (output.cancelled !== !removed || output.removed !== removed ||

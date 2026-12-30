@@ -8,10 +8,14 @@ prepared workflow. Follow [workspace preparation](../../SKILL.md).
 ## Inspect and navigate
 
 - `list` reads the Web Services entry, toolbar availability, root selection
-  and publications with their methods. If a Viewer cannot see Web Services,
-  it returns `web_services_available: false`.
-- `refresh` rereads the registry. `expand` and `collapse` take a root's
-  exact `file_name`. A `list` with that path also reads the row menu.
+  and publications with their methods. `refresh` rereads the registry.
+- Before `add`, use `list` or `refresh` without `file_name` and check for
+  the exact path in `publications[].file_name`. Use `list` with `file_name`
+  only to read the context menu for exactly one existing publication.
+- If a Viewer cannot see Web Services, `list` returns
+  `web_services_available: false` to indicate an unavailable registry,
+  never an empty registry.
+- `expand` and `collapse` take a root's exact `file_name`.
 - Root status comes from `icon_cls` and `is_file_access`. An orange root
   can still have file access. Check the returned exact file path, version,
   namespace, auto-refresh and MCP flag. A method's `file_name` is a label,
@@ -33,6 +37,9 @@ prepared workflow. Follow [workspace preparation](../../SKILL.md).
   `"packages_list"` to open the form from the Packages list. The file
   picker commits the path before publication. A draft can be inspected with
   `apply: false` and no path. Applying a draft returns `PUBLICATION_DRAFT`.
+- To read all four namespace previews before manual input, use
+  `compare_namespace_modes: true` with `file_name`, `namespace_mode: custom`
+  and `custom_namespace` on `add` or `cancel_form` with `form: "add"`.
 - `edit` binds to the same locked file. The optional `name` and
   `namespace` identify the existing root. Use `namespace_mode` to change
   the settings. Values are `common`, `package`, `package_version` and

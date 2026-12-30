@@ -99,15 +99,50 @@ export async function webServicesForm(ctx) {
   const get = name => native(control(name));
   const value = name => get(name)?.getValue?.();
   const mode = request.namespace_mode;
-  if (mode && value(modes[mode]) !== true) click(control(modes[mode] + ';DisplayEl'), allowance);
   const modeValue = () => {
     const checked = Object.keys(modes).filter(name => value(modes[name]) === true);
     return checked.length === 1 ? checked[0] : null;
   };
+  const chooseMode = name => {
+    if (modeValue() !== name) click(control(modes[name] + ';DisplayEl'), allowance);
+  };
+  const stem = file?.split('/').at(-1).slice(0, -4);
+  const name = stem && normalizePublishedName(stem);
+  const selectedVersion = combo.getSelection?.()?.get?.('Version') ?? before?.data.Version;
+  const versionMatches = (address, version) =>
+    version != null && String(version) !== '' && typeof address === 'string' && address.endsWith('/' + version);
+  const observations = {};
+  if (request.compare_namespace_modes === true) {
+    const common = 'http://schemas.loginom.ru/integration';
+    const packagePreviews = [stem, name].map(part => common + '/' + part);
+    const readMode = async (namespace_mode, expected) => {
+      chooseMode(namespace_mode);
+      return wait(() => {
+        const namespace = value('edtNamespace');
+        return clear(allowance) && binding() && modeValue() === namespace_mode &&
+          typeof namespace === 'string' && expected(namespace) && {namespace_mode, namespace};
+      }, `${namespace_mode} namespace preview`);
+    };
+    const manual = await readMode('custom', preview => preview !== '');
+    const shared = await readMode('common', preview => preview === common);
+    const generated = await readMode('package', preview => packagePreviews.includes(preview));
+    const versioned = await readMode('package_version', preview =>
+      packagePreviews.some(address => preview.startsWith(address + '/') && preview.length > address.length + 1) &&
+      (selectedVersion == null || versionMatches(preview, selectedVersion)));
+    const returned = await readMode('custom', preview => preview === versioned.namespace);
+    observations.namespace_previews = [manual, shared, generated, versioned, returned];
+  } else if (mode) {
+    chooseMode(mode);
+  }
   await wait(() => mode ? modeValue() === mode : modeValue(), 'namespace radio mode');
+  if (mode === 'package_version' && selectedVersion != null) {
+    await wait(() => versionMatches(value('edtNamespace'), selectedVersion), 'selected package version in preview');
+  }
   if (mode === 'custom') {
     point(control('edtNamespace'), allowance);
-    get('edtNamespace').setValue(request.custom_namespace);
+    const namespaceField = get('edtNamespace');
+    ui.need(namespaceField?.readOnly !== true, 'Custom namespace field is read-only');
+    namespaceField.setValue(request.custom_namespace);
     ui.need(value('edtNamespace') === request.custom_namespace, 'Custom namespace differs from the request');
   }
   const mcp = request.publish_mcp_server;
@@ -116,13 +151,15 @@ export async function webServicesForm(ctx) {
     click(control('chbPublishMcpServer;DisplayEl'), allowance);
   }
   const preview = value('edtNamespace') ?? '';
+  const mcpValue = value('chbPublishMcpServer');
   const formOutput = {namespace_mode: modeValue(), namespace: preview,
-    publish_mcp_server: value('chbPublishMcpServer') === true,
+    publish_mcp_server: mcpValue === true,
     auto_refresh: value('chbRefreshOnSave') === true,
     auto_refresh_disabled: disabled(get('chbRefreshOnSave')),
     file_locked: disabled(combo) || combo.readOnly === true, file_name: file};
-  ui.need(binding() && (mcp === undefined || formOutput.publish_mcp_server === mcp),
+  ui.need(binding() && (mcp === undefined || mcpValue === mcp),
     'Publication form changed before submission');
+  if (ctx.expectedMcp !== undefined && mcpValue !== ctx.expectedMcp) fail('PUBLICATION_MCP_REOPEN_MISMATCH');
 
   if (cancel) {
     await closeForm();
@@ -130,7 +167,7 @@ export async function webServicesForm(ctx) {
       await ctx.returnToRegistry();
     }
     ui.need(same(await read()), 'Registry changed while cancelling the form');
-    return {cancelled: true, form: formOutput};
+    return {...observations, cancelled: true, form: formOutput};
   }
 
   const errors = {
@@ -140,6 +177,9 @@ export async function webServicesForm(ctx) {
     PUBLICATION_NO_METHODS: /^Пакет не содержит ни одного опубликованного узла[.!]?$/i,
   };
   const codeOf = value => Object.keys(errors).find(code => errors[code].test(value));
+  const beforeSubmit = registry();
+  if ((editing && (!beforeSubmit || target(beforeSubmit, true) !== before)) ||
+      (beforeSubmit && !same(beforeSubmit))) fail('PUBLICATION_REGISTRY_CHANGED');
   click(control('btnPublish'), allowance, true);
   let warning;
   const result = await wait(() => {
@@ -152,30 +192,34 @@ export async function webServicesForm(ctx) {
     click(result.ok, {...allowance, modal: result.box});
     await wait(() => !visible(result.box), 'publication message closure');
     if (code !== 'PUBLICATION_NO_METHODS') {
+      if (code === 'PUBLICATION_EMPTY_NAMESPACE') {
+        ui.need(visible(element), 'Publication form closed on empty namespace');
+      }
       await closeForm();
       if (source === 'packages_list') await ctx.returnToRegistry();
       ui.need(same(await read()), 'Registry changed after rejected publication');
       resetEffect();
-      fail(code);
+      fail(code, code === 'PUBLICATION_EMPTY_NAMESPACE' ? result.value : code);
     }
     warning = code;
   }
   await wait(() => !visible(element), 'applied publication form closure');
   if (source === 'packages_list' && !registry()) await ctx.returnToRegistry();
-  const stem = file?.split('/').at(-1).slice(0, -4);
-  const name = stem && normalizePublishedName(stem);
   const namespace = formOutput.namespace_mode === 'custom' ? preview :
     preview.split('/').map(part => part === stem ? name : part).join('/');
   const updated = await wait(() => {
     const current = clear() && registry();
     const rows = current && matches(current.roots, file);
     if (rows?.length !== 1) return null;
-    const value = publication(rows[0]);
-    return value.namespace === namespace && value.publish_mcp_server === formOutput.publish_mcp_server &&
-      value.auto_refresh === formOutput.auto_refresh && (stem === name || value.name === name) &&
-      (!warning || value.child_count === 0) && value;
+    const observed = publication(rows[0]);
+    if (observed.namespace !== namespace || observed.publish_mcp_server !== formOutput.publish_mcp_server ||
+        observed.auto_refresh !== formOutput.auto_refresh || stem !== name && observed.name !== name ||
+        mode === 'package_version' && !versionMatches(preview, observed.version) ||
+        warning && observed.child_count !== 0) return null;
+    if (!same(current, file)) fail('PUBLICATION_REGISTRY_CHANGED');
+    return observed;
   }, 'verified publication settings');
-  return {...(warning ? {warning} : {}), publication: updated, form: formOutput};
+  return {...observations, ...(warning ? {warning} : {}), publication: updated, form: formOutput};
 }
 
 export async function webServicesNavigate(ctx) {
