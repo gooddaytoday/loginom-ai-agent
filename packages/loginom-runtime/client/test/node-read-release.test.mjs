@@ -7,6 +7,7 @@ import {releasePendingNode,NODE_RELEASE_BUDGET_MS} from '../lib/node-pending-rel
 import {createNodeReadDrivers} from '../lib/node-read-driver.mjs';
 import {existingOutputExecution} from '../lib/node-execution-evidence.mjs';
 import {createTreeConversionNodeSupport} from '../lib/tree-conversion-node.mjs';
+import {EXTRACT_XML_TYPE,requireExtractXmlPortPair} from '../lib/extract-xml-contract.mjs';
 import {Page,runtime,build} from './support/executor-fixture.mjs';
 
 const node={document_id:'doc',workflow_id:'wf',node_id:'sorting'};
@@ -75,7 +76,7 @@ async function releasedTreeFixture({nativeNode=treeNode,nativeGroup='1',schema=t
     createNodeProcedure:()=>channel,existingOutputExecution,isDeepStrictEqual,
     createNodeExecutionProcedure:()=>({prepare:async()=>{calls.push('execute');throw Error('Unexpected Execute');}}),
     need:(value,message)=>{if(!value)throw Error(message);},verified:ok,
-    alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,
+    alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,EXTRACT_XML_TYPE,requireExtractXmlPortPair,
    });
    return {...create(options,{}),releasePending:releaseProof};
   }});
@@ -216,7 +217,7 @@ async function fixture(fault,phase='finish'){
     finishConfiguredGraph:async()=>{calls.push('finish');operation.lastReceipt={id:'read-ru:n19'};
      return {verified:true,cleanup_complete:true,mode:'execute',execution_id:'fresh'};},
     need:(ok,message)=>{if(!ok)throw Error(message);},verified:value=>({verified:true,cleanup_complete:true,...value}),
-    alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,releasePendingNode,NODE_RELEASE_BUDGET_MS,
+    alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,releasePendingNode,NODE_RELEASE_BUDGET_MS,EXTRACT_XML_TYPE,requireExtractXmlPortPair,
    });
    const drivers=create({...options,readReceipt},{targetOrigin:'https://loginom.invalid',targetBuild:build});
    if(phase==='read')return drivers;
