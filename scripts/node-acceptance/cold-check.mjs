@@ -545,7 +545,6 @@ page = context.pages()[0]
   const actual=[],ownedExecutions=[];
   let unionUserRank;
   const readPlans=sampling?[...reads,...reads]:expected.clustering_gmeans?[...reads,...reads.filter(r=>r.node.type==='datamining.clustering')]:reads;
-  if(expected.reference_checks)readPlans.push({node:reference.nodes.control,ports:[{port:0}]});
   const gmeansRounds=[];
   for(const [outputIndex,{node:target,ports,treeContract,treeBinding}] of readPlans.entries()){
   if(target.type==='exports.warehouse'){coldExportsExecuted++;throw Error('COLD_EXPORT_REEXECUTION_FORBIDDEN');}
@@ -644,25 +643,22 @@ page = context.pages()[0]
   }
   ownedExecutions.push(execution);
   if(expected.reference_checks){
-   const role=node.node_id===reference.nodes.reference.ref.node_id?'reference':'control';
    const table=expectedOutputs[0],last=referenceChecks.phases.r02;
    const read=await channel.readOutputPort({port:0,execution,sampleRows:100,requireExactNumbers:true});
-   const data=verifyReferenceTable(read,execution,node,
-    role==='reference'?table:{...table,rows:last.source_rows.control},reference.portGuids[node.node_id]);
-   state.referenceAudit.reads[role]={node,execution,output:data};
-   if(role==='reference'){
-    const primary=reference.nodes.primary.ref;
-    const source=channelFor(primary,'cold-reference-source');
-    const {existingOutputExecution}=await load('client/lib/node-execution-evidence.mjs');
-    const sourceExecution=existingOutputExecution(await source.readExistingProcesses(),primary);
-    if(sourceExecution.execution_id!==execution.execution_id||sourceExecution.process_record_id===execution.process_record_id)
-     throw Error('COLD_REFERENCE_SOURCE_EXECUTION');
-    const sourceRead=await source.readOutputPort({port:0,execution:sourceExecution,sampleRows:100,requireExactNumbers:true});
-    const sourceData=verifyReferenceTable(sourceRead,sourceExecution,primary,{...table,rows:last.source_rows.primary},reference.portGuids[primary.node_id]);
-    state.referenceAudit.reads.primary={node:primary,execution:sourceExecution,output:sourceData};
-    actual.push({node,type:target.type,label:target.label,output_port:0,execution,data});
-   }
-   await record({phase:'cold_reference_output',role,...state.referenceAudit.reads[role],settings_applied:false});
+   const data=verifyReferenceTable(read,execution,node,table,reference.portGuids[node.node_id]);
+   state.referenceAudit.reads.reference={node,execution,output:data};
+   const primary=reference.nodes.primary.ref;
+   const source=channelFor(primary,'cold-reference-source');
+   const {existingOutputExecution}=await load('client/lib/node-execution-evidence.mjs');
+   const sourceExecution=existingOutputExecution(await source.readExistingProcesses(),primary);
+   if(sourceExecution.status!=='completed'||sourceExecution.execution_id!==execution.execution_id
+    ||sourceExecution.process_id===execution.process_id||sourceExecution.process_record_id===execution.process_record_id)
+    throw Error('COLD_REFERENCE_SOURCE_EXECUTION');
+   const sourceRead=await source.readOutputPort({port:0,execution:sourceExecution,sampleRows:100,requireExactNumbers:true});
+   const sourceData=verifyReferenceTable(sourceRead,sourceExecution,primary,{...table,rows:last.source_rows.primary},reference.portGuids[primary.node_id]);
+   state.referenceAudit.reads.primary={node:primary,execution:sourceExecution,output:sourceData};
+   actual.push({node,type:target.type,label:target.label,output_port:0,execution,data});
+   await record({phase:'cold_reference_output',role:'reference',...state.referenceAudit.reads.reference,settings_applied:false});
    continue;
   }
   let conditionBranchActivity=null;

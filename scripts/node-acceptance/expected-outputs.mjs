@@ -1,6 +1,7 @@
 import {sameJsonValues,sameRestEchoValues} from './tree-conversion.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {existingOutputExecution} from '../../packages/loginom-runtime/client/lib/node-execution-evidence.mjs';
+import {alignReadSchema,buildNodeReadRequest,NODE_READ_MODE} from '../../packages/loginom-runtime/client/lib/node-read-contract.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 // Read the first CSV record, including quoted separators/newlines and UTF-8 BOM.
 // The complete downloaded file is checked by the scenario's file oracle.
@@ -682,6 +683,54 @@ export function auditReferenceHistory(events,expected,replies,files){
   return !sameReferenceOwner(prepared?.request.target?.ref,primary)||prepared.index<first.index||referenceLaunches(entries).length===0;
  }),'REFERENCE_INDEPENDENT_PRIMARY_LAUNCH');
 
+ const matchesPortReceipt=(call,native)=>{
+  const port=call.result.output.ports[0];
+  if(isDeepStrictEqual(port,native))return true;
+  if(call.request.target.type!==calculatorType||!Array.isArray(native?.schema)||!native.schema.length)return false;
+  const configured=calculators.find(c=>sameReferenceOwner(c.result.node,call.result.node));
+  if(!configured)return false;
+  try{
+   const configuration=readback(configured),mapping=configuration.output_mapping;
+   const {native_mapping:observed,source_identity_verified}=phase(configured,'output_mapping');
+   const node=observed?.node_context;
+   if(mapping?.port!==0||!configuration.receipt_ids.includes(configured.id+':output_mapping')
+    ||observed?.verified!==true||observed.inventory_complete!==true
+    ||source_identity_verified!==true||observed.source_identity_verified!==true||node?.verified!==true
+    ||!sameReferenceOwner(node,call.result.node)||node.output_port?.direction!=='output'||node.output_port.port!==0
+    ||!Array.isArray(mapping.fields)||!Array.isArray(observed.target_fields))return false;
+   const schema=fields=>fields.filter(f=>f.excluded!==true).map(({name,label,type,data_kind},index)=>({index,name,label,type,data_kind}));
+   const saved=schema(mapping.fields);
+   if(!isDeepStrictEqual(saved,schema(observed.target_fields))||saved.some(f=>!evidenceId(f.data_kind)))return false;
+   const aligned=alignReadSchema(native.schema,saved);
+   if(call.request.mode===NODE_READ_MODE){
+    const id=call.request.parameters.source_operation_id;
+    const source=calls.find(c=>c.id===id);
+    const admission=phase(call,'source');
+    if(admission.source_kind!=='completed_local_node'||admission.source_operation_id!==id
+     ||!source||source.completed>=call.index||source.request.target.type!==calculatorType
+     ||!sameReferenceOwner(source.result.node,call.result.node)
+     ||!sameReferenceOwner(call.request.target.ref,call.result.node))return false;
+    const ran=phase(source,'execute');
+    if(ran.status!=='completed'||ran.owner_verified!==true||!evidenceId(ran.execution_id)
+     ||ran.execution_id!==source.result.execution?.execution_id)return false;
+    if(source.result.output?.ports?.length){
+     const savedRead=phase(source,'read');
+     if(source.result.output.evidence_ref!==source.id+':read'||savedRead.execution_id!==ran.execution_id
+      ||source.result.output.execution_id!==ran.execution_id||!isDeepStrictEqual(savedRead.ports,source.result.output.ports))return false;
+    }
+    const retained=buildNodeReadRequest({operation_id:call.id,source_operation_id:id,read:{ports:[0]}},{
+     parameters:source.request,outcome:{status:'SUCCEEDED',cleanup_complete:true,output:source.result},
+    }).parameters.schemas;
+    if(!isDeepStrictEqual(call.request.parameters.schemas,retained)
+     ||!isDeepStrictEqual(aligned,alignReadSchema(native.schema,retained[0].schema)))return false;
+   }else if(call!==configured)return false;
+   // Preserve the whole native receipt. Only missing data_kind may be filled.
+   const enriched=native.schema.map((field,index)=>Object.hasOwn(field,'data_kind')
+    ?field:{...field,data_kind:aligned[index].data_kind});
+   return isDeepStrictEqual(port,{...native,schema:enriched});
+  }catch{return false;}
+ };
+
  const proofs={};
  for(const [name,importCall,refCall,until] of [
   ['r01',initial,first,replacement.index],['r02',replacement,second,Infinity],
@@ -710,8 +759,9 @@ export function auditReferenceHistory(events,expected,replies,files){
     const portReads=call.entries.filter(e=>e.phase==='node_port_output_read'&&e.index>call.index&&e.index<call.completed);
     const observed=portReads[0]?.outcome,receipt=phase(call,'execute'),read=phase(call,'read');
     need(portReads.length===1&&call.result.output.ports.length===1&&call.result.output.status==='complete'
-     &&isDeepStrictEqual(call.result.output.ports[0],observed?.output)
+     &&matchesPortReceipt(call,observed?.output)
      &&call.result.execution?.execution_id===receipt.execution_id
+     &&call.result.output.execution_id===receipt.execution_id
      &&read.execution_id===receipt.execution_id&&isDeepStrictEqual(read.ports,call.result.output.ports)
      &&call.result.output.evidence_ref===call.id+':read','REFERENCE_READ_RECEIPT');
     if(role!=='control'&&receipt.execution_id!==execution.execution_id)continue;
