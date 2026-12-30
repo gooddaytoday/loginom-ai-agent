@@ -315,23 +315,59 @@ def verify_xml_upload(history, destination, fixture):
     return matches[0]
 
 
+def verify_xml_reference_did_not_save(reply, history):
+    # connection.card v1 add_reference only adds a scenario node. Bind its
+    # browser receipt to the private journal and keep separate Save actions
+    # outside the admitted operation. This receipt schema has no save flag.
+    output = reply['output']
+    operation = reply.get('operation_id')
+    assert (operation and reply.get('action_revision') == '1' and reply.get('phase') == 'verified'
+            and 'package_saved' not in output), 'XML_XSD_REFERENCE_RECEIPT'
+    records = [(i, event) for i, event in enumerate(history)
+               if event.get('operation_id') == operation and event.get('action_key') == 'connection.card'
+               and event.get('phase') in ('studio_op_admitted', 'studio_op_completed', 'receipt_recovered')]
+    assert len(records) == 2, 'XML_XSD_REFERENCE_RECEIPT'
+    (start, admitted), (end, completed) = records
+    session = admitted.get('session_id')
+    parameters = admitted.get('parameters', {})
+    receipt_fields = ('action_key', 'action_revision', 'operation_id', 'phase', 'status', 'cleanup_complete', 'output')
+    assert (session and completed.get('session_id') == session and admitted['phase'] == 'studio_op_admitted'
+            and completed['phase'] in ('studio_op_completed', 'receipt_recovered')
+            and admitted.get('action_revision') == completed.get('action_revision') == '1'
+            and completed.get('parameters') == parameters
+            and all(parameters.get(key) == output[key] for key in ('action', 'document_id', 'workflow_id'))
+            and all(completed.get('outcome', {}).get(key) == reply[key] for key in receipt_fields)
+            ), 'XML_XSD_REFERENCE_RECEIPT'
+    assert not any(event.get('session_id') == session
+                   and event.get('action_key') in ('package.save_checkpoint', 'package.save_as')
+                   for event in history[start + 1:end]), 'XML_XSD_REFERENCE_SAVE'
+
+
 def verify_xml_xsd(replies, history, node, fixture):
     def scoped(action):
-        return [r['output'] for r in replies if r.get('action_key') == action and r.get('status') == 'SUCCEEDED'
-                and r.get('cleanup_complete') is True and r.get('output', {}).get('package_saved') is False
+        return [r for r in replies if r.get('action_key') == action and r.get('status') == 'SUCCEEDED'
+                and r.get('cleanup_complete') is True
                 and all(r['output'].get(k) == node[k] for k in ('document_id', 'workflow_id'))]
-    links = [o['link'] for o in scoped('connection.xsd.scenario') if o.get('action') == 'link_xsd'
+
+    def unsaved(action):
+        return [r['output'] for r in scoped(action) if r['output'].get('package_saved') is False]
+
+    links = [o['link'] for o in unsaved('connection.xsd.scenario') if o.get('action') == 'link_xsd'
              and o.get('link', {}).get('target_node_id') == node['node_id']]
     assert links and all(link == links[0] for link in links), 'XML_XSD_LINK'
     link = links[-1]
     assert (link.get('link_id') and link.get('source_port') == 'Output_Connection-0'
             and re.fullmatch(r'Input_Connection-[0-9]+', link.get('target_port', ''))), 'XML_XSD_LINK_PORT'
-    references = {o['connection_id'] for o in scoped('connection.card')
-                  if o.get('action') == 'add_reference' and o.get('provider') == 'xsd'
-                  and o.get('node_id') == link.get('source_node_id') and o.get('port') == link['source_port']}
-    assert len(references) == 1, 'XML_XSD_REFERENCE'
-    connection_id = next(iter(references))
-    cards = [o['settings']['files'] for o in scoped('connection.xsd') if o.get('connection_id') == connection_id
+    reference_fields = dict(action='add_reference', provider='xsd', node_id=link.get('source_node_id'),
+                            port=link['source_port'])
+    references = [r for r in scoped('connection.card')
+                  if all(r['output'].get(key) == value for key, value in reference_fields.items())]
+    connection_ids = {r['output']['connection_id'] for r in references}
+    assert len(connection_ids) == 1, 'XML_XSD_REFERENCE'
+    for reference in references:
+        verify_xml_reference_did_not_save(reference, history)
+    connection_id = next(iter(connection_ids))
+    cards = [o['settings']['files'] for o in unsaved('connection.xsd') if o.get('connection_id') == connection_id
              and isinstance(o.get('settings', {}).get('files'), list)]
     assert cards and len(cards[-1]) == 1, 'XML_XSD_CARD_FILES'
     return dict(connection_id=connection_id, link=link, file=verify_xml_upload(history, cards[-1][0], fixture))

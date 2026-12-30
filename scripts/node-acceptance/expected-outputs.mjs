@@ -67,6 +67,17 @@ export function parseExpectedXmlExport(expected){
   }),'EXPECTED_XML_EFFECTS');
  return xml;
 }
+export function matchColdXmlTableOutputs(actual,expectedOutputs,owner){
+ const executionId=actual[0]?.execution?.execution_id;
+ const portGuids=new Set(actual.map(a=>a.data?.port_guid));
+ need(actual.length===expectedOutputs.length&&typeof executionId==='string'&&executionId.length>0
+  &&portGuids.size===actual.length&&actual.every((a,i)=>
+   a.node.node_id===owner.node_id&&a.output_port===expectedOutputs[i].output_port
+   &&a.data?.port===a.output_port&&typeof a.data.port_guid==='string'&&a.data.port_guid.length>0
+   &&a.execution.execution_id===executionId&&a.data.execution_id===executionId),
+ 'COLD_XML_TABLE_OWNER');
+ return actual.map((a,i)=>({expected_index:i,node:a.node,output_port:a.output_port,execution:a.execution}));
+}
 export function parseExpectedOutputs(expected){
  need(expected&&typeof expected.package_path==='string'&&expected.package_path.endsWith('.lgp'),'EXPECTED_PACKAGE_PATH_REQUIRED');
  need(Array.isArray(expected.nodes),'EXPECTED_SHAPE_INVALID');

@@ -20,7 +20,7 @@ import {excelColdExpected,verifyExcelColdSettings,verifyExcelColdBindings} from 
 import {execFileSync} from 'node:child_process'
 import {observeSamplingSavedSettings,parseSamplingExpected,checkSamplingCold,checkSamplingGraph,observeSamplingColdMapping} from './sampling-modes.mjs'
 import {checkClusteringRound,observeClusteringSavedSettings} from './clustering-normalized.mjs'
-import {parseExpectedVariableInventory,parseExpectedExternalEffects,verifyExternalWriteAudit,selectVariableInventoryNode,matchVariableInventoryOutput,matchVariableInventoryLinks,parseExpectedOutputs,matchExpectedOutputs,resolveExportInput,parseExportCsvHeader,selectColdOutputReads,selectStage1SeedTree,verifyStage1ColdTreeRead,verifyStage1NativeTreeRead} from "./expected-outputs.mjs"
+import {parseExpectedVariableInventory,parseExpectedExternalEffects,verifyExternalWriteAudit,selectVariableInventoryNode,matchVariableInventoryOutput,matchVariableInventoryLinks,parseExpectedOutputs,matchExpectedOutputs,matchColdXmlTableOutputs,resolveExportInput,parseExportCsvHeader,selectColdOutputReads,selectStage1SeedTree,verifyStage1ColdTreeRead,verifyStage1NativeTreeRead} from "./expected-outputs.mjs"
 import { isDeepStrictEqual, parseArgs } from "node:util"
 import { readFile, mkdir, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -734,7 +734,6 @@ page = context.pages()[0]
   if(expected.xml_table){
    const want=expectedOutputs.find(o=>o.output_port===outputPort);
    data=await readColdPortWindows(channel,{node,execution,port:outputPort,rowCount:want.rows.length});
-   openedPortGuid=data.port_guid;
   }else if(args['exact-port-windows']){
    data=await readColdPortWindows(channel,{node,execution,port:outputPort,rowCount:Math.max(...expectedOutputs.map(o=>o.rows.length))});
   }else if(useNative){
@@ -846,17 +845,12 @@ page = context.pages()[0]
   let xmlCorrespondence;
   if(expected.xml_table&&expected.xml_table.target!=='imports.xml'){
    const {target,owner,schema,stages,native_diagnostics}=expected.xml_table;
-   const executionIds=new Set(actual.map(a=>a.execution.execution_id));
-   const portGuids=new Set(actual.map(a=>a.port_guid));
-   if(actual.length!==expectedOutputs.length||executionIds.size!==1||portGuids.has(undefined)||portGuids.size!==actual.length
-      ||actual.some((a,i)=>a.node.node_id!==owner.node_id||a.output_port!==expectedOutputs[i].output_port))
-    throw Error('COLD_XML_TABLE_OWNER');
+   xmlCorrespondence=matchColdXmlTableOutputs(actual,expectedOutputs,owner);
    const [validator,payload]=target==='integration.data_to_xml'
     ?['verify_generated_xml',{data:actual[0].data,schema_path:schema,stage:stages.at(-1)}]
     :['verify_extracted_xml',{ports:actual.map(a=>a.data),stage:stages.at(-1),native:native_diagnostics??null}];
    execFileSync('python3',['-B','-c',"import json, runpy, sys; audit=runpy.run_path(sys.argv[1]); audit[sys.argv[2]](**json.load(sys.stdin))",treeAuditPath,validator],
     {input:JSON.stringify(payload),stdio:['pipe','pipe','pipe']});
-   xmlCorrespondence=actual.map((a,i)=>({expected_index:i,node:a.node,output_port:a.output_port,execution:a.execution}));
   }
   const correspondence=typeof externalEffects!=='undefined'&&externalEffects&&expectedOutputs.length===0?[]:(xmlCorrespondence??samplingResult?.correspondence??matchExpectedOutputs(actual,expectedOutputs,{allowExtraPortReads:true,exportInput,exportCsv,factorSigns:expected.factor_signs}));
   const matched=correspondence.map(m=>actual.find(a=>a.node.node_id===m.node.node_id&&a.output_port===m.output_port));

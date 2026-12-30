@@ -123,22 +123,50 @@ class XmlAcceptanceTests(unittest.TestCase):
                 'source_port': 'Output_Connection-0', 'target_port': 'Input_Connection-2'}
         def receipt(key, **output):
             return {'action_key': key, 'status': 'SUCCEEDED', 'cleanup_complete': True,
-                    'output': {'document_id': 'doc', 'workflow_id': 'flow', 'package_saved': False, **output}}
+                    'output': {'document_id': 'doc', 'workflow_id': 'flow', **output}}
+        reference = receipt('connection.card', action='add_reference', connection_id='card', provider='xsd',
+                            node_id='reference', port='Output_Connection-0')
+        reference.update(operation_id='add-reference', action_revision='1', phase='verified',
+                         effect_possible=True)
+        operation = {key: reference[key] for key in ('operation_id', 'action_key', 'action_revision')}
+        parameters = {'action': 'add_reference', 'document_id': 'doc', 'workflow_id': 'flow',
+                      'connection_id': 'card'}
+        admission = dict(operation, phase='studio_op_admitted', session_id='session', parameters=parameters)
+        completion = dict(admission, phase='studio_op_completed', outcome=reference)
+        history = [prepared, delivered, admission, completion]
         observations = [
-            receipt('connection.xsd', action='read', connection_id='card', settings={'files': [path]}),
-            receipt('connection.card', action='add_reference', connection_id='card', provider='xsd',
-                    node_id='reference', port='Output_Connection-0'),
-            receipt('connection.xsd.scenario', action='link_xsd', link=edge),
+            receipt('connection.xsd', action='read', connection_id='card', settings={'files': [path]},
+                    package_saved=False),
+            reference,
+            receipt('connection.xsd.scenario', action='link_xsd', link=edge, package_saved=False),
         ]
-        proof = runner.verify_xml_xsd(observations, [prepared, delivered], node, fixture)
+        proof = runner.verify_xml_xsd(observations, history, node, fixture)
         self.assertEqual(proof['link'], edge)
+        save = {'session_id': 'session', 'phase': 'prepared', 'action_key': 'package.save_checkpoint'}
+        self.assertEqual(runner.verify_xml_xsd(observations, [*history, save], node, fixture), proof)
+        with self.assertRaisesRegex(AssertionError, 'XML_XSD_REFERENCE_SAVE'):
+            runner.verify_xml_xsd(observations, [*history[:-1], save, completion], node, fixture)
+        for bad_history in (
+                [prepared, delivered, completion],
+                [*history[:-1], dict(completion, session_id='foreign')],
+                [*history[:-1], dict(completion, outcome=dict(reference, output=dict(reference['output'],
+                                                                                   connection_id='foreign')))],
+        ):
+            with self.subTest(bad_history=bad_history), self.assertRaisesRegex(
+                    AssertionError, 'XML_XSD_REFERENCE_RECEIPT'):
+                runner.verify_xml_xsd(observations, bad_history, node, fixture)
+        for observation, code in ((observations[0], 'XML_XSD_CARD_FILES'), (observations[2], 'XML_XSD_LINK')):
+            observation['output']['package_saved'] = True
+            with self.assertRaisesRegex(AssertionError, code):
+                runner.verify_xml_xsd(observations, history, node, fixture)
+            observation['output']['package_saved'] = False
         delivered['result']['sha256'] = 'c' * 64
         with self.assertRaisesRegex(AssertionError, 'XML_UPLOAD_LINEAGE'):
-            runner.verify_xml_xsd(observations, [prepared, delivered], node, fixture)
+            runner.verify_xml_xsd(observations, history, node, fixture)
         delivered['result']['sha256'] = fixture['sha256']
         edge['source_node_id'] = 'foreign'
         with self.assertRaisesRegex(AssertionError, 'XML_XSD_REFERENCE'):
-            runner.verify_xml_xsd(observations, [prepared, delivered], node, fixture)
+            runner.verify_xml_xsd(observations, history, node, fixture)
 
     def test_extract_registration_keeps_two_independent_ports_and_fails_closed_without_native_mapping(self):
         case = runner.scenario('integration-extractxml')

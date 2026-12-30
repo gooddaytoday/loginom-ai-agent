@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createActionRuntime } from '../../../packages/loginom-runtime/client/lib/executor.mjs'
 import { createStorageBinding } from '../../../packages/loginom-runtime/client/lib/storage-policy.mjs'
-import { parseExpectedOutputs } from '../expected-outputs.mjs'
+import { matchColdXmlTableOutputs, parseExpectedOutputs } from '../expected-outputs.mjs'
 
 const directory = '/test/xml-run'
 
@@ -95,4 +95,36 @@ test('create_xml allows a file-only cold check and does not change warehouse val
   }}), /EXPECTED_XML_EFFECTS/)
   assert.throws(() => parseExpectedOutputs({...expected, external_effects: expected.xml_export.effects}),
     /EXPECTED_EXTERNAL_EFFECTS_INVALID/)
+})
+
+test('DataToXml associates the completed cold table using the GUID from its native read', () => {
+  const node = {document_id: 'reopened', workflow_id: 'flow', node_id: 'generate'}
+  const execution = {execution_id: 'cold-execution'}
+  const actual = [{node, execution, output_port: 0,
+    data: {port: 0, port_guid: 'xml-documents', execution_id: execution.execution_id}}]
+  assert.deepEqual(matchColdXmlTableOutputs(actual, [{output_port: 0}], {node_id: 'generate'}), [
+    {expected_index: 0, node, output_port: 0, execution},
+  ])
+})
+
+test('ExtractXml requires two distinct native ports belonging to the same cold execution', () => {
+  const node = {document_id: 'reopened', workflow_id: 'flow', node_id: 'extract'}
+  const execution = {execution_id: 'cold-execution'}
+  const actual = ['data-set', 'error-data'].map((port_guid, port) => ({
+    node, execution, output_port: port, data: {port, port_guid, execution_id: execution.execution_id},
+  }))
+  const outputs = [{output_port: 0}, {output_port: 1}]
+  assert.deepEqual(matchColdXmlTableOutputs(actual, outputs, node).map(match => match.output_port), [0, 1])
+
+  const [dataSet, errors] = actual
+  for (const bad of [
+    [dataSet],
+    [errors, dataSet],
+    [dataSet, {...errors, node: {...node, node_id: 'other-extract'}}],
+    [dataSet, {...errors, data: {...errors.data, port_guid: undefined}}],
+    [dataSet, {...errors, data: {...errors.data, port_guid: dataSet.data.port_guid}}],
+    [dataSet, {...errors, data: {...errors.data, execution_id: 'other-execution'}}],
+  ]) {
+    assert.throws(() => matchColdXmlTableOutputs(bad, outputs, node), /COLD_XML_TABLE_OWNER/)
+  }
 })
