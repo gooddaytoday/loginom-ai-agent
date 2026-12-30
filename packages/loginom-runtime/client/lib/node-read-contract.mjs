@@ -1,6 +1,6 @@
 import {retainCrossTableReadPolicy} from './crosstable-schema.mjs';
 import {validateTreeConversionParameters} from './tree-conversion-parameters.mjs';
-import {EXTRACT_XML_MODE,EXTRACT_XML_TYPE,requireExtractXmlPortPair,requireExtractXmlRead,validExtractXmlSource} from './extract-xml-contract.mjs';
+import {EXTRACT_XML_MODE,EXTRACT_XML_TYPE,extractXmlGraphBinding,requireExtractXmlPortPair,requireExtractXmlRead,validExtractXmlSource} from './extract-xml-contract.mjs';
 // A reread is built from a completed local node receipt, never caller-provided
 // formulas or arbitrary browser/node identities. Its runtime uses the same gate.
 export const NODE_READ_MODE='read_existing_output';
@@ -166,9 +166,14 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
  }
  const javascript=request.target.type==='programming.javascript',extractXml=request.target.type===EXTRACT_XML_TYPE;
  const xsdSource=extractXml?request.parameters?.xsd_source_node_id:undefined;
+ let extractXmlBinding;
  if(extractXml){
   need(validExtractXmlSource(xsdSource,request.target),'ExtractXml reread requires the source operation with verified existing XSD');
   requireExtractXmlPortPair(node.output?.ports,node.execution.execution_id);
+  need(source.targetPhase?.completed===true&&source.targetPhase.final_graph
+   &&['document_id','workflow_id','node_id'].every(k=>node.node[k]===request.target.ref[k]),
+   'ExtractXml reread requires a verified source graph');
+  extractXmlBinding=extractXmlGraphBinding(source.targetPhase.final_graph,request);
  }
  const readback=node.configuration?.readback;
  if(javascript)need(readback?.kind==='javascript', 'JavaScript output reread requires source-bound admission');
@@ -197,7 +202,7 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(node.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',schemas:structuredClone(schemas.filter(p=>ports.includes(p.port))),
    ...(crossPolicy?{cross_table_policy:crossPolicy}:{}),
-   ...(extractXml?{xsd_source_node_id:xsdSource}:{}),
+   ...(extractXml?{xsd_source_node_id:xsdSource,extract_xml_binding:extractXmlBinding}:{}),
    ...(javascript?{javascript_source:javascriptReadSourceBinding(readback.source)}:{})},
   mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:exactNumbers},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
@@ -237,7 +242,7 @@ export function nodeReadHandler(handler){
    const observed=parameters?.observed_schema===true;
    const releasedTree=Object.hasOwn(parameters??{},'source_execution_id');
    const schemaKeys=releasedTree?'schemas,source_execution_id,source_operation_id':javascript?'javascript_source,schemas,source_operation_id'
-    :extractXml?'schemas,source_operation_id,xsd_source_node_id':parameters?.cross_table_policy?'cross_table_policy,schemas,source_operation_id'
+    :extractXml?'extract_xml_binding,schemas,source_operation_id,xsd_source_node_id':parameters?.cross_table_policy?'cross_table_policy,schemas,source_operation_id'
      :observed?'observed_schema,schemas,source_operation_id':'schemas,source_operation_id';
    need(parameters&&(parameters.execution_policy===undefined||['existing','execute'].includes(parameters.execution_policy))
     &&Object.keys(parameters).filter(k=>k!=='execution_policy').sort().join(',')===schemaKeys
@@ -250,7 +255,7 @@ export function nodeReadHandler(handler){
     'Released table-to-tree output reads require existing execution and port 0');
    if(extractXml){
     requireExtractXmlRead(request.read);
-    need(validExtractXmlSource(parameters.xsd_source_node_id,request.target)
+    need(validExtractXmlSource(parameters.xsd_source_node_id,request.target)&&parameters.extract_xml_binding
      &&parameters.schemas.every((p,i)=>p.port===i&&typeof p.port_guid==='string'&&p.port_guid.length>0)
      &&parameters.schemas[0].port_guid!==parameters.schemas[1].port_guid,
      'ExtractXml reread requires the existing XSD source and two distinct retained table ports');

@@ -128,9 +128,9 @@ export function createCandidateNodeSupport(config) {
   nodeApplyHandlers.set(type,{...handler,variable_inputs:handler.variable_inputs??variableInputsByType.get(type)??noVariableInputs});
  return {nodeApplyHandlers,nodeApplyDriverFactory:options=>{
   const type=options.operation.parameters?.target?.type;
-  if(type===EXTRACT_XML_TYPE)return createExtractXmlDrivers(options,{...config,redactor});
   const readOnly=options.operation.parameters?.mode===NODE_READ_MODE||isUnchangedTextImportExecution(options.operation.parameters)||nodeApplyHandlers.get(type)?.unchangedExecution?.(options.operation.parameters)===true||isUnchangedTransformExecution(options.operation.parameters,nodeApplyHandlers.get(type));
   const drivers=(()=>{
+  if(type===EXTRACT_XML_TYPE)return createExtractXmlDrivers(options,{...config,redactor});
   if(type==='control.loop'&&!readOnly)return loop.nodeApplyDriverFactory(options);
   if(type==='control.supernode'&&!readOnly)return supernode.nodeApplyDriverFactory(options);
   if(type==='control.supernode_output')return supernodeOutput.nodeApplyDriverFactory(options);

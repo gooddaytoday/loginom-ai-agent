@@ -18,6 +18,34 @@ export function requireExtractXmlRead(read){
   throw Error('ExtractXml requires both table outputs in order [0,1] with exact numbers');
 }
 
+export function extractXmlGraphBinding(graph,request){
+ const source=request.parameters.xsd_source_node_id,target=request.target.ref.node_id;
+ const edge=graph?.xsd_connection_link;
+ const nonempty=id=>typeof id==='string'&&id.length>0;
+ if(graph?.complete!==true||graph.document_id!==request.document_id
+  ||JSON.stringify(graph.workflow_ref)!==JSON.stringify(request.workflow_ref)
+  ||!Array.isArray(graph.foreign_links)||graph.foreign_links.length!==0
+  ||edge?.source!==source||edge.target!==target||edge.output!=='Output_Connection-0'||edge.input!=='Input_Connection-0'
+  ||edge.source_port_guid===edge.target_port_guid
+  ||![edge.source_port_guid,edge.target_port_guid,edge.native_link_guid].every(nonempty))
+  throw Error('ExtractXml requires verified existing XSD edge evidence from the prepared graph');
+ const nodes=Array.isArray(graph.nodes)?graph.nodes:[];
+ const owned=id=>nodes.filter(n=>n.ref?.node_id===id&&n.ref.document_id===request.document_id
+  &&n.ref.workflow_id===request.workflow_ref.workflow_id);
+ const targets=owned(target);
+ if(owned(source).length!==1||targets.length!==1||targets[0].type!==EXTRACT_XML_TYPE)
+  throw Error('ExtractXml requires verified existing XSD edge endpoints');
+ const inputs=Array.isArray(graph.links)?graph.links.filter(link=>link.target===target):[];
+ const [input]=inputs;
+ const table=owned(input?.source);
+ if(inputs.length!==1||input.input!==0||!nonempty(input.native_link_guid)
+  ||input.native_link_guid===edge.native_link_guid||table.length!==1||!table[0].outputs?.includes(input.output)
+  ||(graph.variable_links!==undefined&&(!Array.isArray(graph.variable_links)||graph.variable_links.some(link=>link.target===target))))
+  throw Error('ExtractXml requires one verified existing table input and no control-variable links');
+ return {xsd:[edge.source_port_guid,edge.target_port_guid,edge.native_link_guid],
+  table:[input.source,input.output,input.native_link_guid]};
+}
+
 export function requireExtractXmlPortPair(ports,executionId){
  if(typeof executionId!=='string'||!executionId||ports?.length!==2||!ports.every((p,i)=>
   p?.port===i&&typeof p.port_guid==='string'&&p.port_guid.length>0&&p.fresh===true
