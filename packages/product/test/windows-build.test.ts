@@ -8,6 +8,10 @@ const { read, paths } = trackedSnapshot(resolve(import.meta.dir, "../../.."))
 const script = read("script/build-windows.ps1")
 const doc: any = (Bun as any).YAML.parse(read(".github/workflows/loginom-windows.yml"))
 
+test("bun.lock keeps LF on Windows, where script/set-version.ts looks its entries up by line", () => {
+  expect(read(".gitattributes")).toMatch(/^bun\.lock text eol=lf$/m)
+})
+
 describe("build-windows.ps1", () => {
   test("names only packages and scripts of this repository", () => {
     expect(script).not.toContain("package:win")

@@ -65,6 +65,16 @@ describe("loginom-pty workflow", () => {
     expect(check).not.toContain("opencode-pty")
   })
 
+  test("both Windows pty builds keep Zig's working directory below MAX_PATH", () => {
+    // Zig starts its generators deep inside OUT_DIR. Under the checkout path that is 261 characters, and the start fails.
+    const check: any = (Bun as any).YAML.parse(read(".github/workflows/check-process-daemon.yml"))
+    const steps: { run?: string }[] = check.jobs.windows.steps
+    const short = steps.findIndex((step) => /CARGO_TARGET_DIR=.*RUNNER_TEMP.*'pt'/.test(step.run ?? ""))
+    expect(short).toBeGreaterThanOrEqual(0)
+    expect(short).toBeLessThan(steps.findIndex((step) => step.run?.startsWith("cargo ")))
+    expect(action).toContain('CARGO_TARGET_DIR=$(cygpath -m "$RUNNER_TEMP")/pt')
+  })
+
   test("each candidate builds only its own platform's pty", () => {
     const own = { linux: "x86_64-unknown-linux-gnu", macos: "aarch64-apple-darwin", windows: "x86_64-pc-windows-msvc" }
     for (const [name, target] of Object.entries(own)) {
