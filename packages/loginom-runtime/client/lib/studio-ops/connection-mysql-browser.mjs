@@ -79,8 +79,8 @@ export async function runMySql(page, task, runtime, poll, _evaluate, bind, recei
     if (name === 'lock_timeout' && value === 2147483647) value = 'infinite';
     const state = await field(name);
     if (equal(state.value, value)) return;
-    if (!state.editable) fail('MYSQL_FIELD_DISABLED');
     const wire = spec.choices[name]?.[value];
+    if (!(wire === undefined ? state.editable : state.selectable)) fail('MYSQL_FIELD_DISABLED');
     if (wire !== undefined) {
       await gesture(['picker', name]);
       await gesture(['option', name, wire]);
@@ -572,7 +572,8 @@ export function bindMySql(task, runtime, guid, spec) {
       return null;
     };
     const secretField = name => ['password', 'keyPassword', 'promptPassword'].includes(name);
-    const editable = el => enabled(el) && ui.native(el)?.readOnly !== true && ui.native(el)?.inputEl?.dom?.readOnly !== true;
+    const controlEditable = el => enabled(el) && ui.native(el)?.readOnly !== true;
+    const inputEditable = el => controlEditable(el) && ui.native(el)?.inputEl?.dom?.readOnly !== true;
     const state = name => {
       if (secretField(name)) return null;
       const el = field(name), cmp = ui.native(el);
@@ -582,7 +583,7 @@ export function bindMySql(task, runtime, guid, spec) {
       let v = choices ? Object.keys(choices).find(key => String(choices[key]) === String(raw)) : raw;
       if (name === 'lock_timeout' && v === undefined) v = raw == null || raw === '' ? null : Number(raw);
       if (!choices && v == null) v = spec.strings.includes(name) ? '' : null;
-      return v !== undefined ? { value: v, editable: editable(el) } : null;
+      return v !== undefined ? { value: v, editable: inputEditable(el), selectable: controlEditable(el) } : null;
     };
     const snapshot = names => {
       const entries = names.map(name => [name, state(name)?.value]);
@@ -673,7 +674,7 @@ export function bindMySql(task, runtime, guid, spec) {
     if (command === 'ssl' && ssl) return snapshot(spec.sslNames);
     if (command === 'passwordPolicy' && wizard && quiet) {
       const loginPrompt = state('login_prompt'), password = field('password');
-      return loginPrompt && password && { prompt: loginPrompt.value, promptEditable: loginPrompt.editable, passwordEditable: editable(password) };
+      return loginPrompt && password && { prompt: loginPrompt.value, promptEditable: loginPrompt.editable, passwordEditable: inputEditable(password) };
     }
     if (command === 'secretEquals' && secretField(value.name)) {
       const cmp = ui.native(field(value.name));
@@ -706,7 +707,7 @@ export function bindMySql(task, runtime, guid, spec) {
       if (prompt && value === 'promptCancel') return control(exact(P + ';btnCancel', dialog), 'Отмена');
       if (Array.isArray(value)) {
         const [kind, name, choice] = value, el = field(name), cmp = ui.native(el);
-        if (!editable(el)) return null;
+        if (!(kind === 'picker' || kind === 'option' ? controlEditable(el) : inputEditable(el))) return null;
         if (kind === 'input') {
           const input = cmp?.inputEl?.dom;
           return input && (input.type === 'password') === secretField(name) ? control(input) : null;

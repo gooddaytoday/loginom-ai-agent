@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
+import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import { createActionRuntime } from '../lib/executor.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
@@ -49,7 +50,7 @@ const ped = name => 'ped' + name + ';ValueControl';
 function fixture({ status = 0, mode = 'success', policy = false, stuck = false, busyDisabled = false,
   race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [],
   deletable = true, quickUntested = false, consumers = [], submodels = [],
-  visibility = 0, delayedSummary = false, delayedLockTimeout = undefined } = {}) {
+  visibility = 0, delayedSummary = false, delayedLockTimeout = undefined, fieldAccess = {}, recordExecution } = {}) {
   const f = createStudioFixture(), { document, globals, pkg, workflow, controller, components } = f;
   const { workflow_ref: ref } = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
@@ -153,19 +154,26 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
   };
   const editor = (root, suffix, values, key, options = {}) => {
     const name = queryTid(root) + ';' + suffix;
+    const access = fieldAccess[key] ?? {};
     const loadedAt = tick + (delayedFields.includes(key) || (key === 'lock_timeout' && delayedLockTimeout !== undefined) ? 250 : 0);
     const field = el(root, name, {
       getValue: () => tick < loadedAt ? (key === 'lock_timeout' && delayedLockTimeout !== undefined ? delayedLockTimeout : null) : values[key],
-      readOnly: options.readOnly,
+      readOnly: access.readOnly ?? options.readOnly,
     });
     const input = el(field, name + ';InputEl');
     input.type = options.password ? 'password' : 'text';
+    input.readOnly = access.inputReadOnly ?? (Boolean(options.choices) && key !== 'lock_timeout');
     cmp(field).inputEl = { dom: input };
-    if (options.disabled) Object.defineProperty(cmp(field), 'disabled', { get: options.disabled });
+    if (access.disabled || options.disabled) {
+      Object.defineProperty(cmp(field), 'disabled', { get: access.disabled ? () => true : options.disabled });
+    }
     const write = value => { values[key] = value; options.change?.(); };
     edits.set(input, value => {
       assert.ok(!cmp(field).disabled && !cmp(field).readOnly);
-      if (value !== undefined) write(typeof values[key] === 'number' && !options.password ? Number(value) : value);
+      if (value !== undefined) {
+        assert.equal(input.readOnly, false);
+        write(typeof values[key] === 'number' && !options.password ? Number(value) : value);
+      }
       options.blur?.();
     });
     if (typeof values[key] === 'boolean' && !options.choices) button(field, 'DisplayEl', () => {
@@ -173,6 +181,7 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
       write(!values[key]);
     });
     if (options.choices) button(field, 'trg_picker', () => {
+      assert.ok(!cmp(field).disabled && !cmp(field).readOnly);
       const picker = el(document.body, name + ';boundlist');
       Object.assign(cmp(field), {
         isExpanded: true, getPicker: () => ({ el: { dom: picker } }),
@@ -359,7 +368,10 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
   const execute = code => runInNewContext(code, { Date: globals.Date })(page);
   const runtime = createActionRuntime({
     ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() }, now: () => tick,
-    execute, onRecord: record => journal.push(record),
+    execute, onRecord: async record => {
+      journal.push(record);
+      await recordExecution?.(record);
+    },
     redactor: Object.assign(value => value, { prime: obj => primed.push(obj.secret) }),
   });
   return {
@@ -464,11 +476,45 @@ test('unverified activation and disconnect handle off and quick untested transit
   }
 });
 
+test('selects MySQL label mode with a read-only combo input and types a numeric lock timeout', async () => {
+  const f = fixture();
+  const result = await f.run('update', {
+    label: 'Example MySQL', settings: { label_mode: 'auto', lock_timeout: 9 },
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.settings.label_mode, 'auto');
+  assert.equal(result.output.settings.title, defaults.connection_string);
+  assert.equal(result.output.settings.lock_timeout, 9);
+});
+
+test('selects MySQL certificate check mode with a read-only combo input', async () => {
+  const f = fixture();
+  const result = await f.run('update', {
+    label: 'Example MySQL', settings: { ssl: { use_ssl: true, cert_check_mode: 'ca_only' } },
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.settings.ssl.cert_check_mode, 'ca_only');
+});
+
+test('refuses selection on disabled or read-only MySQL components and typing into a read-only lock timeout', async () => {
+  for (const [fieldAccess, settings] of [
+    [{ label_mode: { disabled: true } }, { label_mode: 'auto' }],
+    [{ label_mode: { readOnly: true } }, { label_mode: 'auto' }],
+    [{ lock_timeout: { inputReadOnly: true } }, { lock_timeout: 9 }],
+  ]) {
+    const f = fixture({ fieldAccess });
+    const result = await f.run('update', { label: 'Example MySQL', settings });
+    assert.equal(result.error?.code, 'MYSQL_FIELD_DISABLED', JSON.stringify(result));
+    assert.equal(result.effect_possible, false);
+    assert.ok(!f.clicks.some(tid => tid.endsWith(';trg_picker') || tid.endsWith(';btnDone')));
+  }
+});
+
 test('applies all MySQL settings including Direct, wait_timeout_transaction, clear_pool, and 3-mode SSL', async () => {
   const f = fixture({ empty: true });
   const settings = {
     label_mode: 'custom', title: 'Edited MySQL', comment: 'line 1\nline 2', connection_string: 'db.example.test:3306:next',
-    login: 'analyst', login_prompt: false, without_client: true, system_tables: true, quote_names: false,
+    login: 'mysql-test-user', login_prompt: false, without_client: true, system_tables: true, quote_names: false,
     clear_pool: false, wait_timeout_transaction: 31536000, single_session: true, busy_timeout: 42,
     connection_timeout: 17, lock_timeout: 'infinite',
     ssl: { use_ssl: true, cert_check_mode: 'ca_only', ca_cert_path: 'ssl/ca.pem',
@@ -489,7 +535,7 @@ test('applies all MySQL settings including Direct, wait_timeout_transaction, cle
     { name: 'Системные таблицы', depth: 0, value: false },
     { name: 'Пароль', depth: 0, value_redacted: true },
   ]);
-  assert.doesNotMatch(JSON.stringify(f.journal), /db\.example\.test|ca\.pem|Edited MySQL|stored-fixture/);
+  assert.doesNotMatch(JSON.stringify(f.journal), /db\.example\.test|\b3306\b|mysql-test-user|ca\.pem|Edited MySQL|stored-fixture/);
 
   // Turn SSL off while preserving paths (MYSQL-42), then test disable mode (MYSQL-36).
   const sslOff = await f.run('update', {
@@ -887,6 +933,39 @@ test('resolves all three MySQL secret references, primes redaction, and respects
     assert.deepEqual(policy.submitted, {});
   }
   assert.ok(!policy.clicks.some(tid => tid.endsWith(';btnDone')));
+
+  const readOnlyPassword = fixture({ fieldAccess: { password: { inputReadOnly: true } } });
+  const denied = await readOnlyPassword.run('update', { label: 'Example MySQL', auth: { password_ref } });
+  assert.equal(denied.error?.code, 'MYSQL_PASSWORD_SAVE_DISABLED', JSON.stringify(denied));
+  assert.deepEqual(readOnlyPassword.submitted, {});
+  assert.ok(!readOnlyPassword.clicks.some(tid => tid.endsWith(';btnDone')));
+});
+
+test('verified MySQL connect refuses a stored unsafe address after deactivation and cleans up', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'mysql-refusal-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const f = fixture({ status: 1, recordExecution: createExecutionJournal({ directory, metadata: {} }) });
+  const [login, syntheticPassword, host, port, syntheticToken] =
+    ['mysql-fixture-user', 'fake-mysql-password', 'unsafe-mysql.example.test', '43109', 'fake-mysql-token'];
+  const address = `mysql://${login}:${syntheticPassword}@${host}:${port}/sales?token=${syntheticToken}`;
+  Object.assign(f.base.state, { connection_string: address, login });
+  f.base.data.ConnectionPath = address;
+
+  const result = await f.run('connect', { connection_id: sampleId(1), allow_deactivate: true });
+  assert.equal(result.status, 'FAILED');
+  assert.equal(result.error?.code, 'MYSQL_UNSAFE_ADDRESS');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.deactivated_for_edit, true);
+  assert.equal(f.base.data.ConnectionStatus, 2);
+  assert.ok(f.clicks.some(tid => tid.endsWith(';btnClose')));
+  assert.ok(!f.clicks.some(tid => /;(btnTestConnection|btnExecute|btnDone)$/.test(tid)));
+
+  const log = readFileSync(join(directory, 'execution-events.jsonl'), 'utf8');
+  assert.ok(log.includes('MYSQL_UNSAFE_ADDRESS'));
+  for (const privateValue of [address, login, syntheticPassword, host, port, syntheticToken]) {
+    assert.ok(!JSON.stringify([result, op().redactForLog(result), f.journal, log]).includes(privateValue));
+  }
 });
 
 test('redacts pre-existing credentialed addresses in read and connection_dialog inspect', async () => {
