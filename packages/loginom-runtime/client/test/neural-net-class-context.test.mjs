@@ -30,3 +30,22 @@ test('observes controls by exact caption and owned Ext input, refusing a duplica
  input.push(input[2]);
  assert.equal(observe().verified,false);
 });
+
+test('reads zero from a unique native seed input and refuses unknown values',()=>{
+ const prefix='MF;TF-1',base=prefix+';WizrdMCF',tid=base+';LearnPartitionWizard;RandSeedEdit;edtRandSeed;ValueControl';
+ const title={textContent:'Разбиение на множества',checkVisibility:()=>true};
+ const input={id:'seed',checkVisibility:()=>true,matches:()=>true,value:'2026'};
+ const inputs=[input];
+ const root={checkVisibility:()=>true,contains:element=>element===title||inputs.includes(element)};
+ const elements=new Map([[base,[root]],[base+';cardWizardPanel;p.h;p.t',[title]],[tid,inputs]]);
+ const document={querySelectorAll:selector=>elements.get(JSON.parse(selector.slice('[data-tid='.length,-1)))??[]};
+ const observe=value=>vm.runInNewContext('('+readNeuralNetClassBrowser.toString()+')(prefix)',{
+  prefix,document,Ext:{getCmp:()=>({el:{dom:input},getValue:()=>value})},
+ });
+ for(const zero of [0,'0'])assert.equal(observe(zero).fields.seed.value,0);
+ for(const invalid of [null,undefined,'','not a number',false,NaN,Infinity,1.5]){
+  assert.equal(observe(invalid).verified,false,String(invalid));
+ }
+ inputs.push({...input,id:'other-seed'});
+ assert.equal(observe(2026).verified,false);
+});

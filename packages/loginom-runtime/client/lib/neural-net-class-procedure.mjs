@@ -131,7 +131,8 @@ async function inspectSavedNeuralNetClass(channel,p){
  const observe=(stage,{roles=false,settings=false}={})=>channel.observe({
   condition:'inspect saved NeuralnetClass '+stage,readLogRegression:roles,readNeuralNetClass:settings,
   ready:s=>s.wizard?.stage===stage&&(!roles||s.node_logregression?.verified===true)
-   &&(!settings||s.node_neural_class?.verified===true),
+   &&(!settings||s.node_neural_class?.verified===true
+    ||stage==='learn_partition'&&s.node_neural_class?.reason==='neural_class_seed_value'),
  });
  const reject=async message=>{
   const closed=await closePreparedWizard(channel);
@@ -156,6 +157,7 @@ async function inspectSavedNeuralNetClass(channel,p){
 
  await advance(channel,'normalization','learn_partition');
  const partitionPage=await observe('learn_partition',{roles:true,settings:true});
+ if(partitionPage.node_neural_class.verified!==true)await reject('partition seed could not be verified');
  const {values,switches}=partitionPage.node_logregression;
  const seed=partitionPage.node_neural_class.fields.seed.value;
  const positive=value=>Number.isSafeInteger(value)&&value>=1&&value<=2147483647;
@@ -210,13 +212,14 @@ export async function configureNeuralNetClass(channel,parameters,{request,inputM
   state=await setNumber(channel,state,observe,ready,
    partitionBase+'SizeGridForm;colRelativeSize;FloatPropEdit'+suffix+';PropContainer;ValueContainer;ValueControl',value);
  }
- const seed=state.node_neural_class.fields.seed;
- if(seed.value!==p.seed)state=await setNumber(channel,state,observe,ready,seed.tid,p.seed);
+ const seedControl=state.node_neural_class.fields.seed;
+ if(seedControl.value!==p.seed)state=await setNumber(channel,state,observe,ready,seedControl.tid,p.seed);
+ const {value:seed}=state.node_neural_class.fields.seed;
  const values=partition().values;
  need([0,1].includes(values.sampling)&&values.validation===0&&values.train===100&&values.test===0
   &&Object.values(partition().switches).every(value=>value===false)
-  &&state.node_neural_class.fields.seed.value===p.seed,'readback requires all rows for training, no validation and the requested seed');
- const partitionSettings={seed:state.node_neural_class.fields.seed.value,train_percent:values.train,test_percent:values.test,validation:'none'};
+  &&seed===p.seed,'readback requires all rows for training, no validation and the requested seed');
+ const partitionSettings={seed,train_percent:values.train,test_percent:values.test,validation:'none'};
  await advance(channel,'learn_partition','neural_class_training');
  const training=await configureNeuralNetClassTraining(channel,p);
  await advance(channel,'neural_class_tuning',['output_mapping','done']);

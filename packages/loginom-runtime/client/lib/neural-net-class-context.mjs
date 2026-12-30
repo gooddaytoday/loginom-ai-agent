@@ -28,9 +28,13 @@ export function readNeuralNetClassBrowser(prefix){
  };
  const page=normalize(title.textContent);
  if(page==='разбиение на множества'){
-  const tid=base+';LearnPartitionWizard;RandSeedEdit;edtRandSeed',input=unique(tid);
+  const tid=base+';LearnPartitionWizard;RandSeedEdit;edtRandSeed;ValueControl',input=unique(tid);
   if(!input||!root.contains(input))return {verified:false,reason:'neural_class_seed'};
-  const value=number(component(input)?.getValue()??(input.matches('input')?input.value:undefined));
+  const control=component(input);
+  if(!control)return {verified:false,reason:'neural_class_seed'};
+  const raw=control.getValue();
+  const value=typeof raw==='string'&&/^\d+$/.test(raw)?Number(raw):raw;
+  if(!Number.isSafeInteger(value))return {verified:false,reason:'neural_class_seed_value'};
   return {verified:true,fields:{seed:{tid,value}}};
  }
  const expected=page==='настройка параметров нейросети'?[

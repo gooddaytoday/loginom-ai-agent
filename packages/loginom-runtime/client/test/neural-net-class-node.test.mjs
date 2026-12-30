@@ -38,6 +38,7 @@ test('the public tool admits only saved-model field names for Apply',async()=>{
 
 for(const [profile,problem] of [
  ['hidden-layer','a hidden layer'],['normalization','standardization'],['roles','different roles'],['tuning','automatic tuning'],
+ ['partition','an 80/20 split'],['zero-seed','a nonfixed seed'],['invalid-seed','an unreadable seed'],
 ]){
  test('public Apply rejects '+problem+' even when neither output is requested',()=>{
   runApply(profile);
@@ -50,6 +51,10 @@ test('public Apply leaves a lost cancellation unconfirmed without executing',()=
 
 test('public Apply inspects and discards a supported profile before executing once without Train',()=>{
  runApply('supported');
+});
+
+test('public manual sets the nested seed from zero before one explicit Train and Execute',()=>{
+ runApply('manual-seed');
 });
 
 test('public Apply reads only Summary in native X, Y order for a Y, X request',()=>{
