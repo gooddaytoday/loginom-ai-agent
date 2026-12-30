@@ -112,6 +112,12 @@ export async function runMsSql(page, task, runtime, poll, _evaluate, bind, wizar
       pathView = initial;
       return;
     }
+    if (path.inspect_servers) {
+      await gesture('pathServerPicker');
+      const list = await until('pathServerOptions');
+      initial.server_options_count = list.count;
+      await gesture('pathServerPicker');
+    }
     await gesture('pathCancel');
     await ready('wizard');
     if (source !== '[redacted]') await until('fieldMatches', ['connection_string', source]);

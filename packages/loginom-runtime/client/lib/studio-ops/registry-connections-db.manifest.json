@@ -24,6 +24,18 @@
     "action_key": "connection.manage"
   },
   {
+    "module": "./connection-mssql-consumer.mjs",
+    "symbol": "connectionMsSqlConsumerOp",
+    "tool": "dock_connection_mssql_consumer",
+    "action_key": "connection.mssql.consumer"
+  },
+  {
+    "module": "./connection-mssql.mjs",
+    "symbol": "connectionMsSqlOp",
+    "tool": "dock_connection_mssql",
+    "action_key": "connection.mssql"
+  },
+  {
     "module": "./connection-postgres-manage.mjs",
     "symbol": "connectionPostgresManageOp",
     "tool": "dock_connection_postgres_manage",

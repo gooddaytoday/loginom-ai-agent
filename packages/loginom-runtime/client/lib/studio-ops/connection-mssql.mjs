@@ -39,7 +39,9 @@ const inputSchema = shape({
   open_via: choice('button', 'double_click', 'enter'), allow_deactivate: bool, keep_then_discard: bool,
   reset_title: bool, allow_odbc_warning: bool,
   expected_address: text, prompt: choice('cancel', 'wait', 'submit_empty'),
-  path_dialog: shape({ action: choice('inspect', 'apply', 'cancel'), server: text, database: text }, ['action']),
+  path_dialog: shape({
+    action: choice('inspect', 'apply', 'cancel'), server: text, database: text, inspect_servers: { const: true },
+  }, ['action']),
 }, ['operation_id', ...Object.keys(identity)]);
 
 const errors = [
@@ -89,7 +91,9 @@ const outputSchema = shape({
   ...resultFields, settings: snapshot, draft: snapshot, applied: bool, warning_accepted: bool,
   deactivated_for_edit: bool, kept_then_discarded: bool, created: bool,
   buttons: shape({ test: bool, done: bool, connect: bool, close: bool, resize: bool }),
-  path_dialog: shape({ server: text, database: text }),
+  path_dialog: shape({
+    server: text, database: text, server_options_count: integer(0, 200),
+  }, ['server', 'database']),
   test_passed: bool, test_error_category: choice(...errors.map(([name]) => name)),
   live_verified: { const: false },
 }, Object.keys(resultFields));
@@ -109,7 +113,7 @@ function safeAddress(value, validate = safeText) {
   return validate(value) && !/[\p{Cc}=@;/]/u.test(value);
 }
 
-function syntheticAddress(value) {
+export function syntheticAddress(value) {
   return safeAddress(value) && /^ *(?:(?:(?:[a-z\d-]+\.)+(?:test|invalid)|localhost|127\.0\.0\.1)(?::\d+)?(?::[a-z\d_-]*)?)? *$/i.test(value);
 }
 
@@ -147,6 +151,7 @@ export const connectionMsSqlOp = {
       || (specified('allow_odbc_warning') && !apply)
       || (request.keep_then_discard && (list || apply || !edits || !(patch || path || request.reset_title)))
       || (patch && !edits) || (path && !edits && !(action === 'read' && path.action === 'inspect'))
+      || (path?.inspect_servers && path.action !== 'inspect')
       || (path?.action === 'inspect' && (path.server !== undefined || path.database !== undefined))
       || (path?.action === 'apply' && (path.server === undefined || path.database === undefined
         || patch?.connection_string !== undefined || path.database.includes(':')))
@@ -183,6 +188,7 @@ export const connectionMsSqlOp = {
       o.deactivated_for_edit && !p.allow_deactivate ||
       Boolean(o.settings) !== (p.scope === 'wizard' && !connect) ||
       Boolean(o.path_dialog) !== Boolean(p.path_dialog) ||
+      (o.path_dialog?.server_options_count !== undefined) !== Boolean(p.path_dialog?.inspect_servers) ||
       Boolean(o.kept_then_discarded) !== Boolean(p.keep_then_discard) ||
       (typeof o.test_passed === 'boolean') !== test || Boolean(o.test_error_category) !== (o.test_passed === false) ||
       (o.live_verified === false) !== connect) {

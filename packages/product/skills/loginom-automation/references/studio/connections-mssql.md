@@ -74,3 +74,7 @@ inventory, and `dock_connection_card(add_reference)` to place a reference.
 Use `inspect_scenario_connections` to inspect its consumers before and after an
 explicit change. Verify the three consumer inputs and their wizard paths in
 Studio when validating Import from DB, Export to DB, and SQL Script.
+
+Use `path_dialog` with `action:"inspect"` and `inspect_servers:true` to count
+the constructor's loaded server options without choosing one. For scenario
+links and consumer wizards, see [MS SQL Server consumers](connections-mssql-consumers.md).

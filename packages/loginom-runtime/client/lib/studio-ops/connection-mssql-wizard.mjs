@@ -77,6 +77,17 @@ export function bindMsSqlWizard(ui, task, spec, W, F, exact, control, safeText, 
         return value ? Object.fromEntries(Object.entries(pair()).map(([name, text]) =>
           [name, safeAddress(text) && text.length <= 5000 ? text : '[redacted]'])) : { server: '', database: '' };
       }
+      if (command === 'pathServerPicker') {
+        return control(exact(pathTid + ';cbxPathServer;trg_picker', dialog), pathField('server'));
+      }
+      if (command === 'pathServerOptions') {
+        const combo = pathField('server');
+        const picker = combo?.isExpanded && combo.getPicker?.();
+        if (!ui.visible(picker?.el?.dom) || picker.el.dom.getAttribute('data-tid') !== pathTid + ';cbxPathServer;boundlist')
+          return null;
+        const rows = ui.readCompleteStoreRows(picker.getStore?.());
+        return rows.complete ? { count: rows.items.length } : null;
+      }
       if (command === 'pathInput') {
         const field = pathField(value);
         const input = field?.inputEl?.dom;

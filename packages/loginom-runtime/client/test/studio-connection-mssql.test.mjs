@@ -227,6 +227,17 @@ function wizardFixture({ odbcWarning = false, testMessage, prompt = false, empty
         f.components.get(field.id).inputEl = { dom: input };
         edits.set(input, value => { path[name] = input.value = value; });
       }
+      const serverTid = td(dialog) + ';cbxPathServer';
+      const server = dialog.querySelectorAll('[data-tid=' + JSON.stringify(serverTid) + ']')[0];
+      const pick = el(dialog, serverTid + ';boundlist');
+      pick.style.display = 'none';
+      const combo = f.components.get(server.id);
+      combo.getPicker = () => ({ el: { dom: pick }, getStore: () => f.makeStore([]) });
+      combo.isExpanded = false;
+      actions.set(el(server, serverTid + ';trg_picker'), () => {
+        combo.isExpanded = !combo.isExpanded;
+        pick.style.display = combo.isExpanded ? '' : 'none';
+      });
       button(dialog, 'btnCancel', () => dialog.remove(), 'Отмена');
       button(dialog, 'btnApply', () => {
         draft.DatabasePath = path.cbxPathServer + ':' + path.txtPathTable;
@@ -433,4 +444,13 @@ test('requires a separate explicit trust setting before switching encrypted Dire
   assert.equal(allowed.output.settings.trust_server_certificate, true);
   assert.equal(allowed.output.settings.editable.trust_server_certificate, false);
   assert.equal(allowed.output.settings.encrypt, true);
+});
+
+test('inspects the server picker in the address constructor without selecting or applying', async () => {
+  const ui = wizardFixture();
+  const result = await ui.run('read', { path_dialog: { action: 'inspect', inspect_servers: true } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.path_dialog.server_options_count, 0);
+  assert.equal(result.output.settings.connection_string, 'db.example.test:1433:demo');
+  assert.ok(ui.clicks.every(tid => !/;btnDone$|;DatabasePathForm;btnApply$/.test(tid)));
 });
