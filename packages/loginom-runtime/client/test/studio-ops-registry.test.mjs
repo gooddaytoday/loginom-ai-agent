@@ -195,8 +195,22 @@ const cleanWizardPreviewFailure = {
   output: {wizard_open: false, preview_open: false, returned_to_scenario: true, package_saved: false},
 };
 
-for (const [title, {wizardPreview, wizardFailure, blocked = false, unsettled = false}] of [
+for (const [title, {palette, wizardPreview, wizardFailure, blocked = false, unsettled = false}] of [
   ['dock_canvas_nodes_view does not mark a saved package dirty on bridge shutdown', {}],
+  ['dock_canvas_nodes_palette_navigation does not authorize discarding changes after Save', {
+    palette: {
+      name: 'dock_canvas_nodes_palette_navigation',
+      args: {action: 'open_list', section: 'derived', path: ['Текущий модуль']},
+      output: {action: 'open_list', section: 'derived', selected_guid: null, row_count: 1, applied: true},
+    },
+  }],
+  ['dock_canvas_nodes_palette_source does not authorize discarding changes after Save', {
+    palette: {
+      name: 'dock_canvas_nodes_palette_source',
+      args: {action: 'inspect', node_id: 'node-1'},
+      output: {action: 'inspect', node_id: 'node-1', create_definition: 'available', applied: false},
+    },
+  }],
   ['bridge shutdown discards a wizard preview deactivation after a confirmed Save', {wizardPreview: true}],
   ['bridge shutdown discards a verified wizard preview failure deactivation after a confirmed Save', {
     wizardFailure: cleanWizardPreviewFailure,
@@ -292,6 +306,16 @@ for (const [title, {wizardPreview, wizardFailure, blocked = false, unsettled = f
         },
         ...wizardFailure,
       };
+    } else if (palette && code.includes('"operationId":"palette-op"')) {
+      value = {
+        action_key: findStudioOp(palette.name).action.action_key, action_revision: '1', operation_id: 'palette-op',
+        status: 'SUCCEEDED', phase: 'verified', effect_possible: true, cleanup_complete: true,
+        error: null, trace: [],
+        output: {
+          document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id,
+          ...palette.output, package_saved: false,
+        },
+      };
     } else if (code.includes('"key":"canvas.nodes.view"')) {
       value = {
         action_key: 'canvas.nodes.view', action_revision: '1', operation_id: 'view-toggle',
@@ -333,7 +357,10 @@ for (const [title, {wizardPreview, wizardFailure, blocked = false, unsettled = f
     assert.equal(JSON.parse(save.content[0].text).status, 'SUCCEEDED', JSON.stringify(save));
     const identity = {document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id};
     const usesWizard = wizardPreview || Boolean(wizardFailure);
-    const result = await client.callTool(usesWizard ? {
+    const result = await client.callTool(palette ? {
+      name: palette.name,
+      arguments: {...identity, operation_id: 'palette-op', ...palette.args},
+    } : usesWizard ? {
       name: 'dock_visualizer_table_wizard_preview',
       arguments: {...identity, operation_id: 'wizard-preview', action: 'read', node_id: 'node-1', allow_deactivate: true},
     } : {
@@ -362,6 +389,10 @@ for (const [title, {wizardPreview, wizardFailure, blocked = false, unsettled = f
     } else {
       assert.equal(cleanup.save_operation_id, 'own-save');
       assert.equal(discardPolicy, 'require_clean');
+      if (palette) {
+        assert.equal(cleanup.reason, 'UNSAVED_CHANGES');
+        assert.equal(findStudioOp(palette.name).mutates_package, false);
+      }
     }
   } finally {
     await client.close();

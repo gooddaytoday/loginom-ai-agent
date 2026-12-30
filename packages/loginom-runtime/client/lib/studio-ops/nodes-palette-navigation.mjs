@@ -27,6 +27,7 @@ export const nodesPaletteNavigationOp = {
   },
   enabled: ({userProfile}) => Boolean(userProfile),
   connectionGuard: 'in-receipt',
+  mutates_package: false,
   prepare(request, context) {
     const {action, section, path, guid} = request;
     const local = path[0] === 'Текущий модуль';

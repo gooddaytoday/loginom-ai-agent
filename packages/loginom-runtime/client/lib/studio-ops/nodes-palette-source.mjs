@@ -21,6 +21,7 @@ export const nodesPaletteSourceOp = {
   },
   enabled: ({userProfile}) => Boolean(userProfile),
   connectionGuard: 'in-receipt',
+  mutates_package: false,
   prepare(request, context) {
     return prepareStudioScenario(request, context, {writable: false, extraTask: {writable: false, actionKey: key}});
   },
