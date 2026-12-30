@@ -1,4 +1,4 @@
-import {tokenizer} from 'acorn';
+import {parse, tokenizer} from 'acorn';
 
 export const treeCalculatorType = 'trees.calculator';
 export const treeExpressionButtons = Object.freeze({move_up: 'btnExprUp', move_down: 'btnExprDown', delete: 'btnDelExpr'});
@@ -71,10 +71,41 @@ export function validateTreeCalculatorParameters(parameters, mode, request) {
   verifyTreeCalculatorSource(expression.code);
 }
 
-// Tokenize only to detect features assigned to later stages. Loginom validates
-// the expression/function syntax and reports its own diagnostics.
+function treePropertyReads(code) {
+  const reads = new Set();
+  let syntax;
+  try {
+    syntax = parse(code, {ecmaVersion: 2020, allowReturnOutsideFunction: true});
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return reads;
+  }
+  const visit = (node, reading) => {
+    if (reading && node.type === 'MemberExpression' && !node.computed) {
+      let root = node.object;
+      while (root.type === 'MemberExpression' || root.type === 'ChainExpression') {
+        root = root.type === 'MemberExpression' ? root.object : root.expression;
+      }
+      if (root.type === 'Identifier' && root.name === '$Root') reads.add(node.property.start);
+    }
+    for (const [key, value] of Object.entries(node)) {
+      const readChild = reading && key !== 'callee' && key !== 'tag'
+        && !(key === 'left' && ['AssignmentExpression', 'ForInStatement', 'ForOfStatement'].includes(node.type))
+        && !(key === 'argument' && (node.type === 'UpdateExpression' || node.operator === 'delete'));
+      for (const child of Array.isArray(value) ? value : [value]) {
+        if (typeof child?.type === 'string') visit(child, readChild);
+      }
+    }
+  };
+  visit(syntax, true);
+  return reads;
+}
+
+// Keep native syntax diagnostics. Only parsed tree property reads exempt a
+// reserved token from the existing feature check.
 export function verifyTreeCalculatorSource(code) {
   const tokens = tokenizer(code, {ecmaVersion: 2020});
+  let propertyReads;
   for (;;) {
     let token;
     try {
@@ -85,8 +116,10 @@ export function verifyTreeCalculatorSource(code) {
     }
     if (token.type.label === 'eof') return;
     const name = token.value ?? token.type.keyword;
-    requireTreeCalculator(!(token.type.label === 'name' || token.type.keyword)
-      || !['require', 'import', 'export', 'Promise'].includes(name),
-    'Tree calculator stage 1 does not support modules, promises or input variables');
+    if ((token.type.label === 'name' || token.type.keyword) && ['require', 'import', 'export', 'Promise'].includes(name)) {
+      propertyReads ??= treePropertyReads(code);
+      requireTreeCalculator(propertyReads.has(token.start),
+        'Tree calculator stage 1 does not support modules, promises or input variables');
+    }
   }
 }

@@ -53,6 +53,28 @@ test('tree calculator preflight binds the original typed source in the prepared 
     {...graph, nodes: [{ref: source, output_kinds: {0: 'data'}}, graph.nodes[1]]}), /typed tree source/);
 });
 
+test('tree calculator admits reserved names for tree property reads and still refuses calls', async () => {
+  const {createCandidateNodeSupport} = await import('../lib/node-support.mjs');
+  const handler = createCandidateNodeSupport({}).nodeApplyHandlers.get('trees.calculator');
+  const request = {target: {kind: 'existing'}, inputs: [], mappings: [], finish: 'execute', read: {ports: [0]}};
+  const validate = code => handler.validate({tree_expression: {name: 'Total', code}}, 'javascript', request);
+  validate('return $Root.Order.Promise * 2 + $Root.Order.require;');
+  validate('$Root.Order.Items[0]?.Promise * 2');
+  validate('return $Root.Order.Total + ;');
+
+  for (const code of [
+    'return require("example");',
+    'return import("example");',
+    'export const total = 2;',
+    'return new Promise(resolve => resolve(2));',
+    'return $Root.Order.require();',
+    'return ($Root.Order.require)?.();',
+    'return new ($Root.Order.Promise)(2);',
+    'return $Root.Order.require.call(null);',
+    'return $Root.Order.require`example`;',
+  ]) assert.throws(() => validate(code), /does not support modules, promises/);
+});
+
 test('tree calculator retains an exact complete typed result from its owned execution', async () => {
   const {treeCalculatorOutput} = await import('../lib/trees-calculatortree-readback.mjs');
   const output = {
@@ -128,10 +150,12 @@ test('tree calculator readback requires the accepted draft and committed wizard 
   assert.throws(() => treeCalculatorConfigurationReadback({node, phases: phases.slice(0, -1), operation_id: 'op'}), /finish/);
 });
 
-for (const {action, button, ref, expected} of [
+for (const {action, button, ref, expected, refreshChange} of [
   {action: 'move_up', button: 'btnExprUp', ref: 'up', expected: ['ScratchTotal', 'GrandTotal']},
   {action: 'delete', button: 'btnDelExpr', ref: 'delete', expected: ['GrandTotal']},
-]) test('tree calculator ' + action + ' affects only the selected uniquely named expression', async () => {
+  {action: 'delete', button: 'btnDelExpr', ref: 'delete', refreshChange: 'selection'},
+  {action: 'move_up', button: 'btnExprUp', ref: 'up', refreshChange: 'inventory'},
+]) test('tree calculator ' + action + ' after epoch refresh with ' + (refreshChange ?? 'unchanged selection and inventory'), async () => {
   const {configureTreeCalculator} = await import('../lib/trees-calculatortree-procedure.mjs');
   const owner = {verified: true, document_id: 'doc', workflow_id: 'workflow', node_id: 'node', surface: 'wizard'};
   const root = 'MF;TF;WizrdMCF';
@@ -139,31 +163,45 @@ for (const {action, button, ref, expected} of [
   const expressions = [{id: 'first', name: 'GrandTotal', code: 'return 1;'}, {id: 'second', name: 'ScratchTotal', code: '2'}];
   let selected = 'second';
   const gestures = [];
-  const result = await configureTreeCalculator({
+  const snapshot = () => ({
+    prepared_node_context: owner,
+    wizard: {status: 'observed', root_tid: root, root_ref: 'root', stage},
+    node_tree_calculator: {verified: true, selected, expressions: structuredClone(expressions)},
+    ui: {elements: [
+      {tid: root + ';CalcTreeWizard;' + button, ref, allowed_actions: ['click']},
+      {tid: root + ';btnNext', ref: 'next', allowed_actions: ['wizard_step']},
+    ]},
+  });
+  const configure = () => configureTreeCalculator({
     async observe({ready}) {
-      const current = {
-        prepared_node_context: owner,
-        wizard: {status: 'observed', root_tid: root, root_ref: 'root', stage},
-        node_tree_calculator: {verified: true, selected, expressions},
-        ui: {elements: [
-          {tid: root + ';CalcTreeWizard;' + button, ref, allowed_actions: ['click']},
-          {tid: root + ';btnNext', ref: 'next', allowed_actions: ['wizard_step']},
-        ]},
-      };
+      const current = snapshot();
       assert.equal(ready(current), true);
       return current;
     },
     async perform({initialObservation, resolve}) {
-      const action = resolve(initialObservation);
+      let action = resolve(initialObservation);
+      if (action.ref === ref) {
+        // The first attempt receives a pre-gesture epoch refusal.
+        if (refreshChange === 'selection') selected = 'first';
+        if (refreshChange === 'inventory') expressions[0].code = 'return 3;';
+        action = resolve(snapshot());
+      }
       gestures.push(action);
       if (action.ref === 'up') expressions.reverse();
       if (action.ref === 'delete') {
-        expressions.pop();
+        expressions.splice(expressions.findIndex(item => item.id === selected), 1);
         selected = 'first';
       }
       if (action.ref === 'next') stage = 'done';
     },
   }, {tree_expression: {action, name: 'ScratchTotal'}}, {request: {target: {kind: 'existing'}, finish: 'done'}});
+  if (refreshChange) {
+    await assert.rejects(configure, /inventory changed before editing/);
+    assert.deepEqual(gestures, []);
+    assert.deepEqual(expressions.map(item => item.name), ['GrandTotal', 'ScratchTotal']);
+    return;
+  }
+  const result = await configure();
   assert.deepEqual(gestures.map(action => action.ref), [ref, 'next']);
   assert.deepEqual(result.configuration.expressions.map(expression => expression.name), expected);
 });

@@ -174,7 +174,16 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     }
     if(request.target.type==='trees.calculator'){
      treeCalculatorOutput(output,ctx.execution.execution_id);
-     need(JSON.stringify(output.tree.schema)===JSON.stringify(schema),'Retained tree calculator schema changed');
+     const actual=output.tree.schema;
+     if(schema===null&&request.parameters.observed_schema===true){
+      need(Array.isArray(actual)&&actual.every((field,index)=>typeof field?.path==='string'
+       &&(index===0||field.path.startsWith('/'))&&typeof field.name==='string'
+       &&typeof field.label==='string'&&typeof field.type==='string')
+       &&new Set(actual.map(field=>field.path)).size===actual.length,
+      'Complete schema with unique tree paths required for the observed tree calculator output');
+     }else{
+      need(JSON.stringify(actual)===JSON.stringify(schema),'Retained tree calculator schema changed');
+     }
      ports.push(output);continue;
     }
     if(output.port_kind==='tree'){

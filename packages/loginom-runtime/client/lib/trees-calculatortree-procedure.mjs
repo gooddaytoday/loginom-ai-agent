@@ -67,9 +67,13 @@ export async function configureTreeCalculator(channel, parameters, {request}) {
       });
       snapshot = await observe('verify selected tree expression');
     }
-    const selected = snapshot.node_tree_calculator;
-    need(selected.selected === target.id && JSON.stringify(expressionState(selected.expressions)) === JSON.stringify(before),
-      'Tree calculator expression inventory changed before editing');
+    const originalInventory = JSON.stringify(before);
+    const verifySelection = state => {
+      const {selected, expressions} = state.node_tree_calculator;
+      need(selected === target.id && JSON.stringify(expressionState(expressions)) === originalInventory,
+        'Tree calculator expression inventory changed before editing');
+    };
+    verifySelection(snapshot);
     if (expression.action) {
       const index = before.indexOf(target);
       if (expression.action === 'delete') {
@@ -85,7 +89,10 @@ export async function configureTreeCalculator(channel, parameters, {request}) {
         initialObservation: snapshot,
         ready: inventoryReady,
         identity,
-        resolve: state => ({verb: 'click', ref: control(state, state.wizard.root_tid + ';CalcTreeWizard;' + button, 'click').ref}),
+        resolve: state => {
+          verifySelection(state);
+          return {verb: 'click', ref: control(state, state.wizard.root_tid + ';CalcTreeWizard;' + button, 'click').ref};
+        },
       });
       snapshot = await observe('verify native tree expression list after the operation');
     } else if (target.code !== expression.code) {
