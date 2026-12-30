@@ -453,7 +453,7 @@ export interface NeuralNetClassConfigurationReadback {
   values_are: 'observed_ui_values';
   node: NodeRef;
   receipt_ids: string[];
-  mode: 'manual';
+  mode: 'manual' | 'apply';
   input_fields: [string, string];
   target_field: string;
   normalization: 'none';
