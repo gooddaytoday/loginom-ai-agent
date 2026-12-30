@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createNodeExecutionProcedure,trainConfiguredNode} from '../lib/node-execution-procedure.mjs';
+import {beforeSonnExecute} from '../lib/sonn-procedure.mjs';
 const node={document_id:'doc',workflow_id:'flow',node_id:'node'};
 const button='MF;cntMain;tlbMainToolbar;btnProgress',grid='ConsoleForm;ProgressForm;trpProgress;grd;tbl';
 
@@ -71,12 +72,12 @@ test('confirmed launch polls past baseline groups before identifying the new gro
  assert.equal(identifySamples,3);
 });
 async function fixture({hide=true,replace=false,lost=false,failure=false,closeFault=false,failedChild=false,
- training=false,trainUnknown=false,verifyFailedChild=false,ownerNode='node',childState='failed',showMismatch=false,changedError=false,replaceAtMenu=false,deadlineFault=false,cachedGroup=false,groupFault,repaintGroup=false,paintFault}={}){
+ training=false,trainUnknown=false,verifyFailedChild=false,ownerNode='node',childState='failed',showMismatch=false,changedError=false,replaceAtMenu=false,deadlineFault=false,cachedGroup=false,groupFault,repaintGroup=false,paintFault,sonnMode}={}){
  let opened=true,launched=false,selected=false,menu=false,shown=false,trainMenu=false,groupVisible=!cachedGroup,groupExpanded=!cachedGroup;
- let painted=!repaintGroup;
+ let painted=!repaintGroup,active=sonnMode==='kohonen';
  const observations=[],actions=[],el=(tid,allowed_actions=['click'])=>({tid,ref:tid,allowed_actions});
- const state=()=>({prepared_node_context:{...node,...(showMismatch&&shown?{node_id:'foreign'}:{}),verified:true,surface:'graph',tid:'graph-node'},wizard:{status:'absent'},navigation_context:{status:'observed'},
-  node_outputs:{verified:true,node_selected:shown},
+ const state=()=>({prepared_node_context:{...node,...(showMismatch&&shown?{node_id:'foreign'}:{}),verified:true,surface:'graph',tid:'graph-node',locked:false},wizard:{status:'absent'},navigation_context:{status:'observed'},
+  node_outputs:{verified:true,node_selected:shown||!!sonnMode},
   node_processes:{verified:opened,inventory_complete:true,show_completed:true,root_id:groupVisible&&groupFault==='root'||painted&&paintFault==='root'?'foreign':'root',node_context:{...node,verified:true,surface:'graph',...(painted&&paintFault==='node'?{node_id:'foreign'}:{})},processes:launched?[
    {process_id:'1',record_id:groupVisible&&groupFault==='record'||painted&&paintFault==='record'?'foreign':'group',parent_id:null,state:failure?'pending_or_failed':'completed',error:failure,children_loaded:true,expanded:groupVisible?groupExpanded:null,rendered:painted,process_tid:'group-row',expander_tid:groupVisible?'group-expander':null,...(failure?{error_details:'Missing own CSV',progress_state:{verified:true,state:'failed',terminal:true,can_cancel:false,source:'native_progress_record'}}:{})},
    {process_id:'1.1',record_id:replace&&shown||replaceAtMenu&&menu&&selected?'replaced':'child',parent_id:'1',state:'completed',error:false,rendered:true,selected,process_tid:'child-row',
@@ -84,7 +85,9 @@ async function fixture({hide=true,replace=false,lost=false,failure=false,closeFa
       progress_state:{verified:true,state:childState,terminal:true,can_cancel:false,source:'native_progress_record'},
       owner:{verified:true,node_id:ownerNode,source:'native_process_model_identity'}}:{})}]:[]},
   ui:{elements:[el(button),{...el('graph-node',['right_click']),graph_node:{part:'body'}},{...el('graph-node;Label;Label',['right_click']),graph_node:{part:'label'}},...(trainMenu?[{...el('mn;mniTrain'),label:'Обучить узел'}]:[]),...(opened?[el(grid,['right_click']),el('ConsoleForm;btnClose'),...(!cachedGroup||groupVisible?[el('child-row',['right_click'])]:[]),...(repaintGroup?[el('group-row'),el('group-expander')]:[]),...(cachedGroup?[{...el('ConsoleForm;ProgressForm;trpProgress;treepanel;tree',['scroll']),process_grid:{grid_id:'tree'},scroll:{ref:'ConsoleForm;ProgressForm;trpProgress;treepanel;tree',top:groupVisible?96:0,max_top:96}},...(groupVisible?[el('group-row'),el('group-expander')]:[])]:[])]:[]),
-   ...(menu?[el('mnContextMenu;mniShowCompletedProcesses',['click','press']),el('mnContextMenu;mniShowNodeToProcess',['show_process_node'])]:[])]}});
+   ...(menu?[el('mnContextMenu;mniShowCompletedProcesses',['click','press']),el('mnContextMenu;mniShowNodeToProcess',['show_process_node'])]:[]),
+   ...(sonnMode ? [{...el(active?'stop':'activate',[active?'deactivate_graph_node':'execute_graph_node']),
+     graph_execution:{node_id:node.node_id,mode:active?'deactivate':'execute'}}] : [])]}});
  const channel={observe:async o=>{observations.push(o);if(deadlineFault&&o.condition==='new process selects the prepared graph node')throw Error('Original deadline expired');
   if(o.condition==='execution group rendering settled'){
    assert.equal(o.readProcesses,true);assert.equal(o.ready(state()),false);
@@ -95,7 +98,8 @@ async function fixture({hide=true,replace=false,lost=false,failure=false,closeFa
   const s=state();assert.ok(o.ready(s));o.identity(s);const a=o.resolve(s);actions.push(a);
   if(a.verb==='scroll'){if(groupFault==='unknown')throw Error('Unknown scroll reply');groupVisible=true;}
   if(a.ref==='group-expander')groupExpanded=true;
-  if(a.ref==='graph-node')trainMenu=true;
+  if(a.ref==='stop')active=false;
+  if(a.ref==='graph-node'){assert.equal(active,false);trainMenu=true;}
   if(a.ref==='mn;mniTrain'){trainMenu=false;launched=true;if(trainUnknown)throw Error('Unknown training reply');}
   if(a.verb==='right_click'){menu=true;if(a.ref==='child-row')selected=true;}
   if(a.verb==='press')menu=false;
@@ -104,6 +108,17 @@ async function fixture({hide=true,replace=false,lost=false,failure=false,closeFa
   if(a.ref==='ConsoleForm;btnClose'){opened=false;if(launched&&closeFault)throw Error('Lost cleanup reply');}
   return {status:'SUCCEEDED'};
  }};
+ if(sonnMode) {
+  const source={...node,node_id:'source'};
+  const operation={
+   nodeApply:{request:{mode:sonnMode}},
+   nodeTargetAdapter:{observe:async()=>({complete:true,
+    nodes:[{ref:source},{ref:node}],
+    links:[{source:source.node_id,target:node.node_id,output:0,input:0}],
+   })},
+  };
+  return {actions,source,run:()=>beforeSonnExecute({operation},{...node,node},null,channel)};
+ }
  if(training)return {actions,run:()=>trainConfiguredNode(channel,node)};
  const driver=createNodeExecutionProcedure(channel,node,{verifyFailedChild});await driver.prepare();launched=true;await driver.identify();actions.length=0;
  return {driver,actions,observations};
@@ -218,4 +233,20 @@ for(const hide of [false,true])test('console consumers obtain one fresh inventor
  const menu=f.observations.find(o=>o.condition==='process console menu settled');
  assert.equal(typeof menu.confirmIdentity,'function','the two matching menu samples remain required');
  assert.equal(f.actions.filter(a=>a.verb==='show_process_node').length,1);
+});
+
+test('SONN retraining deactivates the owned active node before native Train and binds its source', async () => {
+ const fixtureState=await fixture({sonnMode:'kohonen'});
+ const {training}=await fixtureState.run();
+ assert.deepEqual(training,{status:'trained',node,execution_id:'doc:root:1',
+  source:[{node:fixtureState.source,output:0,input:0}]});
+ assert.equal(fixtureState.actions[0].verb,'deactivate_graph_node');
+ assert.equal(fixtureState.actions.filter(action=>action.ref==='mn;mniTrain').length,1);
+ assert.equal(fixtureState.actions.some(action=>action.verb==='execute_graph_node'),false);
+});
+
+test('SONN saved-model apply performs no training or deactivation in the pre-execution hook', async () => {
+ const fixtureState=await fixture({sonnMode:'apply'});
+ assert.deepEqual(await fixtureState.run(),{});
+ assert.deepEqual(fixtureState.actions,[]);
 });
