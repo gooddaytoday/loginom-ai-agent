@@ -229,7 +229,15 @@ export function compactKnowledgeBundle(description) {
   return {
     version: 'user-v1', session_manifest: description.session_manifest,
     actions: description.actions.map(action => pick(action, ['action_key', 'revision', 'description', 'input_schema', 'effect'])),
-    node_types: description.node_types.map(node => pick(node, ['type', 'candidate_node_apply_available',
-      'semantics', 'modes', 'limitations', 'knowledge_sha256', 'validated_for'])),
+    node_type_defaults: { candidate_node_apply_available: true },
+    node_type_columns: ['type', 'modes', 'semantics'],
+    node_types: description.node_types.map(node => {
+      const card = pick(node, ['type', 'candidate_node_apply_available', 'semantics', 'modes',
+        'limitations', 'knowledge_sha256', 'validated_for']);
+      if (card.type === 'programming.javascript') return card;
+      const { type, modes, semantics, ...details } = card;
+      if (details.candidate_node_apply_available === true) delete details.candidate_node_apply_available;
+      return Object.keys(details).length ? [type, modes, semantics, details] : [type, modes, semantics];
+    }),
   };
 }

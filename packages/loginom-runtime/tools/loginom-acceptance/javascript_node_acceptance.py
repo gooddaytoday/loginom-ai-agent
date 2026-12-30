@@ -388,7 +388,7 @@ class JavascriptCliAcceptance:
         if result.returncode!=0 or len(result.stdout)!=64:raise ValueError('javascript_acceptance_candidate_knowledge_export')
         prepare=next(c['result'] for c in cli_public_calls(events) if c['part']['tool']=='loginom_dock_prepare'
             and c['result'] and c['result'].get('prepared') is True)
-        cards=[c for c in prepare['knowledge']['node_types'] if c.get('type')=='programming.javascript']
+        cards=[c for c in prepare['knowledge']['node_types'] if isinstance(c, dict) and c.get('type')=='programming.javascript']
         if (len(cards)!=1 or cards[0].get('knowledge_sha256')!=result.stdout.decode('ascii')
                 or cards[0].get('candidate_node_apply_available') is not True
                 or cards[0].get('validated_for',{}).get('loginom_build')!='7.4.2'):

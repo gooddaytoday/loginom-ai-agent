@@ -189,7 +189,8 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(Object.hasOwn(result, 'instructions'), false);
     assert.deepEqual(result.input_artifacts, []);
     assert.ok(result.knowledge.node_types.length > 0);
-    for(const type of ['imports.lgd','exports.lgd'])assert.ok(result.knowledge.node_types.some(node=>node.type===type));
+    const prepareNodeTypes=result.knowledge.node_types.map(n=>Array.isArray(n) ? n[0] : n.type);
+    for(const type of ['imports.lgd','exports.lgd'])assert.ok(prepareNodeTypes.includes(type));
     assert.ok(result.knowledge.actions.some(action => action.action_key === 'package.save_checkpoint'));
     assert.equal(session.metadata.storageBinding.document_id,'fixture-document');
     const describe=arguments_=>client.callTool({name:'dock_action_describe',arguments:arguments_});
@@ -217,10 +218,10 @@ test('managed user preparation returns local pins and dynamic knowledge without 
       const denied=await describe(args);
       assert.equal(JSON.parse(denied.content[0].text).error.code,'REQUEST_REJECTED');
     }
-    const oversized=await client.callTool({name:'dock_action_describe',arguments:{node_types:result.knowledge.node_types.map(card=>card.type)}});
+    const oversized=await client.callTool({name:'dock_action_describe',arguments:{node_types:prepareNodeTypes}});
     assert.equal(oversized.isError,true);
     assert.equal(JSON.parse(oversized.content[0].text).error.code,'USER_RESPONSE_BUDGET');
-    const refreshBatch=await describe({node_types:result.knowledge.node_types.map(card=>card.type),refresh:true});
+    const refreshBatch=await describe({node_types:prepareNodeTypes,refresh:true});
     assert.equal(refreshBatch.isError,true);
     const refusedRefresh=JSON.parse(refreshBatch.content[0].text);
     assert.equal(refusedRefresh.error.code,'USER_RESPONSE_BUDGET');
