@@ -948,7 +948,7 @@ async function verifyCaseSettings(ctx: NativeContext) {
       const formula = "Qty * UnitPrice - Discount"
       return calculatorField(rb, "NetAmount", "real", formula) &&
         oneEngineItem(target, "Expressions", item => item.Name === "NetAmount" && item.DataType === xmlTypes.real &&
-          formulaMatches(item.Expression, formula))
+          item.Replaced !== "true" && item.Intermediate !== "true" && formulaMatches(item.Expression, formula))
     }
     case "transform-grouping-agg":
       return rb.kind === "grouping" && sameList(rb.group_by?.map((field: Evidence) => field.name), ["Region"]) &&
@@ -1275,7 +1275,7 @@ async function verifyVariables(ctx: NativeContext) {
   if (rb.kind !== "variables_column_union" || rb.mapping !== "automatic" || rb.input_count !== 3 ||
     !variableUnionLinks(rb, stages, runs, ["source", "second", "third"])) return false
   for (const role of ["source", "second", "third"]) {
-    if (!verifyVariableLiterals(ctx, role, await fixtureRows(taskDir, spec.stages[role]!.inputFile!))) return false
+    if (!verifyVariableLiterals(ctx, role, await fixtureRows(taskDir, spec.stages[role]!.fixtureFile!))) return false
   }
   const names = Object.keys(spec.fields).slice(0, 6)
   const expected = parseCsv(oracle, ",")
@@ -1607,14 +1607,26 @@ function matchesRestOperation(outerId: unknown, innerId: unknown, operationId: s
 }
 
 const connectionTest = /(?:^|[._-])(?:test|connect|verify|probe)(?:[._-]|$)/i
-const connectionActivation = /(?:^|[._-])(?:batch_)?set_active$/i
+const connectionActivation = /(?:^|[._-])(batch_)?set_active$/i
 
-function connectionProbe(input: unknown) {
+function connectionProbe(input: unknown, inspection?: { parameters: Record<string, unknown> | undefined }) {
   if (!record(input)) return false
   if (input.verify === true) return true
-  if (typeof input.action !== "string") return false
-  const action = input.action.trim()
-  return connectionTest.test(action) || (connectionActivation.test(action) && input.active !== false)
+  const action = input.action ?? inspection?.parameters?.action
+  if (typeof action !== "string") return false
+  const name = action.trim()
+  if (connectionTest.test(name)) return true
+  const activation = connectionActivation.exec(name)
+  if (!activation) return false
+  if (!inspection) return input.active !== false
+  if (input.status === "error") return true
+  if (!activation[1]) return (input.action === undefined ? inspection.parameters?.active : input.active) !== false
+
+  // Dock reports batch activation per connection. Request parameters can fill in for absent results.
+  const results = input.results
+  if (results === undefined) return inspection.parameters?.active !== false
+  return !Array.isArray(results) || results.length === 0 ||
+    results.some(row => !record(row) || row.active !== false || row.status === "error")
 }
 
 function networkAction(key: unknown, active: unknown) {
@@ -1650,7 +1662,7 @@ function restInspectionOnly(value: unknown, operationId: string) {
     const output = record(outcome.output) ? outcome.output : undefined
     const parameters = record(outcome.parameters) ? outcome.parameters : undefined
     if (networkAction(outcome.action_key, (parameters ?? output ?? outcome).active) ||
-      connectionProbe(outcome) || connectionProbe(parameters) || connectionProbe(output)) return false
+      connectionProbe(outcome) || connectionProbe(parameters) || connectionProbe(output ?? {}, { parameters })) return false
     if (!restRequest(outcome) && !restRequest(output)) return true
     return matchesRestOperation(outcome.operation_id, output?.operation_id, operationId)
   } catch {

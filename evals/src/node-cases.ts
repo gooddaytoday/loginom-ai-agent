@@ -129,6 +129,7 @@ export type NodeStage = {
   vendor?: string
   aliases?: readonly string[]
   inputFile?: string
+  fixtureFile?: string
 }
 export type StageLink = [from: string, to: string, kind?: "data" | "variables" | "tree" | "connection", output?: number, input?: number]
 export const warehouseNodeCase = "imports-warehouse-schema"
@@ -153,6 +154,7 @@ const textImport = { engine: "TBGImportTextFile", type: "imports.text", mode: "d
 const textExport = { engine: "TBGExportTextFile", type: "exports.text", mode: "delimited" }
 const toColumns = { engine: "TBGVariablesToDataEngine", type: "variables.to_table", mode: "columns" }
 const varCalc = { engine: "TBGCalcVariables", type: "variables.calculator", mode: "expression" }
+const unionVarCalc = { ...varCalc, aliases: ["TBGVariablesCalcEngine"] }
 const supernode = { engine: "TBGModelGenericComponentEngine", type: "control.supernode", mode: "tabular_boundary" }
 const custom = "TBGCustomModelComponentEngine"
 const lgdInput = { engine: "TBGImportNative", type: "imports.lgd", mode: "native" }
@@ -242,11 +244,11 @@ export const nativeNodeCases: Record<string, NativeNodeCase> = {
     { engine: custom, type: "variables.from_table", mode: "aggregate", vendor: "c0c06e4e-da43-4f30-b2dd-d95ade0e5970" },
     { Region: "string", Enabled: "boolean", Units: "integer", Rate: "real" },
     { file: "source-rows.csv", fields: { RowID: "integer", Units: "integer", Rate: "real", Enabled: "boolean", Region: "string" } }),
-  "variables-colunion-multi": variables({ ...varCalc, inputFile: "union-left.csv" },
+  "variables-colunion-multi": variables({ ...unionVarCalc, fixtureFile: "union-left.csv" },
     { engine: custom, type: "variables.column_union", mode: "append_variables", vendor: "b4432322-a745-46b0-93cb-83ac194d8adb" },
     { a0: "integer", title: "string", empty: "string", a1: "integer", title_1: "string", ratio: "real",
       a2: "integer", zero: "integer", flag: "boolean", missing: "integer" }, undefined, {
-      second: { ...varCalc, inputFile: "union-right.csv" }, third: { ...varCalc, inputFile: "union-third.csv" },
+      second: { ...unionVarCalc, fixtureFile: "union-right.csv" }, third: { ...unionVarCalc, fixtureFile: "union-third.csv" },
     }),
   "exports-lgd-roundtrip": {
     stages: { source: textImport, nativeExport: { engine: "TBGExportNative", type: "exports.lgd", mode: "native" },

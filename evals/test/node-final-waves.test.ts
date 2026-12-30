@@ -5,6 +5,7 @@ import path from "node:path"
 import { agentCommand } from "../src/cli"
 import { evalsRoot, loadConfig } from "../src/config"
 import { nodeCaseChecks, validateNodeAttempt } from "../src/node-evals"
+import { parseCsv } from "../src/oracle"
 import { afterAttempt, runAttempt } from "../src/run"
 import { loadTasks } from "../src/task"
 
@@ -18,11 +19,11 @@ const finalCases = [
   "exports-text-formatted", "imports-text-delimited", "integration-restrequest-local", warehouse,
 ]
 
-async function attempt(id: string, exercise: (task: string, dir: string) => Promise<void>) {
+async function attempt(id: string, exercise: (task: string, dir: string) => Promise<void>, packagePath: string | null = null) {
   const dir = await mkdtemp(path.join(tmpdir(), "node-final-waves-"))
   try {
     await Bun.write(path.join(dir, "result.json"), JSON.stringify({
-      task_id: id, attempt: 1, status: "completed", session_id: id === warehouse ? null : "offline", package_path: null,
+      task_id: id, attempt: 1, status: "completed", session_id: id === warehouse ? null : "offline", package_path: packagePath,
       judge_status: "skipped", pass: null, score: null, environment_cleanup: { status: "confirmed" },
     }))
     await Bun.write(path.join(dir, "cleanup.json"), JSON.stringify({
@@ -48,6 +49,93 @@ test.each(finalCases.filter(id => id !== warehouse))("%s rejects a CSV without a
     await Bun.write(path.join(dir, "artifact/results/copy.result.csv"), Bun.file(path.join(task, "oracle.csv")))
     expect(await validateNodeAttempt(task, dir)).toEqual({ errors: [], failures: ["missing artifact/package.lgp"] })
   }))
+
+test("calculator checks saved Replaced and Intermediate flags independently of readback", () =>
+  attempt("transform-calculator-formula", async (task, dir) => {
+    const artifact = path.join(dir, "artifact")
+    const sourcePath = "/user/lines.csv", resultPath = "/user/calculator.result.csv"
+    const formula = "Qty * UnitPrice - Discount"
+    const csvSettings = 'CodePage="65001" DelimiterChar=","'
+    const formulaItem = `<Item Name="NetAmount" DataType="dtFloat" Expression="${formula}"`
+    const oracle = await Bun.file(path.join(task, "oracle.csv")).text()
+    const parsed = parseCsv(oracle, ",")
+    if ("error" in parsed) throw Error(parsed.error)
+    const [names, ...rows] = parsed.rows
+    const schema = names!.map((name, index) => ({ index, name, type: index < 2 ? "integer" : "real" }))
+    const columns = schema.slice(0, -1).map(({ name, type }) =>
+      `<Item Name="${name}" DataType="${type === "integer" ? "dtInteger" : "dtFloat"}" UsageType="utActive"/>`).join("")
+    const sample = rows.map(row => row.map((value, i) => ({ type: schema[i]!.type, value: Number(value), is_null: false })))
+    const identity = (node_id: string) => ({ document_id: "document", workflow_id: "workflow", node_id })
+    const source = { kind: "verified_delivery", upload_operation_id: "upload", artifact_id: "lines" }
+    const fileProof = (data: Uint8Array) => ({ bytes: data.length, sha256: new Bun.CryptoHasher("sha256").update(data).digest("hex") })
+    const event = (index: number, tool: string, input: object, output: object) => JSON.stringify({
+      type: "tool_use", sessionID: "offline", part: { type: "tool", id: String(index), tool: `loginom_dock_${tool}`,
+        state: { status: "completed", input, output, time: { start: 2 * index, end: 2 * index + 1 } } },
+    })
+    const apply = (index: number, id: string, type: string, mode: string, settings: object, options: {
+      upstream?: string; parameters?: object; output?: object
+    } = {}) => {
+      const node = identity(id), operation_id = `operation-${id}`, execution_id = `execution-${id}`
+      return event(index, "node_apply", {
+        operation_id, document_id: node.document_id, workflow_ref: { workflow_id: node.workflow_id },
+        target: { kind: "new", type }, mode, finish: "execute", read: { ports: id === "calc" ? [0] : [] },
+        inputs: options.upstream ? [{ source: identity(options.upstream), input: 0, output: 0 }] : [],
+        parameters: options.parameters ?? {},
+      }, {
+        operation_id, node, status: "SUCCEEDED", state: "settled", cleanup_complete: true,
+        configuration: { status: "applied", readback: { node,
+          scope: "observed_before_verified_finish", values_are: "observed_ui_values", ...settings } },
+        execution: { status: "completed", execution_id }, output: { status: "complete", execution_id, ...options.output },
+      })
+    }
+    const events = [
+      event(0, "artifact_deliver", { operation_id: "delivery", artifact_id: source.artifact_id }, {
+        operation_id: "delivery", state: "settled", outcome: {
+          status: "SUCCEEDED", destination: sourcePath, upload_operation_id: source.upload_operation_id,
+          cleanup_complete: true, upload_completion_verified: true, ...fileProof(await Bun.file(path.join(task, "inputs/lines.csv")).bytes()),
+        },
+      }),
+      apply(1, "source", "imports.text", "delimited", {
+        kind: "text_import", source: { source_path: sourcePath, first_line_as_title: true }, format: { delimiter: "," },
+      }, { parameters: { source } }),
+      apply(2, "calc", "transform.calculator", "expression", {
+        kind: "calculator", expressions: [{ name: "NetAmount", type: "real", formula, replace: false, intermediate: false }],
+      }, { upstream: "source", output: { ports: [{
+        port: 0, port_guid: "calc-out", execution_id: "execution-calc", fresh: true, precision: { numbers_verified: true },
+        schema, sample, sample_complete: true, row_count: sample.length, sample_rows: sample.length,
+      }] } }),
+      apply(3, "export", "exports.text", "delimited", { kind: "text_export", destination: resultPath },
+        { upstream: "calc", output: { file_artifacts: [{ destination: resultPath, execution_id: "execution-export",
+          freshness_basis: "native_absence_check_and_completed_execution", ...fileProof(new TextEncoder().encode(oracle)) }] } }),
+    ]
+    await Bun.write(path.join(dir, "events.jsonl"), events.join("\n"))
+    await Bun.write(path.join(artifact, "results", path.basename(resultPath)), oracle)
+    const node = (id: string, engine: string, settings: string, children = "") => `<Item Guid="${id}">
+      <InputPorts><Item Name="DataSource" Guid="${id}-in"/></InputPorts>
+      <OutputPorts><Item Name="DataSource" Guid="${id}-out"/></OutputPorts>
+      <Component><Engine xsi:type="${engine}" ${settings}>${children}</Engine></Component></Item>`
+    const link = (from: string, to: string) => `<Item><SourcePort NodeGuid="${from}" PortGuid="${from}-out"/>
+      <TargetPort NodeGuid="${to}" PortGuid="${to}-in"/></Item>`
+    const results = []
+    for (const flags of ["", ' Replaced="false" Intermediate="false"', ' Replaced="true"', ' Intermediate="true"']) {
+      const xml = `<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><WorkFlow><Nodes>
+        ${node("source", "TBGImportTextFile", `FileName="${sourcePath}" ${csvSettings}`, `<ColumnDefs>${columns}</ColumnDefs>`)}
+        ${node("calc", "TBGCalcData", "", `<Expressions>${formulaItem}${flags}/></Expressions>`)}
+        ${node("export", "TBGExportTextFile", `FileName="${resultPath}" CaptionType="ctUseColumnNames" ${csvSettings}`)}
+        </Nodes><Links>${link("source", "calc")}${link("calc", "export")}</Links></WorkFlow></Unit>`
+      const unit = "Unit_0/Unit.xml"
+      const unpacked = path.join(artifact, "unpacked", unit)
+      await Bun.write(unpacked, xml)
+      const zip = Bun.spawnSync(["python3", "-B", "-c",
+        "import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as package: package.write(sys.argv[2], sys.argv[3])",
+        path.join(artifact, "package.lgp"), unpacked, unit])
+      if (zip.exitCode !== 0) throw Error(zip.stderr.toString())
+      results.push(await validateNodeAttempt(task, dir))
+    }
+    const rejected = { errors: [], failures: ["events/XML: case settings or required execution sequence differ"] }
+    expect(results).toEqual([{ errors: [], failures: [] }, { errors: [], failures: [] }, rejected, rejected])
+  }, "/user/calculator.lgp"),
+)
 
 async function warehouseRequest(task: string) {
   const fixture = await Bun.file(path.join(task, "inputs/warehouse.json")).json()

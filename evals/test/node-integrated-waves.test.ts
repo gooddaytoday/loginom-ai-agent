@@ -66,15 +66,21 @@ function toolEvent(index: number, tool: string, input: object, output: object | 
 
 function execution(index: number, id: string, type: string, mode: string, readback: object, options: {
   inputs?: { source: ReturnType<typeof identity>; output: number; input: number }[]
+  variableInputs?: { source: ReturnType<typeof identity>; output: number; input: number }[]
   parameters?: object
   output?: object
   port?: number
+  readVariables?: true
+  existing?: true
 } = {}) {
-  const operation_id = `operation-${id}`, execution_id = `execution-${id}`
+  const run = options.existing ? `${id}-updated` : id
+  const operation_id = `operation-${run}`, execution_id = `execution-${run}`
   const node = identity(id)
   return toolEvent(index, "node_apply", {
     operation_id, document_id: node.document_id, workflow_ref: { workflow_id: node.workflow_id },
-    target: { kind: "new", type }, finish: "execute", mode, read: { ports: options.port === undefined ? [] : [options.port] },
+    target: options.existing ? { kind: "existing", ref: node, type } : { kind: "new", type }, finish: "execute", mode,
+    read: { ports: options.port === undefined ? [] : [options.port], ...(options.readVariables && { variable_ports: [0] }) },
+    ...(options.variableInputs && { variable_inputs: options.variableInputs }),
     inputs: options.inputs ?? [], parameters: options.parameters ?? {},
   }, {
     operation_id, status: "SUCCEEDED", state: "settled", cleanup_complete: true, node,
@@ -90,9 +96,108 @@ function packageNode(id: string, type: string, inputs: string[], outputs: string
     <Component><Engine xsi:type="${type}" ${settings}>${children}</Engine></Component></Item>`
 }
 
-function packageLink(from: string, to: string, port = 0) {
-  return `<Item><SourcePort NodeGuid="${from}" PortGuid="${from}-${port}"/><TargetPort NodeGuid="${to}" PortGuid="${to}-0"/></Item>`
+function packageLink(from: string, to: string, port = 0, targetPort = 0) {
+  return `<Item><SourcePort NodeGuid="${from}" PortGuid="${from}-${port}"/><TargetPort NodeGuid="${to}" PortGuid="${to}-${targetPort}"/></Item>`
 }
+
+async function writeNativePackage(artifact: string, xml: string) {
+  await mkdir(artifact, { recursive: true })
+  const file = path.join(artifact, "package.lgp")
+  const zip = Bun.spawnSync(["python3", "-B", "-c",
+    "import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as package: package.writestr('Unit_0/Unit.xml', sys.argv[2])",
+    file, xml])
+  if (zip.exitCode !== 0 || !await unzip(file, path.join(artifact, "unpacked"))) throw Error(zip.stderr.toString())
+}
+
+test.each(["TBGCalcVariables", "TBGVariablesCalcEngine"])(
+  "variables-colunion-multi accepts %s stages without FileName", async engine => {
+    const id = "variables-colunion-multi"
+    const task = path.join(tasksDir, id)
+    const dir = await mkdtemp(path.join(tmpdir(), "node-variables-union-"))
+    try {
+      const artifact = path.join(dir, "artifact")
+      const roles = ["source", "second", "third"]
+      const xmlTypes: Record<string, string> = { integer: "dtInteger", real: "dtFloat", string: "dtString", boolean: "dtBoolean" }
+      const cell = (type: string, value: string) => ({
+        type, is_null: value === "?", value: value === "?" ? null :
+          type === "string" ? value : type === "boolean" ? value === "True" : Number(value),
+      })
+      const variableOutput = (id: string, execution: string, fields: { name: string; type: string; value: string; label: string }[]) => ({
+        variable_ports: [{ port: 0, port_guid: `${id}-0`, kind: "variables", source: "execution",
+          execution_id: `execution-${execution}`, fresh: true, complete: true, count: fields.length,
+          completeness: { loaded: true, count: fields.length, store_count: fields.length, unique_ids: fields.length },
+          variables: fields.map(({ name, type, value, label }, index) => ({ id: index, index, name, type, label, cell: cell(type, value) })),
+        }],
+      })
+      const nodes: string[] = [], events: string[] = []
+      const fields = []
+      for (const [i, file] of ["union-left.csv", "union-right.csv", "union-third.csv"].entries()) {
+        const role = roles[i]!
+        const fixture = parseCsv(await Bun.file(path.join(task, "inputs", file)).text(), ",")
+        if ("error" in fixture) throw Error(fixture.error)
+        const items = fixture.rows.slice(1).map(([name = "", type = "", value = ""]) => ({ name, label: name, type, value }))
+        fields.push(...items)
+        const expressions = items.map(({ name, type, value }, index) => ({
+          index, name, label: name, type, formula: value === "?" ? "NULL" : type === "string" ? JSON.stringify(value) : value,
+          intermediate: false,
+        }))
+        nodes.push(packageNode(role, engine, [], ["Variables"], "",
+          `<Expressions>${expressions.map(({ name, type, formula }) =>
+            `<Item Name="${name}" DataType="${xmlTypes[type]}" Expression="${formula.replaceAll('"', "&quot;")}"/>`).join("")}</Expressions>`))
+        events.push(execution(i + 1, role, "variables.calculator", "expression", {
+          kind: "variables_calculator", syntax_validation: "accepted_by_loginom_next", expressions,
+        }, { readVariables: true, output: variableOutput(role, role, items) }))
+      }
+
+      const oracle = await Bun.file(path.join(task, "oracle.csv")).text()
+      const parsed = parseCsv(oracle, ",")
+      if ("error" in parsed) throw Error(parsed.error)
+      const unionFields = fields.map((field, i) => ({ ...field, name: parsed.rows[0]![i]! }))
+      const variableInputs = roles.map((role, input) => ({ source: identity(role), input, output: 0 }))
+      const observedInputs = variableInputs.map((link, i) => ({
+        ...link, kind: "variables", source_port_guid: `${roles[i]}-0`, target_port_guid: `union-${i}`,
+      }))
+      for (const count of [2, 3]) {
+        const updated = count === 3
+        events.push(execution(count + 2, "union", "variables.column_union", "append_variables", {
+          scope: "observed_after_verified_finish", kind: "variables_column_union", mapping: "automatic", input_count: count,
+          inputs: observedInputs.slice(0, count),
+        }, { ...(updated && { existing: true }), readVariables: true, variableInputs: variableInputs.slice(0, count),
+          output: variableOutput("union", updated ? "union-updated" : "union", updated ? unionFields : unionFields.slice(0, 6)),
+        }))
+      }
+      const schema = unionFields.map(({ name, type }, index) => ({ name, type, index }))
+      events.push(execution(6, "columns", "variables.to_table", "columns", {
+        kind: "variables_to_table", variable_input: {
+          kind: "variables", source: identity("union"), output: 0, input: 0, source_port_guid: "union-0", target_port_guid: "columns-0",
+        },
+      }, { variableInputs: [{ source: identity("union"), output: 0, input: 0 }], port: 0, output: { ports: [{
+        port: 0, port_guid: "columns-0", execution_id: "execution-columns", fresh: true, precision: { numbers_verified: true },
+        schema, sample_complete: true, row_count: 1, sample_rows: 1, sample: [unionFields.map(({ type, value }) => cell(type, value))],
+      }] } }))
+      events.push(execution(7, "export", "exports.text", "delimited", { kind: "text_export", destination: resultPath }, {
+        inputs: [{ source: identity("columns"), input: 0, output: 0 }], output: { file_artifacts: [{
+          destination: resultPath, execution_id: "execution-export", freshness_basis: "native_absence_check_and_completed_execution",
+          bytes: new TextEncoder().encode(oracle).length, sha256: digest(oracle),
+        }] },
+      }))
+      nodes.push(
+        packageNode("union", "TBGCustomModelComponentEngine", ["Variables", "Variables_1", "Variables_2"], ["Variables"])
+          .replace('Guid="union"', 'Guid="union" VendorGuid="b4432322-a745-46b0-93cb-83ac194d8adb"'),
+        packageNode("columns", "TBGVariablesToDataEngine", ["Variables"], ["DataSource"], 'ResultTableKind="vdtrColumns"'),
+        packageNode("export", "TBGExportTextFile", ["DataSource"], [], `FileName="${resultPath}" CaptionType="ctUseColumnNames" ${csvSettings}`),
+      )
+      const links = [...roles.map((role, i) => packageLink(role, "union", 0, i)), packageLink("union", "columns"), packageLink("columns", "export")]
+      await attemptMetadata(dir, id)
+      await writeNativePackage(artifact, `<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><WorkFlow>
+        <Nodes>${nodes.join("")}</Nodes><Links>${links.join("")}</Links>
+        </WorkFlow></Unit>`)
+      await Bun.write(path.join(dir, "events.jsonl"), events.join("\n"))
+      await Bun.write(path.join(artifact, "results", path.basename(resultPath)), oracle)
+      expect(await validateNodeAttempt(task, dir)).toEqual({ errors: [], failures: [] })
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  },
+)
 
 async function nativeFixture(dir: string, options: {
   case: "research-autocorrelation-lags" | "datamining-linregression-fit" | "imports-excel-sheet" | "transform-calculator-formula"
@@ -154,12 +259,7 @@ async function nativeFixture(dir: string, options: {
     <Links>${excel ? "" : packageLink("input", "target")}${resultLink}${options.duplicateLink ? resultLink : ""}</Links>
     </WorkFlow></Unit>`
   await attemptMetadata(dir, id)
-  await mkdir(artifact, { recursive: true })
-  const zip = Bun.spawnSync(["python3", "-B", "-c",
-    "import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as package: package.writestr('Unit_0/Unit.xml', sys.argv[2])",
-    path.join(artifact, "package.lgp"), options.savedXml?.(xml) ?? xml])
-  if (zip.exitCode !== 0 || !await unzip(path.join(artifact, "package.lgp"), path.join(artifact, "unpacked")))
-    throw Error(zip.stderr.toString())
+  await writeNativePackage(artifact, options.savedXml?.(xml) ?? xml)
   const bytes = await Bun.file(path.join(task, "inputs", sourceFile)).bytes()
   const delivery = toolEvent(1, "artifact_deliver", { operation_id: "delivery", artifact_id: "input-file" },
     { operation_id: "delivery", state: "settled", outcome: {
@@ -440,10 +540,51 @@ test.each([
     toolEvent(4, "connection_manage", parameters, {}),
     toolEvent(4, "action_run", { action_key: "connection.manage", parameters }, {}),
     toolEvent(4, "operation_inspect", {}, { output: { outcome: {
-      action_key: "connection.manage", output: parameters,
+      action_key: "connection.manage", parameters, output: parameters.action === "set_active"
+        ? { action: parameters.action, ...inactiveConnection } : { action: parameters.action },
     } } }),
   ]
   expect(await validateRestEvents(events)).toEqual({ errors: [], failures: [] })
+})
+
+const inactiveConnection = { connection_id: "first", active: false, status: "off" }
+const activeConnection = { connection_id: "second", active: true, status: "on" }
+const failedConnection = { ...inactiveConnection, status: "error" }
+
+test.each([
+  { name: "batch deactivation", output: { results: [{ ...inactiveConnection, status: "ok" }] }, pass: true },
+  { name: "batch activation", output: { results: [activeConnection] }, pass: false },
+  { name: "mixed results", output: { results: [inactiveConnection, activeConnection] }, pass: false },
+  { name: "failed row", output: { results: [inactiveConnection, failedConnection] }, pass: false },
+  { name: "failed batch", output: { status: "error", results: [inactiveConnection] }, pass: false },
+  { name: "empty batch", output: { results: [] }, pass: false },
+  { name: "missing results", output: { active: false }, pass: false },
+  { name: "explicit batch deactivation", parameters: { active: false }, output: {}, pass: true },
+  { name: "explicit batch deactivation with a failed row", parameters: { active: false },
+    output: { results: [failedConnection] }, pass: false },
+  { name: "explicit batch deactivation with a failed output", parameters: { active: false },
+    output: { status: "error" }, pass: false },
+  { name: "explicit batch deactivation with an empty result", parameters: { active: false },
+    output: { results: [] }, pass: false },
+  { name: "single deactivation", action: "set_active", output: inactiveConnection, pass: true },
+  { name: "failed single activation", action: "set_active", output: failedConnection, pass: false },
+])("REST simulation CLI checks a retained connection receipt: $name", async ({ action, parameters, output, pass }) => {
+  const id = "integration-restrequest-local"
+  const dir = await mkdtemp(path.join(tmpdir(), "wave14-rest-cli-"))
+  try {
+    const receipt = { output: { outcome: {
+      action_key: "connection.manage", parameters, output: { action: action ?? "batch_set_active", ...output },
+    } } }
+    await wave14Fixture(dir, id, { additionalEvents: [toolEvent(4, "operation_inspect", {}, receipt)] })
+    const result = Bun.spawnSync([process.execPath, "script/check-node-artifacts.ts", path.join(tasksDir, id), dir],
+      { cwd: evalsRoot, stdout: "pipe", stderr: "pipe" })
+    expect(result.exitCode).toBe(pass ? 0 : 1)
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      verdict: pass ? "PASS" : "FAIL",
+      errors: [],
+      failures: pass ? [] : ["events: REST simulation requires attempt-bound external network denial"],
+    })
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test("REST simulation accepts read-only inspection of the same REST operation", async () => {
