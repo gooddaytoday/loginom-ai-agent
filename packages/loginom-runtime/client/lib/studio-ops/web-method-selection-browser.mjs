@@ -19,16 +19,23 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
       {status: 'NOT_APPLIED', code: 'WEB_METHOD_SCENARIO_UNAVAILABLE'};
   }
   const {prep, prepare, main, conn, owner, card, controller, active, pkg} = source;
+  const workspace = main.Items.Workspace;
+  const activeTab = () => workspace.getActiveTab();
+  const hasTab = tab => workspace.items.items.includes(tab);
+  const tabsRestored = ownedTab => activeTab() === card && hasTab(card) && (!ownedTab || !hasTab(ownedTab));
+  const binding = {...parameters, prepare, workspace, card, controller, active, conn, owner,
+    nativeSession: conn.Session, remote: conn.FRemoteSession, local: conn.FSession};
   if (task.verifyOnly) {
     const prior = prep.webMethodSelectionReceipt;
-    return clear() && prior?.operationId === task.operationId ? prior.result :
-      unknown('WEB_METHOD_SELECTION_UNCONFIRMED');
+    if (prior?.operationId === task.operationId && clear() && tabsRestored(prior.ownedRegistryTab) &&
+        Object.entries(binding).every(([key, ref]) => prior.binding?.[key] === ref)) {
+      return prior.result;
+    }
+    return unknown('WEB_METHOD_SELECTION_UNCONFIRMED');
   }
   delete prep.webMethodSelectionReceipt;
 
-  const workspace = main.Items.Workspace;
   const tabsBefore = new Set(workspace.items.items);
-  const activeTab = () => workspace.getActiveTab();
   const viewOf = tab => tab?.Controller?.FController?.FView?.el?.dom;
   const guard = () => need(Date.now() < task.deadline && location.origin === task.origin &&
     location.pathname === task.pathname && globalThis.__loginomDockPreparationV1 === prep &&
@@ -37,7 +44,7 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
     main.FReconnecting !== true && main.FMapTree.FServerConnection === conn &&
     conn.Connected === true && conn.UserName === owner.account && conn.Session === owner.nativeSession &&
     conn.FRemoteSession === owner.remote && conn.FSession === owner.local && pathOf(pkg.PackageFileName) === task.packagePath &&
-    workspace.items.items.includes(card) && controller.Node?.data?.node === active,
+    hasTab(card) && controller.Node?.data?.node === active,
   'The original Studio session is unavailable');
   const timer = {waitForTimeout: ms => new Promise(resolve => setTimeout(resolve, ms))};
   const wait = (probe, label, reserve = 1500) => poll(timer,
@@ -52,12 +59,13 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
   const registry = () => {
     if (!clear() || activeTab() !== registryTab || viewOf(registryTab) !== registryView || !visible(registryView)) return null;
     const tree = native(find(registryView, 'trpPublishedPackagesList;tree'));
+    const grid = native(find(registryView, 'trpPublishedPackagesList')) ?? tree?.ownerGrid;
     const store = tree?.getStore?.();
     const roots = store?.getRoot?.()?.childNodes;
     const selection = tree?.getSelectionModel?.();
     if (store?.isLoading?.() !== false || !Array.isArray(roots) || !selection) return null;
     need(roots.every(record => record.data?.leaf === false && Array.isArray(record.childNodes)), 'Invalid publication roots');
-    return {tree, roots, selection};
+    return {tree, grid, roots, selection};
   };
   const snapshot = ({roots}, ignoreExpansion) => JSON.stringify(roots.map(root => {
     const row = root.data;
@@ -120,7 +128,8 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
       const state = registry();
       if (!state) return null;
       const current = target(state);
-      if (current.root !== root || current.method !== method || snapshot(state, expandedByOperation) !== gestureBaseline) {
+      if (state.tree !== before.tree || current.root !== root || current.method !== method ||
+          snapshot(state, expandedByOperation) !== gestureBaseline) {
         fail('WEB_PUBLICATION_REGISTRY_CHANGED');
       }
       return state;
@@ -131,13 +140,17 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
         const state = confirmedTree();
         if (!state || root.isExpanded() !== true) return false;
         const row = state.tree.getNode(record);
-        const cell = visible(row) && one(all('[data-tid]', row).filter(el =>
+        const rendered = visible(row);
+        const cell = rendered && one(all('[data-tid]', row).filter(el =>
           /(?:^|;)colLabel_Root(?:>\d+)+$/.test(tid(el))), 'publication label cell');
         if (hitPoint(cell)) {
           cell.click();
           return true;
         }
-        if (cell && !scrolled) {
+        if (!scrolled && !rendered && typeof state.grid?.ensureVisible === 'function') {
+          scrolled = true;
+          state.grid.ensureVisible(record, {animate: false, select: false, focus: false});
+        } else if (cell && !scrolled) {
           scrolled = true;
           cell.scrollIntoView?.({block: 'nearest'});
         }
@@ -164,7 +177,9 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
     result = {status: 'NOT_APPLIED', code: error.code ?? 'WEB_METHOD_SELECTION_NOT_CONFIRMED'};
   }
 
+  const receipt = {operationId: task.operationId, result, binding, ownedRegistryTab: null};
   if (entryAttempted) {
+    let canVerifyReturn = false;
     try {
       guard();
       // Capture the tab even if entry was still loading when the operation stopped.
@@ -174,27 +189,32 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
       }
       need(activeTab() === card || activeTab() === registryTab, 'An unexpected Studio tab is active');
       await wait(clear, 'unblocked Studio workspace', 0);
-      if (expandedByOperation && activeTab() === registryTab && expandedByOperation.isExpanded()) {
+      if (expandedByOperation?.isExpanded()) {
         need(registry()?.roots.includes(expandedByOperation), 'Publication root changed before cleanup');
         expandedByOperation.collapse();
         await wait(() => registry() && expandedByOperation.isExpanded() === false, 'restored tree expansion', 0);
       }
       if (activeTab() !== card) workspace.setActiveTab(card);
       await wait(() => activeTab() === card, 'original Studio tab', 0);
-      if (registryTab && !tabsBefore.has(registryTab) && workspace.items.items.includes(registryTab)) {
-        need(viewOf(registryTab) === registryView && named(registryView, listForm), 'Registry tab changed');
-        if (typeof registryTab.Controller.Close === 'function') await registryTab.Controller.Close();
-        else await registryTab.close();
-        await wait(() => !workspace.items.items.includes(registryTab), 'registry tab closure', 0);
+      if (registryTab && !tabsBefore.has(registryTab)) {
+        receipt.ownedRegistryTab = registryTab;
+        if (hasTab(registryTab)) {
+          need(viewOf(registryTab) === registryView && named(registryView, listForm), 'Registry tab changed');
+          if (typeof registryTab.Controller.Close === 'function') await registryTab.Controller.Close();
+          else await registryTab.close();
+          await wait(() => !hasTab(registryTab), 'registry tab closure', 0);
+        }
       }
+      canVerifyReturn = !!registryTab;
       await wait(() => {
         need(activeTab() === card, 'An unexpected Studio tab is active');
-        return clear() && session();
+        return tabsRestored(receipt.ownedRegistryTab) && clear() && session();
       }, 'unblocked original Studio tab', 0);
     } catch {
+      if (canVerifyReturn) prep.webMethodSelectionReceipt = receipt;
       return unknown('WEB_METHOD_SCENARIO_RETURN_UNCONFIRMED');
     }
   }
-  prep.webMethodSelectionReceipt = {operationId: task.operationId, result};
+  prep.webMethodSelectionReceipt = receipt;
   return result;
 }

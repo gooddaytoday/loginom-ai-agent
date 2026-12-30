@@ -14,8 +14,17 @@ const selectionOfRoot = [{file_name: file, leaf: false, global_node_id: null}];
 const identity = {document_id: 'doc-1', workflow_id: 'wf-1'};
 const clearAfterClose = mask => setImmediate(() => mask.remove());
 
+function useFixtureClock(fixture) {
+  let now = Date.now();
+  fixture.globals.Date = {now: () => now};
+  fixture.globals.setTimeout = (callback, ms) => {
+    now += ms;
+    queueMicrotask(callback);
+  };
+}
+
 function registryFixture({selectMethod = false, expanded = true, existingTab = false,
-  changeRegistry = false, selectWrongRoot = false, onMaskedReturn} = {}) {
+  changeRegistry = false, selectWrongRoot = false, onMaskedReturn, materializeRow} = {}) {
   const f = createStudioFixture({readOnly: true});
   f.globals.setTimeout = setTimeout;
   f.page.evaluate = async expression => structuredClone(await runInNewContext(expression, f.globals));
@@ -80,10 +89,20 @@ function registryFixture({selectMethod = false, expanded = true, existingTab = f
   saveAs.click = () => events.push('Save As');
 
   const rows = new Map();
-  const tree = f.addElement(view, 'div', {tid: form + ';trpPublishedPackagesList;tree', ext: {
+  const grid = f.addElement(view, 'div', {tid: form + ';trpPublishedPackagesList', ext: {
+    ensureVisible(record, options) {
+      assert.deepEqual(structuredClone(options), {animate: false, select: false, focus: false});
+      assert.ok(record === method || record === root);
+      events.push(record === method ? 'scroll_method' : 'scroll_root');
+      queueMicrotask(() => {
+        if (materializeRow(record, roots) !== false) tree.appendChild(rows.get(record));
+      });
+    },
+  }});
+  const tree = f.addElement(grid, 'div', {tid: form + ';trpPublishedPackagesList;tree', ext: {
     getStore: () => ({isLoading: () => false, getRoot: () => ({childNodes: roots})}),
     getSelectionModel: () => ({getSelection: () => selected}),
-    getNode: record => rows.get(record),
+    getNode: record => rows.get(record)?.isConnected ? rows.get(record) : null,
   }});
   tree.rect = {x: 250, y: 100, width: 220, height: 160};
   function row(record, tid, y, onClick) {
@@ -107,13 +126,17 @@ function registryFixture({selectMethod = false, expanded = true, existingTab = f
     if (changeRegistry) other.data.Comment = 'Changed externally';
   });
   if (!expanded) leafRow.style.display = 'none';
+  if (materializeRow) {
+    leafRow.remove();
+    rows.get(root).remove();
+  }
   return {...f, registry, workspace, root, method, roots, buttons, events};
 }
 
-async function run(fixture, verifyOnly = false) {
+async function run(fixture, verifyOnly = false, operationId = 'ws-88') {
   const op = findStudioOp('dock_web_method_selection');
   assert.ok(op, 'WS-88 requires a registered method-selection operation');
-  const request = {operation_id: 'ws-88', ...identity,
+  const request = {operation_id: operationId, ...identity,
     file_name: file, global_node_id: globalId};
   validateActionParameters(op.tool.inputSchema, request);
   const prepared = op.prepare(request, fixture.workspaceContext);
@@ -166,6 +189,33 @@ test('reports the leaf when Studio selects it and restores a temporarily expande
   assert.deepEqual(f.events, ['method', 'root']);
 });
 
+test('materializes the offscreen method and root before clicking each target', async () => {
+  const f = registryFixture({materializeRow: () => true});
+  useFixtureClock(f);
+  const result = await run(f);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.after_root.selection, selectionOfRoot);
+  assert.deepEqual(f.events, ['scroll_method', 'method', 'scroll_root', 'root', 'close_registry']);
+});
+
+test('refuses to click an offscreen row after the tree changes or the row stays unavailable', async () => {
+  const changed = registryFixture({materializeRow: (_record, roots) => {
+    roots[0].data.Comment = 'Changed while scrolling';
+  }});
+  useFixtureClock(changed);
+  const refusal = await run(changed);
+  assert.equal(refusal.status, 'NOT_APPLIED');
+  assert.equal(refusal.error.code, 'WEB_PUBLICATION_REGISTRY_CHANGED');
+  assert.deepEqual(changed.events, ['scroll_method', 'close_registry']);
+
+  const unavailable = registryFixture({materializeRow: record => record.data.leaf});
+  useFixtureClock(unavailable);
+  const timeout = await run(unavailable);
+  assert.equal(timeout.status, 'NOT_APPLIED');
+  assert.equal(timeout.error.code, 'WEB_METHOD_SELECTION_NOT_CONFIRMED');
+  assert.deepEqual(unavailable.events, ['scroll_method', 'method', 'scroll_root', 'close_registry']);
+});
+
 test('preserves the missing-publication refusal after the return mask clears and admits the next list', async () => {
   const f = registryFixture({onMaskedReturn: clearAfterClose});
   const runtime = createActionRuntime({
@@ -191,20 +241,55 @@ test('preserves the missing-publication refusal after the return mask clears and
   assert.deepEqual(f.events, ['close_registry', 'close_registry']);
 });
 
-test('leaves return unconfirmed if the mask outlasts the deadline', async () => {
-  const f = registryFixture({onMaskedReturn: () => {}});
-  let now = Date.now();
-  const deadline = now + 5000;
-  f.globals.Date = {now: () => now};
-  f.globals.setTimeout = (callback, ms) => {
-    now += ms;
-    queueMicrotask(callback);
-  };
+test('verifies the original result without repeating events after the return mask times out', async () => {
+  let mask;
+  const f = registryFixture({onMaskedReturn: shownMask => { mask = shownMask; }});
+  useFixtureClock(f);
+  const deadline = f.globals.Date.now() + 5000;
   const result = await run(f);
-  assert.equal(now, deadline);
+  assert.equal(f.globals.Date.now(), deadline);
   assert.equal(result.status, 'AMBIGUOUS');
   assert.equal(result.error.code, 'WEB_METHOD_SCENARIO_RETURN_UNCONFIRMED');
   assert.equal(result.cleanup_complete, false);
+  assert.equal((await run(f, true)).status, 'AMBIGUOUS');
+
+  mask.remove();
+  assert.equal((await run(f, true, 'another-op')).status, 'AMBIGUOUS');
+
+  f.workspace.items.items.push(f.registry);
+  assert.equal((await run(f, true)).status, 'AMBIGUOUS');
+  f.workspace.items.items.pop();
+
+  const replacement = {...f.card};
+  f.workspace.items.items.push(replacement);
+  f.workspace.setActiveTab(replacement);
+  f.tab.classList.add('x-tab-active');
+  assert.equal((await run(f, true)).status, 'AMBIGUOUS');
+  f.workspace.setActiveTab(f.card);
+  f.workspace.items.items.pop();
+
+  const proof = await run(f, true);
+  assert.equal(proof.status, 'SUCCEEDED', JSON.stringify(proof));
+  assert.equal(proof.cleanup_complete, true);
+  assert.deepEqual(proof.output.after_root.selection, selectionOfRoot);
+  assert.equal(proof.output.after_method.buttons.btnEdit.disabled, false);
+  assert.equal(proof.output.after_root.buttons.btnEdit.disabled, true);
+
+  const connection = f.main.FMapTree.FServerConnection;
+  f.prepReceipt.stepSession.nativeSession = connection.Session = {id: 'replacement-session'};
+  assert.equal((await run(f, true)).status, 'AMBIGUOUS');
+  assert.deepEqual(f.events, ['method', 'root', 'close_registry']);
+});
+
+test('verification refuses when the native registry close never completed', async () => {
+  const f = registryFixture();
+  useFixtureClock(f);
+  f.registry.Controller.Close = () => f.events.push('close_registry');
+  const result = await run(f);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'WEB_METHOD_SCENARIO_RETURN_UNCONFIRMED');
+  assert.deepEqual(f.workspace.items.items, [f.card, f.registry]);
+  assert.equal((await run(f, true)).status, 'AMBIGUOUS');
   assert.deepEqual(f.events, ['method', 'root', 'close_registry']);
 });
 
