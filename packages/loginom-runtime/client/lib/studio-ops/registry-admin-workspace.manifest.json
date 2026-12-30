@@ -22,5 +22,11 @@
     "symbol": "processesPanelOp",
     "tool": "dock_processes_panel",
     "action_key": "processes.panel"
+  },
+  {
+    "module": "./workspace-tabs.mjs",
+    "symbol": "workspaceTabsOp",
+    "tool": "dock_workspace_tabs",
+    "action_key": "workspace.tabs"
   }
 ]
