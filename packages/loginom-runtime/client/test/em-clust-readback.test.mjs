@@ -1,6 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {emClustConfigurationReadback} from '../lib/em-clust-readback.mjs';
+import {nodeApplyResultSchema} from '../lib/node-result-schema.mjs';
+import {compactNodeResult,userResultSchema} from '../lib/user-results.mjs';
 
 const node = {document_id:'document',workflow_id:'workflow',node_id:'em'};
 const source = {node:{...node,node_id:'source'},input:0,output:0};
@@ -53,4 +56,39 @@ test('apply requires a fresh execution identity along with verified Cancel',()=>
  const input = receipts('apply');
  delete input.phases.at(-1).value.execution_id;
  assert.throws(()=>emClustConfigurationReadback(input),/execution identity/);
+});
+
+function completedResult(mode) {
+ const input = receipts(mode);
+ const readback = emClustConfigurationReadback(input);
+ return {
+  operation_id:input.operation_id,status:'SUCCEEDED',effect_possible:true,cleanup_complete:true,node:input.node,
+  phases:input.phases.map(({phase,status,receipt_id})=>({phase,status,receipt_id,effect_possible:false})),
+  configuration:{status:'applied',readback},execution:{status:'completed',execution_id:'execute-2'},
+  output:{status:'complete',evidence_ref:'operation:read',ports:[]},package_saved:false,warnings:[],
+ };
+}
+
+test('fixed Execute publishes the observed EM settings and separate Teach evidence to the client',()=>{
+ const result = completedResult('fixed');
+ const reply = compactNodeResult({operation_id:result.operation_id,state:'settled',outcome:{status:result.status,output:result}});
+ const validator = new AjvJsonSchemaValidator();
+ for(const [schema,value] of [[nodeApplyResultSchema,result],[userResultSchema,reply]]) {
+  const validated = validator.getValidator(schema)(value);
+  assert.equal(validated.valid,true,validated.errorMessage);
+ }
+ assert.deepEqual(reply.configuration.readback,result.configuration.readback);
+ assert.equal(reply.configuration.readback.training.execution_id,'teach-1');
+ result.configuration.readback.independent_variables = false;
+ assert.equal(validator.getValidator(nodeApplyResultSchema)(result).valid,false);
+});
+
+test('saved EM Apply publishes Cancel and Execute evidence without a Teach result',()=>{
+ const result = completedResult('apply');
+ const validator = new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema);
+ const validated = validator(result);
+ assert.equal(validated.valid,true,validated.errorMessage);
+ assert.deepEqual(result.configuration.readback.training,{status:'not_requested'});
+ result.configuration.readback.training = completedResult('fixed').configuration.readback.training;
+ assert.equal(validator(result).valid,false);
 });
