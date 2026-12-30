@@ -1053,9 +1053,9 @@ test('node_finish caption refusal is public NODE_LABEL_NOT_PRESERVED, never NODE
  const validation=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema)(result);assert.equal(validation.valid,true,validation.errorMessage);
 });
 
-test('SONN Apply requires cancellation of the inspected settings and reports the executed source without training', async () => {
+test('SONN Apply requires cancellation of the inspected settings and reports the executed source without training', async t => {
  const {createSonnNodeSupport}=await import('../lib/sonn-node.mjs');
- const run=async commit=>{
+ const run=async closeOverrides=>{
   const f=fixture(),p=request(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
   const source={node:{...node,node_id:'source'},input:0,output:0};
   p.target={kind:'existing',type:'datamining.sonn',ref:node};p.mode='apply';
@@ -1064,22 +1064,44 @@ test('SONN Apply requires cancellation of the inspected settings and reports the
   f.drivers.configureCalculator=async()=>({verified:true,cleanup_complete:true,configuration:{
    verified:true,mode:'apply',node_context:node,fields:[{name:'X',usage_type:3}],size_x:3,seed:42,normalization:'none'},
    validation:{status:'accepted_by_loginom_next'}});
-  f.drivers.finish=async()=>({verified:true,cleanup_complete:true,mode:commit?'done':'close',
-   settings_applied:commit,draft_discarded:!commit,execution_started:false});
+  f.drivers.finish=async()=>({verified:true,cleanup_complete:true,mode:'close',
+   settings_applied:false,draft_discarded:true,execution_started:false,execution_id:null,...closeOverrides});
   f.drivers.mapPorts=async()=>({verified:true,cleanup_complete:true,deferred_schema:true});
-  f.drivers.finishGraph=async mode=>({verified:true,cleanup_complete:true,mode,settings_applied:false,execution_id:'execution1',
-   sonn_source:source,sonn_source_execution_id:'source-execution'});
+  f.drivers.finishGraph=async(mode,ctx)=>{
+   assert.deepEqual(ctx.node,node);
+   f.calls.push('graph:'+mode);
+   return {verified:true,cleanup_complete:true,mode,settings_applied:false,execution_id:'execution1',
+    sonn_source:source,sonn_source_execution_id:'source-execution'};
+  };
   f.drivers.readOutput=async()=>({verified:true,cleanup_complete:true,status:'complete',evidence_ref:'evidence1',
    execution_id:'execution1',ports:[0,1].map(port=>({port,fresh:true,row_count:0,schema:[],sample:[]}))});
-  return {result:await f.run(p),source};
+  return {result:await f.run(p),source,node,calls:f.calls};
  };
- const {result,source}=await run(false);
+ const {result,source,node,calls}=await run();
  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(result.node,node);
  assert.deepEqual(result.configuration.readback.training,{status:'not_requested'});
  assert.deepEqual(result.configuration.readback.source,source);
  assert.equal(result.configuration.readback.source_execution_id,'source-execution');
  assert.equal(result.configuration.readback.execution_id,'execution1');
- assert.match((await run(true)).result.error.message,/must discard/);
+ assert.deepEqual(result.execution,{status:'completed',execution_id:'execution1'});
+ assert.equal(result.output.execution_id,'execution1');
+ assert.deepEqual(result.output.ports.map(({port})=>port),[0,1]);
+ assert.deepEqual(calls.filter(call=>call.startsWith('graph:')),['graph:execute']);
+ for(const [name,overrides] of [
+  ['Done instead of Close',{mode:'done'}],
+  ['settings applied',{settings_applied:true}],
+  ['discard unproved',{draft_discarded:undefined}],
+  ['execution started',{execution_started:true}],
+  ['execution identity present',{execution_id:'unexpected-execution'}],
+ ]) await t.test('refuses '+name,async()=>{
+  const {result:refusal,calls}=await run(overrides);
+  assert.equal(refusal.status,'AMBIGUOUS');
+  assert.equal(refusal.pending_phase,'node_finish');
+  assert.equal(refusal.error.code,'NODE_APPLY_STOPPED');
+  assert.match(refusal.error.message,/must discard/);
+  assert.ok(!calls.some(call=>call.startsWith('graph:')));
+ });
 });
 
 async function savedSonnFixture({normType=0,topology='1D',featureType='real',normalizedField='X',fault}={}) {
