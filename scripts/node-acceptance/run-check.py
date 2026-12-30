@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Quiet, detached live acceptance runner. Python 3 standard library only."""
+"""Quiet, detached live acceptance runner. XML scenarios use their fixture oracles."""
 import argparse
 import copy
 import csv
@@ -174,6 +174,339 @@ def validate_isolated_firebird_target(db_spec, db_file, backup_file):
     if not backup_file.strip().lower().endswith('.fbk') or Path(backup_file).resolve() == resolved_db:
         raise RuntimeError('FIREBIRD_TARGET_NOT_ISOLATED')
     return int(match.group(1)), str(resolved_db)
+
+
+def verify_xml_export_bytes(payload, contract):
+    from codecs import BOM_UTF8
+    from xml.etree import ElementTree
+
+    assert 0 < len(payload) <= 16 * 1024 * 1024 and payload.startswith(BOM_UTF8), 'XML_EXPORT_BOM'
+    text = payload.decode('utf-8-sig')
+    assert not re.search(r'<!DOCTYPE', text), 'XML_EXPORT_DTD_FORBIDDEN'
+    declaration = re.match(r'<\?xml\s+[^?]*\?>', text)
+    encoding = re.search(r"""\bencoding\s*=\s*['"]([^'"]+)['"]""", declaration[0]) if declaration else None
+    assert not encoding or encoding[1].casefold() == 'utf-8', 'XML_EXPORT_ENCODING'
+    check = subprocess.run(['xmllint', '--nonet', '--noout', '--schema', contract['schema'], '-'],
+                           input=payload, capture_output=True, timeout=30)
+    assert check.returncode == 0, 'XML_EXPORT_XSD_INVALID'
+    root = ElementTree.fromstring(payload)
+    settings = contract['settings']
+    def qname(name):
+        return f'{{{settings["namespace"]}}}{name}'
+    rows = root.findall(qname('Row'))
+    wanted = contract['file']['rows']
+    assert root.tag == qname(settings['root']) and len(rows) == len(root) == len(wanted), 'XML_EXPORT_STRUCTURE'
+    assert not rows or all(re.fullmatch(r'\r?\n[ \t]+', gap or '')
+                           for gap in [root.text, *(row.tail for row in rows[:-1])]), 'XML_EXPORT_INDENT'
+    nil = '{http://www.w3.org/2001/XMLSchema-instance}nil'
+    for row, want in zip(rows, wanted):
+        occurred = row.findtext(f'{qname("Timing")}/{qname("Value")}')
+        amount = row.find(f'{qname("Details")}/{qname("Value")}')
+        assert int(row.attrib['Id']) == want['@Id'] and row.get('Text') == want['@Text'], 'XML_EXPORT_ATTRIBUTES'
+        assert (occurred == want['Timing/Value'] or
+                re.fullmatch(re.escape(want['Timing/Value'].split('.')[0]) + r'(?:\.0+)?', occurred or '')
+                and want['Timing/Value'].endswith('.000')), 'XML_EXPORT_DATETIME'
+        if want['Details/Value'] is None:
+            assert amount.get(nil) in ('true', '1') and not amount.text, 'XML_EXPORT_NULL'
+        else:
+            assert amount.get(nil) not in ('true', '1') and Decimal(amount.text) == Decimal(want['Details/Value']), 'XML_EXPORT_AMOUNT'
+        assert row.find(f'{qname("Details")}/{qname("Date")}') is None, 'XML_EXPORT_UNMAPPED_DATE'
+
+    # XSD and parsed cells do not distinguish literal quotes from escaped ones.
+    attributes = re.findall(r"""\sText\s*=\s*(?:"([^"]*)"|'([^']*)')""", text)
+    assert len(attributes) == sum(row['@Text'] is not None for row in wanted), 'XML_EXPORT_TEXT_ATTRIBUTES'
+    assert all(not re.search(r"""[\t\r\n"']""", double or single) for double, single in attributes), 'XML_EXPORT_RAW_ESCAPES'
+    return dict(bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+
+
+def verify_generated_xml(data, schema_path, stage):
+    from lxml import etree
+
+    schema = etree.XMLSchema(etree.parse(schema_path))
+    oracle = runpy.run_path(str(Path(schema_path).parents[1] / 'oracle.py'))
+    parse = oracle['parsed_content']
+    docs = stage['documents']
+    mode = stage['mode']
+    assert mode in ('by_group', 'single', 'per_row'), 'XML_GROUP_MODE'
+    keys = [('XML', 'string'), ('ID', 'string')] if mode == 'by_group' else [('ID', 'integer'), ('XML', 'string')]
+    assert [(c.get('name'), c.get('label'), c.get('type')) for c in data['schema']] == [
+        (name, name, kind) for name, kind in keys], 'XML_GENERATION_SCHEMA'
+    assert data.get('sample_complete') is True and data.get('row_count') == len(data['sample']) == len(docs), 'XML_DOCUMENT_COUNT'
+    assert data.get('precision', {}).get('numbers_verified') is True, 'XML_ID_PRECISION'
+    actual = []
+    for row in data['sample']:
+        assert len(row) == len(keys), 'XML_DOCUMENT_ROW_SHAPE'
+        values = {}
+        for (name, kind), cell in zip(keys, row):
+            value = cell.get('value')
+            assert cell.get('type') == kind and cell.get('is_null') is False, 'XML_DOCUMENT_CELL'
+            if kind == 'integer':
+                assert re.fullmatch(r'-?[0-9]+', str(value)), 'XML_ROW_ID'
+                value = int(value)
+            else:
+                assert isinstance(value, str) and not cell.get('truncated'), 'XML_DOCUMENT_CELL'
+            values[name] = value
+        actual.append(values)
+    ids = [row['ID'] for row in actual]
+    if mode == 'by_group':
+        expected = {doc['id']: doc['xml'] for doc in docs}
+        assert len(ids) == len(set(ids)) and set(ids) == set(expected), 'XML_GROUP_IDS'
+        expected_documents = [expected[id] for id in ids]
+    else:
+        if mode == 'per_row' and ids:
+            base = ids[0]
+            assert base in (0, 1) and ids == [doc['source_row'] - 1 + base for doc in docs], 'XML_ROW_IDS'
+        expected_documents = [doc['xml'] for doc in docs]
+    for row, expected_xml in zip(actual, expected_documents):
+        try:
+            matches = parse(row['XML'], schema) == parse(expected_xml, schema)
+        except (ValueError, etree.LxmlError):
+            matches = False
+        assert matches, 'XML_DOCUMENT_CONTENT'
+
+
+def verify_extracted_xml(ports, stage, native=None):
+    assert native is not None, 'XML_EXTRACT_NATIVE_DIAGNOSTICS_UNCONFIRMED'
+    assert len(ports) == 2, 'XML_EXTRACT_TWO_PORTS'
+    assert [port.get('port') for port in ports] == [0, 1], 'XML_EXTRACT_PORT_ROLES'
+    for port, schema, table in zip(ports, native['schemas'], stage['outputs'], strict=True):
+        assert [(c.get('name'), c.get('label'), c.get('type')) for c in port['schema']] == [
+            (c['name'], c['label'], c['type']) for c in schema], 'XML_EXTRACT_NATIVE_SCHEMA'
+        assert (port.get('sample_complete') is True and port.get('precision', {}).get('numbers_verified') is True
+                and port['row_count'] == len(port['sample']) == len(table['rows'])), 'XML_EXTRACT_COVERAGE'
+        for row, expected in zip(port['sample'], table['rows'], strict=True):
+            assert len(row) == len(schema) and all(c.get('is_null') is False for c in row), 'XML_EXTRACT_ROW'
+            if port['port'] == 0:
+                assert all(c.get('type') == spec['type'] and re.fullmatch(r'-?[0-9]+', str(c.get('value')))
+                           and int(c['value']) == value
+                           for c, spec, value in zip(row, schema, expected, strict=True)), 'XML_EXTRACT_DATASET'
+            else:
+                ids, code, description = row[:-2], row[-2], row[-1]
+                category = expected[-1]
+                assert all(c.get('type') == 'integer' and re.fullmatch(r'-?[0-9]+', str(c.get('value')))
+                           and int(c['value']) == value for c, value in zip(ids, expected[:-1], strict=True)), 'XML_EXTRACT_ID'
+                assert (code.get('type') == 'integer' and str(code.get('value')) == str(native['codes'][category])
+                        and description.get('type') == 'string' and isinstance(description.get('value'), str)
+                        and re.fullmatch(native['descriptions'][category], description['value'])), 'XML_EXTRACT_ERROR_DATA'
+
+
+def xml_fixture(path):
+    payload = path.read_bytes()
+    return dict(bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+
+
+def verify_xml_upload(history, destination, fixture):
+    preparations = {event.get('operation_id'): event for event in history
+                    if event.get('phase') == 'artifact_delivery_prepared' and event.get('destination') == destination}
+    matches = []
+    for event in history:
+        if event.get('phase') != 'artifact_delivery_completed':
+            continue
+        prepared = preparations.get(event.get('operation_id'))
+        delivered = event.get('result', {})
+        if prepared and delivered.get('destination') == destination:
+            assert (prepared.get('artifact_id') and delivered.get('upload_operation_id')
+                    and delivered.get('verification_id') and delivered.get('status') == 'SUCCEEDED'
+                    and all(delivered.get(k) is True for k in ('cleanup_complete', 'upload_completion_verified'))
+                    and all(prepared.get(k) == delivered.get(k) == v for k, v in fixture.items())), 'XML_UPLOAD_LINEAGE'
+            matches.append(dict(destination=destination, **fixture, artifact_id=prepared['artifact_id'],
+                                upload_operation_id=delivered['upload_operation_id']))
+    assert len(matches) == 1, 'XML_UPLOAD_LINEAGE'
+    return matches[0]
+
+
+def verify_xml_xsd(replies, history, node, fixture):
+    def scoped(action):
+        return [r['output'] for r in replies if r.get('action_key') == action and r.get('status') == 'SUCCEEDED'
+                and r.get('cleanup_complete') is True and r.get('output', {}).get('package_saved') is False
+                and all(r['output'].get(k) == node[k] for k in ('document_id', 'workflow_id'))]
+    links = [o['link'] for o in scoped('connection.xsd.scenario') if o.get('action') == 'link_xsd'
+             and o.get('link', {}).get('target_node_id') == node['node_id']]
+    assert links and all(link == links[0] for link in links), 'XML_XSD_LINK'
+    link = links[-1]
+    assert (link.get('link_id') and link.get('source_port') == 'Output_Connection-0'
+            and re.fullmatch(r'Input_Connection-[0-9]+', link.get('target_port', ''))), 'XML_XSD_LINK_PORT'
+    references = {o['connection_id'] for o in scoped('connection.card')
+                  if o.get('action') == 'add_reference' and o.get('provider') == 'xsd'
+                  and o.get('node_id') == link.get('source_node_id') and o.get('port') == link['source_port']}
+    assert len(references) == 1, 'XML_XSD_REFERENCE'
+    connection_id = next(iter(references))
+    cards = [o['settings']['files'] for o in scoped('connection.xsd') if o.get('connection_id') == connection_id
+             and isinstance(o.get('settings', {}).get('files'), list)]
+    assert cards and len(cards[-1]) == 1, 'XML_XSD_CARD_FILES'
+    return dict(connection_id=connection_id, link=link, file=verify_xml_upload(history, cards[-1][0], fixture))
+
+
+def xml_phase_ports(replies, node, execution_id, indices):
+    found = {}
+    for reply in replies:
+        if (reply.get('node') != node or reply.get('status') != 'SUCCEEDED'
+                or reply.get('execution', {}).get('status') != 'completed'
+                or reply['execution'].get('execution_id') != execution_id):
+            continue
+        for port in reply.get('output', {}).get('ports', []):
+            index = port.get('port')
+            if index not in indices or port.get('sample_complete') is not True:
+                continue
+            assert (reply.get('cleanup_complete') is True and port_path(reply, port)
+                    and port.get('port_guid') and port.get('fresh') is True
+                    and port.get('execution_id') == execution_id
+                    and port.get('row_count') == len(port.get('sample', []))), 'XML_PORT_OWNERSHIP'
+            if index in found:
+                fields = ('port_guid', 'schema', 'row_count', 'sample')
+                assert all(port.get(key) == found[index].get(key) for key in fields), 'XML_PORT_READ_CHANGED'
+            found[index] = port
+    assert (set(found) == set(indices) and
+            len({p['port_guid'] for p in found.values()}) == len(indices)), 'XML_PHASE_PORTS'
+    return [found[i] for i in indices]
+
+
+def xml_native_processes(events, node):
+    seen = {}
+    for event in events:
+        inventory = event.get('outcome', {}).get('output', {}).get('node_processes', {})
+        context = inventory.get('node_context', {})
+        if not (all(inventory.get(key) is True for key in ('verified', 'show_completed', 'inventory_complete'))
+                and context.get('verified') is True and all(context.get(key) == value for key, value in node.items())):
+            continue
+        root = inventory.get('root_id')
+        assert root, 'XML_PROCESS_ROOT_MISSING'
+        for process in inventory['processes']:
+            owner = process.get('owner', {})
+            if (owner.get('verified') is not True or owner.get('node_id') != node['node_id']
+                    or owner.get('source') != 'native_process_model_identity'):
+                continue
+            assert process.get('process_id') and process.get('record_id'), 'XML_PROCESS_ID_MISSING'
+            key = (root, process['process_id'], process['record_id'])
+            seen[key] = process
+    return seen
+
+
+def xml_execution_receipt(events, operation_id, execution_id):
+    proofs = [receipt['value'] for event in events
+              if event.get('operation_id') == operation_id and event.get('phase') == 'node_phase_completed'
+              and (receipt := event.get('receipt', {})).get('phase') == 'execute'
+              and receipt.get('status') == 'verified' and receipt.get('receipt_id')
+              and receipt.get('value', {}).get('execution_id') == execution_id]
+    assert (len(proofs) == 1 and proofs[0].get('status') == 'completed'
+            and all(proofs[0].get(k) is True for k in ('verified', 'cleanup_complete', 'owner_verified'))), 'XML_EXECUTION_PHASE'
+    return proofs[0]
+
+
+def verify_xml_export_execution(replies, history, destination, facts):
+    matching = {}
+    for receipt in replies:
+        execution = receipt.get('execution', {})
+        output = receipt.get('output', {})
+        files = output.get('file_artifacts', [])
+        if not any(f.get('destination') == destination for f in files):
+            continue
+        node = {key: receipt.get('node', {}).get(key) for key in ('document_id', 'workflow_id', 'node_id')}
+        execution_id = execution.get('execution_id')
+        assert (receipt.get('status') == 'SUCCEEDED' and receipt.get('cleanup_complete') is True
+                and all(node.values()) and execution.get('status') == 'completed' and execution_id
+                and receipt.get('operation_id') and len(files) == 1), 'XML_EXPORT_EXECUTION_RECEIPT'
+        file = files[0]
+        assert (file.get('execution_id') == execution_id and file.get('artifact_id') and file.get('verification_id')
+                and file.get('freshness_basis') == 'native_absence_check_and_completed_execution'
+                and all(file.get(key) == value for key, value in facts.items())), 'XML_EXPORT_FILE_RECEIPT'
+        matching[(tuple(node.values()), execution_id)] = (node, execution_id, receipt['operation_id'])
+    assert len(matching) == 1, 'XML_EXPORT_EXECUTION_RECEIPT'
+    node, execution_id, operation_id = next(iter(matching.values()))
+    execution = xml_execution_receipt(history, operation_id, execution_id)
+    native = xml_native_processes(history, node)
+    assert len(native) == 1, 'XML_EXPORT_NATIVE_EXECUTION'
+    (root, pid, record), process = next(iter(native.items()))
+    assert (process.get('state') == 'completed' and process.get('error') is False
+            and execution_id == f"{node['document_id']}:{root}:{pid.split('.')[0]}"
+            and execution.get('process_record_id') == record), 'XML_EXPORT_NATIVE_EXECUTION'
+    return node
+
+
+def verify_xml_stage_source(history, operation, node, target, fixture):
+    before = next(i for i, e in enumerate(history) if e.get('operation_id') == operation
+                  and e.get('phase') == 'node_phase_completed' and e.get('receipt', {}).get('phase') == 'execute')
+    earlier = history[:before]
+    if target == 'imports.xml':
+        source_operation = operation
+        source_node = node
+    else:
+        graphs = [e['target_state']['final_graph'] for e in earlier if e.get('operation_id') == operation
+                  and e.get('phase') == 'node_target_checkpoint' and e.get('target_state', {}).get('completed') is True]
+        assert graphs and graphs[-1].get('complete') is True, 'XML_STAGE_GRAPH_MISSING'
+        graph = graphs[-1]
+        links = [l for l in graph['links'] if l['target'] == node['node_id']]
+        assert len(links) == 1 and links[0]['input'] == links[0]['output'] == 0, 'XML_STAGE_DATA_LINK'
+        sources = [n['ref'] for n in graph['nodes'] if n['ref']['node_id'] == links[0]['source'] and n['type'] == 'imports.text']
+        assert len(sources) == 1, 'XML_STAGE_SOURCE_NODE'
+        source_node = sources[0]
+        targeted = [e['operation_id'] for e in earlier if e.get('phase') == 'node_phase_completed'
+                    and (r := e.get('receipt', {})).get('phase') == 'target'
+                    and r.get('status') == 'verified' and r.get('value', {}).get('node') == source_node]
+        verified_sources = {e['operation_id'] for e in earlier if e.get('phase') == 'node_phase_completed'
+                            and (r := e.get('receipt', {})).get('phase') == 'source'
+                            and r.get('status') == 'verified' and r.get('value', {}).get('source', {}).get('destination')}
+        source_operation = next((op for op in reversed(targeted) if op in verified_sources), None)
+    profiles = [r['value']['source'] for e in earlier if e.get('operation_id') == source_operation
+                and e.get('phase') == 'node_phase_completed' and (r := e.get('receipt', {})).get('phase') == 'source'
+                and r.get('status') == 'verified' and r.get('value', {}).get('source', {}).get('destination')]
+    assert len(profiles) == 1 and all(profiles[0].get(k) == v for k, v in fixture.items()), 'XML_STAGE_SOURCE'
+    upload = verify_xml_upload(earlier, profiles[0]['destination'], fixture)
+    assert all(upload[k] == profiles[0].get(k) for k in ('artifact_id', 'upload_operation_id')), 'XML_STAGE_SOURCE_RECEIPTS'
+    return source_node, upload
+
+
+def verify_xml_table_stages(expected, replies, history, fixture_dir):
+    plan = expected['xml_table']
+    target = plan['target']
+    applies = {event.get('operation_id'): event['request'] for event in history
+               if event.get('phase') == 'node_apply_prepared' and event.get('request', {}).get('target', {}).get('type') == target}
+    stages = {}
+    for reply in replies:
+        operation = reply.get('operation_id')
+        request = applies.get(operation)
+        if not request or request.get('finish') != 'execute' or request.get('parameters', {}).get('execution_policy') == 'existing':
+            continue
+        execution = reply.get('execution', {})
+        if reply.get('status') == 'SUCCEEDED' and execution.get('status') == 'completed':
+            stages.setdefault(execution.get('execution_id'), reply)
+    assert len(stages) == len(plan['stages']) and all(stages), 'XML_STAGE_COUNT'
+    node = next(iter(stages.values())).get('node')
+    assert node and all(node.get(k) for k in ('node_id', 'document_id', 'workflow_id')), 'XML_NODE_IDENTITY'
+    native = xml_native_processes(history, node)
+    assert len(native) == len(stages), 'XML_HIDDEN_EXECUTIONS'
+    for (execution_id, reply), stage in zip(stages.items(), plan['stages']):
+        assert node == reply.get('node'), 'XML_NODE_RECREATED'
+        proof = xml_execution_receipt(history, reply['operation_id'], execution_id)
+        owned = [p for (root, pid, record), p in native.items()
+                 if record == proof.get('process_record_id')
+                 and execution_id == f"{node['document_id']}:{root}:{pid.split('.')[0]}"]
+        assert len(owned) == 1 and owned[0].get('state') == 'completed' and owned[0].get('error') is False, 'XML_EXECUTION_OWNER'
+        ports = xml_phase_ports(replies, node, execution_id, [o['output_port'] for o in expected['outputs']])
+        source, stage['input'] = verify_xml_stage_source(history, reply['operation_id'], node, target,
+                                                        xml_fixture(fixture_dir / stage['source']))
+        assert plan.setdefault('source_node_id', source['node_id']) == source['node_id'], 'XML_STAGE_SOURCE_RECREATED'
+        if target == 'integration.data_to_xml':
+            verify_generated_xml(ports[0], plan['schema'], stage)
+        elif target == 'integration.extract_xml':
+            verify_extracted_xml(ports, stage, plan.get('native_diagnostics'))
+    plan['owner'] = node
+    return ports
+
+
+def xml_export_snapshot(archive, directory, contract):
+    from stat import S_IFLNK, S_IFMT
+
+    prefix = Path(directory).name + '/'
+    target = prefix + contract['file']['destination']
+    with ZipFile(archive) as zipped:
+        entries = zipped.infolist()
+        assert {e.filename for e in entries} == {prefix, target} and len(entries) == 2, 'XML_EXPORT_DIRECTORY_DIFF'
+        assert (zipped.getinfo(prefix).is_dir() and
+                all(S_IFMT(e.external_attr >> 16) != S_IFLNK for e in entries)), 'XML_EXPORT_DIRECTORY_TYPE'
+        entry = zipped.getinfo(target)
+        assert 0 < entry.file_size <= 16 * 1024 * 1024, 'XML_EXPORT_FILE_SIZE'
+        return verify_xml_export_bytes(zipped.read(entry), contract)
 
 
 def load_pre_external_effects(spec, package):
@@ -402,6 +735,17 @@ def restore_source_modes(source):
 
 
 def scenario(name, case_root=None, *, cases=None):
+    xml_inputs = {
+        'imports-xml': ['orders.xml', 'schema.xsd'],
+        'exports-xml': ['xml-source.csv', 'schema.xsd'],
+        'integration-datatoxml': ['orders.csv', 'orders-replaced.csv', 'order.xsd'],
+        'integration-extractxml': ['documents.csv', 'corrected.csv', 'order.xsd'],
+    }
+    if name in xml_inputs and not cases and not case_root:
+        src = REPO / 'docs/node-development/nodes' / name / 'acceptance'
+        return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
+                    input_files=xml_inputs[name], no_csv=True, xml_case=name,
+                    oracle=src / 'oracle.py')
     if re.fullmatch(r'read-(?:no-rerun|wait-running)(?:-[123])?', name) and not case_root:
         kind = 'read-wait-running' if name.startswith('read-wait') else 'read-no-rerun'
         src = REPO / 'scripts/node-acceptance/scenarios' / kind
@@ -1946,6 +2290,39 @@ def expected_for(case, package, cold=False):
     if case.get('tree_stage1'):
         return expected_stage1_tree(case, package)
     src = case['source']
+    if case.get('xml_case') == 'imports-xml':
+        expected = read(src / 'expected.json')
+        expected['outputs'][0]['output_port'] = 0
+        return dict(expected, package_path=package,
+                    xml_table=dict(target='imports.xml', stages=[dict(source='orders.xml')]))
+    if case.get('xml_case') == 'integration-extractxml':
+        reference = read(src / 'expected.json')
+        target = 'integration.extract_xml'
+        stages = [reference['scenarios'][mode] for mode in ('continue', 'replacement')]
+        # The frozen oracle names logical fields. Native completion codes have
+        # yet to be captured with a working XSD input.
+        outputs = [dict(output_node_type=target, output_port=i, ordered=True, column_order='exact',
+                        columns=table['columns'],
+                        rows=[dict(zip((c['name'] for c in table['columns']), values)) for values in table['rows']])
+                   for i, table in enumerate(stages[-1]['outputs'])]
+        return dict(package_path=package, nodes=[dict(type=target)], outputs=outputs,
+                    xml_table=dict(target=target, stages=stages, schema=str(case['data'] / 'order.xsd')))
+    if case.get('xml_case') == 'integration-datatoxml':
+        reference = read(src / 'expected.json')
+        target = 'integration.data_to_xml'
+        stages = [dict(source=name, mode='by_group', documents=reference['cases'][name]['by_group'])
+                  for name in ('orders.csv', 'orders-replaced.csv')]
+        output = dict(output_node_type=target, output_port=0, column_order='exact',
+                      columns=[dict(name=name, type='string') for name in ('XML', 'ID')],
+                      rows=[dict(XML=doc['xml'], ID=doc['id']) for doc in stages[-1]['documents']])
+        return dict(package_path=package, nodes=[dict(type=target)], outputs=[output],
+                    xml_table=dict(target=target, stages=stages, schema=str(case['data'] / 'order.xsd')))
+    if case.get('xml_case') == 'exports-xml':
+        expected = read(src / 'expected.json')
+        file, = [f for f in expected['files'] if f['case'] == 'xml-source']
+        return dict(package_path=package, nodes=expected['nodes'], outputs=[],
+                    xml_export=dict(file=file, settings=expected['xml'], effects=expected['external_effects'],
+                                    schema=str(case['data'] / expected['xml']['schema'])))
     if case.get('rest_query_initial'):
         return rest_query_expected(case, package)
     if case.get('tree_only'):
@@ -3834,6 +4211,23 @@ class Runner:
         self.current['fs-bytes'] = phase + ' PASS'
         return folder / phase / 'files.zip'
 
+    def xml_export_storage(self, folder, login, build, phase):
+        parent = self.out.name + '-' + folder.parent.name + '-xml'
+        directory = login['package_directory'].rstrip('/') + '/' + parent + '/output'
+        config = dict(login=login, books=[], overwrite='reject')
+        if phase == 'xml-export-before':
+            # The seeder refuses a pre-existing parent and creates its only child empty.
+            config['text_folders'] = dict(parent=parent, children=['output'])
+        else:
+            config['fs_audit'] = directory
+        write(folder / (phase + '.json'), config)
+        self.phase(phase, [build / 'resources/loginom/bin/node',
+                          REPO / 'scripts/node-acceptance/exports-excel-modes.mjs',
+                          build / 'resources/loginom', folder / (phase + '.json'), folder / phase], folder, timeout=300)
+        proof = read(folder / phase / 'result.json')
+        assert all(proof['cleanup'].get(k) is True for k in ['package_closed', 'logged_out']), 'XML_STORAGE_CLEANUP'
+        return directory, folder / phase / 'files.zip'
+
     def source_dir(self, spec, login):
         # The one server directory whose paths the task receives for its sources.
         if spec.get('text_mask') or spec.get('excel_multi'): return self.text_mask_directory(login, spec.get('excel_multi'))
@@ -3944,6 +4338,14 @@ class Runner:
         source_dir = self.source_dir(spec, login)
         if spec.get('text_folder_masks'): prompt = prompt.replace('{{SOURCE_DIR}}', source_dir)
         expected = bind_source_dir(expected_for(spec, package), source_dir)
+        if spec.get('xml_case'):
+            self.phase('fixture-oracle', [sys.executable, '-B', spec['oracle'], '--check'], folder, timeout=60)
+        if xml_export := expected.get('xml_export'):
+            directory, _ = self.xml_export_storage(folder, login, build, 'xml-export-before')
+            name = xml_export['file']['destination']
+            xml_export['destination'] = directory + '/' + name
+            assert prompt.count(name) == 1, 'XML_EXPORT_TASK_DESTINATION'
+            prompt = prompt.replace(name, xml_export['destination'])
         if spec.get('tree_stage1') or spec.get('excel_auto') or spec.get('reference_stage1') or (case in DW_SCENARIOS and spec.get('oracle')):
             self.phase('fixture-oracle', [sys.executable, '-B', spec['oracle'], '--check'], folder, timeout=60)
         if spec.get('lgd_empty_variant') or spec.get('lgd_export_compression'):
@@ -4608,6 +5010,35 @@ class Runner:
             assert self.current.get('tree-read') == 'PASS', 'TREE_READ_MISSING'
             self.current['csv'] = '— (tree)'
             return session, expected, None, None
+        if spec.get('xml_case'):
+            saves = [line for line, reply in replies if save_confirmed(spec, reply, package)]
+            assert saves, 'SAVE_NOT_CONFIRMED'
+            completed = [reply for line, reply in replies if line < saves[-1]]
+            history = [event for log in profile.rglob('execution-events.jsonl')
+                       for _, event in strict_jsonl_records(log, 'XML_MAIN_JOURNAL')]
+            if xml_table := expected.get('xml_table'):
+                read_ports = verify_xml_table_stages(expected, completed, history, spec['data'])
+                schema = spec['data'] / spec['input_files'][-1]
+                xml_table['xsd'] = verify_xml_xsd(completed, history, xml_table['owner'], xml_fixture(schema))
+                if spec['xml_case'] == 'imports-xml':
+                    write(folder / 'xml-main-port.json', read_ports[0])
+                    self.phase('xml-main-oracle', [build / 'resources/loginom/bin/node',
+                               REPO / 'scripts/node-acceptance/expected-outputs.mjs', 'xml-import',
+                               folder / 'expected.json', folder / 'xml-main-port.json'], folder, timeout=60)
+                write(folder / 'expected.json', expected)
+        if xml_export:
+            directory, snapshot = self.xml_export_storage(folder, login, build, 'xml-export-after')
+            facts = xml_export_snapshot(snapshot, directory, xml_export)
+            xml_export['owner'] = verify_xml_export_execution(completed, history, xml_export['destination'], facts)
+            xml_export['xsd'] = verify_xml_xsd(completed, history, xml_export['owner'], xml_fixture(Path(xml_export['schema'])))
+            export = next(reply for reply in completed if reply.get('node') == xml_export['owner']
+                          and any(f.get('destination') == xml_export['destination'] for f in reply.get('output', {}).get('file_artifacts', [])))
+            source, xml_export['input'] = verify_xml_stage_source(
+                history, export['operation_id'], xml_export['owner'], 'exports.xml',
+                xml_fixture(spec['data'] / xml_export['file']['input']))
+            xml_export['source_node_id'] = source['node_id']
+            xml_export['actual_bytes'] = facts
+            write(folder / 'expected.json', expected)
         if should_skip_csv_export(spec, expected):
             assert any(save_confirmed(spec, o, package) for _, o in replies), 'SAVE_NOT_CONFIRMED'
             if case == 'control-execnode':
@@ -5057,6 +5488,8 @@ class Runner:
                     (profile / 'data/auth.json').symlink_to(AUTH)
                     write(profile / 'config/loginom-ai-agent.json', model_profile_config(self.model_id, self.model_variant) if self.model_id in SUPPORTED_MODELS else {'provider': {'openai': {'models': {'gpt-6.1-sol': {'name': 'GPT-6.1 Sol', 'reasoning': True, 'tool_call': True, 'limit': {'context': 400000, 'output': 128000}, 'variants': {'medium': {'reasoningEffort': 'medium'}}}}}}})
                     spec = scenario(case, self.options.get('case_root'), cases=self.options.get('cases'))
+                    if spec.get('xml_case') and not self.options.get('cold'):
+                        raise RuntimeError('XML_COLD_REQUIRED')
                     if spec.get('fs_case') == 'paths':
                         r['package'] = self.fs_directory('paths', login) + '/original/paths.lgp'
                     private_seed = stage1_source_package(spec, self.options['pair'])
@@ -5209,6 +5642,8 @@ class Runner:
                             cold_expected = stage / 'expected-cold.json'
                             write(cold_expected, cold_columns_by_name(expected, case))
                         cold_config = {'loginom_url': login['url'], 'workflow_profile': {'loginom_user': login['username'], 'password': login['password'], 'passwordless_login': login.get('passwordless_login', False)}}
+                        if spec.get('xml_case'):
+                            cold_config['workflow_profile']['package_directory'] = login['package_directory']
                         cold_secrets = [secret for secret in self.external_secrets if secret != dw_password]
                         if cold_secrets:
                             cold_config['external_secrets'] = cold_secrets
@@ -5231,6 +5666,12 @@ class Runner:
                         assert all(cold['cleanup'].get(k) is True for k in ['package_closed', 'logged_out']), 'COLD_CLEANUP_UNCONFIRMED'
                         if case == 'control-execnode':
                             assert r.get('execnode_warm') and cold.get('execnode_identity') == r['execnode_warm'], 'COLD_EXECNODE_IDENTITY_CHANGED'
+                        if xml_export := expected.get('xml_export'):
+                            assert cold.get('xml_export_audit') == {
+                                **xml_export['actual_bytes'], 'destination': xml_export['destination'],
+                                'cold_exports_executed': 0,
+                            }, 'XML_EXPORT_COLD_BYTES_CHANGED'
+                            r.update(cold_exports_executed=0, external_write_audit='PASS')
                         if spec.get('condition_initial'):
                             verify_condition_cold_result(cold)
                         if spec.get('variable_audit') == 'variables-union-inputs':
