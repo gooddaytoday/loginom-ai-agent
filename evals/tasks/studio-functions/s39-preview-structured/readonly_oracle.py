@@ -59,9 +59,10 @@ def audit_parts(call):
 def save_count(events):
     count = 0
     for call in events["tool_calls"]:
-        signals = [oc.count_save_calls({"tool_calls": [call]})]
+        describes_action = call["short_tool"] == "dock_action_describe"
+        signals = [0 if describes_action else oc.count_save_calls({"tool_calls": [call]})]
         for part in audit_parts(call):
-            if str(part.get("action_key")) in oc.SAVE_ACTION_KEYS:
+            if not describes_action and str(part.get("action_key")) in oc.SAVE_ACTION_KEYS:
                 signals.append(1)
             for key in SAVE_FIELDS:
                 value = part.get(key)

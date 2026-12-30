@@ -22,6 +22,10 @@ FILTERS = "dock_visualizer_cube_filters"
 LAYOUT = "dock_visualizer_cube_layout"
 MEASURES = "dock_visualizer_cube_measures"
 CUBE = "dock_visualizer_chart_cube"
+TARGET_KEYS = WORKSPACE_KEYS | {"node_id", "output_port", "view_guid"}
+CUBE_OPTION_KEYS = TARGET_KEYS | {"action", "create_if_missing", "return_to_scenario"}
+LAYOUT_READ_KEYS = CUBE_OPTION_KEYS | {"row_offset", "col_offset", "max_rows", "max_cols",
+                                      "fields_search", "fields_sort"}
 SETUP_ACTIONS = {
     CUBE: "visualizer.chart_cube",
     LAYOUT: "visualizer.cube_layout",
@@ -38,6 +42,8 @@ def admit_profile(call):
     tool, args = call["short_tool"], call["input"]
     if args.get("action") != "read":
         return False
+    if tool == LAYOUT:
+        return args.get("create_if_missing", False) is False and set(args) <= LAYOUT_READ_KEYS
     if tool == FILTERS:
         return args.get("copy_selected", False) is False
     if tool == STATS:
@@ -55,23 +61,20 @@ def admit_preparation(call, workspace, prior_calls):
     if not in_workspace(args, workspace) or (args.get("node_id"), args.get("output_port")) != (NODE, PORT):
         return False
 
-    target = WORKSPACE_KEYS | {"node_id", "output_port", "view_guid"}
     if tool == CUBE:
-        return (set(args) <= target | {"kind", "dimension", "fact"}
+        return (set(args) <= TARGET_KEYS | {"kind", "dimension", "fact"}
                 and (args.get("kind"), args.get("dimension"), args.get("fact")) == ("cube", "Region", "Value"))
 
     if not isinstance(args.get("create_if_missing", False), bool):
         return False
-    options = target | {"action", "create_if_missing", "return_to_scenario"}
     action = args.get("action")
     if tool == LAYOUT:
-        options |= {"row_offset", "col_offset", "max_rows", "max_cols", "fields_search", "fields_sort"}
         if action == "read":
-            return set(args) <= options
-        return (action == "configure" and set(args) <= options | {"rows", "columns"}
+            return args.get("create_if_missing") is True and set(args) <= LAYOUT_READ_KEYS
+        return (action == "configure" and set(args) <= LAYOUT_READ_KEYS | {"rows", "columns"}
                 and args.get("rows") == ["Region"] and args.get("columns", []) == [])
     if tool == MEASURES:
-        return (action == "configure" and set(args) <= options | {"facts", "include_matrix", "replace"}
+        return (action == "configure" and set(args) <= CUBE_OPTION_KEYS | {"facts", "include_matrix", "replace"}
                 and args.get("create_if_missing", False) is False
                 and args.get("facts") == [{"field": "Value", "aggregations": [{"agg": "sum", "displays": ["value"]}]}])
     return False

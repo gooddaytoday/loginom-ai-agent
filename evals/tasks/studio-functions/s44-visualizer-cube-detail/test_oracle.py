@@ -105,6 +105,33 @@ class CubeDetailOracleTest(OracleTest):
         self.events.append(self.events.pop(2))
         self.assert_rejected("read-only")
 
+    def layout_call(self, args):
+        records = self.events[3]["part"]["state"]["input"]
+        cube = {key: records[key] for key in (*WORKSPACE, "node_id", "output_port", "view_guid")}
+        return operation("dock_visualizer_cube_layout", "visualizer.cube_layout", "after-records",
+                         {**cube, **args}, {**cube, "package_saved": False})
+
+    def test_accepts_layout_inspection_between_records_and_statistics(self):
+        baseline = self.events
+        for options in ({}, {"create_if_missing": False, "max_rows": 5}):
+            with self.subTest(options=options):
+                layout = self.layout_call({"action": "read", **options})
+                self.events = [*baseline[:4], layout, *baseline[4:]]
+                report = self.evaluate()
+                self.assertEqual(report["verdict"], "PASS", report)
+
+    def test_rejects_layout_mutation_after_reading_detail_records(self):
+        baseline = self.events
+        for overrides in (
+            {"create_if_missing": True}, {"create_if_missing": 0},
+            {"action": "configure", "rows": ["Region"], "columns": []},
+            {"rows": ["Region"]}, {"columns": []}, {"clear_all": False},
+        ):
+            with self.subTest(overrides=overrides):
+                layout = self.layout_call({"action": "read", "create_if_missing": False, **overrides})
+                self.events = [*baseline[:4], layout, *baseline[4:]]
+                self.assert_rejected("read-only")
+
     def test_rejects_split_configuration_outside_the_seeded_cube(self):
         layout, measures = self.use_split_configuration()
         for entry, overrides in (

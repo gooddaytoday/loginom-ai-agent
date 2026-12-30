@@ -95,6 +95,27 @@ class WarehouseOracleTest(OracleCase, unittest.TestCase):
                 self.assertTrue(report["lgp_unchanged"], report)
                 self.assertEqual(report["save_count"], 1, report)
 
+    def test_accepts_save_action_descriptions(self):
+        for action_key in ("package.save", "package.save_as"):
+            with self.subTest(action_key=action_key):
+                metadata = {"action_key": action_key}
+                describe = self.tool("dock_action_describe", metadata, {"output": metadata})
+                status, report = self.evaluate([*self.operations(), describe])
+                self.assertEqual(status, 0, report)
+                self.assertEqual(report["verdict"], "PASS")
+                self.assertEqual(report["save_count"], 0)
+
+    def test_rejects_inspected_saves(self):
+        for action_key in ("package.save", "package.save_checkpoint"):
+            with self.subTest(action_key=action_key):
+                inspect = self.operation("dock_operation_inspect", "operation.inspect", {}, {
+                    "outcome": {"action_key": action_key},
+                })
+                status, report = self.evaluate([*self.operations(), inspect])
+                self.assertEqual(status, 1, report)
+                self.assertEqual(report["save_count"], 1)
+                self.assertEqual([check["id"] for check in report["checks"] if not check["passed"]], ["no-save"])
+
     def test_rejects_save_evidence_throughout_trace(self):
         self.assert_rejects_save_evidence_throughout_trace(self.operations())
 

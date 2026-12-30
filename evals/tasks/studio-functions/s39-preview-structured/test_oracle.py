@@ -99,6 +99,37 @@ class PreviewOracleTest(OracleCase, unittest.TestCase):
     def test_rejects_output_save_as_even_when_package_hash_matches(self):
         self.assert_rejects_save_counter("save_as")
 
+    def test_accepts_save_action_descriptions(self):
+        for action_key in ("package.save", "package.save_as"):
+            with self.subTest(action_key=action_key):
+                metadata = {"action_key": action_key}
+                describe = self.tool("dock_action_describe", metadata, {"output": metadata})
+                status, report = self.evaluate([*self.reads(), describe])
+                self.assertEqual(status, 0, report)
+                self.assertEqual(report["verdict"], "PASS")
+                self.assertEqual(report["save_count"], 0)
+
+    def test_rejects_inspected_saves(self):
+        for action_key in ("package.save", "package.save_checkpoint"):
+            with self.subTest(action_key=action_key):
+                inspect = self.operation("dock_operation_inspect", "operation.inspect", {}, {
+                    "outcome": {"action_key": action_key},
+                })
+                status, report = self.evaluate([*self.reads(), inspect])
+                self.assertEqual(status, 1, report)
+                self.assertEqual(report["save_count"], 1)
+                self.assertEqual([check["id"] for check in report["checks"] if not check["passed"]], ["no-save"])
+
+    def test_counts_save_indicators_in_action_description_output(self):
+        for key in ("save_count", "package_saved"):
+            with self.subTest(key=key):
+                metadata = {"action_key": "package.save"}
+                describe = self.tool("dock_action_describe", metadata, {"output": {**metadata, key: True}})
+                status, report = self.evaluate([*self.reads(), describe])
+                self.assertEqual(status, 1, report)
+                self.assertEqual(report["save_count"], 1)
+                self.assertEqual([check["id"] for check in report["checks"] if not check["passed"]], ["no-save"])
+
     def test_rejects_save_evidence_throughout_trace(self):
         self.assert_rejects_save_evidence_throughout_trace(self.reads())
 

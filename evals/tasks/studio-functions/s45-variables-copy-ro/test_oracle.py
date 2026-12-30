@@ -37,6 +37,28 @@ class VariablesCopyOracleTest(OracleTest):
     def test_reads_inventory_and_both_endpoints(self):
         self.assertEqual(self.evaluate()["verdict"], "PASS")
 
+    def test_matches_variable_names_case_insensitively(self):
+        for entry in self.events[2:4]:
+            entry["part"]["state"]["input"]["names"] = ["region", "rate"]
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+
+    def test_rejects_rows_for_unrequested_names(self):
+        source_read = self.events[2]["part"]["state"]
+        source_read["input"]["names"] = ["Region"]
+        self.assert_rejected("copy-readback")
+
+    def test_requires_variable_names_in_request(self):
+        self.events[2]["part"]["state"]["input"].pop("names")
+        self.assert_rejected("copy-readback")
+
+    def test_requires_returned_rows_for_requested_names(self):
+        state = self.events[2]["part"]["state"]
+        receipt = json.loads(state["output"])
+        receipt["output"]["variables"].pop()
+        state["output"] = json.dumps(receipt)
+        self.assert_rejected("copy-readback")
+
     def test_opens_the_seeded_module_for_inspection(self):
         self.events.insert(1, operation("dock_module_scenario_open", "module.scenario.open", "open-check",
                                         {"module_label": "Проверка"}, {

@@ -49,9 +49,11 @@ def readback(calls, workspace):
                     or obj(call["receipt"]).get("effect_possible") is not False
                     or not isinstance(rows, list) or not isinstance(names, list)):
                 continue
+            requested = {item.casefold() for item in names if isinstance(item, str)}
             for row in map(obj, rows):
                 name, cell = row.get("name"), obj(row.get("cell"))
-                if (isinstance(name, str) and name in names and name in EXPECTED_CELLS[port] and row.get("source_port") == port
+                if (isinstance(name, str) and name.casefold() in requested and name in EXPECTED_CELLS[port]
+                        and row.get("source_port") == port
                         and cell.get("is_null") is False):
                     observed[port, name] = (cell.get("type"), cell.get("value"))
     expected = {(port, name): cell for port, cells in EXPECTED_CELLS.items() for name, cell in cells.items()}
