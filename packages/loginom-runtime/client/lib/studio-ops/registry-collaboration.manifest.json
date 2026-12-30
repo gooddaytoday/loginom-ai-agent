@@ -6,6 +6,12 @@
     "action_key": "collaboration.autosave"
   },
   {
+    "module": "./collaboration-graph-check.mjs",
+    "symbol": "collaborationGraphCheckOp",
+    "tool": "dock_collaboration_graph_check",
+    "action_key": "collaboration.graph_check"
+  },
+  {
     "module": "./collaboration-share.mjs",
     "symbol": "collaborationShareOp",
     "tool": "dock_collaboration_share",
