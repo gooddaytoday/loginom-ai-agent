@@ -1,0 +1,124 @@
+{
+  "csv": {
+    "header": true,
+    "delimiter": ",",
+    "decimal_separator": ".",
+    "null_marker": "?",
+    "empty_string": "\"\""
+  },
+  "files": {
+    "data/order.xsd": {
+      "bytes": 968,
+      "sha256": "59bd06ce896bf7b26d4659600108173269328970f306e05daebe10838c05c05d",
+      "encoding": "UTF-8"
+    },
+    "data/orders-replaced.csv": {
+      "bytes": 101,
+      "sha256": "bdac2f43270618ab56004efa0f2d43c05ea88333f1d10c0ccc60448826c3797b",
+      "encoding": "UTF-8",
+      "columns": [
+        {
+          "name": "Group",
+          "type": "string"
+        },
+        {
+          "name": "Item",
+          "type": "integer"
+        },
+        {
+          "name": "When",
+          "type": "datetime"
+        }
+      ],
+      "rows": 3
+    },
+    "data/orders.csv": {
+      "bytes": 102,
+      "sha256": "696941691445989a5ab54b4fba96c2c7c3834f9f909fb3535b91264068664a03",
+      "encoding": "UTF-8",
+      "columns": [
+        {
+          "name": "Group",
+          "type": "string"
+        },
+        {
+          "name": "Item",
+          "type": "integer"
+        },
+        {
+          "name": "When",
+          "type": "datetime"
+        }
+      ],
+      "rows": 3
+    },
+    "fixtures/probes/empty.csv": {
+      "bytes": 16,
+      "sha256": "9911bea1afd29199998c6457b70ad87656c0d3a247661c4cd5a2dd411d287871",
+      "encoding": "UTF-8",
+      "columns": [
+        {
+          "name": "Group",
+          "type": "string"
+        },
+        {
+          "name": "Item",
+          "type": "integer"
+        },
+        {
+          "name": "When",
+          "type": "datetime"
+        }
+      ],
+      "rows": 0
+    },
+    "fixtures/probes/ids.csv": {
+      "bytes": 186,
+      "sha256": "1bff6206ceb8b56dabbfc1096d5b7dbcd89db62c2d9160865102f85eff1336b5",
+      "encoding": "UTF-8",
+      "columns": [
+        {
+          "name": "Group",
+          "type": "string"
+        },
+        {
+          "name": "Item",
+          "type": "integer"
+        },
+        {
+          "name": "When",
+          "type": "datetime"
+        }
+      ],
+      "rows": 6
+    },
+    "fixtures/probes/types-escaping.csv": {
+      "bytes": 166,
+      "sha256": "7cbb636e4ac638354c03b4859be745c42349635166fc8d38bfdc96a9a65ee8c8",
+      "encoding": "UTF-8",
+      "columns": [
+        {
+          "name": "Group",
+          "type": "string"
+        },
+        {
+          "name": "Item",
+          "type": "integer"
+        },
+        {
+          "name": "When",
+          "type": "datetime"
+        },
+        {
+          "name": "Date",
+          "type": "date"
+        },
+        {
+          "name": "Note",
+          "type": "string"
+        }
+      ],
+      "rows": 1
+    }
+  }
+}
