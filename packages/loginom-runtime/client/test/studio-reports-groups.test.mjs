@@ -20,24 +20,79 @@ test('reads an empty Reports root without node visualizers and returns to the or
 });
 
 test('reads the Reports root with the Navigator closed', async () => {
-  const ui = reportsFixture({navigatorClosed: true, readOnly: true});
+  const ui = reportsFixture({readOnly: true});
   ui.addReport(ui.reports, 'Revenue');
   const result = await ui.run('dock_reports_list', {group_path: []});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.cards, [{kind: 'report', name: 'Revenue'}]);
   assert.deepEqual(ui.visits, [ui.reports, ui.workflow]);
   assert.equal(ui.controller.Node.data.node, ui.workflow);
+  assert.deepEqual(ui.navigatorToggles, []);
   assert.equal(ui.navigator.checkVisibility(), false);
 });
 
+test('reads with the Navigator mask and QuickTip, then restores the Navigator on the original scenario', async () => {
+  const ui = reportsFixture({navigatorOpen: true, readOnly: true});
+  ui.addReport(ui.reports, 'Revenue');
+  const result = await ui.run('dock_reports_list', {group_path: []});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.cards, [{kind: 'report', name: 'Revenue'}]);
+  assert.deepEqual(ui.visits, [ui.reports, ui.workflow]);
+  assert.deepEqual(ui.navigatorToggles, [ui.workflow, ui.workflow]);
+  assert.equal(ui.navigator.checkVisibility(), true);
+});
+
 test('creates an empty group at the Reports root with the Navigator closed', async () => {
-  const ui = reportsFixture({navigatorClosed: true});
+  const ui = reportsFixture();
   const result = await ui.run('dock_reports_groups', {action: 'create', group_path: [], name: 'Monthly'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.package_saved, false);
   assert.equal(ui.commits(), 1);
   assert.deepEqual(ui.reports.children.map(row => row.FDisplayName), ['Monthly']);
   assert.deepEqual(ui.reports.children[0].children, []);
+  assert.equal(ui.controller.Node.data.node, ui.workflow);
+  assert.deepEqual(ui.navigatorToggles, []);
+  assert.equal(ui.navigator.checkVisibility(), false);
+});
+
+test('creates exactly one group with the Navigator open and restores it after verification', async () => {
+  const ui = reportsFixture({navigatorOpen: true});
+  const result = await ui.run('dock_reports_groups', {action: 'create', group_path: [], name: 'Monthly'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.package_saved, false);
+  assert.equal(ui.commits(), 1);
+  assert.deepEqual(ui.reports.children.map(row => row.FDisplayName), ['Monthly']);
+  assert.deepEqual(result.output.members, []);
+  assert.deepEqual(ui.navigatorToggles, [ui.workflow, ui.workflow]);
+  assert.equal(ui.controller.Node.data.node, ui.workflow);
+  assert.equal(ui.navigator.checkVisibility(), true);
+});
+
+test('refuses to write or toggle the Navigator when the lookalike mask is foreign', async () => {
+  const ui = reportsFixture({navigatorOpen: true});
+  ui.globals.Ext.WindowManager.mask = null;
+  const result = await ui.run('dock_reports_groups', {action: 'create', group_path: [], name: 'Monthly'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.match(result.error.message, /foreign mask/);
+  assert.deepEqual(ui.navigatorToggles, []);
+  assert.deepEqual(ui.visits, []);
+  assert.equal(ui.prompts(), 0);
+  assert.equal(ui.commits(), 0);
+  assert.equal(ui.navigator.checkVisibility(), true);
+});
+
+test('reports incomplete cleanup without repeating the write if the Navigator button becomes disabled', async () => {
+  const ui = reportsFixture({navigatorOpen: true, disableNavigatorOnReturn: true});
+  const result = await ui.run('dock_reports_groups', {action: 'create', group_path: [], name: 'Monthly'});
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+  assert.match(result.error.message, /Cannot safely toggle the Navigator/);
+  assert.equal(ui.commits(), 1);
+  assert.deepEqual(ui.reports.children.map(row => row.FDisplayName), ['Monthly']);
+  assert.deepEqual(ui.navigatorToggles, [ui.workflow]);
   assert.equal(ui.controller.Node.data.node, ui.workflow);
   assert.equal(ui.navigator.checkVisibility(), false);
 });
@@ -192,18 +247,43 @@ function reportsFixture(options) {
   const record = node => ({data: {node}});
   const reportRecord = record(reports);
   const packageRecord = {...record(pkg), childNodes: [reportRecord]};
-  const navigator = addElement(document.body, 'div', {
+  const mask = addElement(document.body, 'div', {className: 'x-mask x-border-box'});
+  mask.rect = {x: 100, y: 0, width: 1180, height: 800};
+  const manager = globals.Ext.WindowManager;
+  const tip = addElement(document.body, 'div', {tid: 'qtip', ext: {$className: 'Ext.tip.QuickTip'}});
+  tip.rect = {x: 400, y: 700, width: 100, height: 24};
+  manager.front = globals.Ext.getCmp(tip.id);
+  manager.mask = {dom: mask};
+  const panel = addElement(document.body, 'div', {
+    tid: 'MF;MapTreeForm',
+    ext: {$className: 'bg.app.view.MapTreeForm', zIndexManager: manager},
+  });
+  panel.rect = {x: 100, y: 0, width: 240, height: 500};
+  const navigator = addElement(panel, 'div', {
     tid: 'MF;MapTreeForm;tree',
     ext: {getStore: () => ({getRoot: () => ({cascadeBy: visit => visit(packageRecord)})})},
   });
-  if (options?.navigatorClosed) navigator.style.display = 'none';
+  const button = addElement(document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
+  button.rect = {x: 0, y: 0, width: 80, height: 24};
+  const toggle = globals.Ext.getCmp(button.id);
+  const showNavigator = open => {
+    toggle.pressed = open;
+    for (const el of [mask, panel, navigator, tip]) el.style.display = open ? 'block' : 'none';
+  };
+  showNavigator(options?.navigatorOpen === true);
   main.FMapStore = {GetNodeByRef: node => node === pkg ? packageRecord : null};
   const visits = [];
+  const navigatorToggles = [];
   let form;
   let commits = 0;
   let prompts = 0;
   let control = false;
   let redraw;
+  button.click = () => {
+    navigatorToggles.push(controller.Node.data.node);
+    const open = !toggle.pressed;
+    redraw = () => { redraw = () => showNavigator(open); };
+  };
   const showPrompt = apply => {
     prompts++;
     const dialog = addElement(document.body, 'div', {className: 'x-window x-message-box'});
@@ -237,13 +317,17 @@ function reportsFixture(options) {
   };
   class TabForm {
     SetNode(entry) {
+      assert.equal(mask.checkVisibility(), false);
       const node = entry.data.node;
       visits.push(node);
       canvas.style.display = node === workflow ? 'block' : 'none';
       form?.remove();
       controller.Node = entry;
       controller.FController = scenario;
-      if (node === workflow) return;
+      if (node === workflow) {
+        if (options?.disableNavigatorOnReturn) toggle.disabled = true;
+        return;
+      }
       assert.ok(node === reports || node instanceof ReportsGroupTreeNode);
       form = addElement(document.body, 'div', {tid: formTid});
       const views = addElement(form, 'div', {tid: formTid + ';cntViews'});
@@ -333,5 +417,6 @@ function reportsFixture(options) {
   const run = (tool, args) => runtime.runStudioOp(findStudioOp(tool), {
     operation_id: 'reports-' + ++calls, document_id: 'doc-1', workflow_id: 'wf-1', ...args,
   });
-  return {...ui, navigator, reports, visits, run, addGroup, addReport, commits: () => commits, prompts: () => prompts};
+  return {...ui, navigator, navigatorToggles, reports, visits, run, addGroup, addReport,
+    commits: () => commits, prompts: () => prompts};
 }

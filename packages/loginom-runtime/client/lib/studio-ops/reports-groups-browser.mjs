@@ -1,4 +1,4 @@
-export async function reportsSurface(rt, {task, step, path, name, before}) {
+export async function reportsSurface(rt, {task, step, path, name, before, open, toggle}) {
   const {action, members} = task.parameters;
   const {all, exact, inside, one, native, visible, hitPoint, need, requireSession, classifyOverlays, text} = rt;
   const tid = el => el?.getAttribute('data-tid') ?? '';
@@ -6,18 +6,42 @@ export async function reportsSurface(rt, {task, step, path, name, before}) {
   const nodeClass = node => node?.activeNodeCls ?? node?.constructor?.name;
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const clear = () => !classifyOverlays().hasBlockingOverlay;
+  const hasScenarioCanvas = (app, model, prefix) =>
+    model instanceof app.ModelForm && Boolean(one(exact(prefix + ';ModelForm;cmpDiagram')));
+  const navigatorState = overlays => {
+    const button = one(exact('MF;cntMain;tlbMainToolbar;btnNavigator'));
+    const pressed = native(button)?.pressed;
+    const panel = one(exact('MF;MapTreeForm'));
+    const tree = one(exact('MF;MapTreeForm;tree'));
+    if (pressed === false && !panel && !tree && !overlays.hasBlockingOverlay)
+      return {button, open: false};
+
+    const component = native(panel);
+    const [mask] = overlays.blockingMasks;
+    // The active component can be a QuickTip while the panel still owns this mask.
+    if (pressed === true && tree && panel?.contains(tree) && component?.$className === 'bg.app.view.MapTreeForm'
+      && !overlays.foreignDialogs.length && !overlays.menus.length && overlays.blockingMasks.length === 1
+      && mask === component.zIndexManager?.mask?.dom
+      && mask.matches('div.x-mask.x-border-box:not(.x-mask-msg):not(.bg-mask-message)')
+      && mask.getAttribute('data-tid') === null && !text(mask)
+      && mask.parentElement === panel.parentElement && mask.parentElement === document.body && tid(document.body) === 'MF')
+      return {button, open: true};
+    return null;
+  };
   const prep = globalThis.__loginomDockPreparationV1;
   const prepared = prep?.receipts?.get(task.sourceOperation);
   const binding = prepared?.reportsGroupsBinding;
   if (step === 'bind') {
     const session = requireSession({writable: task.writable});
     const {app, controller, model, prefix} = session;
-    if (!clear() || !(model instanceof app.ModelForm)
-      || !one(exact(prefix + ';ModelForm;cmpDiagram'))
+    if (!hasScenarioCanvas(app, model, prefix)
       || !app.TabForm || !(controller instanceof app.TabForm)
       || typeof controller.SetNode !== 'function' || controller.SetNode !== app.TabForm.prototype.SetNode) return null;
+    const overlays = classifyOverlays();
+    const navigatorOpen = overlays.hasBlockingOverlay && navigatorState(overlays)?.open === true;
+    if (overlays.hasBlockingOverlay && !navigatorOpen) return null;
     prepared.reportsGroupsBinding = {id: task.operationId, session, root: null};
-    return true;
+    return {navigatorOpen};
   }
   need(binding?.id === task.operationId, 'The Reports navigation binding expired. Prepare the scenario again.');
   const {session} = binding;
@@ -36,8 +60,9 @@ export async function reportsSurface(rt, {task, step, path, name, before}) {
 
   if (active === workflow) {
     const current = requireSession({writable: task.writable});
-    need(current.card === card && current.controller === controller && current.workflow === workflow,
-      'The original workflow controller changed. Prepare the scenario again.');
+    need(current.card === card && current.controller === controller && current.workflow === workflow
+      && current.pkg === pkg && current.tab === tab && current.owner === owner,
+      'The original scenario, package or tab changed. Prepare the scenario again.');
   } else {
     // Reports is a sibling of the workflow. Preserve the shared guard's identity
     // checks using the original in-page objects and the exact Reports root.
@@ -69,8 +94,16 @@ export async function reportsSurface(rt, {task, step, path, name, before}) {
   const onReports = ancestor === binding.root && binding.root && model?.constructor?.name === 'ReportsForm'
     && visible(form) && tid(form) === prefix + ';ReportsForm';
   if (step === 'scenario')
-    return active === workflow && clear() && model instanceof app.ModelForm
-      && Boolean(one(exact(prefix + ';ModelForm;cmpDiagram')));
+    return active === workflow && clear() && hasScenarioCanvas(app, model, prefix);
+  if (step === 'navigator') {
+    const state = active === workflow && hasScenarioCanvas(app, model, prefix) && navigatorState(classifyOverlays());
+    if (!toggle) return state?.open === open;
+    const button = state?.button;
+    need(state && state.open !== open && native(button)?.isDisabled?.() !== true && hitPoint(button),
+      'Cannot safely toggle the Navigator. Check the original scenario, toolbar button and any blocking overlay.');
+    button.click();
+    return true;
+  }
   if (step === 'open_root') {
     if (active !== workflow || !clear()) return null;
     const parent = main.FMapStore?.GetNodeByRef?.(pkg);
@@ -219,6 +252,9 @@ export async function runReports(page, task, runtime, poll, evaluate, surface, r
   const wait = (step, args, label, cleanup = false) => poll(page,
     Math.min(task.deadline - (cleanup ? 0 : 5000), Date.now() + 4500),
     () => read(step, args), {label});
+  const waitNavigator = (open, cleanup = false) => wait('navigator', {open},
+    open ? 'the Navigator to reopen on the original scenario' : 'the Navigator to close and clear its mask', cleanup);
+  let restoreNavigator = false;
   let attemptedNavigation = false;
   const atComposition = (path, expected, label) => poll(page,
     Math.min(task.deadline - 5000, Date.now() + 4500), async () => {
@@ -232,7 +268,12 @@ export async function runReports(page, task, runtime, poll, evaluate, surface, r
   let members;
   let message;
   try {
-    await wait('bind', {}, 'the prepared scenario');
+    const prepared = await wait('bind', {}, 'the prepared scenario without a foreign mask, loading indicator, dialog or menu');
+    restoreNavigator = prepared.navigatorOpen;
+    if (restoreNavigator) {
+      await read('navigator', {open: false, toggle: true});
+      await waitNavigator(false);
+    }
     attemptedNavigation = true;
     await wait('open_root', {}, 'the prepared package’s Reports root in the Studio map store');
     const path = [];
@@ -291,14 +332,21 @@ export async function runReports(page, task, runtime, poll, evaluate, surface, r
   } catch (error) {
     message = error.message;
   } finally {
-    if (attemptedNavigation) {
+    if (attemptedNavigation || restoreNavigator) {
       try {
-        if (promptOpened && !effectPossible) {
-          const cancel = await wait('prompt_cancel', {path: group_path}, 'the owned prompt or its closure', true);
-          if (!cancel.closed) await page.mouse.click(cancel.x, cancel.y);
+        if (attemptedNavigation) {
+          if (promptOpened && !effectPossible) {
+            const cancel = await wait('prompt_cancel', {path: group_path}, 'the owned prompt or its closure', true);
+            if (!cancel.closed) await page.mouse.click(cancel.x, cancel.y);
+          }
+          if (!await read('scenario')) await wait('return_scenario', {}, 'return to the prepared scenario', true);
+          await wait('scenario', {}, 'the original scenario and canvas', true);
         }
-        if (!await read('scenario')) await wait('return_scenario', {}, 'return to the prepared scenario', true);
-        await wait('scenario', {}, 'the original scenario and canvas', true);
+        if (restoreNavigator) {
+          if (!attemptedNavigation) await waitNavigator(false, true);
+          await read('navigator', {open: true, toggle: true});
+          await waitNavigator(true, true);
+        }
       } catch (error) {
         cleanupComplete = false;
         message = [message, error.message].filter(Boolean).join(' ');
