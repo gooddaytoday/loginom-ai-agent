@@ -61,8 +61,7 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
     ...node.FPorts.flatMap(group => group.FCollection),
     ...[node.FOrderInputPort, node.FOrderOutputPort].filter(Boolean),
   ]);
-  const readPort = port => {
-    const shape = drawing(port.FCell);
+  const readPort = (port, shape = drawing(port.FCell), untaggedSuffix) => {
     if (!canvas.contains(shape ?? null) || !visible(shape)) return null;
     need(port.parent === node && port.FCell.parent === node.FCell && [0, 1].includes(port.FType)
       && shape.tagName.toLowerCase() === 'g' && shape.parentElement === nodeDrawing.parentElement,
@@ -73,7 +72,7 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
     const suffix = tag?.startsWith(nodeTid + ';') ? tag.slice(nodeTid.length + 1) : null;
     need(tag === null || (suffix?.startsWith(directionTag + '_') && suffix.length <= 80 && suffixPattern.test(suffix)),
       'The visible port tag does not match its native node and direction');
-    const ordinary = /^\w+_(DataTree|Data|Var|Connection)-[0-9]+$/.exec(suffix)?.[1];
+    const ordinary = /^\w+_(DataTree|Data|Var|Connection)-[0-9]+$/.exec(suffix ?? untaggedSuffix)?.[1];
     const spec = {Data: ['table', 1], Var: ['variables', 3], Connection: ['connection', 6]}[ordinary];
     const tree = ordinary === 'DataTree' && Number.isInteger(port.FSubType)
       && ![0, 1, 3, 4, 6, 9, 10].includes(port.FSubType);
@@ -105,16 +104,17 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
       svg_size: image ? size(Number(image.getAttribute('width')), Number(image.getAttribute('height'))) : null,
       rendered_size: box ? size(box.width, box.height) : null,
     };
-    return {port, shape, box, info, ordinary: Boolean(known), hovered};
+    return {port, shape, image, box, info, ordinary: Boolean(known), hovered};
   };
-  const targetPoint = ({port, shape, box}) => {
+  const targetPoint = ({port, shape, image, box, split}) => {
     const bounds = canvas.getBoundingClientRect();
     for (const fx of [0.5, 0.2, 0.8]) {
       for (const fy of [0.5, 0.2, 0.8]) {
         const x = box.x + box.width * fx;
         const y = box.y + box.height * fy;
         const hit = document.elementFromPoint(x, y);
-        if (hit && shape.contains(hit) && graph.getCellAt?.(x - bounds.x + (canvas.scrollLeft ?? 0),
+        if (hit && (split ? hit === image : shape.contains(hit))
+          && graph.getCellAt?.(x - bounds.x + (canvas.scrollLeft ?? 0),
           y - bounds.y + (canvas.scrollTop ?? 0)) === port.FCell) return {x, y};
       }
     }
@@ -125,7 +125,7 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
     'The suffix does not identify a confirmed ordinary port. Read the visible ports first and choose an ordinary socket');
   };
   if (step === 'observe') {
-    const entries = [...nativePorts].map(readPort).filter(Boolean);
+    const entries = [...nativePorts].map(port => readPort(port)).filter(Boolean);
     need(entries.length <= 128, 'The node has too many visible ports for this inspection');
     const snapshot = {node_frame: nodeFrame, ports: entries.map(entry => entry.info)};
     const binding = {operationId, model, canvas, graph, node, nodeCell: node.FCell};
@@ -139,6 +139,7 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
     prepare.portsInspection = {
       ...binding, port: target.port,
       portCell: target.port.FCell, portId: target.info.port_id, suffix: target.info.suffix,
+      portDrawing: target.shape, portTag: target.shape.getAttribute('data-tid'),
       portType: target.port.FType, portSubtype: target.port.FSubType, priorTips: new Set(all('.x-tip').filter(shown)),
     };
     return {...snapshot, target: target.info, point};
@@ -150,11 +151,26 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
     && bound.port.parent === node && bound.portCell.parent === bound.nodeCell
     && bound.portType === bound.port.FType && bound.portSubtype === bound.port.FSubType,
   'The original native port or scenario changed');
+  const resolveTarget = () => {
+    const changed = 'The original visible port changed. Verify its exact suffix, direction and kind before retrying';
+    need(bound.suffix === port_suffix && bound.portTag === nodeTid + ';' + port_suffix, changed);
+    const current = readPort(bound.port, drawing(bound.portCell), bound.suffix);
+    if (current?.info.suffix === bound.suffix && (current.ordinary || current.hovered)) return current;
+
+    // Studio draws the output highlight separately from the tagged socket after hover.
+    need(bound.portType === 1 && [1, 3].includes(bound.portSubtype)
+      && !bound.portDrawing.isConnected && current?.info.suffix === null && current.hovered, changed);
+    const marked = one(exact(bound.portTag, canvas), 'visible drawings with the original port tag. Expose one exact socket');
+    const target = readPort(bound.port, marked);
+    const aligned = (a, b) => a && b && a.width > 0 && a.height > 0
+      && ['x', 'y', 'width', 'height'].every(key => Math.abs(a[key] - b[key]) <= 1 / 64);
+    need(target?.ordinary && aligned(target.box, current.box)
+      && aligned(marked.getBoundingClientRect(), current.shape.getBoundingClientRect()),
+    'The original visible port changed. Align the tagged output with its native highlight before retrying');
+    return {...target, split: true};
+  };
   const cleanup = step === 'hide' || step === 'closed';
-  const target = cleanup ? null : readPort(bound.port);
-  if (!cleanup)
-    need(target?.info.suffix === bound.suffix && bound.suffix === port_suffix && (target.ordinary || target.hovered),
-      'The original visible port changed. Verify its exact suffix, direction and kind before retrying');
+  const target = cleanup ? null : resolveTarget();
   if (step === 'point') return targetPoint(target);
   if (step === 'tooltip') {
     const current = targetPoint(target);

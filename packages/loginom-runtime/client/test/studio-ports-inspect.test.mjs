@@ -68,11 +68,14 @@ function fixture({loseReply = false} = {}) {
       operation_id: 'ports-inspect-1', document_id: 'doc-1', workflow_id: 'wf-1', node_id: 'node-1', ...fields,
     });
   }
-  return {...ui, canvas, model, graph, nodes, node, layer, nodeTid, addPort, run, gestures, runtime};
+  return {...ui, canvas, model, graph, diagrams, nodes, node, layer, nodeTid, addPort, run, gestures, runtime};
 }
 
-function portMenu(ui, target, items, {tooltip, hoverIcon, owner = target.port, opensOnLeft = false} = {}) {
-  const {port, image} = target;
+function portMenu(ui, target, items, {
+  tooltip, hoverIcon, splitHover = false, owner = target.port, opensOnLeft = false,
+} = {}) {
+  const {port, drawing} = target;
+  let {image} = target;
   const {document, model, graph, gestures} = ui;
   let menu, tip;
   document.elementFromPoint = (x, y) => {
@@ -83,7 +86,23 @@ function portMenu(ui, target, items, {tooltip, hoverIcon, owner = target.port, o
   ui.page.mouse.move = async (x, y) => {
     assert.equal(document.elementFromPoint(x, y), image);
     gestures.push('hover');
-    if (hoverIcon) image.attrs.href = '/app/bg/app/css/images/ports/' + hoverIcon + '?v=1';
+    if (splitHover) {
+      const tid = drawing.getAttribute('data-tid');
+      delete drawing.attrs['data-tid'];
+      drawing.remove();
+      const marked = ui.addElement(ui.layer, 'g', {tid});
+      const overlay = ui.addElement(ui.layer, 'g');
+      marked.rect = overlay.rect = drawing.rect;
+      const highlight = ui.addElement(overlay, 'image', {attrs: {
+        ...image.attrs, href: '/app/bg/app/css/images/ports/' + hoverIcon,
+      }});
+      highlight.rect = image.rect;
+      image = ui.addElement(marked, 'image', {attrs: {...image.attrs}});
+      image.rect = highlight.rect;
+      ui.diagrams.set(port.FCell, overlay);
+    } else if (hoverIcon) {
+      image.attrs.href = '/app/bg/app/css/images/ports/' + hoverIcon + '?v=1';
+    }
     if (tooltip) tip = ui.addElement(document.body, 'div', {className: 'x-tip', text: tooltip});
   };
   ui.page.mouse.click = async (x, y, {button = 'left'} = {}) => {
@@ -205,22 +224,25 @@ test('PORTS-03 reads optionality on a variable input tooltip independently of it
   assert.deepEqual(ui.gestures, ['hover', 'right', 'hide-owned-menu']);
 });
 
-for (const [suffix, subtype, icon] of [
-  ['Output_Data-0', 1, 'output_table_warning.svg'],
-  ['Output_Var-0', 3, 'output_variable_warning.svg'],
-  ['Output_DataTree-0', 2, 'output_datatree_warning.svg'],
+for (const [suffix, subtype, iconKind, status, splitHover] of [
+  ['Output_Data-0', 1, 'table', 'warning', true],
+  ['Output_Var-0', 3, 'variable', 'inactive', true],
+  ['Output_DataTree-0', 2, 'datatree', 'warning', false],
 ]) {
   test('PORTS-14 observes enabled main Quick Preview on ' + suffix, async () => {
     const ui = fixture();
-    const target = ui.addPort(suffix, subtype, icon, 160, 1);
-    const hoverIcon = icon.replace('_warning.svg', '_hover.svg');
-    portMenu(ui, target, [['mniShowDataPreview', 'bg-menuitem-main']], {hoverIcon});
+    const target = ui.addPort(suffix, subtype, `output_${iconKind}_${status}.svg`, 160, 1);
+    if (splitHover) target.image.rect = target.drawing.rect = {x: 160, y: 110, width: 15, height: 24};
+    const menu = portMenu(ui, target, [['mniShowDataPreview', 'bg-menuitem-main']], {
+      hoverIcon: `output_${iconKind}_hover.svg`, splitHover,
+    });
     const result = await ui.run({port_suffix: suffix});
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.deepEqual(result.output.menu.items, [{id: 'mniShowDataPreview', enabled: true, main: true}]);
     assert.equal(result.output.menu.tooltip_optionality, null);
-    assert.equal(result.output.ports[0].status, 'warning');
+    assert.equal(result.output.ports[0].status, status);
     assert.deepEqual(ui.gestures, ['hover', 'right', 'hide-owned-menu']);
+    assert.equal(menu().checkVisibility(), false);
   });
 }
 
@@ -266,7 +288,7 @@ test('refuses a different port kind shown after hover before clicking', async ()
 test('refuses a substituted native cell even when the hover icon and suffix still match', async () => {
   const ui = fixture();
   const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
-  portMenu(ui, target, [], {hoverIcon: 'output_table_hover.svg'});
+  portMenu(ui, target, [], {hoverIcon: 'output_table_hover.svg', splitHover: true});
   const move = ui.page.mouse.move;
   ui.page.mouse.move = async (...args) => {
     await move(...args);
@@ -277,6 +299,51 @@ test('refuses a substituted native cell even when the hover icon and suffix stil
   assert.match(result.error.message, /original native port or scenario changed/);
   assert.deepEqual(ui.gestures, ['hover']);
 });
+
+for (const [label, change, reason] of [
+  ['only the native highlight remains', ({hit}) => hit.parentElement.remove(),
+    /original visible port changed/],
+  ['the tagged group belongs to another node', ({hit}) => {
+    hit.parentElement.setAttribute('data-tid', 'OtherNode;Output_Data-0');
+  }, /original visible port changed/],
+  ['two visible groups have the exact tag', ({ui, hit}) => {
+    const duplicate = ui.addElement(ui.layer, 'g', {tid: hit.parentElement.getAttribute('data-tid')});
+    duplicate.rect = hit.parentElement.rect;
+  }, /Ambiguous visible drawings/],
+  ['the tagged icon disagrees with the native highlight', ({hit}) => {
+    hit.setAttribute('href', '/app/bg/app/css/images/ports/output_variable_warning.svg');
+  }, /original visible port changed/],
+  ['the highlight is offset from the tagged group', ({highlight}) => {
+    highlight.rect = {...highlight.rect, x: highlight.rect.x + 1};
+  }, /Align the tagged output/],
+  ['the pointer hits the highlight instead of the tagged image', ({ui, highlight, port}) => {
+    ui.document.elementFromPoint = () => highlight;
+    ui.graph.getCellAt = () => port.FCell;
+  }, /outside the viewport or covered/],
+  ['graph hit-testing finds another cell', ({ui, port}) => {
+    ui.graph.getCellAt = () => ({...port.FCell});
+  }, /outside the viewport or covered/],
+]) {
+  test('PORTS-14 refuses before clicking when ' + label, async () => {
+    const ui = fixture();
+    const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
+    portMenu(ui, target, [], {hoverIcon: 'output_table_hover.svg', splitHover: true});
+    const move = ui.page.mouse.move;
+    ui.page.mouse.move = async (x, y) => {
+      await move(x, y);
+      const {port} = target;
+      const hit = ui.document.elementFromPoint(x, y);
+      const highlight = ui.graph.view.getState(port.FCell).shape.node.querySelectorAll('image')[0];
+      change({ui, port, hit, highlight});
+    };
+    const result = await ui.run({port_suffix: 'Output_Data-0'});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.match(result.error.message, reason);
+    assert.deepEqual(ui.gestures, ['hover']);
+  });
+}
 
 for (const [kind, overlay, reason] of [
   ['menu', 'x-menu', /Close the existing Studio menu/],
@@ -297,7 +364,9 @@ for (const [kind, overlay, reason] of [
 test('never dismisses a right-click menu repointed to a different native port with the same GUID', async () => {
   const ui = fixture();
   const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
-  const menu = portMenu(ui, target, [['mniShowDataPreview']], {owner: {...target.port}});
+  const menu = portMenu(ui, target, [['mniShowDataPreview']], {
+    owner: {...target.port}, hoverIcon: 'output_table_hover.svg', splitHover: true,
+  });
   const result = await ui.run({port_suffix: 'Output_Data-0'});
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
   assert.equal(result.effect_possible, false);
@@ -319,14 +388,16 @@ test('dismisses the owned menu and stops if a single left click unexpectedly ope
   assert.deepEqual(ui.gestures, ['hover', 'left', 'hide-owned-menu']);
 });
 
-test('dismisses only the owned menu when the icon changes again after right click', async () => {
+test('dismisses only the owned menu when the tagged output icon changes after right click', async () => {
   const ui = fixture();
   const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
-  const menu = portMenu(ui, target, [['mniShowDataPreview']], {hoverIcon: 'output_table_hover.svg'});
+  const menu = portMenu(ui, target, [['mniShowDataPreview']], {
+    hoverIcon: 'output_table_hover.svg', splitHover: true,
+  });
   const click = ui.page.mouse.click;
-  ui.page.mouse.click = async (...args) => {
-    await click(...args);
-    target.image.attrs.href = '/app/bg/app/css/images/ports/unknown.svg';
+  ui.page.mouse.click = async (x, y, options) => {
+    await click(x, y, options);
+    ui.document.elementFromPoint(x, y).setAttribute('href', '/app/bg/app/css/images/ports/unknown.svg');
   };
   const result = await ui.run({port_suffix: 'Output_Data-0'});
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
@@ -419,7 +490,7 @@ test('recovers a tab-switch refusal only after returning to the prepared canvas 
 test('inspection reconciles a lost successful reply without repeating the menu probe', async () => {
   const ui = fixture({loseReply: true});
   const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
-  portMenu(ui, target, [['mniShowDataPreview']], {hoverIcon: 'output_table_hover.svg'});
+  portMenu(ui, target, [['mniShowDataPreview']], {hoverIcon: 'output_table_hover.svg', splitHover: true});
   const result = await ui.run({port_suffix: 'Output_Data-0'});
   assert.equal(result.status, 'AMBIGUOUS');
   const inspected = await ui.runtime.inspect({operationId: result.operation_id});
