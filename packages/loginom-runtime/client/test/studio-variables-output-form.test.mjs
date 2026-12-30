@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+const request = {
+  operation_id: 'inspect-form', document_id: 'doc-1', workflow_id: 'wf-1',
+  node_id: 'node-1', port: 0, port_guid: 'port-1', name: 'Result',
+};
+const base = 'MF;TF-1;WizrdMCF';
+const formTid = base + ';DerivedVariablesOutputSocketWizard';
+
+test('Dock reads the selected output row commands and Add form, then cancels and returns to the graph', async () => {
+  const ui = outputFixture();
+  const result = await runOperation(ui);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(result.output, {
+    document_id: 'doc-1', workflow_id: 'wf-1', node_id: 'node-1', port: 0,
+    port_guid: 'port-1', name: 'Result',
+    commands: { edit: true, clone: true, move_up: false, move_down: true },
+    form: {
+      name: 'VAR1', display_name: 'VAR1', data_type: 5, usage_type: 0, description: '',
+      value_present: false, null_present: false,
+    },
+    definitions_unchanged: true, returned_to_graph: true, package_saved: false,
+  });
+  assert.deepEqual(ui.gestures, ['port menu', 'configure', 'add', 'cancel', 'close', 'confirm close']);
+  assert.equal(ui.controller.Node.data.node, ui.workflow);
+  assert.deepEqual(ui.records.map(row => row.data.Name), ['Result', 'Other']);
+});
+
+test('Dock refuses an active node before opening its port menu', async () => {
+  const ui = outputFixture();
+  ui.node.data.Status = 4;
+  const result = await runOperation(ui);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(ui.gestures, []);
+});
+
+test('Dock refuses ambiguous native output ports before any click', async () => {
+  const ui = outputFixture();
+  const ports = ui.node.FPorts[0].FCollection;
+  ports.push({ ...ports[0], FGuid: 'other-port' });
+  const result = await runOperation(ui);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.match(result.error.message, /Ambiguous variable output port/);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(ui.gestures, []);
+});
+
+test('Dock closes the wizard but withholds success if a definition changed after Cancel', async () => {
+  const ui = outputFixture({
+    afterCancel: records => { records[0].data.DisplayName = 'Changed'; },
+  });
+  const result = await runOperation(ui);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.match(result.error.message, /definitions could not be verified/);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(ui.gestures, ['port menu', 'configure', 'add', 'cancel', 'close', 'confirm close']);
+});
+
+test('Dock closes a different wizard for the same port without opening its Add form', async () => {
+  const ui = outputFixture({ wizardTid: base + ';DerivedVariablesMappingEngineOutputPortWizard' });
+  const result = await runOperation(ui);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(ui.gestures, ['port menu', 'configure', 'close', 'confirm close']);
+});
+
+async function runOperation(ui) {
+  const op = findStudioOp('dock_variables_output_form');
+  assert.ok(op, 'Dock must expose the derived output Add-form inspection');
+  const prepared = op.prepare(request, ui.workspaceContext);
+  const code = op.browserCode({
+    ...prepared.browserTask, operationId: request.operation_id, deadline: Date.now() + 2000,
+  });
+  const result = await Function('page', 'return ' + code)(ui.page);
+  op.validateReceipt(prepared, result);
+  return result;
+}
+
+function outputFixture({ afterCancel = () => {}, wizardTid = formTid } = {}) {
+  const ui = createStudioFixture();
+  ui.page.evaluate = async code => structuredClone(await runInNewContext(code, ui.globals));
+  const { document, controller, workflow } = ui;
+  const app = ui.globals.bg.app;
+  const model = controller.FController;
+  const canvas = ui.addElement(document.body, 'div', { tid: 'MF;TF-1;ModelForm;cmpDiagram' });
+  canvas.rect = { x: 200, y: 120, width: 400, height: 300 };
+  canvas.scrollLeft = canvas.scrollTop = 0;
+  const nodeTid = 'MF;TF-1;ModelForm;cmpDiagram;Graph;Calc';
+  const body = ui.addElement(canvas, 'div', { tid: nodeTid });
+  body.rect = { x: 300, y: 170, width: 80, height: 30 };
+  const drawing = ui.addElement(canvas, 'div', { tid: nodeTid + ';Output_Var-0' });
+  drawing.rect = { x: 375, y: 181, width: 10, height: 10 };
+  const node = { FGuid: 'node-1', FLocked: false, FCell: {}, data: { Status: 2 } };
+  const port = {
+    FGuid: 'port-1', FPortIndex: 0, FType: 1, FSubType: 3, parent: node,
+    FCell: { parent: node.FCell }, data: {},
+  };
+  node.FPorts = [{ FCollection: [port] }];
+  const graph = {
+    container: canvas,
+    view: { getState: cell => ({ shape: { node: cell === node.FCell ? body : drawing } }) },
+    getCellAt: (x, y) => x === 180 && y === 66 ? port.FCell : null,
+  };
+  model.FDiagram = { FmxGraph: graph, FNodes: { FCollection: [node] } };
+  const gadgets = new Map();
+  const gestures = [];
+  const records = ['Result', 'Other'].map((Name, ID) => ({
+    isModel: true, data: { ID, Name, DisplayName: Name, DataType: 5, UsageType: 0, GroupField: '' },
+  }));
+  let selected = [];
+  let root, form;
+  const button = (parent, tid, gesture, click, ext = {}) => {
+    const el = ui.addElement(parent, 'button', { tid, ext });
+    el.rect = { x: 450, y: 500 + gadgets.size * 26, width: 90, height: 24 };
+    gadgets.set(el, () => {
+      gestures.push(gesture);
+      click();
+    });
+    return el;
+  };
+  const openEditor = () => {
+    const editor = ui.addElement(document.body, 'div', {
+      tid: 'EditVariableForm', className: 'x-window', ext: { $className: 'bg.wizards.variables.view.EditVariableForm' },
+    });
+    for (const [field, value] of Object.entries({
+      edtName: 'VAR1', edtDisplayName: 'VAR1', cbxDataType: 5, cbxUsageType: 0, edtDescription: '',
+    })) ui.addElement(editor, 'div', { tid: 'EditVariableForm;' + field, ext: { getValue: () => value } });
+    button(editor, 'EditVariableForm;btnCancel', 'cancel', () => {
+      editor.remove();
+      afterCancel(records);
+    });
+    button(editor, 'EditVariableForm;btnApply', 'apply', () => assert.fail('Unexpected Apply'));
+  };
+  const closeWizard = () => {
+    const confirm = ui.showCloseConfirm(root);
+    const yes = confirm.yesButton;
+    yes.rect = { x: 780, y: 320, width: 60, height: 26 };
+    gadgets.set(yes, () => {
+      gestures.push('confirm close');
+      confirm.dialog.remove();
+      confirm.mask.remove();
+      root.remove();
+      controller.Node.data.node = workflow;
+      controller.FController = model;
+      canvas.style.display = '';
+      node.FLocked = false;
+    });
+  };
+  const openWizard = () => {
+    canvas.style.display = 'none';
+    node.FLocked = true;
+    root = ui.addWizard();
+    form = ui.addElement(root, 'div', { tid: wizardTid });
+    const nodeTree = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };
+    const portTree = { ParentNode: { ParentNode: nodeTree }, FModelNodePort: port.data };
+    controller.Node.data.node = Object.assign(new app.WizardTreeNode(), { ParentNode: portTree });
+    class WizardModelComponentForm {}
+    controller.FController = Object.assign(new WizardModelComponentForm(), {
+      FView: { el: { dom: root } }, FModelSocket: {},
+    });
+    ui.addElement(form, 'div', {
+      tid: formTid + ';grdTargetColumns',
+      ext: { getStore: () => ui.makeStore(records), getSelectionModel: () => selection },
+    });
+    button(form, formTid + ';btnAddMappingColumn', 'add', openEditor);
+    for (const [suffix, disabled] of [['Edit', false], ['Clone', false], ['MoveUp', true], ['MoveDown', false]]) {
+      const tid = suffix.startsWith('Move') ? 'btnMoveMappingColumn' + suffix.slice(4) : 'btn' + suffix + 'MappingColumn';
+      ui.addElement(form, 'button', { tid: formTid + ';' + tid, ext: { isDisabled: () => disabled || !selected.length } });
+    }
+    button(root, base + ';btnClose', 'close', closeWizard);
+    button(root, base + ';btnDone', 'done', () => assert.fail('Unexpected Done'));
+  };
+  const selection = {
+    select: record => { selected = [record]; },
+    getSelection: () => selected,
+  };
+  ui.page.mouse = { click(x, y, options) {
+    const target = document.elementFromPoint(x, y);
+    if (target === drawing && options?.button === 'right') {
+      gestures.push('port menu');
+      const menu = ui.addElement(document.body, 'div', { tid: 'mn', className: 'x-menu', ext: {} });
+      model.FPortContextMenu = ui.components.get(menu.id);
+      model.FCurrentPortMenu = port;
+      button(menu, 'mn;mniConfigurePort', 'configure', () => {
+        menu.remove();
+        openWizard();
+      });
+      return;
+    }
+    assert.ok(gadgets.has(target), 'Unexpected Studio click');
+    gadgets.get(target)();
+  } };
+  return { ...ui, gestures, records, node };
+}

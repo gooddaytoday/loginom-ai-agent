@@ -1,0 +1,295 @@
+import {
+  STUDIO_ID_SCHEMA, makeStudioBrowserCode, makeStudioReceipt, prepareStudioScenario, studioObjectSchema,
+} from './shared-browser.mjs';
+
+const actionKey = 'studio.variables.output_form';
+const uncertainCode = 'VARIABLES_OUTPUT_FORM_UNCONFIRMED';
+const inspectInstruction = 'Inspect the original operation_id and confirm the scenario is back on its original graph.';
+const id = STUDIO_ID_SCHEMA;
+const bool = { type: 'boolean' };
+const name = { type: 'string', minLength: 1, maxLength: 128 };
+const text = { type: 'string', maxLength: 5000 };
+const identity = {
+  document_id: id, workflow_id: id, node_id: id,
+  port: { type: 'integer', minimum: 0, maximum: 99 }, port_guid: id, name,
+};
+
+export const variablesOutputFormOp = {
+  mutates_package: false,
+  tool: {
+    name: 'dock_variables_output_form',
+    description: 'Inspect the Add variable form on a derived variable output and cancel it. Supply the native output index and GUID, and the exact Name of the existing row whose Edit, Clone and Move commands should be inspected.',
+    inputSchema: studioObjectSchema({ operation_id: id, ...identity }),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  action: {
+    action_key: actionKey, revision: '1', capability: actionKey, timeout_ms: 30_000,
+    output_schema: studioObjectSchema({
+      ...identity,
+      commands: studioObjectSchema({ edit: bool, clone: bool, move_up: bool, move_down: bool }),
+      form: studioObjectSchema({
+        name, display_name: text, description: text, data_type: { type: 'integer' },
+        usage_type: { type: 'integer' }, value_present: bool, null_present: bool,
+      }),
+      definitions_unchanged: { const: true }, returned_to_graph: { const: true }, package_saved: { const: false },
+    }),
+  },
+  enabled: ({ userProfile }) => userProfile,
+  connectionGuard: 'in-receipt',
+  prepare: (request, context) => prepareStudioScenario(request, context, { extraTask: { actionKey, uncertainCode } }),
+  browserCode: task => makeStudioBrowserCode(runOutputForm, task, inspectOutputForm, makeStudioReceipt),
+  validateReceipt({ parameters }, { status, output }) {
+    if (status === 'SUCCEEDED' && Object.keys(identity).some(key => output[key] !== parameters[key]))
+      throw Error('The inspected output form differs from the admitted request');
+  },
+  redactForLog(record) {
+    return {
+      ...record,
+      ...(record.parameters && { parameters: { ...record.parameters, name: undefined } }),
+      ...(record.output?.form && { output: { ...record.output, name: undefined, form: undefined } }),
+    };
+  },
+  uncertainCode,
+  inspectInstruction,
+};
+
+async function runOutputForm(page, task, runtime, poll, evaluate, surface, receipt) {
+  const inspect = stage => evaluate(page, task, runtime, surface, {
+    stage, parameters: task.parameters, operationId: task.operationId,
+  });
+  const reserve = Math.min(6000, Math.floor((task.deadline - Date.now()) / 2));
+  const wait = (stage, deadline = task.deadline - reserve) =>
+    poll(page, deadline, () => inspect(stage), { label: stage });
+  const click = ({ x, y }, options) => page.mouse.click(x, y, options);
+  let started = false;
+  let commands, form, failure;
+  try {
+    const port = await wait('port');
+    started = true;
+    await click(port, { button: 'right' });
+    await click(await wait('configure'));
+    await wait('select row');
+    const add = await wait('add');
+    commands = add.commands;
+    await click(add.point);
+    form = await wait('read form');
+  } catch (error) {
+    failure = error.message;
+  }
+
+  if (started) {
+    try {
+      for (;;) {
+        const next = await wait('cleanup', task.deadline);
+        if (next.closed) {
+          if (form && next.definitionsUnchanged) {
+            return receipt(task, {
+              actionKey: task.actionKey, status: 'SUCCEEDED', output: {
+                ...task.parameters, commands, form, definitions_unchanged: true, returned_to_graph: true,
+              },
+            });
+          }
+          failure ??= 'The output definitions could not be verified after Cancel';
+          break;
+        }
+        await click(next.point);
+      }
+    } catch {
+      return receipt(task, {
+        actionKey: task.actionKey, status: 'AMBIGUOUS', cleanupComplete: false,
+        code: task.uncertainCode, message: 'Return to the original graph could not be confirmed',
+      });
+    }
+  }
+  return receipt(task, {
+    actionKey: task.actionKey, status: 'NOT_APPLIED', code: 'VARIABLES_OUTPUT_FORM_UNAVAILABLE', message: failure,
+  });
+}
+
+async function inspectOutputForm(studio, { stage, parameters, operationId }) {
+  const { node_id, port: index, port_guid, name } = parameters;
+  const { need, all, exact, one, inside, native, control, hitPoint, text, visible } = studio;
+  const { app, prep, workflow, active, model, prefix } = studio.requireSession({ allowNested: true });
+  const key = Symbol.for('loginom-dock.variables-output-form.v1');
+  const owner = prep[key];
+  const base = prefix + ';WizrdMCF';
+  const formTid = base + ';DerivedVariablesOutputSocketWizard';
+  const wrapper = one(exact(base), 'variable wizard');
+  const overlays = expectedModal => studio.classifyOverlays({ prep, ownedWizard: wrapper, expectedModal });
+  const ui = overlays();
+  const graph = active === workflow && model instanceof app.ModelForm ? model.FDiagram.FmxGraph : null;
+  const canvas = one(exact(prefix + ';ModelForm;cmpDiagram'), 'scenario canvas');
+  const button = (root, tid) => hitPoint(control(root, tid));
+  const requireInactiveNode = async node => {
+    // Studio can remember confirmation and deactivate without showing a prompt.
+    const status = await node.data.Status;
+    const current = studio.requireSession();
+    need(current.model === model && node.FLocked === false && node.FRunning !== true
+      && [0, 1, 2, 3].includes(status), 'An inactive output node is required');
+  };
+
+  if (stage === 'port') {
+    need(!owner && !wrapper && !ui.hasBlockingOverlay && graph && canvas === graph.container,
+      'A quiet prepared scenario graph is required');
+    const node = one(model.FDiagram.FNodes.FCollection.filter(item => item.FGuid === node_id), 'output node');
+    need(node?.FLocked === false && node.FRunning !== true && node.data, 'An unlocked output node is required');
+    await requireInactiveNode(node);
+    need(!overlays().hasBlockingOverlay, 'A quiet prepared scenario graph is required');
+    need(index !== 4 || node.FIconCls !== 'bg-vendor-icon-modelvariables', 'This port opens the values wizard');
+    const port = one(node.FPorts.flatMap(group => group.FCollection).filter(item =>
+      item.FType === 1 && item.FSubType === 3 && (item.FPortIndex === index || item.FGuid === port_guid)),
+    'variable output port');
+    need(port?.FGuid === port_guid && port.FPortIndex === index && port.data && port.parent === node
+      && port.FCell?.parent === node.FCell, 'The output port does not match the observed index and GUID');
+    const nodeShape = graph.view.getState(node.FCell)?.shape?.node;
+    const nodeTid = nodeShape?.getAttribute('data-tid');
+    need(nodeTid && canvas.contains(nodeShape), 'The output node drawing is unavailable');
+    const drawing = inside(canvas, nodeTid + ';Output_Var-' + index);
+    const point = hitPoint(drawing);
+    if (!point) return null;
+    const box = canvas.getBoundingClientRect();
+    need(graph.getCellAt(point.x - box.x + canvas.scrollLeft, point.y - box.y + canvas.scrollTop) === port.FCell,
+      'The output drawing belongs to another port');
+    prep[key] = { operationId, model, graph, node, port, nodeData: node.data, portData: port.data };
+    return point;
+  }
+
+  need(owner?.operationId === operationId, 'The original output inspection was lost');
+  need(owner.node.data === owner.nodeData && owner.port.data === owner.portData && owner.port.FGuid === port_guid,
+    'The original output changed');
+  if (graph && !wrapper) {
+    need(graph === owner.graph && model === owner.model, 'The original scenario graph changed');
+    if (ui.menus.length) {
+      const menu = one(ui.menus, 'port context menu');
+      const component = native(menu);
+      need(menu.getAttribute('data-tid') === 'mn' && component && component === model.FPortContextMenu
+        && model.FCurrentPortMenu === owner.port && !ui.dialogs.length && !ui.blockingMasks.length,
+      'A different Studio context menu is open');
+      if (stage === 'configure') {
+        await requireInactiveNode(owner.node);
+        const current = overlays();
+        need(current.menus.length === 1 && current.menus[0] === menu && !current.dialogs.length
+          && !current.blockingMasks.length && model.FCurrentPortMenu === owner.port, 'The output menu changed');
+        const point = button(menu, 'mn;mniConfigurePort');
+        if (point) owner.configure = true;
+        return point;
+      }
+      if (stage === 'cleanup' && !owner.configure) component.hide();
+      return null;
+    }
+    const dialog = one(ui.dialogs, 'Studio dialog');
+    if (dialog && owner.configure && !owner.wizard && model.FCurrentPortMenu === owner.port
+      && text(dialog).includes('Настройка порта приведет к деактивации узла. Вы действительно хотите начать настраивать порт?')) {
+      need(stage === 'cleanup', 'Studio requires deactivating the node before inspecting this port');
+      if (owner.declined || overlays(dialog).hasBlockingOverlay) return null;
+      const point = hitPoint(control(dialog, 'msgbox;tlb;cancel', 'Нет'));
+      if (point) owner.declined = true;
+      return point && { point };
+    }
+    if (stage !== 'cleanup' || ui.hasBlockingOverlay || canvas !== graph.container
+      || (owner.configure && !owner.closing && !owner.declined) || owner.node.FLocked !== false) return null;
+    need(model.FDiagram.FNodes.FCollection.includes(owner.node) && owner.port.parent === owner.node
+      && owner.node.FPorts.some(group => group.FCollection.includes(owner.port)), 'The output target changed after Close');
+    delete prep[key];
+    return { closed: true, definitionsUnchanged: owner.definitionsUnchanged };
+  }
+
+  if (!wrapper || graph) return null;
+  const portTree = active?.ParentNode;
+  const nodeTree = portTree?.ParentNode?.ParentNode;
+  need(owner.configure && active instanceof app.WizardTreeNode && model?.constructor?.name === 'WizardModelComponentForm'
+    && model.FView?.el?.dom === wrapper && (model.FModelSocket || model.FModelEnginePort) && !model.FModelNode
+    && nodeTree?.ParentNode === workflow && nodeTree.FGuid === node_id && nodeTree.FModelNode === owner.nodeData
+    && portTree.FModelNodePort === owner.portData && (!owner.wizard || owner.wizard === model),
+  'The wizard belongs to another output');
+  owner.wizard = model;
+  const form = inside(wrapper, formTid);
+  if (!form && stage !== 'cleanup') {
+    need(!inside(wrapper, base + ';DerivedVariablesMappingEngineOutputPortWizard'),
+      'This port opens a different output wizard');
+    return null;
+  }
+  const dialog = one(ui.dialogs, 'Studio dialog');
+  const editorTid = 'EditVariableForm';
+  const editor = owner.add && dialog?.getAttribute('data-tid') === editorTid
+    && native(dialog)?.$className === 'bg.wizards.variables.view.EditVariableForm' ? dialog : null;
+  if (editor) {
+    if (overlays(editor).hasBlockingOverlay) return null;
+    if (stage === 'cleanup' && !owner.cancelled) {
+      const point = button(editor, editorTid + ';btnCancel');
+      if (point) owner.cancelled = true;
+      return point && { point };
+    }
+    if (stage !== 'read form') return null;
+    const value = field => native(inside(editor, editorTid + ';' + field))?.getValue?.();
+    const result = {
+      name: value('edtName'), display_name: value('edtDisplayName'), description: value('edtDescription'),
+      data_type: value('cbxDataType'), usage_type: value('cbxUsageType'),
+      value_present: false, null_present: false,
+    };
+    if (typeof result.name !== 'string' || typeof result.display_name !== 'string'
+      || typeof result.description !== 'string' || !Number.isInteger(result.data_type)
+      || !Number.isInteger(result.usage_type)) return null;
+    for (const element of all('[data-tid]', editor)) {
+      const tid = element.getAttribute('data-tid');
+      if (/^EditVariableForm;pgcValue(?:;|$)/.test(tid)) result.value_present = true;
+      if (/^EditVariableForm;cbxNullValue(?:;|$)/.test(tid)) result.null_present = true;
+    }
+    return result;
+  }
+  if (stage === 'cleanup' && owner.closing && dialog) {
+    const confirm = studio.findCloseConfirmDialog({ prep, ownedWizard: wrapper });
+    if (!confirm || owner.confirmed) return null;
+    const point = hitPoint(confirm.yesButton);
+    if (point) owner.confirmed = true;
+    return point && { point };
+  }
+  if (ui.hasBlockingOverlay) return null;
+
+  const grid = native(inside(form, formTid + ';grdTargetColumns'));
+  const rows = studio.readCompleteStoreRows(grid?.getStore?.(), { maxItems: 128 });
+  const definitions = () => rows.complete ? JSON.stringify(rows.items.map(({ data }) => [
+    data.ID, data.Name, data.DisplayName, data.DataType, data.UsageType, data.DefaultUsageType, data.Description,
+    data.GroupField, data.OriginType, data.Required, data.IsDerived, data.Broken, data.ReverseBroken,
+    data.ConnectedRecord?.data?.ID, data.ConnectedRecord?.data?.Name,
+  ])) : null;
+  if (stage === 'cleanup') {
+    if (owner.closing || (owner.add && !owner.cancelled)) return null;
+    const after = owner.cancelled ? definitions() : null;
+    const point = button(wrapper, base + ';btnClose');
+    if (point) {
+      owner.definitionsUnchanged = after !== null && after === owner.before;
+      owner.closing = true;
+    }
+    return point && { point };
+  }
+  need(model.FException == null && model.IgnoreAbortExceptions !== true
+    && !wrapper.classList.contains('bg-wizard-panel-error'), 'The output wizard reports an error');
+  if (!rows.complete || !visible(grid?.el?.dom)) return null;
+  const selection = grid.getSelectionModel?.();
+  if (stage === 'select row') {
+    const record = one(rows.items.filter(row => row.isModel && row.data.Name === name), 'output variable Name');
+    need(record && typeof selection?.select === 'function', 'The requested output variable is unavailable');
+    owner.selected = record;
+    selection.select(record);
+    return true;
+  }
+  if (stage !== 'add') return null;
+  const selected = selection?.getSelection?.();
+  if (selected?.length !== 1 || selected[0] !== owner.selected || !rows.items.includes(owner.selected)) return null;
+  const commands = {};
+  for (const [command, suffix] of Object.entries({
+    edit: 'EditMappingColumn', clone: 'CloneMappingColumn',
+    move_up: 'MoveMappingColumnUp', move_down: 'MoveMappingColumnDown',
+  })) {
+    const element = inside(form, formTid + ';btn' + suffix);
+    const cmp = native(element);
+    if (!cmp || typeof cmp.isDisabled !== 'function') return null;
+    commands[command] = !cmp.isDisabled();
+  }
+  const point = button(form, formTid + ';btnAddMappingColumn');
+  if (!point) return null;
+  owner.before = definitions();
+  owner.add = true;
+  return { point, commands };
+}
