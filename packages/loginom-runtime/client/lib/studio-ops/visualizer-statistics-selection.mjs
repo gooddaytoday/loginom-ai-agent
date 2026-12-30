@@ -120,10 +120,11 @@ async function runSelection(page, task, runtime, poll, evaluate, surface, receip
     outstanding = false;
   };
   const close = async (step, arg, cleanup = false) => {
-    const point = await wait(step, arg, cleanup);
+    const target = await wait(step, arg, cleanup);
     closing = true;
     if (step === 'apply') applied = true;
-    await mouse(point);
+    if (target.escape) await page.keyboard.press('Escape');
+    else await mouse(target);
     await closed(cleanup);
   };
   const sameSet = (left, right) => {
@@ -158,7 +159,7 @@ async function runSelection(page, task, runtime, poll, evaluate, surface, receip
       const committed = action === 'apply' ? q.selection : selected(original);
       if (!sameSet(original.map(row => row.key), catalog.map(row => row.key))
         || !sameSet(selected(catalog), committed)) throw Error('Statistics selector selection changed');
-      await close('cancel', 'button');
+      await close('cancel', 'verification');
     }
     let previous;
     const after = await poll(page, task.deadline - 5000, async () => {

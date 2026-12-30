@@ -12,11 +12,17 @@ const indicators = ['colHistogram', 'colBoxPlot', 'svitMin', 'svitMax', 'svitMea
   'svitLowerQuartile', 'svitMedian', 'svitUpperQuartile', 'svitIQR', 'svitMedianAbsDev',
   'svitSum', 'svitRange', 'svitNullCount', 'svitNotNullCount', 'svitUniqueCount'];
 
-function fixture({partial = false, foreign = false, unconfirmedApply = false, clippedField, maskOn, blockSelector} = {}) {
+function fixture({
+  partial = false, foreign = false, unconfirmedApply = false, clippedField, maskOn, blockSelector,
+  minimumVerification,
+} = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, components} = ui;
+  const {WindowManager} = ui.globals.Ext;
+  const {innerWidth, innerHeight} = Object.assign(ui.globals, {innerWidth: 1440, innerHeight: 900});
   const elementFromPoint = document.elementFromPoint.bind(document);
   document.elementFromPoint = (x, y) => {
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
     const hit = elementFromPoint(x, y);
     const viewport = hit?.parentElement;
     if (viewport?.style.overflowY === 'auto' && y > viewport.rect.y + viewport.rect.height) return document.body;
@@ -84,6 +90,8 @@ function fixture({partial = false, foreign = false, unconfirmedApply = false, cl
   rowGrid.style.display = 'none';
   const selections = {fields: new Set(fields), indicators: new Set([0, 1, 2, 3])};
   let hiddenMinimum = false;
+  let verifyMinimum = false;
+  let dismissDialog, afterCatalog;
   const update = () => {
     readerRows.forEach(row => row.data.Hidden = !selections.fields.has(row.data.Name));
     fieldHeaders.slice(1).forEach(col => col.hidden = !selections.fields.has(col.dataIndex));
@@ -92,8 +100,13 @@ function fixture({partial = false, foreign = false, unconfirmedApply = false, cl
   };
   update();
   function openSelector(kind) {
+    const collapsed = minimumVerification && kind === 'indicators' && verifyMinimum;
+    verifyMinimum = false;
+    const previousX = x;
+    x = 450;
     const modalTid = statTid + ';ModalWindow_RecordsSelector';
     const modal = add(document.body, modalTid, {}, null, 'x-window');
+    WindowManager.front = cmp(modal);
     const backdrop = add(document.body, '', {}, null, 'x-mask');
     maskOwner?.classList.add('bg-mask-message');
     blockSelector?.({document, maskOwner, add});
@@ -101,7 +114,9 @@ function fixture({partial = false, foreign = false, unconfirmedApply = false, cl
       modal.remove();
       backdrop.remove();
       maskOwner?.classList.remove('bg-mask-message');
+      WindowManager.front = dismissDialog = null;
     };
+    dismissDialog = collapsed && minimumVerification === 'unclosed' ? null : close;
     const gridTid = modalTid + ';RecordsSelector;grdRecords';
     const records = (kind === 'fields' ? readerRows.map(row => ({...row.data}))
       : indicators.map((label, EnumOrd) => ({EnumOrd, EnumItemDesctiption: label}))).map(data => {
@@ -116,8 +131,9 @@ function fixture({partial = false, foreign = false, unconfirmedApply = false, cl
       },
     });
     selectorGrid.style.overflowY = 'auto';
+    if (collapsed) selectorGrid.rect.height = 2;
     if (foreign) ui.showErrorDialog();
-    for (const {data} of records) {
+    for (const {data} of collapsed ? [] : records) {
       const key = data.Name ?? data.EnumOrd;
       const flag = add(selectorGrid, gridTid + ';colSelectFlag_' + key, {}, () => {
         data.Visible = !data.Visible;
@@ -132,13 +148,34 @@ function fixture({partial = false, foreign = false, unconfirmedApply = false, cl
     }
     add(modal, modalTid + ';btnApply', {}, () => {
       const next = new Set(records.filter(row => row.data.Visible).map(({data}) => data.Name ?? data.EnumOrd));
-      if (kind === 'indicators') hiddenMinimum = selections.indicators.size === 0 && next.size === 1 && next.has(2);
+      if (kind === 'indicators') {
+        hiddenMinimum = selections.indicators.size === 0 && next.size === 1 && next.has(2);
+        verifyMinimum = hiddenMinimum;
+      }
       selections[kind] = next;
       update();
       if (!unconfirmedApply) close();
     });
-    add(modal, modalTid + ';btnCancel', {}, close);
+    const cancel = add(modal, modalTid + ';btnCancel', {}, close);
+    if (collapsed) {
+      cancel.rect = {x: 62, y: 914, width: 70, height: 26};
+      if (minimumVerification === 'disabled') cmp(cancel).disabled = true;
+      if (minimumVerification === 'missing') cancel.remove();
+    }
     add(modal, modalTid + ';p.h;close', {}, close);
+    if (collapsed && minimumVerification === 'covered') {
+      cancel.rect.y = 810;
+      add(modal, '', {}).rect = {...cancel.rect};
+    }
+    if (collapsed && minimumVerification === 'replaced') {
+      afterCatalog = () => {
+        const replacement = add(document.body, modalTid, {}, null, 'x-window');
+        replacement.appendChild(cancel);
+        modal.remove();
+        WindowManager.front = cmp(replacement);
+      };
+    }
+    x = previousX;
   }
   add(root, statTid + ';tlbTopToolBar;btnShowTuneColumns', {}, () => openSelector('fields'));
   add(root, statTid + ';tlbTopToolBar;btnShowTuneStatistics', {}, () => openSelector('indicators'));
@@ -167,11 +204,23 @@ function fixture({partial = false, foreign = false, unconfirmedApply = false, cl
   const gestures = [];
   const page = {
     ...ui.page,
-    async evaluate(code) { return structuredClone(await runInNewContext(code, ui.globals)); },
+    async evaluate(code) {
+      const result = await runInNewContext(code, ui.globals);
+      if (afterCatalog && Array.isArray(result)) {
+        afterCatalog();
+        afterCatalog = null;
+      }
+      return structuredClone(result);
+    },
     mouse: {async click(x, y) {
       const el = document.elementFromPoint(x, y);
       gestures.push(el.getAttribute('data-tid'));
       el.click?.();
+    }},
+    keyboard: {async press(key) {
+      assert.equal(key, 'Escape');
+      gestures.push(key);
+      dismissDialog?.();
     }},
   };
   const clock = class extends Date {
@@ -291,14 +340,22 @@ test('cancels drafts by button and cross, clears all fields, and restores them w
 });
 
 test('reports selected Minimum separately from its visibility after restoring an empty indicator set', async () => {
-  const ui = fixture();
+  const ui = fixture({minimumVerification: 'offscreen', maskOn: 'root'});
   succeeded(await ui.statistics());
+  succeeded(await ui.select({selection: ['score']}));
   const empty = succeeded(await ui.select({selector: 'indicators', selection: []}));
   assert.deepEqual(empty.matrix.visible_indicators, []);
+  const start = ui.gestures.length;
   const minimum = succeeded(await ui.select({selector: 'indicators', selection: [2]}));
+  assert.equal(minimum.view_guid, viewGuid);
+  assert.equal(minimum.matrix.orientation, 'columns');
+  assert.deepEqual(minimum.matrix.visible_indicators, []);
+  assert.deepEqual(minimum.matrix.fields.filter(row => row.shown).map(row => row.name), ['score']);
   assert.equal(minimum.catalog.items[2].selected, true);
   assert.equal(minimum.catalog.items[2].visible_in_matrix, false);
   assert.equal(minimum.matrix_matches_selection, false);
+  assert.deepEqual(ui.gestures.slice(start).map(tid => tid.split(';').at(-1)),
+    ['btnShowTuneStatistics', 'colSelectFlag_2', 'btnApply', 'btnShowTuneStatistics', 'Escape']);
 
   succeeded(await ui.statistics({action: 'orient', orientation: 'rows'}));
   const rows = succeeded(await ui.select({selector: 'indicators'}));
@@ -309,6 +366,43 @@ test('reports selected Minimum separately from its visibility after restoring an
   const columns = succeeded(await ui.select({selector: 'indicators'}));
   assert.deepEqual(columns.matrix.visible_indicators, []);
   assert.equal(columns.matrix_matches_selection, false);
+});
+
+test('does not press Escape when verification cannot safely close its dialog', async t => {
+  for (const [mode, name] of [
+    ['covered', 'Cancel button is covered in the viewport'],
+    ['replaced', 'dialog is replaced after the catalog read'],
+    ['disabled', 'Cancel button is disabled offscreen'],
+    ['missing', 'Cancel button is missing'],
+  ]) {
+    await t.test(name, async () => {
+      const ui = fixture({minimumVerification: mode});
+      succeeded(await ui.statistics());
+      succeeded(await ui.select({selector: 'indicators', selection: []}));
+      const start = ui.gestures.length;
+      const result = await ui.select({selector: 'indicators', selection: [2]});
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.error.code, 'STATISTICS_SELECTION_UNCONFIRMED');
+      assert.equal(result.effect_possible, true);
+      assert.equal(result.cleanup_complete, false);
+      assert.deepEqual(ui.gestures.slice(start).map(tid => tid.split(';').at(-1)),
+        ['btnShowTuneStatistics', 'colSelectFlag_2', 'btnApply', 'btnShowTuneStatistics']);
+    });
+  }
+});
+
+test('keeps an unconfirmed verification close ambiguous after one Escape', async () => {
+  const ui = fixture({minimumVerification: 'unclosed'});
+  succeeded(await ui.statistics());
+  succeeded(await ui.select({selector: 'indicators', selection: []}));
+  const start = ui.gestures.length;
+  const result = await ui.select({selector: 'indicators', selection: [2]});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.message, 'STATISTICS_SELECTION_UNCONFIRMED (stage=closed)');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(ui.gestures.slice(start).map(tid => tid.split(';').at(-1)),
+    ['btnShowTuneStatistics', 'colSelectFlag_2', 'btnApply', 'btnShowTuneStatistics', 'Escape']);
 });
 
 test('checks the open card, catalog completeness and keys before any selector edit', async () => {

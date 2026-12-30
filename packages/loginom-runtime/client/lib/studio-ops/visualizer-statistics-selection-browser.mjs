@@ -60,7 +60,8 @@ export function selectStatistics(ctx) {
     && (!tid(el).includes(';') || tid(el).startsWith(tid(root) + ';') || tid(el).startsWith(tid(form) + ';'));
   const {dialogs, masks} = classifyOverlays();
   const dialog = state.dialog ?? (dialogs.length === 1 && ownedTid(dialogs[0]) ? dialogs[0] : null);
-  if (!visible(dialog) || !native(dialog) || !ownedTid(dialog)) return null;
+  const dialogCmp = native(dialog);
+  if (!visible(dialog) || !dialogCmp || !ownedTid(dialog)) return null;
   const maskSelector = '.bg-mask-message:not(.x-mask):not(.x-mask-msg)';
   const ownedWizard = [root, form].find(el => el.matches(maskSelector)
     && !all('.bg-mask-text', el).some(message => rt.text(message)));
@@ -73,7 +74,21 @@ export function selectStatistics(ctx) {
   if (overlays.hasBlockingOverlay || overlays.errorDialogs.length || all('.bg-mask-slow').length) return null;
   state.dialog = dialog;
   const tagged = (scope, suffix) => one(all('[data-tid]', scope).filter(el => tid(el).endsWith(';' + suffix)), suffix);
-  if (step === 'cancel') return hitPoint(tagged(dialog, arg === 'close' ? 'close' : 'btnCancel'));
+  if (step === 'cancel') {
+    const button = tagged(dialog, arg === 'close' ? 'close' : 'btnCancel');
+    const point = hitPoint(button);
+    if (point || arg !== 'verification') return point;
+    const buttonCmp = native(button);
+    if (!buttonCmp || buttonCmp.disabled || buttonCmp.isDisabled?.() || button.disabled
+      || button.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]')) return null;
+    const {x, y, width, height} = button.getBoundingClientRect();
+    const offscreen = width > 0 && height > 0
+      && (x + width <= 0 || y + height <= 0 || x >= globalThis.innerWidth || y >= globalThis.innerHeight);
+    const manager = dialogCmp.zIndexManager ?? globalThis.Ext?.WindowManager;
+    // STAT-35 can put Cancel below the viewport after applying Minimum.
+    return offscreen && dialogs.length === 1 && dialogs[0] === dialog && manager?.getActive?.() === dialogCmp
+      ? {escape: true} : null;
+  }
 
   const gridElement = tagged(dialog, 'RecordsSelector;grdRecords');
   const grid = native(gridElement);
