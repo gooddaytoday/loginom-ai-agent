@@ -70,6 +70,12 @@ export function withStorageIdentity(code, binding, storageSession, onPendingReco
 }
 
 export function requireExportDestination(value, directories = null) {
+  if (directories && typeof value === 'string' && /\.xml$/i.test(value)) {
+    const path = storagePath(value);
+    const root = storageDirectories(directories).exports;
+    if (!path.startsWith(root + '/')) throw Error('Destination is outside the selected Loginom directory');
+    return path;
+  }
   if (directories) return requireStorageDestination(value, directories, 'exports');
   // Unchanged scope for legacy acceptance profiles and catalog revisions.
   if (typeof value !== 'string' || !/^\/test-2\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9][A-Za-z0-9_.-]*\.(csv|tsv|txt|xls|xlsx|lgd)$/.test(value)

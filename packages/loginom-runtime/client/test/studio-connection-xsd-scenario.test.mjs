@@ -175,6 +175,38 @@ test('link_xsd connects only the named input on each of the four XML consumers',
   assert.deepEqual(inspected.output.nodes[0].outgoing_xsd.map(link=>link.link_id),before.map(edge=>edge.FGuid));
 });
 
+test('the XML export schema link leaves the storage and data inputs connected', async () => {
+  const ui = scenario();
+  const {presses} = wireUi(ui);
+  const schema = ui.makeNode('schema').node.FPorts[0].FCollection[0];
+  const storage = ui.makeNode('storage', 'connection', 'storage').port('Output_Connection-0', 'Connection', 1, 6);
+  const data = ui.makeNode('table', 'data', 'table').port('Output_Data-0', 'Data', 1, 1);
+  const target = ui.makeNode('xml-export', 'xml', 'bg-vendor-icon-exportxml');
+  const storageInput = target.port('Input_Connection-0', 'Connection', 0, 6);
+  const dataInput = target.port('Input_Data-1', 'DataSource', 0, 1, 1);
+  target.port('Input_Var-2', 'ControlVariables', 0, 3, 2);
+  target.port('Input_Connection-3', 'XSDConnection', 0, 6, 3);
+  const original = [connect(ui, storage, storageInput), connect(ui, data, dataInput)];
+  const request = {source_node_id:'schema', target_node_id:'xml-export'};
+
+  const wrongPort = await run(ui, 'link_xsd', {...request, target_port_tid:'Input_Connection-0'});
+  assert.partialDeepStrictEqual(wrongPort, {
+    status:'NOT_APPLIED', effect_possible:false, error:{code:'XSD_INCOMPATIBLE_PORT'},
+  });
+  assert.deepEqual(ui.links, original);
+  assert.deepEqual(presses, []);
+
+  const result = await run(ui, 'link_xsd', {...request, target_port_tid:'Input_Connection-3'});
+  assert.partialDeepStrictEqual(result, {status:'SUCCEEDED', output:{linked:true, package_saved:false}});
+  const inspection = await run(ui, 'inspect_nodes');
+  assert.equal(inspection.status, 'SUCCEEDED');
+  assert.partialDeepStrictEqual(inspection.output.nodes, [{node_id:'schema', outgoing_xsd:[{
+    source_node_id:'schema', target_node_id:'xml-export', target_port:'Input_Connection-3',
+  }]}]);
+  assert.deepEqual(ui.links.slice(0, -1), original);
+  assert.deepEqual(presses, [schema]);
+});
+
 test('link_xsd connects when a hover layer covers the source after mouse move', async () => {
   const ui = scenario();
   const {presses} = wireUi(ui);

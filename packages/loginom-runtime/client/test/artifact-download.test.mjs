@@ -709,16 +709,28 @@ test('post-scroll failure retains effect and never retries reveal or download',a
   }
 });
 
-test('native export download requires its fresh output binding without an input grant',async()=>{
- const {makeNativeOutputDownloadCode}=await import('../lib/executor.mjs');
- const f=fixture('native.csv');f.page.directory='/test-2';
- const original=f.page.uiSnapshot.bind(f.page);
- f.page.uiSnapshot=()=>{const s=original();for(const e of s.ui.elements)if(e.label==='native.csv')e.storage_entry={bytes:3,kind:'file'};return s;};
- const snapshot=f.page.uiSnapshot(),file=snapshot.ui.elements.find(e=>e.label==='native.csv');
- const options={...f.options,artifact:{artifact_id:'output',name:'native.csv'},snapshot,file_ref:file.ref,expected_bytes:3,output_binding:{session_id:'session',document_id:'doc',workflow_id:'flow',node_id:'node',execution_id:'execution',directory:'/test-2',destination:'/test-2/native.csv'}};
- const result=await f.page.execute(makeNativeOutputDownloadCode(options));assert.equal(result.status,'SUCCEEDED');assert.equal(result.output.upload_operation_id,undefined);assert.equal(result.output.output_binding.execution_id,'execution');
- for(const patch of [{expected_bytes:4},{output_binding:{...options.output_binding,execution_id:''}},{artifact:{name:'other.csv'}}])assert.throws(()=>makeNativeOutputDownloadCode({...options,...patch}));
-});
+for (const [name, directory, storageDirectories] of [
+ ['native.csv','/test-2',null],
+ ['native.xml','/qa/exports',{packages:'/qa/packages', inputs:'/qa/inputs', exports:'/qa/exports'}],
+]) {
+ test('native export download requires its fresh output binding for '+name,async()=>{
+  const f=fixture(name);f.page.directory=directory;
+  const original=f.page.uiSnapshot.bind(f.page);
+  f.page.uiSnapshot=()=>{const s=original();for(const e of s.ui.elements)if(e.label===name)e.storage_entry={bytes:3,kind:'file'};return s;};
+  const snapshot=f.page.uiSnapshot(),file=snapshot.ui.elements.find(e=>e.label===name);
+  const options={...f.options,artifact:{artifact_id:'output',name},snapshot,file_ref:file.ref,expected_bytes:3,
+   storage_directories:storageDirectories,output_binding:{session_id:'session',document_id:'doc',workflow_id:'flow',node_id:'node',
+    execution_id:'execution',directory,destination:directory+'/'+name}};
+  const result=await f.page.execute(makeNativeOutputDownloadCode(options));
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(result.output.upload_operation_id,undefined);
+  assert.equal(result.output.output_binding.execution_id,'execution');
+  assert.deepEqual(f.calls,['listen','click','save']);
+  for(const patch of [{expected_bytes:4},{output_binding:{...options.output_binding,execution_id:''}},{artifact:{name:'other.csv'}}]){
+   assert.throws(()=>makeNativeOutputDownloadCode({...options,...patch}));
+  }
+ });
+}
 // LAB-2054 review: only upload verification gets the deadline-based window.
 test('native export download keeps the 15 s event window despite a long deadline',async()=>{
  const {makeNativeOutputDownloadCode}=await import('../lib/executor.mjs');
