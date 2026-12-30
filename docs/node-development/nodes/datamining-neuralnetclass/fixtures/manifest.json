@@ -1,0 +1,86 @@
+{
+  "format": {
+    "encoding": "UTF-8",
+    "delimiter": ",",
+    "decimal": ".",
+    "null": "?",
+    "header": true,
+    "boolean_literals": [
+      "false",
+      "true"
+    ]
+  },
+  "columns": [
+    {
+      "name": "RowID",
+      "type": "integer"
+    },
+    {
+      "name": "X",
+      "type": "real"
+    },
+    {
+      "name": "Y",
+      "type": "real"
+    },
+    {
+      "name": "Class",
+      "type": "string"
+    },
+    {
+      "name": "IsTest",
+      "type": "boolean"
+    }
+  ],
+  "generators": {
+    "python": ">=3.9",
+    "third_party_dependencies": []
+  },
+  "files": {
+    "train.csv": {
+      "rows": 36,
+      "bytes": 752,
+      "sha256": "256b778ccc01fe8a4f11d51f4a1aa1fb1689452caffcc02445094a775c913206"
+    },
+    "holdout.csv": {
+      "rows": 9,
+      "bytes": 186,
+      "sha256": "462bb1448be44ebbada265545beace0b8dbe29bae019517be676ed35b8826c1e"
+    },
+    "replace.csv": {
+      "rows": 36,
+      "bytes": 749,
+      "sha256": "e9fd3fe60ddeda45a9c29b2556162b865499473ce3b86ddec9602bc727230049"
+    },
+    "empty.csv": {
+      "rows": 0,
+      "bytes": 23,
+      "sha256": "5e1b64c4a1719ed68cde613fcc4c4149cbb12b730cc2cfa01c744697678655e9"
+    },
+    "null.csv": {
+      "rows": 36,
+      "bytes": 747,
+      "sha256": "12db957e8e688a8152ec10a7c15aa4e0e9ae92e2b3322e0d28d4996fd3fc4d4a"
+    },
+    "invalid.csv": {
+      "rows": 36,
+      "bytes": 751,
+      "sha256": "967abe72eb79c8a3c0ae86920031fc1b272995534d8974606804afdd59f685e1"
+    },
+    "binary/train.csv": {
+      "rows": 36,
+      "bytes": 752,
+      "sha256": "ddc1506b0452eb62fbd047a5c730e01e9736bf30518d137a58f90892640823a3"
+    },
+    "binary/holdout.csv": {
+      "rows": 9,
+      "bytes": 186,
+      "sha256": "4becb86da59ca144cc11fb16b6a1909c4e4db14ccde4ffebe30cb87fd175bc5a"
+    },
+    "binary/replace.csv": {
+      "rows": 36,
+      "bytes": 749,
+      "sha256": "9de9a220c668f9cf3e04c332c065f2569aa08699e2194012a47f92892087d546"
+    }
+  }
+}

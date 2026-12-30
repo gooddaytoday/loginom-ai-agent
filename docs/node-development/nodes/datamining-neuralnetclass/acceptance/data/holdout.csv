@@ -1,0 +1,10 @@
+RowID,X,Y,Class,IsTest
+101,-3,-3,A,true
+102,-3.05,-3,A,true
+103,-2.95,-3,A,true
+104,0,3,B,true
+105,-0.05,3,B,true
+106,0.05,3,B,true
+107,3,-3,C,true
+108,2.95,-3,C,true
+109,3.05,-3,C,true
