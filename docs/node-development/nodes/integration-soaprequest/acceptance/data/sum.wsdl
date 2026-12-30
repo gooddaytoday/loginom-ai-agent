@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<wsdl:definitions name="OrderSums" targetNamespace="urn:loginom:stage0:sum"
+    xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
+    xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:tns="urn:loginom:stage0:sum">
+  <wsdl:types>
+    <xs:schema targetNamespace="urn:loginom:stage0:sum" elementFormDefault="qualified">
+      <xs:element name="Sum">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="Items" type="xs:int" minOccurs="0" maxOccurs="unbounded"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="SumResponse">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="total" type="xs:int"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="ItemFault">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="rejectedItem" type="xs:int"/>
+            <xs:element name="reason" type="xs:string"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:schema>
+  </wsdl:types>
+  <wsdl:message name="SumInput">
+    <wsdl:part name="parameters" element="tns:Sum"/>
+  </wsdl:message>
+  <wsdl:message name="SumOutput">
+    <wsdl:part name="parameters" element="tns:SumResponse"/>
+  </wsdl:message>
+  <wsdl:message name="SumFault">
+    <wsdl:part name="detail" element="tns:ItemFault"/>
+  </wsdl:message>
+  <wsdl:portType name="OrderSumsPortType">
+    <wsdl:operation name="Sum">
+      <wsdl:input message="tns:SumInput"/>
+      <wsdl:output message="tns:SumOutput"/>
+      <wsdl:fault name="ItemFault" message="tns:SumFault"/>
+    </wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="OrderSumsSoap11" type="tns:OrderSumsPortType">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="Sum">
+      <soap:operation soapAction="urn:loginom:stage0:sum#Sum"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input>
+      <wsdl:output><soap:body use="literal"/></wsdl:output>
+      <wsdl:fault name="ItemFault"><soap:fault name="ItemFault" use="literal"/></wsdl:fault>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:service name="OrderSums">
+    <wsdl:port name="OrderSumsSoap11" binding="tns:OrderSumsSoap11">
+      <soap:address location="https://soap-fixture.invalid/soap"/>
+    </wsdl:port>
+  </wsdl:service>
+</wsdl:definitions>
