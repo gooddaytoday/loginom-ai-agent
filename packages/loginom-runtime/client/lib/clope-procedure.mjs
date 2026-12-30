@@ -2,6 +2,7 @@ import {bindReformInput} from './reform-input.mjs';
 import {readOutputDefinitionPages,observeOutputDefinitionPage} from './import-definition-pages.mjs';
 import {validateClopeFields} from './clope-parameters.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
+import {openPreparedWizard} from './node-wizard-open.mjs';
 
 const need=(value,message)=>{if(!value)throw Error('CLOPE: '+message);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -17,6 +18,46 @@ function control(state,predicate,message){
  const matches=state.ui.elements.filter(predicate);
  need(matches.length===1,message);
  return matches[0].ref;
+}
+
+function next(channel,stage,destination,initialObservation){
+ return channel.perform({condition:'advance CLOPE wizard to '+destination,initialObservation,
+  ready:s=>s.wizard?.stage===stage&&(!initialObservation||same(s.node_clope,initialObservation.node_clope)),
+  identity:s=>({node:s.prepared_node_context,settings:s.node_clope}),
+  resolve:s=>({verb:'wizard_step',expected_stage:destination,ref:control(s,e=>e.tid===s.wizard.root_tid+';btnNext'
+   &&e.allowed_actions.includes('wizard_step'),'Next unavailable')})});
+}
+
+const parametersReady=s=>s.wizard?.stage===parameterPage&&s.node_clope?.verified===true&&s.node_clope.kind==='parameters';
+const limitsEnabled=p=>p.cluster_limit||p.iteration_limit||p.variable_driven;
+const limitMessage='disable native cluster and iteration limits and variable bindings first';
+
+async function observeAuxiliary(channel,initialObservation){
+ await next(channel,rolePage,auxiliaryPage,initialObservation);
+ return channel.observe({condition:'empty CLOPE auxiliary input',readClope:true,
+  ready:s=>s.wizard?.stage===auxiliaryPage&&s.node_clope?.verified===true&&s.node_clope.kind==='auxiliary'});
+}
+
+async function observeParameters(channel,auxiliary){
+ await next(channel,auxiliaryPage,parameterPage,auxiliary);
+ return channel.observe({condition:'CLOPE parameters',readClope:true,ready:parametersReady});
+}
+
+export async function preflightClopeSettings(channel){
+ await openPreparedWizard(channel);
+ const roles=await channel.observe(clopeRoleObservation);
+ const auxiliary=await observeAuxiliary(channel,roles);
+ const hasAuxiliary=auxiliary.node_clope.field_count!==0;
+ const inspected=hasAuxiliary?auxiliary:await observeParameters(channel,auxiliary);
+ // Close only the draft reached by this inspection. Unknown reads or
+ // gestures throw before we can assert that the saved settings were kept.
+ const closed=await closePreparedWizard(channel,{initialObservation:inspected});
+ if(hasAuxiliary||limitsEnabled(inspected.node_clope)){
+  const error=Error('CLOPE: '+(hasAuxiliary?'auxiliary input must remain empty':limitMessage));
+  error.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
+   verification:'clope_input_preflight_refused',proof:{closed}};
+  throw error;
+ }
 }
 
 async function editRole(channel,field,label,fieldCount){
@@ -87,37 +128,26 @@ export async function configureClope(channel,parameters,{request,inputMapping}){
   need(same(fieldSettings(updated.fields),fieldSettings(expected)),'role edit changed the input inventory or another role');
   configuration=updated;
  }
- const next=(stage,destination,initialObservation)=>channel.perform({condition:'advance CLOPE wizard to '+destination,initialObservation,
-  ready:s=>s.wizard?.stage===stage&&(!initialObservation||same(s.node_clope,initialObservation.node_clope)),
-  identity:s=>({node:s.prepared_node_context,settings:s.node_clope}),
-  resolve:s=>({verb:'wizard_step',expected_stage:destination,ref:control(s,e=>e.tid===s.wizard.root_tid+';btnNext'
-   &&e.allowed_actions.includes('wizard_step'),'Next unavailable')})});
- await next(rolePage,auxiliaryPage);
- const auxiliary=await channel.observe({condition:'empty CLOPE auxiliary input',readClope:true,
-  ready:s=>s.wizard?.stage===auxiliaryPage&&s.node_clope?.verified===true&&s.node_clope.kind==='auxiliary'});
+ const auxiliary=await observeAuxiliary(channel);
  if(auxiliary.node_clope.field_count!==0)await refuse('auxiliary input must remain empty');
- await next(auxiliaryPage,parameterPage,auxiliary);
-
- const ready=s=>s.wizard?.stage===parameterPage&&s.node_clope?.verified===true&&s.node_clope.kind==='parameters';
- const observe=condition=>channel.observe({condition,readClope:true,ready});
- let current=await observe('CLOPE parameters');
+ let current=await observeParameters(channel,auxiliary);
  const old=current.node_clope;
- if(old.cluster_limit||old.iteration_limit||old.variable_driven)await refuse('disable native cluster and iteration limits and variable bindings first');
+ if(limitsEnabled(old))await refuse(limitMessage);
  const repulsion=parameters.repulsion??old.repulsion;
  if(!Number.isFinite(repulsion)||repulsion<1||repulsion>4)await refuse('repulsion outside 1..4');
  if(repulsion!==old.repulsion){
   for(const action of [{verb:'fill',text:String(repulsion)},{verb:'press',key:'Tab'}]){
-   await channel.perform({condition:'set CLOPE repulsion',initialObservation:current,ready,
+   await channel.perform({condition:'set CLOPE repulsion',initialObservation:current,ready:parametersReady,
     identity:s=>({node:s.prepared_node_context,parameters:s.node_clope}),
     resolve:s=>{
      const tid=s.wizard.root_tid+';ClopeWizard;pedRepulsion;ValueControl';
      return {...action,ref:control(s,e=>(e.tid===tid||e.identity?.anchor_tid===tid)&&e.allowed_actions.includes(action.verb),'repulsion control unavailable')};
     }});
-   current=await observe('CLOPE repulsion readback');
+   current=await channel.observe({condition:'CLOPE repulsion readback',readClope:true,ready:parametersReady});
   }
  }
  need(same(current.node_clope,{...old,repulsion}),'repulsion or an unrequested setting changed');
- await next(parameterPage,'done',current);
+ await next(channel,parameterPage,'done',current);
  const done=await channel.observe({condition:'CLOPE settings accepted',ready:s=>s.wizard?.stage==='done'});
  return {verified:true,cleanup_complete:true,effect_possible:!applying,settings_applied:false,
   configuration:{...configuration,mode:request.mode,repulsion:current.node_clope.repulsion,node_context:done.prepared_node_context},

@@ -1,7 +1,7 @@
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {clopeParametersSchema} from './node-api.mjs';
 import {validateClopeFields,validateClopeParameters} from './clope-parameters.mjs';
-import {clopeRoleObservation,configureClope} from './clope-procedure.mjs';
+import {clopeRoleObservation,configureClope,preflightClopeSettings} from './clope-procedure.mjs';
 import {clopeConfigurationReadback} from './clope-readback.mjs';
 import {clopeOutputColumns,readClopeOutputs} from './clope-output.mjs';
 import {trainConfiguredNode} from './node-execution-procedure.mjs';
@@ -27,7 +27,10 @@ export function createClopeNodeSupport(config){
     ports:clopeOutputColumns(configuration).map((schema,port)=>({port,schema}))};
   },
   readOutputs:readClopeOutputs,
-  beforeInput:observeMainInput,
+  async beforeInput(options,ctx,{channel}){
+   await observeMainInput(options,ctx);
+   if(options.operation.nodeApply.request.target.kind==='existing')await preflightClopeSettings(channel);
+  },
   async beforeGraphExecute(options,ctx,configuration,channel){
    if(options.operation.nodeApply.request.mode==='apply')return {};
    const source=await observeMainInput(options,ctx);
