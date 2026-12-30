@@ -33,9 +33,21 @@ test('Dock reads the selected output row commands and Add form, then cancels and
   assert.deepEqual(ui.records.map(row => row.data.Name), ['Result', 'Other']);
 });
 
+test('Dock verifies the three original definitions when Cancel leaves the Add total at four', async () => {
+  const ui = outputFixture({ staleAddTotal: true });
+  const result = await runOperation(ui);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.definitions_unchanged, true);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(ui.gestures, inspectGestures);
+  assert.deepEqual(ui.records.map(row => row.data.Name), ['Result', 'Other', 'Last']);
+  assert.equal(ui.store.getTotalCount(), 4);
+});
+
 test('Dock waits for cancellation after the unlocked graph returns', async () => {
   const end = Promise.withResolvers();
-  const ui = outputFixture({ endOperation: end.promise });
+  const ui = outputFixture({ endOperation: end.promise, staleAddTotal: true });
   let waitedForCancellation = false;
   ui.page.waitForTimeout = async () => {
     assert.deepEqual(ui.gestures, inspectGestures);
@@ -54,7 +66,7 @@ test('Dock waits for cancellation after the unlocked graph returns', async () =>
 
 test('Dock reports ambiguous cleanup when Studio rejects cancellation', async () => {
   const end = Promise.withResolvers();
-  const ui = outputFixture({ endOperation: end.promise });
+  const ui = outputFixture({ endOperation: end.promise, staleAddTotal: true });
   ui.page.waitForTimeout = async () => end.reject(Error('Studio rejected cancellation'));
   const result = await runOperation(ui);
   assertUnconfirmedCleanup(ui, result);
@@ -116,6 +128,42 @@ test('Dock closes the wizard but withholds success if a definition changed after
   assert.deepEqual(ui.gestures, ['port menu', 'configure', 'add', 'cancel', 'close', 'confirm close']);
 });
 
+for (const [reason, afterCancel] of [
+  ['a row is missing', records => records.pop()],
+  ['rows are reordered', records => records.reverse()],
+  ['a row link changed', records => { records[0].data.ConnectedRecord = records[1]; }],
+  ['the local collection disagrees with the count', (_, store) => {
+    store.getData().items = store.getData().items.slice(1);
+  }],
+  ['the source contains a filtered-out row', (records, store) => {
+    store.getData().getSource().items = [...records, { isModel: true, data: { ID: 4, Name: 'Hidden' } }];
+  }],
+  ['the store is loading', (_, store) => { store.isLoading = () => true; }],
+  ['the store has reloaded', (_, store) => { store.loadCount++; }],
+  ['the total exceeds the single Add increment', (_, store) => { store.getTotalCount = () => 5; }],
+  ['the grid was removed', (_, _store, grid) => grid.remove()],
+]) {
+  test('Dock withholds success after Cancel when ' + reason, async () => {
+    const ui = outputFixture({ staleAddTotal: true, afterCancel });
+    const result = await runOperation(ui);
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.match(result.error.message, /definitions could not be verified/);
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(ui.gestures, inspectGestures);
+  });
+}
+
+test('Dock refuses Add if the initial store total indicates missing definitions', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const ui = outputFixture({ staleAddTotal: true });
+  ui.store.getTotalCount = () => 4;
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const result = await runOperation(ui);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(ui.gestures, ['port menu', 'configure', 'close', 'confirm close']);
+});
+
 test('Dock closes a different wizard for the same port without opening its Add form', async () => {
   const ui = outputFixture({ wizardTid: base + ';DerivedVariablesMappingEngineOutputPortWizard' });
   const result = await runOperation(ui);
@@ -138,6 +186,7 @@ async function runOperation(ui) {
 
 function outputFixture({
   afterCancel = () => {}, wizardTid = formTid, endOperation = Promise.resolve(), invokeEndOperation = true,
+  staleAddTotal = false,
 } = {}) {
   const ui = createStudioFixture();
   ui.page.evaluate = async code => structuredClone(await runInNewContext(code, ui.globals));
@@ -173,11 +222,16 @@ function outputFixture({
   model.FDiagram = { FmxGraph: graph, FNodes: { FCollection: [node] } };
   const gadgets = new Map();
   const gestures = [];
-  const records = ['Result', 'Other'].map((Name, ID) => ({
+  const names = staleAddTotal ? ['Result', 'Other', 'Last'] : ['Result', 'Other'];
+  const records = names.map((Name, ID) => ({
     isModel: true, data: { ID, Name, DisplayName: Name, DataType: 5, UsageType: 0, GroupField: '' },
   }));
+  const store = ui.makeStore(records);
+  store.getData().items = store.getData().getSource().items = records;
+  let totalCount = records.length;
+  store.getTotalCount = () => totalCount;
   let selected = [];
-  let root, form;
+  let root, form, grid;
   const button = (parent, tid, gesture, click, ext = {}) => {
     const el = ui.addElement(parent, 'button', { tid, ext });
     el.rect = { x: 450, y: 500 + gadgets.size * 26, width: 90, height: 24 };
@@ -188,6 +242,10 @@ function outputFixture({
     return el;
   };
   const openEditor = () => {
+    if (staleAddTotal) {
+      records.push({ isModel: true, data: { ID: 3, Name: 'VAR4' } });
+      totalCount = records.length;
+    }
     const editor = ui.addElement(document.body, 'div', {
       tid: 'EditVariableForm', className: 'x-window', ext: { $className: 'bg.wizards.variables.view.EditVariableForm' },
     });
@@ -196,7 +254,8 @@ function outputFixture({
     })) ui.addElement(editor, 'div', { tid: 'EditVariableForm;' + field, ext: { getValue: () => value } });
     button(editor, 'EditVariableForm;btnCancel', 'cancel', () => {
       editor.remove();
-      afterCancel(records);
+      if (staleAddTotal) records.pop();
+      afterCancel(records, store, grid);
     });
     button(editor, 'EditVariableForm;btnApply', 'apply', () => assert.fail('Unexpected Apply'));
   };
@@ -232,9 +291,9 @@ function outputFixture({
     controller.FController = Object.assign(new WizardModelComponentForm(), {
       FView: { el: { dom: root } }, FModelSocket: {},
     });
-    ui.addElement(form, 'div', {
+    grid = ui.addElement(form, 'div', {
       tid: formTid + ';grdTargetColumns',
-      ext: { getStore: () => ui.makeStore(records), getSelectionModel: () => selection },
+      ext: { getStore: () => store, getSelectionModel: () => selection },
     });
     button(form, formTid + ';btnAddMappingColumn', 'add', openEditor);
     for (const [suffix, disabled] of [['Edit', false], ['Clone', false], ['MoveUp', true], ['MoveDown', false]]) {
@@ -264,5 +323,5 @@ function outputFixture({
     assert.ok(gadgets.has(target), 'Unexpected Studio click');
     gadgets.get(target)();
   } };
-  return { ...ui, gestures, records, node, originalEndOperation };
+  return { ...ui, gestures, records, store, node, originalEndOperation };
 }

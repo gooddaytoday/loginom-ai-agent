@@ -262,25 +262,44 @@ async function inspectOutputForm(studio, { stage, parameters, operationId }) {
   if (ui.hasBlockingOverlay) return null;
 
   const grid = native(inside(form, formTid + ';grdTargetColumns'));
-  const rows = studio.readCompleteStoreRows(grid?.getStore?.(), { maxItems: 128 });
-  const definitions = () => rows.complete ? JSON.stringify(rows.items.map(({ data }) => [
+  const store = grid?.getStore?.();
+  const readRows = source => studio.readCompleteStoreRows(source, { maxItems: 128 });
+  const definitions = items => JSON.stringify(items.map(({ data }) => [
     data.ID, data.Name, data.DisplayName, data.DataType, data.UsageType, data.DefaultUsageType, data.Description,
     data.GroupField, data.OriginType, data.Required, data.IsDerived, data.Broken, data.ReverseBroken,
     data.ConnectedRecord?.data?.ID, data.ConnectedRecord?.data?.Name,
-  ])) : null;
+  ]));
   if (stage === 'cleanup') {
     if (owner.closing || (owner.add && !owner.cancelled)) return null;
-    const after = owner.cancelled ? definitions() : null;
     const point = button(wrapper, base + ';btnClose');
     if (point) {
+      const before = owner.before;
+      if (owner.cancelled && before && store && !store.destroying && !store.destroyed
+        && !grid.destroying && !grid.destroyed && visible(grid.el?.dom)) {
+        let rows = readRows(store);
+        if (rows.reason === 'store_count_or_limit' && store === before.store
+          && store.loadCount === before.loadCount && before.total === before.count
+          && store.getCount?.() === before.count && store.getTotalCount?.() === before.count + 1) {
+          // Studio 7.4.2 can keep Add's increment in the total after Cancel.
+          const localRows = new Proxy(store, {
+            get(target, property) {
+              if (property === 'getTotalCount') return () => before.count;
+              const value = Reflect.get(target, property, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+          rows = readRows(localRows);
+        }
+        owner.definitionsUnchanged = rows.complete && definitions(rows.items) === before.signature;
+      }
       owner.cancellation = observeWizardCancellation(globalThis.bg);
-      owner.definitionsUnchanged = after !== null && after === owner.before;
       owner.closing = true;
     }
     return point && { point };
   }
   need(model.FException == null && model.IgnoreAbortExceptions !== true
     && !wrapper.classList.contains('bg-wizard-panel-error'), 'The output wizard reports an error');
+  const rows = readRows(store);
   if (!rows.complete || !visible(grid?.el?.dom)) return null;
   const selection = grid.getSelectionModel?.();
   if (stage === 'select row') {
@@ -305,7 +324,10 @@ async function inspectOutputForm(studio, { stage, parameters, operationId }) {
   }
   const point = button(form, formTid + ';btnAddMappingColumn');
   if (!point) return null;
-  owner.before = definitions();
+  owner.before = {
+    store, loadCount: store.loadCount, count: rows.items.length,
+    total: store.getTotalCount?.(), signature: definitions(rows.items),
+  };
   owner.add = true;
   return { point, commands };
 
