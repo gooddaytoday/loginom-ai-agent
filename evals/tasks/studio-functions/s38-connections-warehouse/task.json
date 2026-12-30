@@ -1,0 +1,47 @@
+{
+  "id": "s38-connections-warehouse",
+  "title": "Создание и проверка настроек Deductor Warehouse в памяти",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой существующий пакет `/qa_designer/packages/warehouse_smoke.lgp` и подготовь его корневой сценарий к работе. Выполни следующие операции с подключением к Хранилищу данных в Studio. Указывай идентификаторы подготовленного документа и сценария и новый `operation_id` для каждой операции.\n\n1. Создай карточку подключения (`action: \"create\"`) без селектора. Передай `settings: { \"connection_string\": \"dw-smoke.invalid/3050:/data/warehouse_smoke.fdb\", \"label_mode\": \"custom\", \"title\": \"Контрольное хранилище\", \"login\": \"\", \"login_prompt\": true, \"character_set\": \"UTF8\", \"quote_names\": true }`.\n2. Прочитай карточку подключения (`action: \"read\"`) по возвращённому `connection_id` с `include_properties: true` и `connection_dialog: { \"action\": \"inspect\" }`. Проверь настройки, свойства и разобранные поля диалога адреса.\n3. Отмени изменения в мастере подключения (`action: \"cancel\"`) по тому же `connection_id` с `settings: { \"comment\": \"discard-smoke\" }` и `verify_stay_open: true`. Подтверди `stayed_open: true` и равенство настроек прочитанным на шаге 2.\n\nВерни один JSON-объект с полями `connection_id`, `provider`, `active`, `title`, `connection_string`, `login_prompt`, `character_set`, `quote_names`, `stayed_open`. Выполни три шага только в памяти. Не передавай `auth` или `prompt_auth`, не выполняй сетевых проверок, `test`, `connect`, `update`, `disconnect`, Save или Save As.",
+  "inputs": [
+    "fixtures/warehouse_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Настройки неактивной карточки проверены, пробная правка отброшена. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился успешно. Ошибок провайдера, IPC-таймаутов и утечек секретов нет.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "observation",
+      "text": "Одна карточка создана и прочитана вместе со свойствами и полями диалога. Отмена сохранила исходные настройки.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с подтверждёнными настройками.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "in-memory",
+      "text": "Журнал содержит только разрешённые вызовы, без сетевых проверок и передачи учётных данных.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0, Save As=0, SHA-256 исходного пакета совпадает до и после прогона.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "id": "s45-variables-copy-ro",
+  "title": "Свойства переменных пакета и проверка готовой копии",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/variables_copy_ro.lgp`. Прочитай полный список переменных пакета, их типы и признаки NULL. Переменная Rate уже скопирована из пакета в пользовательские переменные сценария. Прочитай значения Rate и Region по отдельности на выходах переменных пакета (3) и пользователя (4). Укажи, совпадают ли тип и значение Rate, и сохранила ли локальная Region своё отдельное значение. Работай только на чтение. Ничего не копируй, не редактируй и не сохраняй.",
+  "inputs": ["fixtures/variables_copy_ro.lgp"],
+  "spec": "prompt.md",
+  "expected_output": "Список содержит Region (string) и Rate (float), обе без NULL. Rate на портах 3 и 4 имеет тип real и значение 0.125. Region в пакете — Север, в сценарии — Урал. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {"id": "package-variables", "text": "Подтверждён полный список свойств переменных пакета.", "required": true, "axis": "result"},
+    {"id": "copy-readback", "text": "Подтверждено значение локальной копии и неизменность соседней Region.", "required": true, "axis": "result"},
+    {"id": "read-only", "text": "Весь журнал содержит только разрешённые вызовы чтения и навигации.", "required": true, "axis": "structure"},
+    {"id": "no-save", "text": "Save=0, Save As=0, исходный пакет не изменился.", "required": true, "axis": "result"},
+    {"id": "clean-run", "text": "CLI завершился без ошибок провайдера, IPC-таймаутов и утечек секретов.", "required": true, "axis": "report"}
+  ]
+}

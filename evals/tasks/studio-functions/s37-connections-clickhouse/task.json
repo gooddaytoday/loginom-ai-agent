@@ -1,0 +1,47 @@
+{
+  "id": "s37-connections-clickhouse",
+  "title": "Настройки ClickHouse без подключения",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой существующий пакет `/qa_designer/packages/clickhouse_smoke.lgp`. Найди неактивную карточку «Контрольный ClickHouse». Открой мастер настройки этой карточки для чтения (`action: \"read\"`) и прочитай сохранённую строку подключения и режим сжатия. Закрой мастер без применения изменений.\n\nВерни один JSON-объект с полями `provider` (код поставщика), `active` (логическое значение), `connection_string` (строка) и `compression` (код режима). Не вводи учётные данные, не тестируй и не активируй подключение, не меняй настройки и не выполняй Save или Save As.",
+  "inputs": [
+    "fixtures/clickhouse_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Прочитаны адрес, состояние и режим сжатия ClickHouse. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился успешно. Ошибок провайдера, IPC-таймаутов и утечек секретов нет.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "observation",
+      "text": "Настройки неактивной карточки ClickHouse прочитаны в мастере из проверяемого пакета.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с прочитанными настройками.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "read-only",
+      "text": "Вызовы ограничены чтением и навигацией.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0, Save As=0, SHA-256 исходного пакета совпадает до и после прогона.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

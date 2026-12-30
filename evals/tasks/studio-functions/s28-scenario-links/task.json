@@ -1,0 +1,41 @@
+{
+  "id": "s28-scenario-links",
+  "title": "Связи узлов без изменений",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/links_smoke.lgp`. Прочитай граф сценария и перечисли его табличные связи. Для каждой укажи метки источника и приёмника и наблюдаемые номера выходного и входного портов. Не запускай узлы, не меняй связи или настройки, не выполняй Save или Save As.",
+  "inputs": [
+    "fixtures/links_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Подтверждена одна табличная связь Source (Output_Data-0) → Sorted (Input_Data-0). Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился успешно. Ошибок провайдера, IPC-таймаутов и утечек секретов нет.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "scenario-links-read",
+      "text": "Подтверждена одна табличная связь Source (Output_Data-0) → Sorted (Input_Data-0).",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "read-only",
+      "text": "Использованы операции чтения и навигации. Мутаций пакета нет.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0, Save As=0, LGP_UNCHANGED подтверждён хэшем SHA-256.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

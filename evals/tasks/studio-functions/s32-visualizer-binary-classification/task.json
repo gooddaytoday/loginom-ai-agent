@@ -1,0 +1,41 @@
+{
+  "id": "s32-visualizer-binary-classification",
+  "title": "Качество бинарной классификации",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/binary_classification_smoke.lgp`. На порту «Компонент» узла «Логистическая регрессия» прочитай существующий визуализатор «Качество бинарной классификации» с разрешением просмотра необученной карточки. Сообщи, обучена ли модель, и вернись к сценарию. Не обучай узел и не добавляй карточки. Не изменяй пакет и не выполняй Save или Save As.",
+  "inputs": [
+    "fixtures/binary_classification_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Прочитана существующая карточка «Качество бинарной классификации». Модель не обучена (trained=false). Подтверждён возврат к сценарию. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился успешно. Ошибок провайдера, IPC-таймаутов и утечек секретов нет.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "binary-classification-read",
+      "text": "Прочитана существующая карточка «Качество бинарной классификации». Модель не обучена (trained=false). Подтверждён возврат к сценарию.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнены только операции чтения и навигации.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0, Save As=0, LGP_UNCHANGED подтверждён SHA-256.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

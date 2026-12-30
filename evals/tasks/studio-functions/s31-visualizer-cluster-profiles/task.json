@@ -1,0 +1,41 @@
+{
+  "id": "s31-visualizer-cluster-profiles",
+  "title": "Профили кластеров",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/cluster_profiles_smoke.lgp`. На порту «Компонент» узла «Кластеризация» прочитай существующий визуализатор «Профили кластеров» с разрешением просмотра необученной карточки. Сообщи, готов ли отчёт, и вернись к сценарию. Не обучай узел и не добавляй карточки. Не изменяй пакет и не выполняй Save или Save As.",
+  "inputs": [
+    "fixtures/cluster_profiles_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Прочитана существующая необученная карточка «Профили кластеров» (ready=false) на порту «Компонент». Подтверждён возврат к сценарию. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился успешно. Ошибок провайдера, IPC-таймаутов и утечек секретов нет.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "cluster-profiles-read",
+      "text": "Прочитана существующая необученная карточка «Профили кластеров» (ready=false) на порту «Компонент». Подтверждён возврат к сценарию.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнены только операции чтения и навигации.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0, Save As=0, LGP_UNCHANGED подтверждён SHA-256.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

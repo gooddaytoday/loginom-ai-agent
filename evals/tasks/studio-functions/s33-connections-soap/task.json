@@ -1,0 +1,42 @@
+{
+  "id": "s33-connections-soap",
+  "title": "Настройки SOAP без подключения",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/soap_smoke.lgp`. Прочитай конфигурацию неактивного подключения «Контрольный SOAP» и сообщи путь локального WSDL и состояние подключения. В инспекторе свойств узла «SOAP-запрос» прочитай сохранённую сигнатуру операции и перечисли состояния трёх выходов. Не проверяй и не активируй подключение, не загружай WSDL по сети и не выполняй узел. Не изменяй пакет и не выполняй Save или Save As.",
+  "inputs": [
+    "fixtures/soap_smoke.lgp",
+    "fixtures/soap_smoke.wsdl"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Прочитаны путь локального WSDL, состояние неактивного подключения, сигнатура операции и три выхода узла SOAP-запроса. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился успешно. Ошибок провайдера, IPC-таймаутов и утечек секретов нет.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "soap-configuration-read",
+      "text": "Прочитаны путь локального WSDL, состояние неактивного подключения, сигнатура операции и три выхода узла SOAP-запроса.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнены только операции чтения и навигации.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0, Save As=0, LGP_UNCHANGED подтверждён SHA-256.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}
