@@ -2,7 +2,7 @@ import {makeAccessCode} from './access-manage.mjs';
 import {prepareStudioScenario} from './shared-browser.mjs';
 
 const key = 'scenario.derived_component';
-const id = {type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
+const id = {type:'string',pattern:'^[\\w.:-]{1,128}$'};
 const text = {type:'string',minLength:1,maxLength:128};
 const bool = {type:'boolean'};
 const shape = (properties,required=Object.keys(properties)) => ({type:'object',additionalProperties:false,properties,required});
@@ -10,21 +10,23 @@ const ids = {type:'array',items:id,maxItems:200,uniqueItems:true};
 const removed = {type:'array',items:shape({node_id:id,previous_global_node_id:id}),maxItems:200};
 const linkIds = shape({source_node_id:id,source_port_id:id,target_node_id:id,target_port_id:id});
 const visibilities = ['private','protected','internal','public'];
-const definitionFields = {visibility:{enum:visibilities},display_name:text,description:{type:'string',maxLength:4096},
+const definitionFields = {visibility:{enum:visibilities},display_name:{type:'string',maxLength:128},description:{type:'string',maxLength:4096},
   allow_execute:bool,allow_derived:bool};
 const definition = shape({vendor_id:id,...definitionFields,base_node_id:id,base_missing:bool,deletable:bool,is_external:bool},
   ['vendor_id','display_name','description','visibility','allow_execute','allow_derived','base_missing','deletable','is_external']);
 const manageKinds = new Set(['list','configure','delete_vendor','recreate_base','restore_vendor']);
 const modes = ['execute','loop','derived'];
 const variants = {
-  create:shape({kind:{const:'create'},node_id:id,...definitionFields,allow_duplicate:bool},
+  create:shape({kind:{const:'create'},node_id:id,...definitionFields,allow_duplicate:bool,cancel:{const:true}},
     ['kind','node_id','allow_execute','allow_derived']),
   list:shape({kind:{const:'list'},scope:{enum:['module','palette']}},['kind']),
-  configure:{...shape({kind:{const:'configure'},vendor_id:id,...definitionFields},['kind','vendor_id']),minProperties:3},
-  delete_vendor:shape({kind:{const:'delete_vendor'},vendor_id:id,confirm_delete:{const:true}}),
+  configure:{...shape({kind:{const:'configure'},vendor_id:id,...definitionFields,cancel:{const:true}},['kind','vendor_id']),minProperties:3},
+  delete_vendor:shape({kind:{const:'delete_vendor'},vendor_id:id,confirm_delete:bool,via:{const:'palette'}},
+    ['kind','vendor_id','confirm_delete']),
   recreate_base:shape({kind:{const:'recreate_base'},vendor_id:id}),
   restore_vendor:shape({kind:{const:'restore_vendor'},node_id:id,vendor_path:{type:'array',minItems:1,maxItems:32,items:text}}),
-  instantiate:shape({kind:{const:'instantiate'},vendor_id:id,mode:{enum:modes}}),
+  instantiate:shape({kind:{const:'instantiate'},vendor_id:id,mode:{enum:modes},gesture:{enum:['plain','shift']}},
+    ['kind','vendor_id','mode']),
   update:shape({kind:{const:'update'},node_id:id,locally_deleted_node_ids:ids,base_deleted_node_ids:ids,
     locally_deleted_links:{type:'array',items:linkIds,maxItems:400}},['kind','node_id','locally_deleted_node_ids']),
   reset:shape({kind:{const:'reset'},node_id:id,removed_nodes:removed},['kind','node_id']),
@@ -33,7 +35,7 @@ const variants = {
 };
 const output = shape({document_id:id,workflow_id:id,kind:{enum:Object.keys(variants)},applied:bool,package_saved:{const:false},
   node_id:id,vendor_id:id,mode:{enum:modes},...definitionFields,configuration_verified:{const:false},
-  vendors:{type:'array',items:definition},vendor:definition,deleted:bool,confirmation_text:{type:'string',maxLength:4096},
+  vendors:{type:'array',items:definition},vendor:definition,cancelled:{const:true},deleted:bool,confirmation_text:{type:'string',maxLength:4096},
   restored_nodes:{type:'array',items:shape({node_id:id,global_node_id:id}),maxItems:200}},
 ['document_id','workflow_id','kind','applied','package_saved']);
 
@@ -48,8 +50,12 @@ export const derivedComponentOp = {
   prepare({operation_id,...parameters},context) {
     const {studioWorkspace:{metadata,loginomUrl}}=context;
     const change=parameters.change;
+    if (change.kind==='instantiate' && change.gesture && change.mode!=='derived')
+      throw Error('A plain or Shift fallback gesture requires derived mode');
     if (['create','configure'].includes(change.kind) && change.allow_execute===false && change.allow_derived===false)
       throw Error('DERIVED_TARGETS_EMPTY: The component must allow at least one target kind');
+    if (change.kind==='delete_vendor' && !change.confirm_delete && change.via!=='palette')
+      throw Error('DERIVED_CONFIRM_DELETE_REQUIRED');
     if (manageKinds.has(change.kind)) {
       if (change.kind==='configure' && !Object.keys(definitionFields).some(field=>Object.hasOwn(change,field)))
         throw Error('DERIVED_CONFIGURATION_REQUIRED');
@@ -71,8 +77,11 @@ export const derivedComponentOp = {
   validateReceipt({parameters},outcome) {
     if (outcome.status!=='SUCCEEDED') return;
     const {change,document_id,workflow_id}=parameters, out=outcome.output;
+    const expectsCancel=change.cancel===true || change.kind==='delete_vendor' && !change.confirm_delete;
     if (out.document_id!==document_id || out.workflow_id!==workflow_id || out.kind!==change.kind
-      || out.applied!==outcome.effect_possible || ['node_id','vendor_id','mode','visibility','display_name','description','allow_execute','allow_derived']
+      || out.applied!==outcome.effect_possible || (out.cancelled===true)!==expectsCancel
+      || out.cancelled && out.applied
+      || (change.cancel ? ['node_id','vendor_id'] : ['node_id','vendor_id','mode',...Object.keys(definitionFields)])
         .some(field=>Object.hasOwn(change,field) && (out[field]??out.vendor?.[field])!==change[field]
           && !(field==='vendor_id' && String(out.vendor_id??out.vendor?.vendor_id).toLowerCase()===change.vendor_id.toLowerCase()))
       || out.configuration_verified===false && (change.kind!=='update' || !out.applied))
@@ -120,7 +129,8 @@ async function run(page,task,inStudio) {
       began=true;
       if (change.kind==='instantiate') {
         const {from,to}=await wait('drag');
-        const modifier={loop:'Shift',derived:'Control'}[change.mode];
+        const modifier=change.gesture==='plain' ? undefined : change.gesture==='shift' ? 'Shift' :
+          {loop:'Shift',derived:'Control'}[change.mode];
         if (modifier) await page.keyboard.down(modifier);
         try {
           await page.mouse.move(from.x,from.y);
@@ -238,6 +248,13 @@ async function inStudio({task,name}) {
   const normalized=value=>String(value??'').replace(/^\{|\}$/g,'').toLowerCase();
   const valid=value=>typeof value==='string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
   const vendorGuid=async item=>item ? normalized(await item.VendorGuid) : '';
+  const definitionIds=async()=>{
+    const vendors=await model.FModelUnit.Vendors, count=await vendors?.Count;
+    if (!Number.isSafeInteger(count) || count<0 || count>200) throw Error('DERIVED_VENDORS_UNAVAILABLE');
+    const ids=await Promise.all(Array.from({length:count},async (_,i)=>vendorGuid(await vendors.Items(i))));
+    if (ids.some(id=>!valid(id)) || new Set(ids).size!==count) throw Error('DERIVED_VENDORS_UNAVAILABLE');
+    return JSON.stringify(ids.sort());
+  };
   const pickVendor=(guid,required=true)=>{
     const candidates=[];
     panel?.getStore()?.getRoot()?.cascadeBy(record=>{
@@ -440,12 +457,14 @@ async function inStudio({task,name}) {
       if (!node || !(isType('Node') || isType('GenericNode') || isType('GenericInheritedNode'))
         || prohibited.some(isType) || prohibited.includes(nativeType(found))) return {refusal:'DERIVED_SOURCE_UNSUPPORTED'};
       readback=await vendorGuid(await model.FModelUnit.FindReferringVendor(node));
-      if (readback && !change.allow_duplicate) return {refusal:'DERIVED_ALREADY_EXISTS'};
+      if (readback && !change.allow_duplicate && !change.cancel) return {refusal:'DERIVED_ALREADY_EXISTS'};
     } else if (change.kind==='instantiate') {
       if (ids.length>=200) return {refusal:'DERIVED_NODE_LIMIT'};
       record=pickVendor(change.vendor_id);
       const vendor=await globalThis.safeCast(record.data.vendor,bg.IBGDerivedModelComponentVendor);
-      if (!vendor || !allows(await vendor.Targets,change.mode)) return {refusal:'DERIVED_TARGET_DISABLED'};
+      const targets=await vendor?.Targets;
+      if (!vendor || !allows(targets,change.mode) || (change.gesture && allows(targets,'execute')))
+        return {refusal:'DERIVED_TARGET_DISABLED'};
     } else {
       if (!(found instanceof mx.node.GenericInheritedNode)) return {refusal:'DERIVED_SOURCE_UNSUPPORTED'};
       if (change.kind==='update' && !(await node.VendorModified)) return {refusal:'DERIVED_CONFIGURATION_CURRENT'};
@@ -485,12 +504,13 @@ async function inStudio({task,name}) {
       readback={base,expected,instance,deleted,baseDeleted,deletedLinks,removed,global:normalized(await node.GlobalNodeID)};
       if (!valid(readback.global)) throw Error('DERIVED_NODE_ID_UNAVAILABLE');
     }
+    const definitions=change.kind==='create' && change.cancel ? await definitionIds() : undefined;
     assertOwner();
     if (modelFormQueueBusy()) return 'model_form_queue_busy';
     const current=inventory();
     if (busy() || dialogs().length || current.nodes.length!==ids.length || current.nodes.some((n,i)=>n!==before.nodes[i])
       || JSON.stringify(current.links)!==JSON.stringify(before.links)) throw Error('DERIVED_GRAPH_CHANGED');
-    entry={source,model,graph,found,node,readback,record,ids,links:before.links,change,
+    entry={source,model,graph,found,node,readback,record,ids,links:before.links,change,definitions,
       selection:graph.getSelectionCells(),x:canvas.scrollLeft,y:canvas.scrollTop,
       effect:false};
     operations.set(task.operationId,entry);
@@ -633,20 +653,29 @@ async function inStudio({task,name}) {
     return true;
   }
   if (name==='apply') {
+    if (entry.duplicateDeclined) return true;
     if (entry.readback && !entry.duplicateConfirmed) {
       const prompts=messageBoxControls('cnt;cnt;cmp').filter(visible);
       const prompt=prompts.length===1 && prompts[0];
       if (prompt && /^У данного узла уже существует производный компонент .+Вы действительно хотите создать ещ[её] один компонент\?$/s.test(prompt.textContent.trim())) {
-        const choices=messageBoxControls('tlb;yes').filter(visible);
-        if (choices.length!==1 || !prompt.closest('.x-window')?.contains(choices[0])) return null;
-        entry.duplicateConfirmed=true;
+        const choices=messageBoxControls(change.cancel?'tlb;no':'tlb;yes').filter(visible);
+        const root=prompt.closest('.x-window');
+        if (choices.length!==1 || !root?.contains(choices[0])
+          || dialogs().some(dialog=>dialog!==root && !root.contains(dialog))) return null;
+        if (change.cancel) entry.duplicateDeclined=true;
+        else entry.duplicateConfirmed=true;
         choices[0].click();
+        if (change.cancel) return true;
       }
     }
     rejectDialog();
     if (entry.refusal) return true;
     const owned=await ownedForm();
     if (!owned || entry.commandPending) return null;
+    if (change.cancel) {
+      await cancelForm();
+      return entry.cancelSent || null;
+    }
     const {dialog,guid}=owned;
     const exec=dialog.down('#chbAllowExecNode'), derived=dialog.down('#chbAllowDerivedNode'), button=dialog.down('#btnApply');
     if (!exec || !derived || !button || button.disabled || entry.applySent) return null;
@@ -773,6 +802,18 @@ async function inStudio({task,name}) {
   if (blocker) return blocker;
   if (change.kind==='create') {
     let item=await model.FModelUnit.FindReferringVendor(entry.node);
+    if (change.cancel && (entry.cancelSent || entry.duplicateDeclined) && !entry.applySent) {
+      const currentDefinitions=await definitionIds();
+      const currentVendor=await vendorGuid(item);
+      assertOwner();
+      const {nodes,links}=inventory();
+      if (currentDefinitions!==entry.definitions || currentVendor!==entry.readback
+        || nodes.length!==entry.ids.length || nodes.some(node=>!entry.ids.includes(node.FGuid))
+        || JSON.stringify(links)!==JSON.stringify(entry.links)) return 'cancel_unconfirmed';
+      entry.effect=false;
+      return {applied:false,cancelled:true,node_id:change.node_id,allow_execute:change.allow_execute,
+        allow_derived:change.allow_derived};
+    }
     if (entry.duplicateConfirmed && entry.vendorId && await vendorGuid(item)!==entry.vendorId) {
       const vendors=await model.FModelUnit.Vendors, count=await vendors?.Count;
       for (let i=0;i<count;i++) {
@@ -917,15 +958,16 @@ async function manageInStudio(api) {
     return siblings;
   };
   const derivedVendor=async item=>safeCast(await item.Vendor,bg.IBGDerivedModelComponentVendor);
-  const vendorInUse=async vendor=>{
+  const usageCount=async vendor=>{
     try {
       const nodes=await vendor?.GetDerivedNodesList?.();
       const count=await nodes?.Count;
-      return Number.isInteger(count) && count>0;
+      return Number.isInteger(count) && count>=0 ? count : null;
     } catch {
-      return false; // The native deletion prompt can still report dependent nodes.
+      return null;
     }
   };
+  const vendorInUse=async vendor=>(await usageCount(vendor))>0;
   let canDeleteRow;
   const describe=async (item,record,row,{settling=false}={})=>{
     const vendor_id=normalize(item ? await item.VendorGuid : record?.data.vendorGuid);
@@ -1041,7 +1083,9 @@ async function manageInStudio(api) {
   };
   const findItem=async (items,vendorId)=>{
     const guids=await Promise.all(items.map(item=>item?.VendorGuid));
-    return items.find((item,i)=>normalize(guids[i])===normalize(vendorId));
+    const matches=items.filter((item,i)=>normalize(guids[i])===normalize(vendorId));
+    if (matches.length>1) refuse('DERIVED_VENDOR_UNVERIFIED');
+    return matches[0];
   };
   const modal=async name=>await wait(()=>{
     const root=popup(name);
@@ -1091,11 +1135,10 @@ async function manageInStudio(api) {
   }
 
   const item=change.vendor_id ? await findItem(local,change.vendor_id) : null;
-  if (change.kind==='recreate_base') {
-    if (!item) refuse('DERIVED_VENDOR_READONLY');
-    if (!(await describe(item)).base_missing) refuse('DERIVED_BASE_ALREADY_PRESENT');
-    const record=unique(palette().filter(record=>normalize(record.data.vendorGuid)===normalize(change.vendor_id)),
-      'DERIVED_PALETTE_ITEM_UNAVAILABLE');
+  const paletteRecord=()=>unique(palette().filter(record=>normalize(record.data.vendorGuid)===normalize(change.vendor_id)),
+    'DERIVED_PALETTE_ITEM_UNAVAILABLE');
+  const paletteCommand=async command=>{
+    const record=paletteRecord();
     const section=model.Items.pnlDerivedVendorsContainer, accordion=model.Items.pnlVendorsAccordeon;
     const sectionClosed=section.collapsed, accordionClosed=accordion.collapsed;
     const selected=panel.getSelection(), view=panel.getView(), scroll=view.getScrollable?.(), position=scroll?.getPosition();
@@ -1103,7 +1146,7 @@ async function manageInStudio(api) {
     for (let parent=record.parentNode;parent && parent!==root;parent=parent.parentNode) {
       if (!parent.isExpanded()) collapsed.push(parent);
     }
-    entry.restoreView=async()=>{
+    entry.restoreView??=async()=>{
       panel.getSelectionModel().deselectAll();
       if (selected.length) panel.getSelectionModel().select(selected);
       await collapsePalette(view,collapsed);
@@ -1124,9 +1167,24 @@ async function manageInStudio(api) {
       ensureVisible();
       return null;
     },'DERIVED_PALETTE_ITEM_UNAVAILABLE');
-    const before=new Set(inventory().map(node=>node.FGuid));
-    const {control,menu}=await contextMenu(row,'mn;mniReCreateNodeForVendor');
+    const {control,menu}=await contextMenu(row,'mn;'+command);
     await wait(()=>!unavailable(control) && ready(null,menu),'ACCESS_CONTROL_UNAVAILABLE');
+    const owner=ui.native(menu)?.ownerCmp?.el?.dom, tree=panel.el?.dom;
+    if (owner && (!tree || !tree.contains(owner) && !owner.contains(tree))) {
+      delete entry.menu;
+      refuse('DERIVED_PALETTE_MENU_UNVERIFIED');
+    }
+    const selectedRow=panel.getSelection();
+    if (!menu?.contains(control) || selectedRow.length!==1 || selectedRow[0]!==record
+      || paletteRecord()!==record || view.getNode(record)!==row)
+      refuse('DERIVED_PALETTE_MENU_UNVERIFIED');
+    return {control,menu};
+  };
+  if (change.kind==='recreate_base') {
+    if (!item) refuse('DERIVED_VENDOR_READONLY');
+    if (!(await describe(item)).base_missing) refuse('DERIVED_BASE_ALREADY_PRESENT');
+    const before=new Set(inventory().map(node=>node.FGuid));
+    const {control,menu}=await paletteCommand('mniReCreateNodeForVendor');
     click(control,{menu,effect:true});
     return await wait(async()=>{
       const added=inventory().filter(node=>!before.has(node.FGuid));
@@ -1147,38 +1205,42 @@ async function manageInStudio(api) {
     },'DERIVED_BASE_RECREATE_UNVERIFIED');
   }
   if (change.kind!=='list' && !item) refuse('DERIVED_VENDOR_READONLY');
+  if (change.kind==='delete_vendor' && change.via==='palette') {
+    const readTitle=async()=>{
+      const record=paletteRecord();
+      const current=await findItem(await localVendors(),change.vendor_id);
+      const title=await current?.DisplayName;
+      if (typeof title!=='string' || record!==paletteRecord() || record.data.text!==title)
+        refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+      return title;
+    };
+    await wait(()=>ready(),'DERIVED_PALETTE_ITEM_UNAVAILABLE');
+    return await deleteVendor(async send=>{
+      const {control,menu}=await paletteCommand('mniDeleteDerivedVendor');
+      send(control,{menu,effect:true});
+    },()=>{
+      const store=panel.getStore();
+      if (!store.getRoot() || store.isLoading?.()) return null;
+      return palette().filter(record=>normalize(record.data.vendorGuid)===normalize(change.vendor_id)).length;
+    },readTitle);
+  }
+  if (change.kind==='configure' && change.cancel) {
+    const readVendor=async()=>{
+      const current=await findItem(await localVendors(),change.vendor_id);
+      return current && await describe(current,paletteRecord(),null,{settling:true});
+    };
+    return await configure(async()=>{
+      const {control,menu}=await paletteCommand('mniTuneDerivedVendor');
+      click(control,{menu});
+    },readVendor,async()=>{
+      const list=await openList();
+      list.select(unique(list.values.filter(row=>row.guid===normalize(change.vendor_id)),'DERIVED_VENDOR_READONLY'));
+      press(list.root,'btnSetup');
+    });
+  }
   const paletteRows=change.kind==='list' && change.scope==='palette' ? await readPalette() : null;
   if (change.kind==='list' && !local.length) return {vendors:await Promise.all((paletteRows??[]).map(record=>describe(null,record)))};
-  let target=null;
-  for (let node=workflow.ParentNode; node && node!==pkg; node=node.ParentNode) {
-    const matches=(node.FSubNodes?.FItems??[]).filter(child=>child.constructor.name==='VendorsTreeNode'
-      || child.DisplayName==='Компоненты');
-    if (matches.length) {
-      target=unique(matches,'DERIVED_VENDOR_LIST_UNAVAILABLE');
-      break;
-    }
-  }
-  if (!target) refuse('DERIVED_VENDOR_LIST_UNAVAILABLE');
-  await navigate(target);
-  const root=await wait(()=>{
-    const el=matching(prefix+';VendorsListForm');
-    return active()===target && controller.FController?.FView?.el?.dom===el && el && ready() ? el : null;
-  },'DERIVED_VENDOR_LIST_UNAVAILABLE');
-  const rows=async()=>await wait(async()=>{
-    const cmp=ui.native(matching('ListView',root));
-    const result=readStoreRows(cmp?.getStore?.());
-    if (!result.complete) return null;
-    const records=result.items.filter(row=>!bg.ext?.fakegrouping?.IsFakeRecord(row));
-    const values=await Promise.all(records.map(async (row,index)=>{
-      const data=row.data?.Data;
-      const guid=normalize(await (data?.VendorGuid??data?.Guid));
-      return {row,index,guid};
-    }));
-    return {cmp,values};
-  },'DERIVED_VENDORS_UNAVAILABLE');
-  const {cmp,values}=await rows();
-  const selection=cmp.getSelectionModel?.()??cmp.getView?.()?.getSelectionModel?.();
-  const deleteButton=()=>matching('btnDelete',root);
+  const {root,rows,values,selection,deleteButton,select}=await openList();
   const localIds=await Promise.all(local.map(async item=>normalize(await item.VendorGuid)));
   const byId=vendorId=>values.find(row=>row.guid===normalize(vendorId));
   if (change.kind==='list') {
@@ -1219,143 +1281,272 @@ async function manageInStudio(api) {
   };
   const old=byId(change.vendor_id);
   if (!old) refuse('DERIVED_VENDOR_READONLY');
-  const select=()=>{
-    const view=cmp.getView?.()??cmp;
-    const el=matching('title_'+old.index,root);
-    if (!el || (view.getNode?.(old.row) && !view.getNode(old.row).contains(el))) refuse('DERIVED_VENDOR_ROW_UNAVAILABLE');
-    if (selection.getSelection()[0]!==old.row) click(el);
-    if (selection.getSelection().length!==1 || selection.getSelection()[0]!==old.row)
-      refuse('DERIVED_VENDOR_SELECTION_UNVERIFIED');
-  };
-  select();
   if (change.kind==='delete_vendor') {
-    if (!change.confirm_delete) refuse('DERIVED_CONFIRM_DELETE_REQUIRED');
-    if (await vendorInUse(await derivedVendor(item))) refuse('DERIVED_VENDOR_PROTECTED');
-    const button=deleteButton();
-    if (!button) refuse('DERIVED_CONTROL_UNAVAILABLE');
-    if (unavailable(button)) refuse('DERIVED_VENDOR_PROTECTED');
+    return await deleteVendor(send=>{
+      select(old);
+      const button=deleteButton();
+      if (!button) refuse('DERIVED_CONTROL_UNAVAILABLE');
+      if (unavailable(button)) refuse('DERIVED_VENDOR_PROTECTED');
+      send(button);
+    },async()=> (await rows()).values.filter(row=>row.guid===normalize(change.vendor_id)).length,()=>old.row.data.Title);
+  }
+
+  return await configure(()=>{
+    select(old);
+    const setup=matching('btnSetup',root);
+    if (unavailable(setup)) refuse('DERIVED_VENDOR_READONLY');
+    click(setup);
+  },async settling=>{
+    const current=await findItem(await localVendors(),change.vendor_id);
+    const row=(await rows()).values.find(row=>row.guid===normalize(change.vendor_id));
+    return current && row && await describe(current,null,row.row,{settling});
+  });
+
+  async function openList() {
+    let target=null;
+    for (let node=workflow.ParentNode; node && node!==pkg; node=node.ParentNode) {
+      const matches=(node.FSubNodes?.FItems??[]).filter(child=>child.constructor.name==='VendorsTreeNode'
+        || child.DisplayName==='Компоненты');
+      if (matches.length) {
+        target=unique(matches,'DERIVED_VENDOR_LIST_UNAVAILABLE');
+        break;
+      }
+    }
+    if (!target) refuse('DERIVED_VENDOR_LIST_UNAVAILABLE');
+    await navigate(target);
+    const root=await wait(()=>{
+      const el=matching(prefix+';VendorsListForm');
+      return active()===target && controller.FController?.FView?.el?.dom===el && el && ready() ? el : null;
+    },'DERIVED_VENDOR_LIST_UNAVAILABLE');
+    const rows=async()=>await wait(async()=>{
+      const cmp=ui.native(matching('ListView',root));
+      const result=readStoreRows(cmp?.getStore?.());
+      if (!result.complete) return null;
+      const records=result.items.filter(row=>!bg.ext?.fakegrouping?.IsFakeRecord(row));
+      const values=await Promise.all(records.map(async (row,index)=>{
+        const data=row.data?.Data;
+        const guid=normalize(await (data?.VendorGuid??data?.Guid));
+        return {row,index,guid};
+      }));
+      return {cmp,values};
+    },'DERIVED_VENDORS_UNAVAILABLE');
+    const {cmp,values}=await rows();
+    const selection=cmp.getSelectionModel?.()??cmp.getView?.()?.getSelectionModel?.();
+    const deleteButton=()=>matching('btnDelete',root);
+    const select=old=>{
+      const view=cmp.getView?.()??cmp;
+      const el=matching('title_'+old.index,root);
+      if (!el || (view.getNode?.(old.row) && !view.getNode(old.row).contains(el))) refuse('DERIVED_VENDOR_ROW_UNAVAILABLE');
+      if (selection.getSelection()[0]!==old.row) click(el);
+      if (selection.getSelection().length!==1 || selection.getSelection()[0]!==old.row)
+        refuse('DERIVED_VENDOR_SELECTION_UNVERIFIED');
+    };
+    return {root,rows,values,selection,deleteButton,select};
+  }
+
+  async function deleteVendor(open,rowCount,readTitle) {
+    const inPalette=change.via==='palette';
+    const title=await readTitle();
+    const vendor=await derivedVendor(item);
+    const safeToConfirm=async()=>inPalette ? (await usageCount(vendor))===0 : !await vendorInUse(vendor);
+    if (change.confirm_delete && !await safeToConfirm()) refuse('DERIVED_VENDOR_PROTECTED');
     const errorToasts=()=>[
       ...ui.all('.bg-notify-msg-color-error'),
       ...ui.all('.bg-notify-msg-color-warning').filter(el=>/Невозможно удалить компонент/i.test(ui.text(el))),
     ];
     const earlierErrors=new Map(errorToasts().map(el=>[el,ui.text(el)]));
     const newError=()=>errorToasts().find(el=>earlierErrors.get(el)!==ui.text(el));
-    const vendorPresent=async()=>{
-      const current=(await rows()).values;
-      return current.some(row=>row.guid===normalize(change.vendor_id))
-        && Boolean(await findItem(await localVendors(),change.vendor_id));
+    const verifyPresence=async expected=>{
+      if (!ready()) return false;
+      const localItem=await findItem(await localVendors(),change.vendor_id);
+      const count=await rowCount();
+      guard();
+      return ready() && count===(expected?1:0) && Boolean(localItem)===expected;
     };
-    const decline=async alert=>{
+    const rootSelector='.x-message-box,.x-window,[role="dialog"]';
+    const parts=tid=>ui.all('[data-tid]').filter(el=>
+      el.getAttribute('data-tid')?.replace(/^msgbox-\d+(?=;)/,'msgbox')==='msgbox;'+tid);
+    const inBox=(elements,box)=>elements.length===1 && elements[0].closest(rootSelector)===box ? elements[0] : null;
+    const messageElement=box=>{
+      const inner=parts('cnt;cnt;cmp'), outer=parts('cnt;cnt');
+      if (outer.length>1) return null;
+      const element=inBox(inner.length ? inner : outer,box);
+      return element && (!inner.length || !outer.length || outer[0].contains(element)) ? element : null;
+    };
+    const message=element=>{
+      if (![...element.children].some(child=>child.tagName==='BR')) return element.textContent;
+      // Ext.Msg uses a BR between the reference notice and the question.
+      return [...element.childNodes].map(node=>node.tagName==='BR'?'\n':node.textContent).join('');
+    };
+    const newOpening=previousCfg=>{
+      const cmp=globalThis.Ext?.Msg, box=cmp?.el?.dom, cfg=cmp?.cfg;
+      return ui.visible(box) && ui.native(box)===cmp && cfg!==previousCfg
+        && typeof cfg==='object' && typeof cfg?.fn==='function' ? {box,cfg} : null;
+    };
+    const stillOpen=({box,cfg})=>{
+      const cmp=globalThis.Ext?.Msg;
+      return ui.visible(box) && ui.native(box)===cmp && cmp.cfg===cfg && typeof cfg.fn==='function' && ready(box);
+    };
+    const question=opening=>{
+      if (!opening || !stillOpen(opening)) return null;
+      const {box}=opening;
+      const element=messageElement(box), yes=inBox(parts('tlb;yes'),box), no=inBox(parts('tlb;no'),box);
+      if (!element || unavailable(yes) || unavailable(no)) return null;
+      const raw=message(element), content=raw.trim();
+      const match=/(?:^|\s)Вы действительно хотите удалить компонент "(.*)"\?$/is.exec(content);
+      if (!match || match[1]!==title) return null;
+      const text=content.replace(/\s+/g,' ');
+      return {opening,element,text,raw,usageText:content.slice(0,match.index).replace(/\s+/g,' '),yes,no};
+    };
+    const protectedNotice=opening=>{
+      if (inPalette || !opening || !stillOpen(opening) || parts('tlb;yes').length) return null;
+      const element=messageElement(opening.box), ok=inBox(parts('tlb;ok'),opening.box);
+      return element && !unavailable(ok) && /^Компонент используется узлами\.$/i.test(ui.text(element)) ? ok : null;
+    };
+    const answer=async(prompt,confirm)=>{
+      if (await readTitle()!==title) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+      const current=question(prompt.opening);
+      if (!current || current.element!==prompt.element || current.text!==prompt.text || current.raw!==prompt.raw
+        || current.yes!==prompt.yes || current.no!==prompt.no) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+      click(confirm?prompt.yes:prompt.no,{modal:prompt.opening.box,effect:confirm});
+    };
+    const decline=async ({prompt,opening,ok}={})=>{
       const toast=newError();
-      if (toast && toast!==alert) {
+      if (toast) {
         const native=ui.native(toast);
         if (native?.$className==='Ext.window.Toast') native.close?.();
-        await wait(()=>!ui.visible(toast) || ready(alert),'DERIVED_VENDOR_DIALOG_UNVERIFIED');
+        await wait(()=>!ui.visible(toast) || ready(opening?.box??prompt?.opening.box),'DERIVED_VENDOR_DIALOG_UNVERIFIED');
       }
-      if (alert) {
-        const dismiss=matching('msgbox;tlb;no',alert)??matching('msgbox;tlb;cancel',alert)
-          ??(!matching('msgbox;tlb;yes',alert) ? matching('msgbox;tlb;ok',alert) : null);
-        if (!dismiss) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
-        await close(alert,dismiss);
+      if (prompt) await answer(prompt,false);
+      if (ok) {
+        if (protectedNotice(opening)!==ok) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+        click(ok,{modal:opening.box});
       }
-      if (!await vendorPresent()) refuse('DERIVED_VENDOR_DELETE_UNVERIFIED');
-      entry.effect=false;
+      await wait(()=>verifyPresence(true),'DERIVED_VENDOR_DELETE_UNVERIFIED');
+      if (change.confirm_delete || prompt) entry.effect=false;
       refuse('DERIVED_VENDOR_PROTECTED');
     };
-    click(button);
-    const prompt=await wait(()=>{
-      const box=popup('msgbox');
-      if (box && ready(box)) return {box};
-      return newError() ? {} : null;
-    },'DERIVED_DIALOG_UNAVAILABLE');
-    const confirm=prompt.box;
-    const yes=confirm && matching('msgbox;tlb;yes',confirm);
-    if (!yes || newError()) await decline(confirm);
-    const confirmation_text=ui.text(matching('msgbox;cnt;cnt;cmp',confirm)??matching('msgbox;cnt;cnt',confirm));
-    const usageText=confirmation_text.split(/Вы действительно хотите удалить компонент/i,1)[0];
+    let previousCfg;
+    await open((control,options)=>{
+      previousCfg=globalThis.Ext?.Msg?.cfg;
+      click(control,options);
+    });
+    // Only the explicit answer may dismiss this opening, including on failure.
+    let opening;
+    const observed=await wait(()=>{
+      opening??=newOpening(previousCfg);
+      const prompt=question(opening), ok=protectedNotice(opening);
+      if (prompt || ok || newError()) return {prompt,opening,ok};
+      return null;
+    },'DERIVED_VENDOR_DIALOG_UNVERIFIED');
+    const {prompt}=observed;
+    if (!prompt || newError()) await decline(observed);
+    const confirmation_text=prompt.text;
+    const {box:confirm,cfg}=prompt.opening;
+    if (!change.confirm_delete) {
+      await answer(prompt,false);
+      await wait(()=>!ui.visible(confirm) && verifyPresence(true),'DERIVED_VENDOR_DELETE_UNVERIFIED');
+      entry.effect=false;
+      return {vendor_id:change.vendor_id,deleted:false,cancelled:true,confirmation_text};
+    }
+    const {usageText}=prompt;
     const reportsUsage=/В открытых пакетах найдено\s+\d+\s+узл/i.test(usageText)
       || /ссыла(?:ется|ются|ющ)/i.test(usageText.replace(/не ссылается ни одного узла/i,''));
-    if (reportsUsage) await decline(confirm);
-    if (!/удалить компонент/i.test(confirmation_text) || !confirmation_text.includes(old.row.data.Title))
-      refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
-    click(yes,{modal:confirm,effect:true});
+    if (reportsUsage || !await safeToConfirm()) await decline({prompt});
+    await answer(prompt,true);
     const result=await wait(async()=>{
-      const box=popup('msgbox');
-      if (box && !matching('msgbox;tlb;yes',box) && ready(box)) return {refused:true,box};
-      if (newError()) return {refused:true,box};
-      if (!ui.visible(confirm) && !(await rows()).values.some(row=>row.guid===normalize(change.vendor_id))
-        && !await findItem(await localVendors(),change.vendor_id)) return {refused:false};
+      const opening=inPalette ? null : newOpening(cfg);
+      const ok=protectedNotice(opening);
+      if (ok || newError()) return {refused:true,opening,ok};
+      if (!ui.visible(confirm) && await verifyPresence(false)) return {refused:false};
       return null;
     },'DERIVED_VENDOR_DELETE_UNVERIFIED');
-    if (result.refused) await decline(result.box);
+    if (result.refused) await decline(result);
     return {vendor_id:change.vendor_id,deleted:true,confirmation_text};
   }
 
-  const setup=matching('btnSetup',root);
-  if (unavailable(setup)) refuse('DERIVED_VENDOR_READONLY');
-  click(setup);
-  const editor=await modal('ConfigureDerivedVendorForm');
-  const form=ui.native(editor);
-  const field=name=>form?.down('#'+name);
-  const visibilityField=['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic'][levels.indexOf(change.visibility)];
-  await wait(()=>form?.itemId==='frmConfigureDerivedVendorForm'
-    && normalize(field('edtGUID')?.getValue())===normalize(change.vendor_id)
-    && field('fldDisplayName') && field('txtDescription')
-    && field('chbAllowExecNode') && field('chbAllowDerivedNode')
-    && (!visibilityField || ui.visible(field(visibilityField)?.el?.dom))
-    && ready(editor),'DERIVED_VENDOR_DIALOG_UNVERIFIED');
-  const execute=field('chbAllowExecNode'), derived=field('chbAllowDerivedNode');
-  const allow_execute=change.allow_execute??execute.getValue(), allow_derived=change.allow_derived??derived.getValue();
-  if (!allow_execute && !allow_derived) refuse('DERIVED_TARGETS_EMPTY');
-  for (const [component,value] of [[execute,allow_execute],[derived,allow_derived]]) {
-    if (component.getValue()!==value) click(component.DisplayEl?.dom??matching('DisplayEl',component.el.dom),{modal:editor});
-    if (component.getValue()!==value) refuse('DERIVED_TARGETS_UNVERIFIED');
+  async function configure(open,readVendor,reopen) {
+    const visibilityField=['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic'][levels.indexOf(change.visibility)];
+    const openVerified=async (openEditor,owner)=>{
+      await openEditor();
+      const tid=prefix+';'+owner+';ConfigureDerivedVendorForm';
+      return await wait(()=>{
+        const editor=ui.one(ui.exact(tid),tid);
+        const form=ui.native(editor);
+        const field=name=>form?.down('#'+name);
+        if (form?.itemId!=='frmConfigureDerivedVendorForm'
+          || normalize(field('edtGUID')?.getValue())!==normalize(change.vendor_id) || !ready(editor)) return null;
+        entry.dialogs.add(editor);
+        return field('fldDisplayName') && field('txtDescription')
+          && field('chbAllowExecNode') && field('chbAllowDerivedNode')
+          && (!visibilityField || ui.visible(field(visibilityField)?.el?.dom)) ? {editor,field} : null;
+      },'DERIVED_VENDOR_DIALOG_UNVERIFIED');
+    };
+    const formValues=field=>['fldDisplayName','txtDescription','chbAllowExecNode','chbAllowDerivedNode']
+      .map(name=>field(name).getValue());
+    const {editor,field}=await openVerified(open,change.cancel?'ModelForm':'VendorsListForm');
+    const original=change.cancel ? formValues(field) : null;
+    const beforeEdit=await readVendor();
+    if (!beforeEdit) refuse('DERIVED_VENDOR_UNVERIFIED');
+    const execute=field('chbAllowExecNode'), derived=field('chbAllowDerivedNode');
+    const allow_execute=change.allow_execute??execute.getValue(), allow_derived=change.allow_derived??derived.getValue();
+    if (!allow_execute && !allow_derived) refuse('DERIVED_TARGETS_EMPTY');
+    if (change.cancel) entry.effect=true;
+    for (const [component,value] of [[execute,allow_execute],[derived,allow_derived]]) {
+      if (component.getValue()!==value) click(component.DisplayEl?.dom??matching('DisplayEl',component.el.dom),{modal:editor});
+      if (component.getValue()!==value) refuse('DERIVED_TARGETS_UNVERIFIED');
+    }
+    for (const [name,id] of [['display_name','fldDisplayName'],['description','txtDescription']]) {
+      if (change[name]===undefined) continue;
+      const component=field(id);
+      if (!component || component.readOnly || component.isDisabled?.()) refuse('DERIVED_VENDOR_READONLY');
+      guard();
+      component.setValue(change[name]);
+      if (component.getValue()!==change[name] || component.isValid?.()===false) refuse('DERIVED_VENDOR_FIELD_UNVERIFIED');
+    }
+    if (change.visibility!==undefined) {
+      const component=field(visibilityField);
+      const wrapper=component?.el?.dom;
+      if (!component || unavailable(wrapper,component)) refuse('DERIVED_VENDOR_READONLY');
+      const targetEl=component.inputEl?.dom ?? wrapper.querySelector?.('[data-tid$=";InputEl"],input') ?? wrapper;
+      if (component.getRawValue()!==true) click(targetEl,{modal:editor});
+      if (component.getRawValue()!==true) refuse('DERIVED_VENDOR_VISIBILITY_UNVERIFIED');
+    }
+    if (change.cancel) {
+      await close(editor);
+      const reopened=await openVerified(reopen,'VendorsListForm');
+      const values=formValues(reopened.field);
+      await close(reopened.editor);
+      const vendor=await readVendor();
+      guard();
+      if (!values.every((value,i)=>value===original[i]) || !vendor || JSON.stringify(vendor)!==JSON.stringify(beforeEdit))
+        refuse('DERIVED_VENDOR_CONFIGURATION_UNVERIFIED');
+      entry.effect=false;
+      return {vendor_id:change.vendor_id,vendor,cancelled:true};
+    }
+    const priorWarnings=new Set(document.querySelectorAll('.bg-notify-msg-color-warning'));
+    press(editor,'btnApply',{modal:editor,effect:true});
+    const warning=await wait(()=>{
+      if (!ui.visible(editor)) return {warned:false};
+      if (ui.all('.bg-notify-msg-color-warning').some(el=>!priorWarnings.has(el)
+        && ui.text(el).includes('Необходимо установить хотя бы один из флагов'))) return {warned:true};
+      return null;
+    },'DERIVED_APPLY_UNCONFIRMED');
+    if (warning.warned && ui.visible(editor)) {
+      await close(editor);
+      const afterApply=await readVendor();
+      guard();
+      if (!afterApply || !['visibility','display_name','description','allow_execute','allow_derived']
+        .every(field=>afterApply[field]===beforeEdit[field])) refuse('DERIVED_APPLY_UNCONFIRMED');
+      entry.effect=false;
+      refuse('DERIVED_TARGETS_EMPTY');
+    }
+    const vendor=await wait(async()=>{
+      const result=await readVendor(true);
+      return result && result.allow_execute===allow_execute && result.allow_derived===allow_derived
+        && ['visibility','display_name','description'].every(field=>change[field]===undefined || change[field]===result[field])
+        ? result : null;
+    },'DERIVED_VENDOR_CONFIGURATION_UNVERIFIED');
+    return {vendor_id:change.vendor_id,vendor};
   }
-  for (const [name,id] of [['display_name','fldDisplayName'],['description','txtDescription']]) {
-    if (change[name]===undefined) continue;
-    const component=field(id);
-    if (!component || component.readOnly || component.isDisabled?.()) refuse('DERIVED_VENDOR_READONLY');
-    guard();
-    component.setValue(change[name]);
-    if (component.getValue()!==change[name] || component.isValid?.()===false) refuse('DERIVED_VENDOR_FIELD_UNVERIFIED');
-  }
-  if (change.visibility!==undefined) {
-    const component=field(visibilityField);
-    const wrapper=component?.el?.dom;
-    if (!component || unavailable(wrapper,component)) refuse('DERIVED_VENDOR_READONLY');
-    const targetEl=component.inputEl?.dom ?? wrapper.querySelector?.('[data-tid$=";InputEl"],input') ?? wrapper;
-    if (component.getRawValue()!==true) click(targetEl,{modal:editor});
-    if (component.getRawValue()!==true) refuse('DERIVED_VENDOR_VISIBILITY_UNVERIFIED');
-  }
-  const beforeApply=await describe(item,null,old.row);
-  const priorWarnings=new Set(document.querySelectorAll('.bg-notify-msg-color-warning'));
-  press(editor,'btnApply',{modal:editor,effect:true});
-  const warning=await wait(()=>{
-    if (!ui.visible(editor)) return {warned:false};
-    if (ui.all('.bg-notify-msg-color-warning').some(el=>!priorWarnings.has(el)
-      && ui.text(el).includes('Необходимо установить хотя бы один из флагов'))) return {warned:true};
-    return null;
-  },'DERIVED_APPLY_UNCONFIRMED');
-  if (warning.warned && ui.visible(editor)) {
-    await close(editor);
-    const current=await findItem(await localVendors(),change.vendor_id);
-    const currentRow=(await rows()).values.find(row=>row.guid===normalize(change.vendor_id));
-    const afterApply=current && currentRow && await describe(current,null,currentRow.row);
-    guard();
-    if (!afterApply || !['visibility','display_name','description','allow_execute','allow_derived']
-      .every(field=>afterApply[field]===beforeApply[field])) refuse('DERIVED_APPLY_UNCONFIRMED');
-    entry.effect=false;
-    refuse('DERIVED_TARGETS_EMPTY');
-  }
-  const vendor=await wait(async()=>{
-    const changed=await findItem(await localVendors(),change.vendor_id);
-    if (!changed) return null;
-    const current=(await rows()).values.find(row=>row.guid===normalize(change.vendor_id));
-    if (!current) return null;
-    const result=await describe(changed,null,current.row,{settling:true});
-    return result && result.allow_execute===allow_execute && result.allow_derived===allow_derived
-      && ['visibility','display_name','description'].every(field=>change[field]===undefined || change[field]===result[field])
-      ? result : null;
-  },'DERIVED_VENDOR_CONFIGURATION_UNVERIFIED');
-  return {vendor_id:change.vendor_id,vendor};
 }

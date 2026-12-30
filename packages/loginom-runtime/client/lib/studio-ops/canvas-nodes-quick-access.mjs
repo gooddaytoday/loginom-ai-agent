@@ -35,7 +35,7 @@ async function runQuickAccess(page, task, runtime, poll, _evaluate, surface, rec
   let clicked = false;
   try {
     let state = await poll(page, task.deadline, async () => {
-      const next = await read('quiet');
+      const next = await read('locate');
       if (!next) throw Error('Quick Access or the requested palette component is unavailable');
       return next.animating ? null : next;
     }, {label:'Quick Access to settle'});
@@ -124,17 +124,19 @@ function quickAccessSurface(rt, {task, phase, menuCommands, vendorGuid}, surface
   const header = control(branch + ';TreeText');
   const base = form.getAttribute('data-tid') + ';' + palette;
   const prefix = form.getAttribute('data-tid') + ';' + branch + '>';
-  const components = rt.all('[data-tid]', form).flatMap(el => {
-    const tid = el.getAttribute('data-tid');
-    return tid.startsWith(prefix) && tid.endsWith(';TreeText')
-      ? [{path:tid.slice(base.length, -';TreeText'.length), label:rt.text(el)}] : [];
-  });
   const paletteRecord = element => {
     const row = element?.closest('tr');
     const table = row?.closest('table[data-boundview]');
     const view = table && globalThis.Ext?.getCmp?.(table.getAttribute('data-boundview'));
     return {view, record:view?.getRecord?.(table) ?? view?.getRecord?.(row)};
   };
+  const shortcuts = rt.all('[data-tid]', form).filter(el => {
+    const tid = el.getAttribute('data-tid');
+    return tid.startsWith(prefix) && tid.endsWith(';TreeText');
+  });
+  const components = shortcuts.map(el => ({
+    path:el.getAttribute('data-tid').slice(base.length, -';TreeText'.length), label:rt.text(el),
+  }));
   const component = component_path && control(palette + component_path + ';TreeText');
   const {record:targetRecord, view} = paletteRecord(component);
   const targetGuid = targetRecord?.data?.guid?.toString?.() ?? null;
@@ -181,15 +183,20 @@ function quickAccessSurface(rt, {task, phase, menuCommands, vendorGuid}, surface
   const children = qa?.FQuickAccessGroup?.childNodes;
   if (guid && typeof qa?.FFavoriteVendors?.has === 'function' && typeof qa?.FVendorStatsByGuid?.has === 'function' &&
     Array.isArray(qa.FDisplayedFreqUsed) && Array.isArray(children)) {
-    const quickPath = 'Быстрый_доступ>' + component_path.slice(component_path.lastIndexOf('>') + 1);
     access = {
       isFavorite:qa.FFavoriteVendors.has(guid),
       hasStat:qa.FVendorStatsByGuid.has(guid),
       isFrequentDisplayed:qa.FDisplayedFreqUsed.includes(guid),
       inQuickAccess:children.some(child => child?.data?.guid?.toString?.() === guid),
-      rowVisible:expanded && components.some(row => row.path === quickPath),
+      rowVisible:expanded && shortcuts.some(el => paletteRecord(el).record?.data?.guid?.toString?.() === guid),
     };
   }
+  let point = rt.hitPoint(component);
+  if (!point && phase === 'locate' && targetGuid && selected !== null && component.scrollIntoView) {
+    component.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
+    if (control(palette + component_path + ';TreeText') === component && paletteRecord(component).record === targetRecord &&
+      targetRecord.data?.guid?.toString?.() === targetGuid) point = rt.hitPoint(component);
+  }
   return {expanded, canExpand, components, selected, access, vendorGuid:targetGuid,
-    expander:rt.hitPoint(expander), component:rt.hitPoint(component)};
+    expander:rt.hitPoint(expander), component:point};
 }

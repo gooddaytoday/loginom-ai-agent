@@ -4,6 +4,7 @@ Operations for scenario canvas editing, links, notes/comments, execution/process
 
 | Area | Reference |
 | --- | --- |
+| Component palette | [Browse its three trees, add components, and manage Quick Access](nodes-palette.md) |
 | Scenario canvas | [Connect, unlink, clone, copy/paste, or rename existing nodes](scenario-canvas.md) |
 | Notes and comments | [Edit canvas notes, node callouts and Markdown mode](notes-comments.md) |
 | Scenario links | [Retarget a link](scenario-links.md) |

@@ -1898,7 +1898,8 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
   for (const [action, mode] of [
     ['component_commands', 'inspect'], ['component_commands', 'missing hide'], ['component_commands', 'stuck menu'],
     ['component_commands', 'already closed'], ['component_commands', 'delayed hide after busy canvas'],
-    ['add_favorite', 'catalog'], ['add_favorite', 'quick access'], ['remove_favorite', 'quick access'],
+    ['add_favorite', 'catalog'], ['add_favorite', 'Python below viewport'], ['add_favorite', 'Kafka below viewport'],
+    ['add_favorite', 'row changes while scrolling'], ['add_favorite', 'suffixed shortcut'], ['add_favorite', 'quick access'], ['remove_favorite', 'quick access'],
     ['remove_frequent', 'quick access'], ['remove_frequent', 'hidden item'], ['add_favorite', 'disabled item'],
     ['add_favorite', 'foreign selection'], ['add_favorite', 'effect absent'],
   ]) await t.test(action + ': ' + mode, async () => {
@@ -1907,11 +1908,14 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
     const alreadyClosed = mode === 'already closed';
     const delayedHide = mode === 'delayed hide after busy canvas';
     const quickPath = mode === 'quick access' || alreadyClosed || delayedHide;
-    const path = quickPath ? 'Быстрый_доступ>Сортировка' : 'Трансформация>Сортировка';
+    const rebound = mode === 'row changes while scrolling';
+    const belowViewport = mode.endsWith('below viewport') || rebound;
+    const path = quickPath ? 'Быстрый_доступ>Сортировка' : mode.startsWith('Kafka')
+      ? 'Экспорт>Kafka' : belowViewport ? 'Программирование>Python' : 'Трансформация>Сортировка';
     const palette = base + ';colVendors_Компоненты>';
     const prefix = palette + 'Быстрый_доступ';
     const guid = 'vendor-sort';
-    const targetRecord = {data:{guid}};
+    let targetRecord = {data:{guid}};
     const favorite = new Set(action === 'remove_favorite' ? [guid] : []);
     const stats = new Map(action === 'remove_frequent' || quickPath && action !== 'remove_favorite'
       ? [[guid, 1]] : []);
@@ -1924,7 +1928,7 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
     model.Items = {pnlVendors:{getSelection:() => [selected]}};
     const viewId = 'vendor-grid';
     const table = addElement(form, 'table', {attrs:{'data-boundview':viewId}, ext:{
-      id:viewId, getRecord:el => el === header ? group : el === row ? targetRecord : undefined,
+      id:viewId, getRecord:el => el === header ? group : el === row || el === shortcutRow ? targetRecord : undefined,
     }});
     const header = addElement(table, 'tr');
     addElement(header, 'div', {tid:prefix + ';TreeExpander'});
@@ -1932,18 +1936,30 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
     const row = addElement(table, 'tr');
     const tid = palette + path + ';TreeText';
     const target = addElement(row, 'div', {tid, text:'Сортировка'});
-    target.rect = {x:700, y:150, width:80, height:20};
-    const quickTid = prefix + '>Сортировка;TreeText';
+    target.rect = {x:700, y:belowViewport ? (mode.startsWith('Kafka') ? 2027 : 1475) : 150, width:80, height:20};
+    let scrolls = 0;
+    if (belowViewport) {
+      const hit = document.elementFromPoint.bind(document);
+      document.elementFromPoint = (x, y) => y < 900 ? hit(x, y) : null;
+      target.scrollIntoView = () => {
+        scrolls++;
+        target.rect.y = 150;
+        if (rebound) targetRecord = {data:{guid:'different-vendor'}};
+      };
+    }
+    const quickTid = prefix + (mode === 'suffixed shortcut' ? '>Сортировка-2;TreeText' : '>Сортировка;TreeText');
+    let shortcutRow = null;
     let quickRow = path.startsWith('Быстрый_доступ>') ? target : null;
     const syncRows = () => {
       group.childNodes = favorite.has(guid) || displayed.includes(guid) ? [targetRecord] : [];
       if (group.childNodes.length && !quickRow) {
-        quickRow = addElement(form, 'div', {tid:quickTid, text:'Сортировка'});
+        shortcutRow = addElement(table, 'tr');
+        quickRow = addElement(shortcutRow, 'div', {tid:quickTid, text:'Сортировка'});
         quickRow.rect = {x:700, y:175, width:80, height:20};
       }
       if (!group.childNodes.length && quickRow) {
-        quickRow.remove();
-        quickRow = null;
+        (shortcutRow ?? quickRow).remove();
+        shortcutRow = quickRow = null;
       }
     };
     syncRows();
@@ -2017,6 +2033,13 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
       if (waits > 3) await expireBrowserDeadline();
     };
     const result = await run('quick_access', {action, component_path:path});
+    if (belowViewport) assert.equal(scrolls, 1, JSON.stringify(result));
+    if (rebound) {
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.deepEqual(clicks, []);
+      assert.equal(applied, 0);
+      return;
+    }
     assert.equal(correctAtOpen, true, JSON.stringify(result));
     assert.deepEqual(clicks.slice(0, 2), [tid, tid]);
     if (['missing hide', 'stuck menu', 'effect absent'].includes(mode)) {
@@ -2049,7 +2072,7 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
     assert.equal(applied, 1);
     assert.deepEqual(clicks.slice(2), [items[action].getAttribute('data-tid')]);
     assert.deepEqual(result.output.components, action === 'add_favorite'
-      ? [{path:'Быстрый_доступ>Сортировка', label:'Сортировка'}] : []);
+      ? [{path:quickTid.slice(palette.length, -';TreeText'.length), label:'Сортировка'}] : []);
   });
 });
 
@@ -2176,4 +2199,888 @@ test('E8012 rejects stale DisplayValue, missing DisplayValue, and foreign owner 
       assert.equal(read.error.code, 'CANVAS_NODES_PREFLIGHT');
     });
   }
+});
+
+test('PAL-04 hides and restores the active palette width and filter using its toolbar button', async () => {
+  const {run, clicks, toggle, panel, sections, handlers} = palettePanelFixture({pressed:false, readOnly:true});
+  panel.rect.width = 318;
+  sections.standard.field.setValue('Дата и время');
+  handlers.set(toggle, () => {
+    const hide = panel.style.visibility !== 'hidden';
+    panel.style.visibility = hide ? 'hidden' : 'visible';
+    panel.rect.width = hide ? 1 : 318;
+  });
+
+  const hidden = await run('palette_panel', {action:'hide'});
+  assert.equal(hidden.status, 'SUCCEEDED', JSON.stringify(hidden));
+  assert.equal(hidden.output.visible, false);
+  assert.equal(hidden.output.width, 0);
+  assert.equal(hidden.output.section, null);
+
+  const shown = await run('palette_panel', {action:'show'});
+  assert.equal(shown.status, 'SUCCEEDED', JSON.stringify(shown));
+  assert.equal(shown.output.visible, true);
+  assert.equal(shown.output.width, 318);
+  assert.equal(shown.output.section, 'standard');
+  assert.equal(shown.output.query, 'Дата и время');
+  assert.equal(shown.output.package_saved, false);
+  assert.deepEqual(clicks, Array(2).fill(toggle.getAttribute('data-tid')));
+});
+
+function palettePanelFixture({pressed = true, readOnly} = {}) {
+  const studio = fixture({readOnly});
+  const {base, form, addElement, control, handlers, components} = studio;
+  studio.page.evaluate = async expression => structuredClone(await runInNewContext(expression, studio.globals));
+  const toggle = control('btnShowVendors', {pressed});
+  const panel = addElement(form, 'div', {tid:base + ';pnlVendorsAccordeon', ext:{}});
+  const sections = Object.fromEntries([
+    ['standard', 'pnlVendors', 'txtVendorFilterField'],
+    ['derived', 'pnlDerivedVendors', 'txtDerivedVendorFilterField'],
+    ['connections', 'pnlConnections', 'txtConnectionFilterField'],
+  ].map(([name, treeName, fieldName], index) => {
+    const collapsed = index !== 0;
+    const section = addElement(panel, 'div', {tid:base + ';' + treeName + 'Container', ext:{collapsed}});
+    const cmp = components.get(section.id);
+    const header = addElement(section, 'div', {tid:base + ';' + treeName + 'Container;p.h'});
+    header.rect = {x:30, y:160 + index * 36, width:140, height:28};
+    const body = addElement(section, 'div');
+    body.rect.height = collapsed ? 0 : 120;
+    body.style.visibility = collapsed ? 'hidden' : 'visible';
+    cmp.body = {dom:body};
+    const root = {childNodes:[]};
+    const store = {getRoot:() => root, isLoading:() => false};
+    const tree = addElement(body, 'div', {tid:base + ';' + treeName, ext:{getStore:() => store}});
+    tree.style.visibility = collapsed ? 'hidden' : 'visible';
+    const field = {value:'', getValue() { return this.value; }, setValue(value) { this.value = value; }};
+    const wrapper = addElement(tree, 'div', {tid:base + ';' + fieldName, ext:field});
+    const input = addElement(wrapper, 'input');
+    return [name, {cmp, header, body, tree, root, store, field:components.get(wrapper.id), wrapper, input}];
+  }));
+  for (const [name, section] of Object.entries(sections)) {
+    handlers.set(section.header, () => {
+      for (const [otherName, other] of Object.entries(sections)) {
+        other.cmp.collapsed = name === otherName ? false : 'top';
+        other.body.rect.height = other.cmp.collapsed ? 0 : 120;
+        other.body.style.visibility = other.cmp.collapsed ? 'hidden' : 'visible';
+        other.tree.style.visibility = other.cmp.collapsed ? 'hidden' : 'visible';
+      }
+    });
+  }
+  return {...studio, sections, panel, toggle};
+}
+
+test('palette panel explains when to supply or omit section before acting', async t => {
+  const {run, clicks} = palettePanelFixture();
+
+  await t.test('advertises the section contract', () => {
+    const {section} = findStudioOp('dock_canvas_nodes_palette_panel').tool.inputSchema.properties;
+    assert.equal(section.description,
+      'Required for select_section, filter/clear/set_text/focus/set_mode, expand_branch/collapse_branch, and settings; omit for inspect/show/hide/resize.');
+  });
+
+  for (const [params, message] of [
+    [{action:'filter', query:'JavaScript'}, 'Supply section (standard, derived, or connections) for this action'],
+    [{action:'set_mode', mode:'search'}, 'Supply section (standard, derived, or connections) for this action'],
+    [{action:'inspect', section:'standard'}, 'Omit section for inspect, show, hide, and resize'],
+    [{action:'resize', section:'standard', width_delta:100}, 'Omit section for inspect, show, hide, and resize'],
+  ]) {
+    await t.test(params.action, async () => {
+      await assert.rejects(run('palette_panel', params), {message});
+    });
+  }
+  assert.deepEqual(clicks, []);
+});
+
+test('PAL-01 confirms the open standard section without clicking when the palette button is unpressed', async () => {
+  const {run, clicks} = palettePanelFixture({pressed:false});
+  const result = await run('palette_panel', {action:'select_section', section:'standard'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.visible, true);
+  assert.equal(result.output.section, 'standard');
+  assert.deepEqual(clicks, []);
+});
+
+test('PAL-10 opens the addressed palette section and checks which tree is visible', async () => {
+  const {run, clicks, sections, panel} = palettePanelFixture({pressed:false});
+  const sequence = ['derived', 'connections', 'standard'];
+  for (const section of sequence) {
+    const result = await run('palette_panel', {action:'select_section', section}, 'palette-' + section);
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.section, section);
+    assert.equal(result.output.width, panel.rect.width);
+    assert.deepEqual(Object.keys(sections).filter(name => sections[name].cmp.collapsed === false), [section]);
+  }
+  assert.deepEqual(clicks, sequence.map(section => sections[section].header.getAttribute('data-tid')));
+});
+
+test('PAL-06/10 refuses to act while two palette bodies are visible', async () => {
+  const {run, clicks, sections, page, expireBrowserDeadline} = palettePanelFixture({pressed:false});
+  sections.derived.body.rect.height = 100;
+  sections.derived.body.style.visibility = 'visible';
+  page.waitForTimeout = expireBrowserDeadline;
+
+  const result = await run('palette_panel', {action:'select_section', section:'connections'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(clicks, []);
+});
+
+test('PAL-04 refuses to toggle when the palette is outside the active form', async () => {
+  const {run, clicks, document, panel, page, expireBrowserDeadline} = palettePanelFixture({pressed:false});
+  document.body.appendChild(panel);
+  page.waitForTimeout = expireBrowserDeadline;
+
+  const result = await run('palette_panel', {action:'show'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(clicks, []);
+});
+
+test('PAL-09/PAL-95 reads the settled filter for the addressed tree in table view', async () => {
+  const {run, sections} = palettePanelFixture();
+  const {derived, standard} = sections;
+  standard.field.setValue('Калькулятор');
+  const definition = {data:{text:'MapBase', leaf:true, visible:true, vendorGuid:'derived-1'}, childNodes:[]};
+  const folder = {data:{text:'Текущий модуль', leaf:false, expanded:true}, childNodes:[definition]};
+  derived.root.childNodes.push(folder);
+  derived.field.setValue = value => {
+    derived.field.value = value;
+    definition.data.visible = definition.data.text.toLowerCase().includes(value.toLowerCase());
+  };
+  await run('view', {action:'table'});
+  await run('palette_panel', {action:'select_section', section:'derived'});
+  const filtered = await run('palette_panel', {action:'filter', section:'derived', query:'pBa'});
+  assert.equal(filtered.status, 'SUCCEEDED', JSON.stringify(filtered));
+  assert.equal(filtered.output.view, 'table');
+  assert.equal(filtered.output.query, 'pBa');
+  assert.equal(filtered.output.rows[1].guid, 'derived-1');
+  const missing = await run('palette_panel', {action:'filter', section:'derived', query:'.*'}, 'literal-query');
+  assert.equal(missing.output.rows[1].visible, false);
+  assert.equal(standard.field.value, 'Калькулятор');
+});
+
+test('PAL-88 expands the requested package branch by matching its tree record', async () => {
+  const {run, base, sections, addElement, handlers} = palettePanelFixture();
+  const {derived} = sections;
+  const branch = {data:{text:'Источник', leaf:false, expanded:false, loaded:false}, childNodes:[]};
+  const leaf = {data:{text:'MapBase', leaf:true, vendorGuid:'derived-1'}, childNodes:[]};
+  derived.root.childNodes.push(branch);
+  const tid = base + ';colDerivedVendors_Root>Источник';
+  const table = addElement(derived.tree, 'table');
+  const row = addElement(table, 'tr');
+  const expander = addElement(row, 'span', {tid:tid + ';TreeExpander'});
+  for (const element of [derived.tree.parentElement.parentElement.parentElement, derived.tree.parentElement.parentElement, derived.tree.parentElement, derived.tree, table, row]) {
+    element.rect = {x:20, y:20, width:400, height:360};
+  }
+  expander.rect = {x:30, y:290, width:16, height:16};
+  addElement(row, 'span', {tid:tid + ';TreeText'}).rect = {x:60, y:290, width:100, height:16};
+  addElement(derived.tree, 'div', {tid:base + ';pnlDerivedVendors;tree', ext:{getRecord:el => el === row ? branch : null}}).rect.x = 410;
+  handlers.set(expander, () => {
+    branch.data.expanded = branch.data.loaded = true;
+    branch.childNodes.push(leaf);
+  });
+  await run('palette_panel', {action:'select_section', section:'derived'});
+  const expanded = await run('palette_panel', {action:'expand_branch', section:'derived', path:['Источник']});
+  assert.equal(expanded.status, 'SUCCEEDED', JSON.stringify(expanded));
+  assert.deepEqual(expanded.output.rows.map(row => row.path), [['Источник'], ['Источник', 'MapBase']]);
+  assert.equal(expanded.output.rows[0].loaded, true);
+});
+
+test('PAL-80 toggles frequent items using the active standard settings menu', async () => {
+  const {run, base, form, document, sections, panel, addElement, handlers, components} = palettePanelFixture();
+  const standard = sections.standard;
+  const quick = {data:{text:'Быстрый доступ', leaf:false, expanded:true}, childNodes:[
+    {data:{text:'Сортировка', leaf:true, guid:'frequent-1'}, childNodes:[]},
+    {data:{text:'Калькулятор', leaf:true, guid:'favorite-1'}, childNodes:[]},
+  ]};
+  standard.root.childNodes.push(quick);
+  const settings = addElement(standard.tree, 'button', {tid:base + ';btnSettingComponents', ext:{}});
+  const menu = addElement(document.body, 'div', {tid:base + ';btnSettingComponents;mn', className:'x-menu', ext:{
+    hide:() => { menu.style.display = 'none'; },
+  }});
+  menu.style.display = 'none';
+  const option = addElement(menu, 'div', {tid:base + ';mniFrequentlyUsedVisibility', ext:{checked:true}});
+  components.get(settings.id).menu = components.get(menu.id);
+  settings.rect = {x:146, y:30, width:24, height:20};
+  for (const element of [form, panel, standard.body.parentElement, standard.body, standard.tree])
+    element.rect = {x:20, y:20, width:220, height:155};
+  menu.rect = option.rect = {x:150, y:60, width:120, height:24};
+  handlers.set(settings, () => { menu.style.display = ''; });
+  handlers.set(option, () => {
+    components.get(option.id).checked = false;
+    quick.childNodes.shift();
+  });
+  const result = await run('palette_panel', {action:'hide_frequent', section:'standard'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.frequent_visible, false);
+  assert.deepEqual(result.output.rows.map(row => row.path.at(-1)), ['Быстрый доступ', 'Калькулятор']);
+  assert.equal(menu.style.display, 'none');
+});
+
+async function paletteItemFixture({section = 'standard', mode = 'execute', path, data, node}) {
+  const studio = palettePanelFixture();
+  const {run, base, document, sections, addElement, handlers, components, controller, graph} = studio;
+  const activeSection = sections[section];
+  const derived = section === 'derived';
+  if (derived) await run('palette_panel', {action:'select_section', section});
+  const item = {data:{text:path[1], leaf:true, ...data}, childNodes:[]};
+  activeSection.root.childNodes.push({data:{text:path[0], leaf:false, expanded:true}, childNodes:[item]});
+  const table = addElement(activeSection.tree, 'table');
+  const row = addElement(table, 'tr');
+  const target = addElement(row, 'span', {tid:base + ';colVendors_Компоненты>' + path.join('>') + ';TreeText'});
+  for (let element = row; element !== document.body; element = element.parentElement)
+    element.rect = {x:20, y:20, width:480, height:420};
+  target.rect = {x:35, y:310, width:130, height:24};
+  const tree = components.get(activeSection.tree.id);
+  let picked;
+  tree.getSelection = () => picked ? [picked] : [];
+  tree.getView = () => ({getRecord:element => element === row ? item : null});
+  const menuTid = derived ? 'mn-1' : 'mnComponentsContextMenu';
+  const menu = addElement(document.body, 'div', {tid:menuTid, className:'x-menu', ext:{
+    ownerCmp:{el:{dom:activeSection.tree}},
+    hide:() => { menu.style.display = 'none'; },
+  }});
+  menu.style.display = 'none';
+  const command = derived ? {execute:'mniAddExecNode', loop:'mniAddLoop', derived:'mniAddDerivedNode'}[mode] : 'mniAddNewNode';
+  const insert = addElement(menu, 'div', {tid:menuTid + ';' + command, ext:{}});
+  menu.rect = insert.rect = {x:40, y:350, width:150, height:25};
+  handlers.set(target, ({button} = {}) => {
+    picked = item;
+    if (button === 'right') menu.style.display = '';
+  });
+  const diagram = controller.FController.FDiagram;
+  diagram.FLinks = {FCollection:[]};
+  handlers.set(insert, () => {
+    node.FCell = {geometry:{x:72, y:72}};
+    diagram.FNodes.FCollection.push(node);
+    graph.getSelectionCells = () => [node.FCell];
+    menu.style.display = 'none';
+  });
+  return {...studio, address:{section, path, guid:data.guid}, diagram, menu, insert,
+    addClicks:[target.getAttribute('data-tid'), target.getAttribute('data-tid'), insert.getAttribute('data-tid')]};
+}
+
+test('PAL-31 confirms Подмодель with distinct row and node GUIDs and a native vendor without GUIDs', async () => {
+  const path = ['Управление', 'Подмодель'];
+  const iconCls = 'bg-vendor-icon-modelgeneric';
+  const data = {guid:'submodel-row', iconCls, vendor:{component:'submodel'}};
+  const node = {
+    FGuid:'inserted-submodel', FIconCls:iconCls, FLabel:{FRawValue:'Подмодель'},
+    GetData:() => ({Vendor:Promise.resolve({component:'submodel'}), VendorMetadata:null}),
+  };
+  const {run, address, globals, clicks, addClicks} = await paletteItemFixture({path, data, node});
+  globals.bg.ObjectEquals = async (left, right) => left.component === right.component;
+  const result = await run('palette_item', {action:'add', ...address});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(findStudioOp('dock_canvas_nodes_palette_item').mutates_package, true);
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.guid, 'submodel-row');
+  assert.deepEqual(result.output.added, {node_id:'inserted-submodel', x:72, y:72, selected:true, label:'Подмодель'});
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(clicks, addClicks);
+});
+
+test('PAL-31 polls a form mask after one insertion', async t => {
+  const path = ['Управление', 'Подмодель'];
+  const iconCls = 'bg-vendor-icon-modelgeneric';
+  const vendor = {component:'submodel'};
+  const data = {guid:'submodel-row', iconCls, vendor};
+  for (const [title, clears] of [
+    ['confirms Подмодель once a transient form mask clears', true],
+    ['leaves Подмодель unconfirmed when the form stays masked until the deadline', false],
+  ]) await t.test(title, async () => {
+    const node = {
+      FGuid:'inserted-submodel', FIconCls:iconCls,
+      GetData:async () => ({Vendor:Promise.resolve(vendor), DisplayName:path[1]}),
+    };
+    const {run, address, diagram, globals, form, page, clicks, addClicks, expireBrowserDeadline} =
+      await paletteItemFixture({path, data, node});
+    let waits = 0;
+    globals.bg.ObjectEquals = async (left, right) => {
+      if (waits === 0) form.className = 'bg-mask-message';
+      return left.component === right.component;
+    };
+    page.waitForTimeout = async () => {
+      waits++;
+      if (clears) form.className = '';
+      if (!clears || waits > 1) await expireBrowserDeadline();
+    };
+
+    const result = await run('palette_item', {action:'add', ...address});
+    assert.deepEqual(clicks, addClicks);
+    assert.deepEqual(diagram.FNodes.FCollection, [node]);
+    if (clears) {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.deepEqual(result.output.added, {node_id:node.FGuid, x:72, y:72, selected:true, label:path[1]});
+    } else {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+      assert.match(result.error.message, /Timed out waiting for one new node/);
+    }
+    assert.equal(waits, 1);
+  });
+});
+
+test('PAL-31 refuses model or inventory changes during insertion confirmation', async t => {
+  const path = ['Управление', 'Подмодель'];
+  const iconCls = 'bg-vendor-icon-modelgeneric';
+  const vendor = {component:'submodel'};
+  const data = {guid:'submodel-row', iconCls, vendor};
+  for (const [title, change] of [
+    ['model replacement', ({controller, globals}) => {
+      controller.FController = Object.assign(new globals.bg.app.ModelForm(), controller.FController);
+    }],
+    ['package becomes read-only', ({pkg}) => { pkg.ReadOnly = true; }],
+    ['an existing node moves', ({nodes}) => { nodes[0].FCell.geometry.x += 8; }],
+    ['an existing link changes', ({links}) => { links[0].FTargetPort.FGuid = 'other-input'; }],
+    ['a second node appears', ({nodes}) => {
+      nodes.push({FGuid:'extra-node', FCell:{geometry:{x:144, y:72}}});
+    }],
+    ['the inserted node GUID changes', ({node}) => { node.FGuid = 'replacement-guid'; }],
+  ]) await t.test(title, async () => {
+    const node = {
+      FGuid:'inserted-submodel', FIconCls:iconCls,
+      GetData:async () => ({Vendor:Promise.resolve(vendor), DisplayName:path[1]}),
+    };
+    const {run, address, diagram, controller, pkg, globals, page, clicks, addClicks, expireBrowserDeadline} =
+      await paletteItemFixture({path, data, node});
+    const nodes = diagram.FNodes.FCollection;
+    const links = diagram.FLinks.FCollection;
+    const from = {FGuid:'from-node', FCell:{geometry:{x:144, y:128}}};
+    const to = {FGuid:'to-node', FCell:{geometry:{x:216, y:128}}};
+    nodes.push(from, to);
+    links.push({FGuid:'existing-link', FSourcePort:{parent:from, FGuid:'output'}, FTargetPort:{parent:to, FGuid:'input'}});
+    globals.bg.ObjectEquals = async (left, right) => {
+      change({controller, pkg, globals, nodes, links, node});
+      return left.component === right.component;
+    };
+    let waits = 0;
+    page.waitForTimeout = async () => {
+      waits++;
+      await expireBrowserDeadline();
+    };
+
+    const result = await run('palette_item', {action:'add', ...address});
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+    assert.match(result.error.message, /The active scenario changed during palette insertion/);
+    assert.deepEqual(clicks, addClicks);
+    assert.equal(waits, 0);
+  });
+});
+
+test('PAL-31 enforces the 200-node insertion limit and rechecks the graph at the menu', async t => {
+  for (const [title, count, graphChanges] of [
+    ['199 nodes allow one confirmed insertion', 199, false],
+    ['200 nodes refuse all clicks', 200, false],
+    ['201 nodes refuse all clicks', 201, false],
+    ['a change while opening the menu prevents insertion', 199, true],
+  ]) await t.test(title, async () => {
+    const path = ['Трансформация', 'Калькулятор'];
+    const iconCls = 'bg-vendor-icon-calcdata';
+    const vendor = {component:'calculator'};
+    const data = {guid:'calculator-row', iconCls, vendor};
+    const node = {FGuid:'inserted-calculator', FIconCls:iconCls, GetData:() => ({Vendor:vendor, DisplayName:path[1]})};
+    const {run, address, diagram, globals, page, clicks, addClicks} = await paletteItemFixture({path, data, node});
+    globals.bg.ObjectEquals = (left, right) => left.component === right.component;
+    const nodes = diagram.FNodes.FCollection;
+    const links = diagram.FLinks.FCollection;
+    for (let i = 0; i < count; i++) nodes.push({FGuid:'node-' + i, FCell:{geometry:{x:64 + i * 80, y:64}}});
+    links.push({FGuid:'link-0', FSourcePort:{parent:nodes[0], FGuid:'out-0'}, FTargetPort:{parent:nodes[1], FGuid:'in-1'}});
+    const before = structuredClone({nodes, links});
+    if (graphChanges) {
+      const click = page.mouse.click;
+      page.mouse.click = async (x, y, options) => {
+        await click(x, y, options);
+        if (options?.button === 'right') nodes[0].FCell.geometry.x += 8;
+      };
+      before.nodes[0].FCell.geometry.x += 8;
+    }
+
+    const result = await run('palette_item', {action:'add', ...address});
+    if (count >= 200) {
+      assert.deepEqual({status:result.status, effect:result.effect_possible, clicks:clicks.length, nodes:nodes.length},
+        {status:'NOT_APPLIED', effect:false, clicks:0, nodes:count});
+      assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+    } else if (graphChanges) {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.match(result.error.message, /The scenario graph changed before inserting/);
+      assert.deepEqual(clicks, addClicks.slice(0, -1));
+    } else {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.output.guid, 'calculator-row');
+      assert.deepEqual(result.output.added, {node_id:'inserted-calculator', x:72, y:72, selected:true, label:path[1]});
+      assert.equal(result.output.package_saved, false);
+      assert.deepEqual(clicks, addClicks);
+      assert.equal(nodes.length, 200);
+      assert.equal(nodes.at(-1), node);
+    }
+    assert.deepEqual({nodes:nodes.slice(0, count), links}, before);
+    if (graphChanges) assert.equal(nodes.length, count);
+  });
+});
+
+test('PAL-31 waits for delayed Калькулятор vendor and icon after a single add click', async () => {
+  const path = ['Трансформация', 'Калькулятор'];
+  const iconCls = 'bg-vendor-icon-calcdata';
+  const data = {guid:'calculator-row', iconCls, vendor:{component:'calculator'}};
+  let nativeVendor;
+  const node = {
+    FGuid:'inserted-calculator', FLabel:{FRawValue:'Калькулятор'},
+    GetData:() => ({Vendor:Promise.resolve(nativeVendor), VendorMetadata:null}),
+  };
+  const {run, address, globals, page, clicks, addClicks, expireBrowserDeadline} =
+    await paletteItemFixture({path, data, node});
+  globals.bg.ObjectEquals = async (left, right) => left.component === right.component;
+  let waits = 0;
+  page.waitForTimeout = async () => {
+    assert.deepEqual(clicks, addClicks);
+    waits++;
+    if (waits === 1) nativeVendor = {component:'calculator'};
+    if (waits === 2) node.FIconCls = iconCls;
+    if (waits > 2) await expireBrowserDeadline();
+  };
+  const result = await run('palette_item', {action:'add', ...address});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.added.node_id, 'inserted-calculator');
+  assert.equal(waits, 2);
+  assert.deepEqual(clicks, addClicks);
+});
+
+test('PAL-31 leaves conflicting or incomplete component evidence ambiguous', async t => {
+  const path = ['Управление', 'Подмодель'];
+  const iconCls = 'bg-vendor-icon-modelgeneric';
+  const vendor = {component:'submodel'};
+  const data = {guid:'submodel-row', iconCls, vendor};
+  const compareVendors = async (left, right) => left.component === right.component;
+  for (const [title, insertedVendor, insertedIcon, objectEquals, error] of [
+    ['different vendor with the same icon and label', {component:'other'}, iconCls, compareVendors, /different component vendor/],
+    ['different icon with the same vendor', vendor, 'bg-vendor-icon-calcdata', compareVendors, /different component icon/],
+    ['vendor identity cannot be proved', vendor, iconCls, undefined, /Timed out waiting/],
+  ]) await t.test(title, async () => {
+    const node = {
+      FGuid:'inserted-unconfirmed', FIconCls:insertedIcon, FLabel:{FRawValue:'Подмодель'},
+      GetData:() => ({Vendor:Promise.resolve(insertedVendor)}),
+    };
+    const {run, address, globals, page, clicks, addClicks, expireBrowserDeadline} =
+      await paletteItemFixture({path, data, node});
+    globals.bg.ObjectEquals = objectEquals;
+    page.waitForTimeout = expireBrowserDeadline;
+    const result = await run('palette_item', {action:'add', ...address});
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+    assert.match(result.error.message, error);
+    assert.equal(result.effect_possible, true);
+    assert.deepEqual(clicks, addClicks);
+  });
+});
+
+test('PAL-176 inspects and uses the numbered derived menu for the selected row', async () => {
+  class ExecuteNode {}
+  const node = Object.assign(new ExecuteNode(), {
+    FGuid:'inserted-calc', FLabel:{FRawValue:'Калькулятор (выполнение)'},
+    GetData:() => ({Vendor:{Guid:'calc-guid'}}),
+  });
+  const {run, address, globals, diagram, menu, components, sections, clicks} = await paletteItemFixture({
+    section:'derived', path:['Трансформация', 'Калькулятор'], data:{guid:'calc-guid', vendor:{Targets:1}}, node,
+  });
+  globals.bg.IBGDerivedModelComponentVendor = Symbol('derived vendor interface');
+  globals.safeCast = vendor => vendor;
+  class InheritanceLink {}
+  class InheritancePort {}
+  globals.mx = {node:{ExecuteNode}};
+  const link = Object.assign(new InheritanceLink(), {
+    FGuid:'definition-relation', FSourcePort:new InheritancePort(), FTargetPort:{},
+  });
+  diagram.FLinks.FCollection.push(link);
+  clicks.length = 0;
+  const invalid = await run('palette_item', {action:'add', ...address, mode:'execute'}, 'invalid-link');
+  assert.match(invalid.error.message, /ambiguous node or link identities/);
+  assert.deepEqual(clicks, []);
+  link.FTargetPort = new InheritancePort();
+  const inspection = await run('palette_item', {action:'inspect_commands', ...address});
+  assert.equal(inspection.status, 'SUCCEEDED', JSON.stringify(inspection));
+  assert.deepEqual(inspection.output.commands[0], {id:'mniAddExecNode',state:'available'});
+  assert.equal(menu.style.display, 'none');
+  assert.equal(diagram.FNodes.FCollection.length, 0);
+  const result = await run('palette_item', {action:'add', ...address, mode:'execute'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.added, {node_id:'inserted-calc', x:72, y:72, selected:true,
+    label:'Калькулятор (выполнение)'});
+  assert.equal(result.output.package_saved, false);
+  components.get(menu.id).ownerCmp = {el:{dom:sections.standard.tree}};
+  const foreign = await run('palette_item', {action:'inspect_commands', ...address}, 'foreign-menu');
+  assert.match(foreign.error.message, /belongs to another Studio control/);
+  assert.equal(menu.style.display, '');
+  assert.equal(diagram.FNodes.FCollection.length, 1);
+});
+
+test('PAL-118/119/120 waits for the allowed insert command and never clicks a forbidden or disabled option', async t => {
+  class ExecuteNode {}
+  class LoopNode extends ExecuteNode {}
+  class InheritedNode {}
+  const cases = [
+    {mode:'execute', targets:1},
+    {mode:'loop', targets:1},
+    {mode:'derived', targets:2},
+    {mode:'execute', targets:2, denied:true},
+    {mode:'execute', targets:1, absent:true},
+    {mode:'execute', targets:1, expires:true},
+  ];
+  for (const {mode, targets, denied, absent, expires} of cases) {
+    await t.test(mode + (denied ? ' forbidden' : absent ? ' unavailable' : expires ? ' expires' : ' enables'), async () => {
+      const types = {execute:ExecuteNode, loop:LoopNode, derived:InheritedNode};
+      const vendor = {Targets:Promise.resolve(mode === 'loop' ? new Set(['execute']) : targets)};
+      const node = Object.assign(new types[mode](), {FGuid:'inserted', GetData:async () => ({Vendor:{Guid:'calc-guid'}})});
+      const {run, address, globals, controller, diagram, menu, insert, components, page, clicks, addClicks, addElement,
+        expireBrowserDeadline} = await paletteItemFixture({
+        section:'derived', mode, path:['Текущий модуль', 'Калькулятор'], data:{guid:'calc-guid', vendor}, node,
+      });
+      const type = Symbol('derived vendor interface');
+      globals.bg.IBGDerivedModelComponentVendor = type;
+      if (mode === 'loop') {
+        globals.bg.TBGDerivedModelComponentTarget = {ctExecNode:'execute', ctDerivedNode:'derived'};
+        globals.SetOf = {in:(target, mask) => mask.has(target)};
+      }
+      globals.safeCast = (source, cast) => {
+        assert.equal(source, vendor);
+        assert.equal(cast, type);
+        return source;
+      };
+      globals.mx = {node:{ExecuteNode, LoopNode, InheritedNode}};
+      controller.FController.FModelUnit = {};
+      const command = components.get(insert.id);
+      command.disabled = !denied;
+      if (absent) {
+        insert.style.display = 'none';
+        addElement(menu, 'div', {tid:'mn-1;mniTuneDerivedVendor', ext:{}});
+      }
+      let waits = 0;
+      page.waitForTimeout = async () => {
+        waits++;
+        if (expires) await expireBrowserDeadline();
+        else command.disabled = false;
+      };
+      clicks.length = 0;
+      const result = await run('palette_item', {action:'add', ...address, mode});
+      const applied = !denied && !absent && !expires;
+      assert.equal(result.status, applied ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
+      assert.deepEqual(clicks, applied ? addClicks : addClicks.slice(0, 2));
+      assert.equal(diagram.FNodes.FCollection.length, applied ? 1 : 0);
+      assert.equal(waits, applied || expires ? 1 : 0);
+      if (!expires) assert.equal(menu.style.display, 'none');
+    });
+  }
+});
+
+test('palette inspect reads the exact connection menu in a read-only package', async () => {
+  const {run, base, document, sections, addElement, handlers, components} = palettePanelFixture({readOnly:true});
+  await run('palette_panel', {action:'select_section', section:'connections'});
+  const {root, tree} = sections.connections;
+  const nativeTree = components.get(tree.id);
+  const entries = [
+    {modelNode:Promise.resolve({Guid:Promise.resolve('{model-guid}')}),guid:'legacy-guid'},
+    {node:{Guid:Promise.resolve('{node-guid}')}},
+    {Data:{Guid:Promise.resolve('{data-guid}')}},
+  ];
+  const records = new Map();
+  let selected = [], opened;
+  nativeTree.getSelection = () => selected;
+  nativeTree.getView = () => ({getRecord:element => records.get(element)});
+  const menu = addElement(document.body, 'div', {tid:'mn', className:'x-menu', ext:{
+    ownerCmp:{el:{dom:tree}}, hide:() => {menu.style.display = 'none';},
+  }});
+  menu.style.display = 'none';
+  addElement(menu, 'div', {tid:'mn;mniGoToConnection', ext:{}});
+  entries.forEach((value,i) => {
+    const record = {data:{...value,text:'Источник',leaf:true}};
+    root.childNodes.push(record);
+    const row = addElement(tree, 'tr');
+    const text = addElement(row, 'span', {tid:base + ';source-' + i + ';TreeText'});
+    row.rect = text.rect = {x:30,y:305+i*26,width:125,height:23};
+    records.set(row,record);
+    handlers.set(text, ({button} = {}) => {
+      selected = [record];
+      if (button === 'right') {opened = record; menu.style.display = '';}
+    });
+  });
+  const panel = await run('palette_panel', {action:'inspect'});
+  assert.equal(panel.status, 'SUCCEEDED', JSON.stringify(panel));
+  assert.deepEqual(panel.output.rows.map(row => row.guid), ['{model-guid}','{node-guid}','{data-guid}']);
+  const {path,guid} = panel.output.rows[0];
+  const result = await run('palette_item', {action:'inspect_commands',section:'connections',path,guid});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(result.output.commands[1], {id:'mniGoToConnection',state:'available'});
+  assert.equal(opened, root.childNodes[0]);
+  assert.equal(menu.style.display, 'none');
+});
+
+test('PAL-149 distinguishes the package folder in an empty Connections tree from module and unknown menus', async t => {
+  for (const [label,opensMenu,status,filter = ''] of [
+    ['Пустой пакет',false,'SUCCEEDED'],
+    ['Пустой пакет',false,'AMBIGUOUS','SQLite'],
+    ['Текущий модуль',true,'SUCCEEDED'],
+    ['Текущий модуль',false,'AMBIGUOUS'],
+    ['Пустой_пакет',false,'AMBIGUOUS'],
+  ]) {
+    await t.test(label + (opensMenu?' with menu':' without menu') + (filter?' while filtered':''),async()=>{
+      const {run,base,pkg,document,sections,addElement,components,handlers,expireBrowserDeadline} = palettePanelFixture();
+      pkg.DisplayName = 'Пустой пакет';
+      await run('palette_panel',{action:'select_section',section:'connections'});
+      const {root,tree,field} = sections.connections;
+      field.setValue(filter);
+      const folder = text => ({data:{text,leaf:text==='Текущий модуль'},childNodes:[]});
+      const group = folder(label);
+      root.childNodes = label==='Текущий модуль' ? [group,folder(pkg.DisplayName)] : [folder('Текущий модуль'),group];
+      const row = addElement(tree,'tr');
+      const drawing = addElement(row,'span',{
+        tid:base+';pnlConnections;headercontainer;text_Root>'+label.replaceAll(' ','_')+';TreeText',
+      });
+      row.rect = drawing.rect = {x:30,y:320,width:140,height:24};
+      const treeCmp = components.get(tree.id);
+      let selected = [], rightClicks = 0;
+      treeCmp.getSelection = () => selected;
+      treeCmp.getView = () => ({getRecord:node => node===row?group:null});
+      handlers.set(drawing,({button} = {}) => {
+        selected = [group];
+        if (button!=='right') return;
+        rightClicks++;
+        if (opensMenu) {
+          const menu = addElement(document.body,'div',{tid:'mn-1',className:'x-menu',
+            ext:{hide:()=>menu.remove(),ownerCmp:{el:{dom:tree}}}});
+          addElement(menu,'span',{tid:'mn-1;mniGoToConnections',ext:{}});
+        } else if (status==='AMBIGUOUS') expireBrowserDeadline();
+      });
+      const result = await run('palette_item',{action:'inspect_commands',section:'connections',path:[label]});
+      assert.equal(result.status,status,JSON.stringify(result));
+      assert.equal(rightClicks,1);
+      if (status==='SUCCEEDED') {
+        assert.deepEqual(result.output.commands.filter(command=>command.state==='available'),
+          opensMenu?[{id:'mniGoToConnections',state:'available'}]:[]);
+        if (!opensMenu) {
+          assert.deepEqual(result.output.commands,[]);
+          const next = await run('palette_panel',{action:'inspect'});
+          assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+          assert.equal(next.output.section,'connections');
+        }
+      }
+    });
+  }
+});
+
+test('PAL-25 reads the native search mode independently of the retained filter text and rows', async () => {
+  const {run, base, document, sections, addElement, handlers} = palettePanelFixture();
+  const standard = sections.standard;
+  const javaScript = {data:{text:'JavaScript', leaf:true, visible:true}, childNodes:[]};
+  standard.root.childNodes.push({data:{text:'Программирование', leaf:false, expanded:true}, childNodes:[javaScript]});
+  standard.field.value = 'JavaScript';
+  standard.wrapper.classList.add('bg-filterfield-filter-before');
+  const icon = addElement(standard.wrapper, 'span');
+  for (let element = icon; element !== document.body; element = element.parentElement)
+    element.rect = {x:20, y:20, width:420, height:280};
+  standard.input.rect.x = 80;
+  icon.rect.width = 25;
+  const menu = addElement(document.body, 'div', {className:'x-menu', ext:{
+    hide:() => { menu.style.display = 'none'; },
+  }});
+  menu.style.display = 'none';
+  const filter = addElement(menu, 'div', {text:'Фильтровать', ext:{}});
+  const search = addElement(menu, 'div', {text:'Искать', ext:{}});
+  menu.rect = {x:30, y:99, width:150, height:60};
+  filter.rect = {x:30, y:99, width:150, height:28};
+  search.rect = {x:30, y:128, width:150, height:28};
+  handlers.set(icon, () => { menu.style.display = ''; });
+  handlers.set(search, () => {
+    standard.wrapper.classList.remove('bg-filterfield-filter-before');
+    standard.wrapper.classList.add('bg-filterfield-search-before');
+    menu.style.display = 'none';
+  });
+  const result = await run('palette_panel', {action:'set_mode', section:'standard', mode:'search'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.mode, 'search');
+  assert.equal(result.output.query, 'JavaScript');
+  assert.equal(result.output.rows[1].visible, true);
+});
+
+test('PAL-25 chooses a mode only from the active field’s floating layer', async t => {
+  for (const layout of ['nested', 'separate', 'detached']) {
+    await t.test(layout, async () => {
+      const {run, document, sections, addElement, components, handlers, clicks, page, expireBrowserDeadline} =
+        palettePanelFixture();
+      const {wrapper, input} = sections.standard;
+      wrapper.classList.add('bg-filterfield-filter-before');
+      const icon = addElement(wrapper, 'span');
+      for (let element = icon; element !== document.body; element = element.parentElement)
+        element.rect = {x:20, y:20, width:420, height:280};
+      input.rect.x = 80;
+      icon.rect.width = 25;
+
+      const makeLayer = y => {
+        const layer = addElement(document.body, 'div', {className:'x-layer', ext:{ownerCmp:null}});
+        layer.rect = {x:20, y, width:150, height:60};
+        return layer;
+      };
+      const addOption = (parent, title, offset) => {
+        const container = addElement(parent, 'div', {ext:{ownerCt:components.get(parent.id)}});
+        const button = addElement(container, 'button', {ext:{ownerCt:components.get(container.id)}});
+        const label = addElement(button, 'span', {className:'x-btn-inner', text:title});
+        container.rect = button.rect = label.rect = {...parent.rect, y:parent.rect.y + offset, height:28};
+        return label;
+      };
+      handlers.set(icon, () => {
+        const layer = makeLayer(layout === 'detached' ? 605 : 65);
+        const searchLayer = layout === 'separate' ? makeLayer(145) : layer;
+        addOption(layer, 'Фильтровать', 0);
+        const search = addOption(searchLayer, 'Искать', 30);
+        handlers.set(search, () => {
+          wrapper.classList.remove('bg-filterfield-filter-before');
+          wrapper.classList.add('bg-filterfield-search-before');
+          layer.remove();
+        });
+      });
+      const wait = page.waitForTimeout;
+      page.waitForTimeout = ms => clicks.length === 1 ? expireBrowserDeadline() : wait(ms);
+
+      const result = await run('palette_panel', {action:'set_mode', section:'standard', mode:'search'});
+      if (layout === 'nested') {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+        assert.equal(result.output.mode, 'search');
+        assert.equal(clicks.length, 2);
+      } else {
+        assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+        assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+        assert.equal(clicks.length, 1, 'Only the field trigger may be clicked');
+      }
+    });
+  }
+});
+
+test('PAL-07 resizes the palette using its adjacent vertical splitter', async () => {
+  const {run, base, form, page, addElement} = palettePanelFixture();
+  const panel = form.querySelectorAll('[data-tid]').find(el => el.getAttribute('data-tid') === base + ';pnlVendorsAccordeon');
+  form.rect = {x:0, y:0, width:800, height:500};
+  panel.rect = {x:0, y:70, width:270, height:400};
+  const splitter = addElement(form, 'div', {tid:base + ';bordersplitter', className:'x-splitter x-splitter-vertical', ext:{}});
+  splitter.rect = {x:270, y:70, width:5, height:400};
+  let x;
+  let down;
+  page.mouse.move = async next => { x = next; };
+  page.mouse.down = async () => { down = x; };
+  page.mouse.up = async () => { panel.rect.width += x - down; };
+  const result = await run('palette_panel', {action:'resize', width_delta:-120});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.width, 150);
+});
+
+test('PAL-07 clamps a large resize and waits for the prepared canvas to recover', async t => {
+  for (const blocked of [false, true]) {
+    await t.test(blocked ? 'canvas stays blocked' : 'canvas recovers after the drag', async () => {
+      const {run, base, form, panel, canvas, graph, page, globals, addElement, expireBrowserDeadline} = palettePanelFixture();
+      globals.innerWidth = 1440;
+      form.rect = {x:0, y:0, width:1385, height:500};
+      panel.rect = {x:0, y:70, width:40, height:400};
+      canvas.rect = {x:45, y:70, width:1340, height:400};
+      const splitter = addElement(form, 'div', {tid:base + ';bordersplitter', className:'x-splitter x-splitter-vertical', ext:{}});
+      splitter.rect = {x:40, y:70, width:5, height:400};
+      const [flow] = form.querySelectorAll('[data-tid=' + JSON.stringify(base + ';btnWorkFlow') + ']');
+      let x, start, draggedBy;
+      let releases = 0, waitsWithBlockedCanvas = 0;
+      page.mouse.move = async next => { x = next; };
+      page.mouse.down = async () => { start = x; };
+      page.mouse.up = async () => {
+        releases++;
+        draggedBy = x - start;
+        const actualDelta = Math.min(draggedBy, 1307);
+        panel.rect.width += actualDelta;
+        canvas.rect.width -= actualDelta;
+        if (canvas.rect.width <= 212) flow.style.display = 'none';
+        graph.isMouseDown = true;
+      };
+      page.waitForTimeout = async () => {
+        if (!graph.isMouseDown) return;
+        waitsWithBlockedCanvas++;
+        if (blocked || waitsWithBlockedCanvas > 2) {
+          await expireBrowserDeadline();
+        } else if (waitsWithBlockedCanvas === 2) {
+          graph.isMouseDown = false;
+        }
+      };
+      const result = await run('palette_panel', {action:'resize', width_delta:1700});
+      assert.equal(result.status, blocked ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(draggedBy, 1120);
+      assert.equal(releases, 1);
+      assert.equal(panel.rect.width, 1160);
+      assert.equal(canvas.rect.width, 220);
+      if (blocked) {
+        assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+        assert.equal(result.effect_possible, true);
+      } else {
+        assert.equal(waitsWithBlockedCanvas, 2);
+        assert.equal(result.output.width, 1160);
+        const inspection = await run('palette_panel', {action:'inspect'});
+        assert.equal(inspection.status, 'SUCCEEDED', JSON.stringify(inspection));
+        assert.equal(inspection.output.width, 1160);
+      }
+    });
+  }
+});
+
+test('PAL-67/PAL-68 moves favorites by GUID and preserves usage and the graph', async () => {
+  const {run, base, document, globals, sections, addElement, page, components, controller} = palettePanelFixture();
+  const leaf = (text, guid) => ({data:{text, guid, leaf:true, cls:'bg-favorite-indicator'}, childNodes:[]});
+  const first = leaf('Текстовый файл', 'import');
+  const second = leaf('Текстовый файл', 'export');
+  const group = {data:{text:'Быстрый доступ', leaf:false, expanded:true}, childNodes:[first, second]};
+  const {standard} = sections;
+  standard.root.childNodes.push(group);
+  const area = {x:20, y:20, width:420, height:420};
+  for (let element = standard.tree; element !== document.body; element = element.parentElement) element.rect = area;
+  standard.wrapper.rect = standard.input.rect = {x:50, y:272, width:140, height:20};
+  const records = new Map();
+  components.get(standard.tree.id).getView = () => ({getRecord:element => records.get(element)});
+  const shortcut = (record, suffix, y) => {
+    const row = addElement(standard.tree, 'tr');
+    row.rect = {x:30, y, width:140, height:24};
+    records.set(row, record);
+    const text = addElement(row, 'span', {tid:base + ';colVendors_Компоненты>Быстрый_доступ>' + suffix + ';TreeText'});
+    text.rect = row.rect;
+  };
+  shortcut(first, 'Текстовый_файл-0', 310);
+  shortcut(second, 'Текстовый_файл-1', 350);
+  const proxy = addElement(document.body, 'div', {className:'x-dd-drag-proxy x-dd-drag-current x-dd-drop-ok'});
+  proxy.style.display = 'none';
+  const model = controller.FController;
+  model.FDiagram.FLinks = {FCollection:[]};
+  model.FVendorsQuickAccess = {FQuickAccessGroup:group, FDisplayedFreqUsed:[]};
+  const store = new Map([
+    ['analyst:FavoriteVendors', JSON.stringify(['import', 'export'])],
+    ['analyst:VendorUsageStats', JSON.stringify([{Guid:'import', UsageCount:8, LastUsedDate:1000}])],
+  ]);
+  globals.localStorage = {getItem: key => store.get(key) ?? null};
+  let moved;
+  page.mouse.move = async (x, y) => {
+    moved = {x, y};
+    proxy.className = 'x-dd-drag-proxy x-dd-drag-current ' + (y > 362 ? 'x-dd-drop-ok' : 'x-dd-drop-nodrop');
+  };
+  page.mouse.down = async () => { proxy.style.display = ''; };
+  page.mouse.up = async () => {
+    proxy.style.display = 'none';
+    if (moved.y > 362 && moved.y < 374) {
+      store.set('analyst:FavoriteVendors', JSON.stringify(['export', 'import']));
+      group.childNodes = [second, first];
+    }
+  };
+  const result = await run('quick_access_order', {action:'move_favorite', guid:'import', after_guid:'export'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.favorites, ['export', 'import']);
+  assert.deepEqual(result.output.usage, [{guid:'import', count:8, last_used:1000}]);
+  const cancelled = await run('quick_access_order', {action:'cancel_drag', guid:'export'});
+  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+  assert.deepEqual(cancelled.output, result.output);
+  assert.equal(moved.y, 282);
 });
