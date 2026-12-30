@@ -1,4 +1,5 @@
 import {isDeepStrictEqual} from 'node:util';
+import {treeCalculatorOutput} from './trees-calculatortree-readback.mjs';
 import {resolveCrossTableSchema} from './crosstable-schema.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
@@ -169,6 +170,11 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
      need(port===0&&output.execution_id===sourceExecutionId,'Released table-to-tree output execution or port differs');
      if(output.port_kind!=='tree'||output.tree?.complete!==true||output.sample_complete!==true||!isDeepStrictEqual(output.tree.schema,schema))
       throw Object.assign(Error('Retained table-to-tree schema changed or tree is incomplete'),{code:'NODE_READ_SCHEMA_CHANGED'});
+     ports.push(output);continue;
+    }
+    if(request.target.type==='trees.calculator'){
+     treeCalculatorOutput(output,ctx.execution.execution_id);
+     need(JSON.stringify(output.tree.schema)===JSON.stringify(schema),'Retained tree calculator schema changed');
      ports.push(output);continue;
     }
     if(output.port_kind==='tree'){

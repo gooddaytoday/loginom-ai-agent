@@ -1,0 +1,169 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {NODE_TYPES} from '../lib/node-contracts.mjs';
+
+test('tree calculator has one typed tree input and output and no tabular ports', () => {
+  const definition = NODE_TYPES['trees.calculator'];
+  assert.equal(definition?.icon_class, 'bg-vendor-icon-calctree');
+  assert.deepEqual(definition.input_kinds, ['tree']);
+  assert.deepEqual(definition.output_kinds, ['tree']);
+  assert.equal(definition.tree_inputs, 1);
+  assert.equal(definition.tree_outputs, 1);
+  assert.equal(definition.tabular_inputs, 0);
+  assert.equal(definition.tabular_outputs, 0);
+});
+
+test('tree calculator admits JavaScript and rejects variable inputs and tree mapping edits', async () => {
+  const {createCandidateNodeSupport} = await import('../lib/node-support.mjs');
+  const handlers = createCandidateNodeSupport({}).nodeApplyHandlers;
+  const handler = handlers.get('trees.calculator');
+  assert.deepEqual(handler?.modes, ['javascript']);
+  const request = {
+    target: {kind: 'new'},
+    inputs: [{input: 0, output: 0}],
+    mappings: [],
+    finish: 'execute',
+    read: {ports: [0]},
+  };
+  handler.validate({tree_expression: {code: 'return undefined;'}}, 'javascript', request);
+  assert.throws(() => handler.validate({tree_expression: {code: '42'}}, 'javascript',
+    {...request, variable_inputs: [{input: 1}]}), /variables/);
+  assert.throws(() => handler.validate({tree_expression: {code: '42'}}, 'javascript',
+    {...request, mappings: [{port: 0}]}), /mapping/);
+  assert.throws(() => handler.validate({tree_expression: {code: '42'}}, 'javascript',
+    {...request, inputs: [{input: 0, output: 0, replace_existing: true}]}), /replacement/);
+  assert.throws(() => handler.validate({}, 'javascript', request), /Expr1/);
+});
+
+test('tree calculator preflight binds the original typed source in the prepared graph', async () => {
+  const {treeCalculatorInput} = await import('../lib/trees-calculatortree-node.mjs');
+  const source = {document_id: 'doc', workflow_id: 'workflow', node_id: 'source'};
+  const target = {...source, node_id: 'calculator'};
+  const request = {document_id: 'doc', workflow_ref: {workflow_id: 'workflow'}, target: {kind: 'existing', ref: target}, inputs: []};
+  const graph = {
+    complete: true, document_id: 'doc', workflow_ref: {workflow_id: 'workflow'},
+    nodes: [{ref: source, output_kinds: {0: 'tree'}}, {ref: target, type: 'trees.calculator', input_kinds: {0: 'tree'}}],
+    links: [{source: 'source', output: 0, target: 'calculator', input: 0}],
+  };
+  assert.deepEqual(treeCalculatorInput(request, graph), {source, output: 0});
+  assert.throws(() => treeCalculatorInput(request, {...graph, links: []}), /input 0/);
+  assert.throws(() => treeCalculatorInput(request,
+    {...graph, variable_links: [{target: 'calculator'}]}), /variables/);
+  assert.throws(() => treeCalculatorInput(request,
+    {...graph, nodes: [{ref: source, output_kinds: {0: 'data'}}, graph.nodes[1]]}), /typed tree source/);
+});
+
+test('tree calculator retains an exact complete typed result from its owned execution', async () => {
+  const {treeCalculatorOutput} = await import('../lib/trees-calculatortree-readback.mjs');
+  const output = {
+    port: 0, port_guid: 'output', port_kind: 'tree', fresh: true,
+    freshness_basis: 'completed_execution_port_source', execution_id: 'exec', sample_complete: true,
+    tree: {
+      complete: true, node_count: 2, schema: [{path: ''}, {path: '/Value'}],
+      instances: [{path: ''}, {path: '/Value', type: 'integer', value: '9007199254740993'}],
+    },
+  };
+  assert.equal(treeCalculatorOutput(output, 'exec'), output);
+  assert.throws(() => treeCalculatorOutput({...output, execution_id: 'older'}, 'exec'), /fresh/);
+  assert.throws(() => treeCalculatorOutput({...output, sample_complete: false}, 'exec'), /complete/);
+  assert.throws(() => treeCalculatorOutput({...output, port_kind: 'table'}, 'exec'), /tree/);
+});
+
+test('tree calculator sends function-body code unchanged to its owned editor before native Next', async () => {
+  const {configureTreeCalculator} = await import('../lib/trees-calculatortree-procedure.mjs');
+  const owner = {verified: true, document_id: 'doc', workflow_id: 'workflow', node_id: 'node', surface: 'wizard'};
+  const root = 'MF;TF;WizrdMCF';
+  let stage = 'tree_calculator';
+  let code = '';
+  const gestures = [];
+  const snapshot = () => ({
+    prepared_node_context: owner,
+    wizard: {status: 'observed', root_tid: root, root_ref: 'root', stage},
+    node_tree_calculator: {verified: true, selected: 'record', expressions: [{id: 'record', name: 'Expr1', code}]},
+    ui: {elements: [
+      {tid: root + ';CalcTreeWizard;cmpExpression', ref: 'editor', allowed_actions: ['replace_expression'],
+        calculator_editor: {mode: 'javascript', selected_expression: {tid: 'row'}, document: {text: code, full_text_verified: true}}},
+      {tid: root + ';btnNext', ref: 'next', allowed_actions: ['wizard_step']},
+    ]},
+  });
+  const result = await configureTreeCalculator({
+    async observe({ready}) {
+      const current = snapshot();
+      assert.equal(ready(current), true);
+      return current;
+    },
+    async perform({initialObservation, ready, resolve}) {
+      assert.equal(ready(initialObservation), true);
+      const action = resolve(initialObservation);
+      gestures.push(action);
+      if (action.verb === 'replace_expression') code = action.text;
+      if (action.verb === 'wizard_step') stage = 'done';
+    },
+  }, {tree_expression: {code: 'return 2 * 3;'}}, {request: {target: {kind: 'new'}, finish: 'done'}});
+  assert.deepEqual(gestures, [
+    {verb: 'replace_expression', ref: 'editor', text: 'return 2 * 3;'},
+    {verb: 'wizard_step', ref: 'next', expected_stage: ['tree_output_mapping', 'done']},
+  ]);
+  assert.equal(result.validation.status, 'accepted_by_loginom_next');
+  assert.equal(result.configuration.expressions[0].name, 'Expr1');
+  assert.match(result.configuration.expressions[0].source_sha256, /^[0-9a-f]{64}$/);
+});
+
+test('tree calculator readback requires the accepted draft and committed wizard for the same node', async () => {
+  const {treeCalculatorConfigurationReadback} = await import('../lib/trees-calculatortree-readback.mjs');
+  const node = {document_id: 'doc', workflow_id: 'workflow', node_id: 'calculator'};
+  const phase = (name, value) => ({phase: name, status: 'verified', receipt_id: 'op:' + name,
+    value: {verified: true, cleanup_complete: true, ...value}});
+  const phases = [
+    phase('configure', {configuration: {verified: true, node_context: node, expressions: []},
+      validation: {status: 'accepted_by_loginom_next'}}),
+    phase('node_finish', {settings_applied: true}),
+    phase('output_mapping', {}),
+    phase('finish', {settings_applied: true}),
+  ];
+  const result = treeCalculatorConfigurationReadback({node, phases, operation_id: 'op'});
+  assert.equal(result.kind, 'tree_calculator');
+  assert.equal(result.package_persistence_verified, false);
+  assert.throws(() => treeCalculatorConfigurationReadback({node: {...node, node_id: 'other'}, phases, operation_id: 'op'}), /owner/);
+  assert.throws(() => treeCalculatorConfigurationReadback({node, phases: phases.slice(0, -1), operation_id: 'op'}), /finish/);
+});
+
+for (const {action, button, ref, expected} of [
+  {action: 'move_up', button: 'btnExprUp', ref: 'up', expected: ['ScratchTotal', 'GrandTotal']},
+  {action: 'delete', button: 'btnDelExpr', ref: 'delete', expected: ['GrandTotal']},
+]) test('tree calculator ' + action + ' affects only the selected uniquely named expression', async () => {
+  const {configureTreeCalculator} = await import('../lib/trees-calculatortree-procedure.mjs');
+  const owner = {verified: true, document_id: 'doc', workflow_id: 'workflow', node_id: 'node', surface: 'wizard'};
+  const root = 'MF;TF;WizrdMCF';
+  let stage = 'tree_calculator';
+  const expressions = [{id: 'first', name: 'GrandTotal', code: 'return 1;'}, {id: 'second', name: 'ScratchTotal', code: '2'}];
+  let selected = 'second';
+  const gestures = [];
+  const result = await configureTreeCalculator({
+    async observe({ready}) {
+      const current = {
+        prepared_node_context: owner,
+        wizard: {status: 'observed', root_tid: root, root_ref: 'root', stage},
+        node_tree_calculator: {verified: true, selected, expressions},
+        ui: {elements: [
+          {tid: root + ';CalcTreeWizard;' + button, ref, allowed_actions: ['click']},
+          {tid: root + ';btnNext', ref: 'next', allowed_actions: ['wizard_step']},
+        ]},
+      };
+      assert.equal(ready(current), true);
+      return current;
+    },
+    async perform({initialObservation, resolve}) {
+      const action = resolve(initialObservation);
+      gestures.push(action);
+      if (action.ref === 'up') expressions.reverse();
+      if (action.ref === 'delete') {
+        expressions.pop();
+        selected = 'first';
+      }
+      if (action.ref === 'next') stage = 'done';
+    },
+  }, {tree_expression: {action, name: 'ScratchTotal'}}, {request: {target: {kind: 'existing'}, finish: 'done'}});
+  assert.deepEqual(gestures.map(action => action.ref), [ref, 'next']);
+  assert.deepEqual(result.configuration.expressions.map(expression => expression.name), expected);
+});

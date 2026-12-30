@@ -18,6 +18,7 @@ import {createCoarseClassesNodeSupport} from './coarse-classes-node.mjs';
 import {createTreeConversionNodeSupport} from './tree-conversion-node.mjs';
 import {createAssnRulesNodeSupport} from './assn-rules-node.mjs';
 import {createExcelExportNodeSupport} from './exports-excel-node.mjs';
+import {createTreeCalculatorNodeSupport} from './trees-calculatortree-node.mjs';
 import {createTreeNodeSupport} from './tree-node.mjs';
 import {createBinningNodeSupport} from './binning-node.mjs';
 import {createSamplingNodeSupport} from './sampling-node.mjs';
@@ -86,6 +87,7 @@ export function createCandidateNodeSupport(config) {
  const colUnion=createColUnionNodeSupport(config);
  const ungroup=createUngroupNodeSupport(config);
  const excelExport=createExcelExportNodeSupport(config);
+ const treeCalculator=createTreeCalculatorNodeSupport(config);
  const jsonTree=createTreeNodeSupport(config,{json:true}),treeTable=createTreeNodeSupport(config,{json:false});
  const autoCorrelation=createAutoCorrelationNodeSupport(config);
  const coarseClasses=createCoarseClassesNodeSupport(config);
@@ -100,7 +102,7 @@ export function createCandidateNodeSupport(config) {
  const javascript=config.targetBuild==='7.4.2'&&typeof config.targetOrigin==='string'&&config.targetOrigin.length>0
   ?createJavascriptCodeNodeSupport({targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,redactor}):null;
  const python=createPythonNodeSupport(config);
- const nodeApplyHandlers=new Map([...loop.nodeApplyHandlers,...supernode.nodeApplyHandlers,...supernodeOutput.nodeApplyHandlers,...python.nodeApplyHandlers,...databaseImport.nodeApplyHandlers,...warehouseImport.nodeApplyHandlers,...condition.nodeApplyHandlers,...variablesReplace.nodeApplyHandlers,...variablesColumnUnion.nodeApplyHandlers,...variablesCalculator.nodeApplyHandlers,...dataToVar.nodeApplyHandlers,...variablesToTable.nodeApplyHandlers,...userVariables.nodeApplyHandlers,...quality.nodeApplyHandlers,...colUnion.nodeApplyHandlers,...lgdImport.nodeApplyHandlers,...lgdExport.nodeApplyHandlers,...coarseClasses.nodeApplyHandlers,...factorAnalysis.nodeApplyHandlers,...tableTree.nodeApplyHandlers,...treeJson.nodeApplyHandlers,...assnRules.nodeApplyHandlers,...enrich.nodeApplyHandlers,...ungroup.nodeApplyHandlers,...smoothing.nodeApplyHandlers,...binning.nodeApplyHandlers,...autoCorrelation.nodeApplyHandlers,...excelExport.nodeApplyHandlers,...jsonTree.nodeApplyHandlers,...treeTable.nodeApplyHandlers,...elimOutlier.nodeApplyHandlers,...logregression.nodeApplyHandlers,...correlation.nodeApplyHandlers,...sampling.nodeApplyHandlers,...partition.nodeApplyHandlers,...excel.nodeApplyHandlers,...linregression.nodeApplyHandlers,...clustering.nodeApplyHandlers,...rest.nodeApplyHandlers,...crosstable.nodeApplyHandlers,...exports.nodeApplyHandlers,...collapse.nodeApplyHandlers,...missingValues.nodeApplyHandlers,...dateTime.nodeApplyHandlers,...slidingWindow.nodeApplyHandlers,...duplicates.nodeApplyHandlers,...replacement.nodeApplyHandlers,...imports.nodeApplyHandlers,...calculator.nodeApplyHandlers,...grouping.nodeApplyHandlers,...sorting.nodeApplyHandlers,...reform.nodeApplyHandlers,...filter.nodeApplyHandlers,...join.nodeApplyHandlers,...union.nodeApplyHandlers,...(javascript?.nodeApplyHandlers??[])]);
+ const nodeApplyHandlers=new Map([...loop.nodeApplyHandlers,...supernode.nodeApplyHandlers,...supernodeOutput.nodeApplyHandlers,...python.nodeApplyHandlers,...databaseImport.nodeApplyHandlers,...warehouseImport.nodeApplyHandlers,...condition.nodeApplyHandlers,...variablesReplace.nodeApplyHandlers,...variablesColumnUnion.nodeApplyHandlers,...variablesCalculator.nodeApplyHandlers,...dataToVar.nodeApplyHandlers,...variablesToTable.nodeApplyHandlers,...userVariables.nodeApplyHandlers,...quality.nodeApplyHandlers,...colUnion.nodeApplyHandlers,...lgdImport.nodeApplyHandlers,...lgdExport.nodeApplyHandlers,...coarseClasses.nodeApplyHandlers,...factorAnalysis.nodeApplyHandlers,...treeCalculator.nodeApplyHandlers,...tableTree.nodeApplyHandlers,...treeJson.nodeApplyHandlers,...assnRules.nodeApplyHandlers,...enrich.nodeApplyHandlers,...ungroup.nodeApplyHandlers,...smoothing.nodeApplyHandlers,...binning.nodeApplyHandlers,...autoCorrelation.nodeApplyHandlers,...excelExport.nodeApplyHandlers,...jsonTree.nodeApplyHandlers,...treeTable.nodeApplyHandlers,...elimOutlier.nodeApplyHandlers,...logregression.nodeApplyHandlers,...correlation.nodeApplyHandlers,...sampling.nodeApplyHandlers,...partition.nodeApplyHandlers,...excel.nodeApplyHandlers,...linregression.nodeApplyHandlers,...clustering.nodeApplyHandlers,...rest.nodeApplyHandlers,...crosstable.nodeApplyHandlers,...exports.nodeApplyHandlers,...collapse.nodeApplyHandlers,...missingValues.nodeApplyHandlers,...dateTime.nodeApplyHandlers,...slidingWindow.nodeApplyHandlers,...duplicates.nodeApplyHandlers,...replacement.nodeApplyHandlers,...imports.nodeApplyHandlers,...calculator.nodeApplyHandlers,...grouping.nodeApplyHandlers,...sorting.nodeApplyHandlers,...reform.nodeApplyHandlers,...filter.nodeApplyHandlers,...join.nodeApplyHandlers,...union.nodeApplyHandlers,...(javascript?.nodeApplyHandlers??[])]);
  // The apply handlers admit these native target ports. Dynamic ports and
  // connection ownership are still verified by the target driver.
  const variables0={variables:[0]},control0={control:true},noVariableInputs={};
@@ -150,6 +152,7 @@ export function createCandidateNodeSupport(config) {
   if(type==='imports.warehouse')return warehouseImport.nodeApplyDriverFactory(options);
   if(type==='imports.database')return databaseImport.nodeApplyDriverFactory(options);
   if(type==='exports.lgd')return lgdExport.nodeApplyDriverFactory(options);
+  if(type==='trees.calculator')return treeCalculator.nodeApplyDriverFactory(options);
   if(type==='trees.from_table')return tableTree.nodeApplyDriverFactory(options);
   if(type==='trees.to_json')return treeJson.nodeApplyDriverFactory(options);
   if(type==='transform.ungroup_data')return ungroup.nodeApplyDriverFactory(options);

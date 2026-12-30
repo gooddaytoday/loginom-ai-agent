@@ -157,7 +157,7 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
   // JS configuration/source bindings remain complete; only ordinary analytical
   // rows may be omitted. Native full-table evidence keeps its strict contract.
   if(node?.configuration?.readback?.kind!=='user_variables'&&!node?.configuration?.variable_mappings?.length)budgetUserPreview(reply,
-    {allowCompleteTreePreview:node?.configuration?.readback?.kind==='json_to_tree',
+    {allowCompleteTreePreview:['json_to_tree','tree_calculator'].includes(node?.configuration?.readback?.kind),
      preserveConfiguration:node?.configuration?.readback?.kind==='javascript'||node?.configuration?.bindings!==undefined||data?.javascript_source?.policy==='javascript-module-v1',
       wireSize:value=>wireSize({...value,limitations:[...value.limitations,...previewLimitations(value.output)]})});
   limitations.push(...previewLimitations(output));
@@ -208,7 +208,7 @@ export function compactActionResult(result,{wireSize=previewWireSize}={}) {
   if(node?.output?.ports&&wireSize({...copy,result_version:'user-v1'})>USER_PREVIEW_WIRE_BUDGET){
     const preview={output:node.output,limitations:node.warnings??[]};
     node.warnings=preview.limitations;
-    budgetUserPreview(preview,{allowCompleteTreePreview:node.configuration?.readback?.kind==='json_to_tree',preserveConfiguration:true,wireSize:()=>wireSize({...copy,result_version:'user-v1'})});
+    budgetUserPreview(preview,{allowCompleteTreePreview:['json_to_tree','tree_calculator'].includes(node.configuration?.readback?.kind),preserveConfiguration:true,wireSize:()=>wireSize({...copy,result_version:'user-v1'})});
   }
   if (copy.status === 'SUCCEEDED' && ['package.save_as', 'package.save_checkpoint'].includes(copy.action_key)) {
     copy.output = pick(copy.output, ['package_ref', 'reopened', 'workflow_preserved', 'save_completed', 'persisted_content_verified', 'workflow_continuations']);
