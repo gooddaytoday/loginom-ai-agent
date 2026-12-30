@@ -52,15 +52,15 @@ function dataToXmlMappingFixture(){
   }};
  };
  const source=grid('source',false),tree=grid('tree',true);
- const addField=(name,column,y)=>{
+ const addField=(name,column,index,y)=>{
   const record={get:key=>({Name:name,DisplayName:name,DataType:4})[key]};
-  return page.add('td',base+';'+column+'_'+name,name,{x:45,y,width:80,height:20},source.row(y,record));
+  return page.add('td',base+';'+column+'_'+index,name,{x:45,y,width:80,height:20},source.row(y,record));
  };
- const name=addField('Item','colDisplayName',160),text=addField('Group','colDisplayText',190);
+ const name=addField('Item','colDisplayName',0,160),text=addField('Group','colDisplayText',1,190);
  const leafRecord={isLeaf:()=>true},branchRecord={isLeaf:()=>false,isExpanded:()=>false};
- const leaf=page.add('span',base+';colSchema_Order>Code;TreeText','Code',
+ const leaf=page.add('span',base+';colSchema_Order>Item>Code;TreeText','Code',
   {x:270,y:220,width:70,height:20},tree.row(220,leafRecord));
- const expander=page.add('span',base+';colSchema_Order>Details;TreeExpander','',
+ const expander=page.add('span',base+';colSchema_Order>Item;TreeExpander','',
   {x:260,y:250,width:16,height:20},tree.row(250,branchRecord));
  return {page,root,wizard,base,card,rootPicker,components,source,tree,name,text,leaf,expander,leafRecord,branchRecord};
 }
@@ -82,23 +82,23 @@ test('DataToXml workspace snapshot exposes native XML mapping cells and collapse
  assert.deepEqual(page.events,['mouse_move','mouse_down','mouse_move','mouse_up','click']);
 });
 
-test('DataToXml configures manual links using the collected refs and native tree readback',async()=>{
+test('DataToXml links Item to Order/Item/Code after expanding the owned XSD branch',async()=>{
  const {page,root,wizard,base,card,rootPicker,components,tree,name,leaf,expander,leafRecord,branchRecord}=dataToXmlMappingFixture();
  const selected={name:'Order',namespace:'urn:example:orders'};
  rootPicker.id=rootPicker.attrs.id='root-picker';
  components.set(rootPicker.id,{el:{dom:rootPicker},isComboBox:true,
   getSelection:()=>({get:key=>({Name:selected.name,NamespaceURI:selected.namespace})[key]})});
  page.add('button',base+';btnConnect','XSD',undefined,card);
- page.add('button',root+';btnNext','Далее',undefined,wizard);
- const linked=page.add('td',null,'',undefined,leaf.parentElement);
+ const next=page.add('button',root+';btnNext','Далее',{x:350,y:300,width:100,height:25},wizard);
+ const leafRow=leaf.parentElement;
+ const linked=page.add('td',null,'',undefined,leafRow);
  linked.attrs['data-columnid']='linked-fields';
  components.get(tree.element.id).getVisibleColumnManager=()=>({getColumns:()=>[
   {id:'linked-fields',dataIndex:'Linked',text:'Связанные поля'},
  ]});
  let expanded=false;
- Object.assign(branchRecord,{get:key=>key==='text'?'Details':undefined,isExpanded:()=>expanded,childNodes:[leafRecord]});
+ Object.assign(branchRecord,{get:key=>key==='text'?'Item':undefined,isExpanded:()=>expanded,childNodes:[leafRecord]});
  Object.assign(leafRecord,{get:key=>({text:'Code',DataType:4})[key]});
- leaf.attrs['data-tid']=base+';colSchema_Order>Details>Code;TreeText';
  tree.store.getRoot=()=>({get:key=>key==='text'?'Order':undefined,isExpanded:()=>true,childNodes:[branchRecord]});
 
  class PackageTreeNode {}
@@ -110,51 +110,63 @@ test('DataToXml configures manual links using the collected refs and native tree
  const controller={Node:{data:{node:nodeTree}},FController:Object.assign(new WizardModelComponentForm(),{FModelNode:nodeTree.FModelNode})};
  Object.assign(page.app,{PackageTreeNode,WorkFlowTreeNode,ModelNodeTreeNode,
   Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:controller})}}}}}});
+ const breadcrumb={tid:'MF;TF-1;cnrNaviMode;b.s_Сценарий',label:'Сценарий'};
+ page.add('span',breadcrumb.tid,breadcrumb.label);
  const binding={document_id:'document',workflow_ref:{prefix:'MF;TF-1',workflow_id:'workflow',tab_tid:page.tab.attrs['data-tid'],
-  navigation_path:[]},node:{node_id:nodeTree.FGuid}};
+  navigation_path:[breadcrumb]},node:{document_id:'document',workflow_id:'workflow',node_id:nodeTree.FGuid}};
  page.context.__loginomDockPreparationV1={id:binding.document_id,document:page.document,receipts:new Map([['workflow',{
   phase:'verified',workflowId:'workflow',tab:page.tab,packageNode,nodeTargetWorkflowNode:workflowNode,
  }]])};
  for(const element of page.document.all())element.checkVisibility=()=>element.isConnected&&!element.hasAttribute('hidden');
+ leafRow.remove();
  page.evaluate=async(fn,arg)=>vm.runInContext('('+fn.toString()+')',page.context)(arg);
- const observe=async()=>({...await page.observe(),prepared_node_context:{verified:true,surface:'wizard',node_id:nodeTree.FGuid}});
+ page.waitForTimeout=async ms=>page.clock.advance(ms);
+ const hit=()=>page.document.elementFromPoint(page.point.x,page.point.y);
+ const click=page.mouse.click,down=page.mouse.down,up=page.mouse.up;
+ page.mouse.click=async(...args)=>{
+  await click(...args);
+  if(page.document.activeElement===expander){
+   expanded=true;
+   tree.element.append(leafRow);
+  }else{
+   assert.equal(page.document.activeElement,next);
+   card.remove();
+   page.add('div',root+';DataToXmlParamsWizard;pedDocIDColumn','',undefined,wizard);
+  }
+ };
+ page.mouse.down=async()=>{assert.equal(hit(),name);await down();};
+ page.mouse.up=async(...args)=>{assert.equal(hit(),leaf);await up(...args);linked.ownText='Item';};
+ const execute=async options=>{
+  const outcome=await page.execute({prepared_node_context:binding,...options});
+  assert.equal(outcome.status,'SUCCEEDED',outcome.error?.message);
+  return outcome.output;
+ };
  const channel={
-  async observe({ready}){const snapshot=await observe();assert.ok(ready(snapshot));return snapshot;},
+  async observe({ready}){
+   const snapshot=await execute({mode:'observe'});
+   assert.ok(ready(snapshot));
+   return snapshot;
+  },
   async perform({initialObservation,ready,resolve}){
    assert.ok(ready(initialObservation));
-   const action=resolve(initialObservation);
-   if(action.verb==='wizard_step'){
-    card.remove();
-    page.add('div',root+';DataToXmlParamsWizard;pedDocIDColumn','',undefined,wizard);
-    return;
-   }
-   const outcome=await page.act(action,initialObservation);
-   assert.equal(outcome.status,'SUCCEEDED',outcome.error?.message);
-   if(action.verb==='click'){
-    assert.equal(page.document.activeElement,expander);
-    expanded=true;
-   }else{
-    assert.equal(initialObservation.ui.elements.find(e=>e.ref===action.source_ref)?.tid,name.attrs['data-tid']);
-    assert.equal(page.document.elementFromPoint(page.point.x,page.point.y),leaf);
-    linked.ownText='Item';
-   }
+   await execute({mode:'act',snapshot:initialObservation,action:resolve(initialObservation)});
   },
  };
  const readNative=snapshot=>snapshot.wizard.stage==='data_to_xml_mapping'
   ?vm.runInContext('('+dataToXmlContextCode(binding,snapshot.wizard,origin,build)+')',page.context)(page)
-  :{mode:'all',controls:{}};
- const fields=[{field:'Item',path:['Order','Details','Code']}];
- assert.deepEqual(await configureDataToXml(channel,readNative,{xml_links:{mode:'manual',fields}},{inspect:true}),
-  {root:selected,xml_links:fields,grouping:{mode:'all'}});
- assert.deepEqual(page.events,['click','mouse_move','mouse_down','mouse_move','mouse_up']);
+  :{mode:'all',controls:{}}; // Grouping is outside this mapping fixture.
+ const fields=[{field:'Item',path:['Order','Item','Code']}];
+ const result=await configureDataToXml(channel,readNative,{xml_links:{mode:'manual',fields}},{inspect:true});
+ assert.deepEqual(result.xml_links,fields);
+ assert.deepEqual(page.events,['click','mouse_move','mouse_down','mouse_move','mouse_up','click']);
 });
 
 test('DataToXml refuses foreign, hidden, ambiguous and rebound XML controls',async()=>{
- const {page,base,card,source,tree,name,text,leaf,expander,leafRecord}=dataToXmlMappingFixture();
+ const {page,root,base,card,rootPicker,source,tree,name,text,leaf,expander,leafRecord}=dataToXmlMappingFixture();
  const foreign=page.add('td',base+';colDisplayName_Foreign','Foreign',undefined);
  const unbound=page.add('td',base+';colDisplayName_Unbound','Unbound',undefined,card);
- const branch=page.add('span',base+';colSchema_Order>Details;TreeText','Details',undefined,expander.parentElement);
- const leafExpander=page.add('span',base+';colSchema_Order>Code;TreeExpander','',undefined,leaf.parentElement);
+ const branch=page.add('span',base+';colSchema_Order>Item;TreeText','Item',undefined,expander.parentElement);
+ const leafExpander=page.add('span',base+';colSchema_Order>Item>Code;TreeExpander','',undefined,leaf.parentElement);
  let snapshot=await page.observe();
  for(const element of [foreign,unbound,branch,leafExpander])
   assert.equal(snapshot.ui.elements.some(e=>e.tid===element.attrs['data-tid']),false,element.attrs['data-tid']);
@@ -165,7 +177,7 @@ test('DataToXml refuses foreign, hidden, ambiguous and rebound XML controls',asy
  assert.equal(stale.error?.code,'UI_REFERENCE_STALE');
  assert.deepEqual(page.events,[]);
 
- const competing=page.add('td',base+';colDisplayText_Item','Item',undefined,name.parentElement);
+ const competing=page.add('td',base+';colDisplayText_0','Item',undefined,name.parentElement);
  snapshot=await page.observe();
  for(const element of [name,competing])
   assert.equal(snapshot.ui.elements.some(e=>e.tid===element.attrs['data-tid']),false,element.attrs['data-tid']);
@@ -175,6 +187,14 @@ test('DataToXml refuses foreign, hidden, ambiguous and rebound XML controls',asy
  const duplicate=page.add('td',name.attrs['data-tid'],'Duplicate',undefined,source.element);
  snapshot=await page.observe();
  for(const element of [text,name,duplicate])
+  assert.equal(snapshot.ui.elements.some(e=>e.tid===element.attrs['data-tid']),false,element.attrs['data-tid']);
+
+ duplicate.remove();
+ delete text.attrs.hidden;
+ rootPicker.attrs['data-tid']=root+';TuneDataSourceInputPortWizard;grdTargetColumns';
+ snapshot=await page.observe();
+ assert.equal(snapshot.wizard.stage,'input_mapping');
+ for(const element of [name,text,leaf,expander])
   assert.equal(snapshot.ui.elements.some(e=>e.tid===element.attrs['data-tid']),false,element.attrs['data-tid']);
 });
 
