@@ -42,7 +42,7 @@ describe("turbo.json", () => {
     const turbo = Bun.JSONC.parse(await Bun.file(resolve(root, "turbo.json")).text()) as {
       tasks: Record<string, { passThroughEnv?: string[]; dependsOn?: string[] }>
     }
-    for (const name of ["@loginom-ai-agent/loginom-host", "@loginom-ai-agent/dashboard"]) {
+    for (const name of ["@loginom-ai-agent/loginom-host", "@loginom-ai-agent/dashboard", "@opencode/server"]) {
       expect(turbo.tasks[`${name}#test`]?.passThroughEnv).toContain("LOGINOM_AI_AGENT_TEST_NODE")
       expect(turbo.tasks[`${name}#test`]?.dependsOn).toEqual(["transit"])
     }

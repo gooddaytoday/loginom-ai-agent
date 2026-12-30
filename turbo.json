@@ -68,6 +68,11 @@
       "outputs": [],
       "passThroughEnv": ["LOGINOM_AI_AGENT_TEST_NODE"]
     },
+    "@opencode/server#test": {
+      "dependsOn": ["transit"],
+      "outputs": [],
+      "passThroughEnv": ["LOGINOM_AI_AGENT_TEST_NODE"]
+    },
     "@opencode/desktop#test": {
       "outputs": [],
       "cache": false,
