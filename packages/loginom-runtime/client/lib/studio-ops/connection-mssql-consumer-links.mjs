@@ -3,7 +3,7 @@ export function bindMsSqlLinks(task, runtime) {
   const { model, prefix } = ui.requireSession();
   const { action, kind, node_id, source_node_id, link_id } = task.parameters;
   const form = prefix + ';ModelForm';
-  const graphPrefix = form + ';Graph;';
+  const graphPrefix = prefix + ';Graph;';
   const diagram = model.FDiagram, graph = diagram?.FmxGraph;
   const canvas = ui.inside(document, form + ';cmpDiagram');
   const input = 'Input_Connection-0', output = 'Output_Connection-0';

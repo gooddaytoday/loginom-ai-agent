@@ -18,10 +18,10 @@ function fixture({ path = address, linked = false, kind = 'import', activationFa
   const { prefix } = f.workspaceContext.studioWorkspace.metadata.workflowRef;
   const model = controller.FController;
   const canvas = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
-  const drawing = f.addElement(canvas, 'rect', { tid: prefix + ';ModelForm;Graph;Import' });
+  const drawing = f.addElement(canvas, 'rect', { tid: prefix + ';Graph;Import' });
   const node = { FGuid: request.node_id, FIconCls: 'bg-vendor-icon-db' + kind, FCell: {}, FPorts: [] };
   const source = { FGuid: sourceId, FIconCls: 'bg-vendor-icon-mssqloledbunidacdbconnection', FCell: {}, FPorts: [] };
-  const names = [prefix + ';ModelForm;Graph;↶Source', prefix + ';ModelForm;Graph;Import'];
+  const names = [prefix + ';Graph;↶Source', prefix + ';Graph;Import'];
   f.addElement(canvas, 'div', { tid: names[0] + ';ReferenceInfo' });
   const port = (parent, name, tid, x) => {
     const rendered = f.addElement(canvas, 'rect', { tid: tid + ';' + name });
