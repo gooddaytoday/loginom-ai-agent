@@ -7,6 +7,9 @@ import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { readFile } from 'node:fs/promises'
 import { createActionRuntime } from '../../../packages/loginom-runtime/client/lib/executor.mjs'
+import { createNodeProcedure } from '../../../packages/loginom-runtime/client/lib/node-procedure.mjs'
+import { cancelledWizardReady, closePreparedWizard } from '../../../packages/loginom-runtime/client/lib/node-wizard-close.mjs'
+import { boundWizardDeactivationConfirmation, openPreparedWizard } from '../../../packages/loginom-runtime/client/lib/node-wizard-open.mjs'
 import { createStorageBinding } from '../../../packages/loginom-runtime/client/lib/storage-policy.mjs'
 import { matchColdXmlTableOutputs, parseExpectedOutputs } from '../expected-outputs.mjs'
 
@@ -133,7 +136,85 @@ test('ExtractXml requires two distinct native ports belonging to the same cold e
   }
 })
 
-async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal = [] }) {
+function exportSettingsFixture(owner, workflow, journal, {active = true, retainedPrompt = false, foreignPrompt, lostReply} = {}) {
+  const origin = 'https://loginom.test'
+  const build = '7.4.2'
+  const path = workflow.navigation_path
+  const tid = workflow.prefix + ';Graph;Export'
+  const wizardTid = workflow.prefix + ';WizrdMCF'
+  const pending = {tid: path.at(-1).tid + '>Export', label: 'Export'}
+  const openedWizard = {status: 'observed', root_ref: 'ui-export-wizard', root_tid: wizardTid, stage: 'input_mapping',
+    owner_context: {status: 'observed', node: pending, path: [...path, pending, {tid: pending.tid + '>Settings', label: 'Settings'}]}}
+  const dialog = {ref: 'deactivation', title: 'Loginom ' + build,
+    text: 'Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет'}
+  const fixture = {gestures: [], prompt: false}
+  const settings = {ref: 'ui-export-settings', tid: tid + ';Setting', allowed_actions: ['begin_wizard'],
+    wizard_open: {node: {node_label: pending.label}, workflow_path: path}}
+  const close = {ref: 'ui-close-export-wizard', tid: wizardTid + ';btnClose', allowed_actions: ['click']}
+  const snapshot = ({portal = true, replaced = false} = {}) => {
+    const {prompt} = fixture
+    const currentDialog = replaced ? {...dialog, ref: 'foreign-deactivation'} : dialog
+    const buttons = Object.entries({yes: 'Да', no: 'Да, больше не спрашивать', cancel: 'Нет'}).map(([id, label]) => ({
+      ref: 'ui-answer-' + id, tid: 'msgbox;tlb;' + id, label, signature: {dialog_ref: currentDialog.ref}, allowed_actions: ['click'],
+    }))
+    return {
+      origin, loginom_build: build, authenticated: true, workflow_ref: workflow,
+      package_identity: {name: 'Package', path: directory + '/package.lgp'}, active_tab_ref: 'package-tab',
+      dom_epoch: {document: 'browser', revision: fixture.gestures.length}, scan: {complete: true},
+      prepared_node_context: {...owner, verified: true, surface: fixture.wizard ? 'wizard' : 'graph',
+        tid: fixture.wizard ? wizardTid : tid, locked: false,
+        ...(prompt ? {pending_wizard_node: pending} : {})},
+      workflow_navigation: {status: 'observed', path, current_path: prompt ? [...path, pending] : path},
+      wizard: fixture.wizard ? openedWizard : {status: 'absent'},
+      wizard_pending_owner: prompt ? {status: 'observed', node: pending, path: [...path, pending]} : {status: 'unobserved'},
+      ui: {
+        truncated: {elements: false, dialogs: false, masks: false},
+        dialogs: prompt ? [portal ? currentDialog : {...currentDialog, title: '', text: '[outside selected root]'}] : [],
+        masks: prompt ? [{kind: 'modal_background', target_tid: workflow.prefix, dialog_ref: null}] : [],
+        elements: prompt ? (portal ? buttons : []) : [fixture.wizard ? close : settings],
+      },
+    }
+  }
+  let action, originalQuestionObserved = false
+  const channel = createNodeProcedure({
+    operation: {id: 'xml-export-destination', action: {action_key: 'acceptance.cold_read', revision: '1'}, deadline: 100000},
+    preparedNodeContext: {document_id: owner.document_id, workflow_ref: workflow, node: owner},
+    targetOrigin: origin, targetBuild: build, now: () => 1,
+    record: async entry => {
+      journal.push(entry)
+      if (entry.phase === 'node_step_prepared') action = entry.action
+      return entry
+    },
+    wrapMutation: (code, ref) => ({code, ref}),
+    execute: async request => {
+      if (typeof request === 'string') {
+        const replaced = foreignPrompt && originalQuestionObserved
+        const portalRef = replaced ? 'foreign-deactivation' : dialog.ref
+        const portal = request.includes('"root_ref":"' + portalRef + '"')
+        if (portal && fixture.prompt) originalQuestionObserved = true
+        return {status: 'SUCCEEDED', output: snapshot({portal, replaced})}
+      }
+      fixture.gestures.push(action)
+      if (action.verb === 'begin_wizard') {
+        fixture.prompt = active
+        fixture.wizard = !active
+      }
+      else if (action.verb === 'click' && action.ref === close.ref) fixture.wizard = false
+      else if (action.verb === 'click' && action.ref === 'ui-answer-cancel') {
+        fixture.prompt = retainedPrompt
+        if (lostReply) throw Error('Transport response lost')
+      }
+      else assert.fail('Unexpected export settings gesture')
+      return {status: 'SUCCEEDED', action_key: 'ui.act', action_revision: '1', operation_id: request.ref.id,
+        cleanup_complete: true, effect_possible: true, output: {...snapshot(), gesture_applied: true},
+        trace: [{event: 'ui_gesture_applied', verb: action.verb}]}
+    },
+  })
+  fixture.channel = {...channel, async revealGraphNode() {}}
+  return fixture
+}
+
+async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal = [], exportSettings }) {
   const tmp = mkdtempSync(join(tmpdir(), 'cold-xml-audit-'))
   t.after(() => rmSync(tmp, {recursive: true, force: true}))
   const source = readFileSync(new URL('../cold-check.mjs', import.meta.url), 'utf8')
@@ -154,8 +235,10 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
   const destination = directory + '/output/result.xml'
   const inputPath = directory + '/source.csv'
   const xsdPath = directory + '/schema.xsd'
-  const workflow = {workflow_id: 'workflow', prefix: 'cold'}
+  const workflow = {workflow_id: 'workflow', prefix: 'MF;TF-1',
+    tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', navigation_path: [{tid: 'scenario', label: 'Scenario'}]}
   const owner = {document_id: 'cold-document', workflow_id: workflow.workflow_id, node_id: 'export'}
+  const active = exportSettings?.(owner, workflow, journal)
   const input = {...owner, node_id: 'csv'}
   const link = {link_id: 'schema-link', target_node_id: owner.node_id, target_port: 3}
   const files = new Map([
@@ -195,8 +278,10 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
     'storage-policy': {createStorageBinding: () => ({})},
     'connection-xsd-scenario': {connectionXsdScenarioOp: 'scenario'},
     'connection-xsd-wizard': {connectionXsdWizardOp: 'wizard'},
-    'node-wizard-open': {async openPreparedWizard(channel) { return channel.open() }},
-    'node-wizard-close': {async closePreparedWizard(channel) { return channel.close() }},
+    'node-wizard-open': {boundWizardDeactivationConfirmation,
+      openPreparedWizard: channel => channel.open ? channel.open() : openPreparedWizard(channel)},
+    'node-wizard-close': {cancelledWizardReady,
+      closePreparedWizard: channel => channel.close ? channel.close() : closePreparedWizard(channel)},
     'text-import-procedure': {isTextImportSourceReady: () => true},
     'node-context': {readPreparedNodeContext: async function (page) { return page.owner() }},
   }
@@ -213,7 +298,7 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
     document: {querySelectorAll: selector => elements[JSON.parse(selector.slice(10, -1))] ?? []},
     Ext: {getCmp: id => id === field.id ? {el: {dom: field}, getValue: () => savedName} : undefined},
     page: {
-      owner: () => ({...activeWizard, ...(foreignOwner ? {node_id: 'other-export'} : {}),
+      owner: () => ({...(active?.wizard ? owner : activeWizard), ...(foreignOwner ? {node_id: 'other-export'} : {}),
         verified: true, surface: 'wizard', tid: rootTid}),
       evaluate: (fn, arg) => fn(arg),
     },
@@ -233,7 +318,7 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
       config: {workflow_profile: {package_directory: directory}}, args: {output: tmp},
       record: async entry => journal.push(entry),
       adapter: {async activateWorkflow() { return {...receipt({}), verified: true} }},
-      channelFor: node => ({
+      channelFor: node => node === owner && active ? active.channel : ({
         async revealGraphNode() {},
         async open() { activeWizard = node },
         async close() {
@@ -244,7 +329,7 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
       }),
     }, join, readFile, createHash)
   } finally {
-    assert.equal(activeWizard, undefined, 'every opened settings draft must be cancelled')
+    assert.ok(!activeWizard && !active?.wizard, 'every opened settings draft must be cancelled')
   }
 }
 
@@ -268,7 +353,11 @@ test('cold XML export rejects the correct path read from a different saved node'
 test('cold XML export accepts the exact native destination on the reopened export node', async t => {
   const destination = directory + '/output/result.xml'
   const journal = []
-  assert.equal((await auditColdXmlExport(t, {savedName: destination, journal})).destination, destination)
+  let fixture
+  const result = await auditColdXmlExport(t, {savedName: destination, journal, exportSettings: (owner, workflow, entries) =>
+    fixture = exportSettingsFixture(owner, workflow, entries, {active: false})})
+  assert.equal(result.destination, destination)
+  assert.deepEqual(fixture.gestures.map(g => g.verb), ['begin_wizard', 'click'])
   assert.deepEqual(journal.at(-1), {
     phase: 'cold_xml_export_destination_verified',
     node: {document_id: 'cold-document', workflow_id: 'workflow', node_id: 'export'},
@@ -279,4 +368,53 @@ test('cold XML export accepts the exact native destination on the reopened expor
 test('cold XML export rejects a sidecar in the parent directory even when output still matches', async t => {
   await assert.rejects(auditColdXmlExport(t, {savedName: directory + '/output/result.xml', sidecar: true}),
     /COLD_XML_EXPORT_DIRECTORY_DIFF/)
+})
+
+test('cold XML destination refuses deactivation and leaves the active export on its graph', async t => {
+  const journal = []
+  let fixture
+  await assert.rejects(auditColdXmlExport(t, {journal, exportSettings: (...args) => fixture = exportSettingsFixture(...args)}),
+    /COLD_XML_EXPORT_DESTINATION_DEACTIVATION_REQUIRED/)
+  assert.equal(fixture.prompt, false, 'the negative answer must dismiss the deactivation question')
+  assert.deepEqual(fixture.gestures, [
+    {verb: 'begin_wizard', ref: 'ui-export-settings'},
+    {verb: 'click', ref: 'ui-answer-cancel'},
+  ])
+  assert.ok(journal.every(entry => entry.phase !== 'cold_xml_export_destination_verified'))
+  assert.equal(journal.find(entry => entry.phase === 'cold_xml_export_deactivation_cancel')?.verified, true)
+})
+
+test('cold XML destination keeps the refusal and leaves cancellation unverified when No does not dismiss the question', async t => {
+  const journal = []
+  let fixture
+  await assert.rejects(auditColdXmlExport(t, {journal, exportSettings: (owner, workflow, entries) =>
+    fixture = exportSettingsFixture(owner, workflow, entries, {retainedPrompt: true})}),
+    /COLD_XML_EXPORT_DESTINATION_DEACTIVATION_REQUIRED/)
+  assert.equal(fixture.prompt, true)
+  assert.deepEqual(fixture.gestures.map(g => g.ref), ['ui-export-settings', 'ui-answer-cancel'])
+  assert.equal(journal.find(entry => entry.phase === 'cold_xml_export_deactivation_cancel')?.verified, false)
+  assert.ok(journal.every(entry => entry.phase !== 'cold_xml_export_destination_verified'))
+})
+
+test('cold XML destination leaves a replacement deactivation question with identical wording untouched', async t => {
+  const journal = []
+  let fixture
+  await assert.rejects(auditColdXmlExport(t, {journal, exportSettings: (owner, workflow, entries) =>
+    fixture = exportSettingsFixture(owner, workflow, entries, {foreignPrompt: true})}),
+    /COLD_XML_EXPORT_DESTINATION_DEACTIVATION_REQUIRED/)
+  assert.equal(fixture.prompt, true)
+  assert.deepEqual(fixture.gestures.map(g => g.ref), ['ui-export-settings'])
+  assert.equal(journal.find(entry => entry.phase === 'cold_xml_export_deactivation_cancel')?.verified, false)
+  assert.ok(journal.every(entry => entry.phase !== 'cold_xml_export_destination_verified'))
+})
+
+test('cold XML destination does not replay No or certify cancellation after a lost reply', async t => {
+  const journal = []
+  let fixture
+  await assert.rejects(auditColdXmlExport(t, {journal, exportSettings: (owner, workflow, entries) =>
+    fixture = exportSettingsFixture(owner, workflow, entries, {lostReply: true})}),
+    /COLD_XML_EXPORT_DESTINATION_DEACTIVATION_REQUIRED/)
+  assert.deepEqual(fixture.gestures.map(g => g.ref), ['ui-export-settings', 'ui-answer-cancel'])
+  assert.equal(journal.find(entry => entry.phase === 'cold_xml_export_deactivation_cancel')?.verified, false)
+  assert.ok(journal.every(entry => entry.phase !== 'cold_xml_export_destination_verified'))
 })

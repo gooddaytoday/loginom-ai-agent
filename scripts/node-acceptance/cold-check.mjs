@@ -1084,16 +1084,26 @@ async function readColdXmlImportPath(page,binding,readOwner){
 }
 
 async function verifyColdXmlExportDestination({load,channel,execute,prepared,node,destination,record}){
- const {openPreparedWizard}=await load('client/lib/node-wizard-open.mjs');
- const {closePreparedWizard}=await load('client/lib/node-wizard-close.mjs');
+ const {openPreparedWizard,boundWizardDeactivationConfirmation}=await load('client/lib/node-wizard-open.mjs');
+ const {closePreparedWizard,cancelledWizardReady}=await load('client/lib/node-wizard-close.mjs');
  const {readPreparedNodeContext}=await load('client/lib/node-context.mjs');
  const binding={document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node};
  await channel.revealGraphNode({target:'body'});
- await openPreparedWizard({...channel,perform:step=>channel.perform({...step,resolve:s=>{
-  const action=step.resolve(s);
-  if(action.verb==='confirm_wizard_deactivation')throw Error('COLD_XML_EXPORT_DESTINATION_DEACTIVATION_REQUIRED');
-  return action;
- }})});
+ let deactivation;
+ try{
+  await openPreparedWizard({...channel,perform:step=>channel.perform({...step,resolve:s=>{
+   const action=step.resolve(s);
+   if(action.verb!=='confirm_wizard_deactivation')return action;
+   deactivation={snapshot:s,opening:step.identity(s)};
+   throw Error('COLD_XML_EXPORT_DESTINATION_DEACTIVATION_REQUIRED');
+  }})});
+ }catch(error){
+  if(!deactivation)throw error;
+  const verified=await declineColdXmlExportDeactivation(channel,deactivation,boundWizardDeactivationConfirmation,cancelledWizardReady)
+   .catch(()=>false);
+  await record({phase:'cold_xml_export_deactivation_cancel',node,verified}).catch(()=>undefined);
+  throw error;
+ }
  let observed;
  try{
   // The runtime has no supported wizard_step from input_mapping to this page.
@@ -1106,6 +1116,26 @@ async function verifyColdXmlExportDestination({load,channel,execute,prepared,nod
   if(closed.verified!==true||closed.settings_applied!==false)throw Error('COLD_XML_EXPORT_SETTINGS_CANCEL');
  }
  await record({phase:'cold_xml_export_destination_verified',node,destination:observed,settings_applied:false});
+}
+
+async function declineColdXmlExportDeactivation(channel,{snapshot,opening},boundWizardDeactivationConfirmation,cancelledWizardReady){
+ // Use the runtime's negative-answer binding for this exact native portal.
+ const cancellation={kind:'deactivation',release_opening:{node:snapshot.prepared_node_context,
+  workflow_ref:snapshot.workflow_ref,document:snapshot.dom_epoch.document,origin:snapshot.origin,
+  build:snapshot.loginom_build,active_tab_ref:snapshot.active_tab_ref,package_identity:snapshot.package_identity,
+  navigation:snapshot.workflow_navigation,dialog:snapshot.ui.dialogs[0]}};
+ const question=await channel.observe({condition:'same export deactivation question before declining',
+  wizardConfirmation:cancellation,ready:s=>boundWizardDeactivationConfirmation(s,cancellation)
+   &&boundWizardDeactivationConfirmation(s,opening)});
+ const no=question.ui.elements.find(e=>e.tid==='msgbox;tlb;cancel'&&e.label==='Нет'
+  &&e.signature?.dialog_ref===cancellation.release_opening.dialog.ref&&e.allowed_actions?.includes('click'));
+ // One act uses the fresh snapshot and its receipt. A lost reply permits no replay.
+ const declined=await channel.act({verb:'click',ref:no.ref});
+ if(declined.output?.gesture_applied!==true)return false;
+ await channel.observe({condition:'export node graph after declining deactivation',quietGraph:true,
+  ready:s=>cancelledWizardReady(s,opening)&&s.wizard_pending_owner?.status!=='observed'
+   &&!s.prepared_node_context.pending_wizard_node});
+ return true;
 }
 
 async function readColdXmlExportPath(page,binding,readOwner){
