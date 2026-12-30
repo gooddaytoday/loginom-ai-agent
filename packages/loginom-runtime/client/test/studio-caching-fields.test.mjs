@@ -13,7 +13,7 @@ const labels = ['Отключено', 'При активации', 'При об�
 
 function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', 'amount'],
   renderLimit = fieldNames.length, offscreen = false, deactivation = false, fromInput = false,
-  maskedWizardTeardown = false, ...options} = {}) {
+  maskedWizardTeardown = false, closeLock = null, ...options} = {}) {
   const studio = createStudioFixture(options);
   const {addElement, addWizard, showCloseConfirm, makeStore, components, controller, document,
     globals, workflow, page, workspaceContext} = studio;
@@ -37,6 +37,7 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
   const clicks = [];
   const handlers = new Map();
   let pos = 0;
+  const clockStart = Date.now();
   let elapsed = 0;
   let operation = 0;
   let saved = {mode, methods:[...methods]};
@@ -66,16 +67,16 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
     down:async key => { assert.equal(key, 'Control'); controlDown = true; },
     up:async key => { assert.equal(key, 'Control'); controlDown = false; },
   };
-  page.waitForTimeout = async () => {
+  page.waitForTimeout = async ms => {
     if (settleGraph) {
       settleGraph();
       settleGraph = null;
       return;
     }
-    elapsed += 30_000;
+    elapsed += closeLock ? ms : 30_000;
   };
   class BrowserDate extends Date {
-    static now() { return Date.now() + elapsed; }
+    static now() { return clockStart + elapsed; }
   }
 
   function open() {
@@ -111,6 +112,8 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
         mask.remove();
         dialog.remove();
         returnToGraph();
+        if (closeLock) node.FLocked = true;
+        if (closeLock === 'transient') settleGraph = () => { node.FLocked = false; };
       });
     });
 
@@ -245,6 +248,7 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
   let browserCalls = 0;
   const runtime = createActionRuntime({
     pinned:{actions:new Map(), selectors:new Map()}, ...workspaceContext,
+    now:() => BrowserDate.now(),
     execute:async code => {
       browserCalls++;
       return structuredClone(await runInNewContext(code, {Date:BrowserDate})(page));
@@ -259,7 +263,11 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
       operation_id:'cache-' + ++operation, node_id:node.FGuid, ...params,
     });
   };
-  return {...studio, run, runtime, counters, clicks, node, get browserCalls() { return browserCalls; }};
+  return {
+    ...studio, run, runtime, counters, clicks, node,
+    get browserCalls() { return browserCalls; },
+    get elapsedMs() { return elapsed; },
+  };
 }
 
 test('rejects duplicate names in read fields before executing browser code', async () => {
@@ -433,6 +441,52 @@ test('waits for the graph after Done and confirmed close in CACHE-18', async () 
   assert.equal(clicks.filter(tid => tid?.endsWith(';btnSetup')).length, 2);
   assert.equal(clicks.filter(tid => tid === 'msgbox;tlb;yes').length, 1);
   assert.deepEqual(counters, {done:1, closes:1, wizard:0, save:0});
+});
+
+const cache07Edit = {steps:[{fields:['idx'], method:1, editor:'apply'}], finish:'apply'};
+
+test('waits for the node to unlock after confirmed close in CACHE-07', async () => {
+  const {run, node, clicks, counters} = fixture({mode:0, closeLock:'transient'});
+  const {delivered} = userReply('edit', await run('edit', cache07Edit));
+  const result = delivered.structuredContent;
+  assert.equal(result.status, 'NOT_APPLIED', delivered.content[0].text);
+  assert.equal(result.error.code, 'CACHING_FIELDS_UNAVAILABLE');
+  assert.match(result.error.message, /^Select general mode 3 before editing field methods\./);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(node.FLocked, false);
+  assert.deepEqual(clicks.map(tid => tid.split(';').at(-1)), ['btnSetup', 'btnClose', 'yes']);
+  assert.deepEqual(counters, {done:0, closes:1, wizard:0, save:0});
+});
+
+test('reports uncertain cleanup at the deadline if the node stays locked after close in CACHE-07', async () => {
+  const f = fixture({mode:0, closeLock:'persistent'});
+  const {delivered} = userReply('edit', await f.run('edit', cache07Edit));
+  const result = delivered.structuredContent;
+  assert.equal(result.status, 'AMBIGUOUS', delivered.content[0].text);
+  assert.equal(result.error.code, 'CACHING_FIELDS_UNCONFIRMED');
+  assert.match(result.error.message, /^Timed out waiting for the original graph after discarding the wizard\./);
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(result.effect_possible, true);
+  assert.equal(f.elapsedMs, findStudioOp('dock_caching_fields_edit').action.timeout_ms);
+  assert.equal(f.node.FLocked, true);
+  assert.deepEqual(f.clicks.map(tid => tid.split(';').at(-1)), ['btnSetup', 'btnClose', 'yes']);
+  assert.deepEqual(f.counters, {done:0, closes:1, wizard:0, save:0});
+});
+
+test('immediately refuses a locked node on the entry graph', async () => {
+  const f = fixture({mode:0});
+  f.node.FLocked = true;
+  const {delivered} = userReply('edit', await f.run('edit', cache07Edit));
+  const result = delivered.structuredContent;
+  assert.equal(result.status, 'NOT_APPLIED', delivered.content[0].text);
+  assert.equal(result.error.code, 'CACHING_FIELDS_UNAVAILABLE');
+  assert.match(result.error.message, /^Select one idle Parameters of Fields node\./);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(f.elapsedMs, 0);
+  assert.deepEqual(f.clicks, []);
+  assert.deepEqual(f.counters, {done:0, closes:0, wizard:0, save:0});
 });
 
 test('refuses to interact with a visible foreign wizard after Done', async () => {

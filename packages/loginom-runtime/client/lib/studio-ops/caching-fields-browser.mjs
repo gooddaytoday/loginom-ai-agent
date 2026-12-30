@@ -28,8 +28,10 @@ export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsag
     const state = canvasSurface(rt, {writable:true});
     if (state?.view !== 'graph') return null;
     const node = rt.one((model.FDiagram?.FNodes?.FCollection ?? []).filter(n => n.FGuid === q.nodeId), 'graph node');
-    rt.need(node?.data && node.FCell && node.FRunning === false && !node.FLocked &&
+    rt.need(node?.data && node.FCell && node.FRunning === false &&
       node.FIconCls === 'bg-vendor-icon-reformcolumns', 'Select one idle Parameters of Fields node');
+    if ((q.kind === 'closed' || q.kind === 'closing') && node.FLocked) return null;
+    rt.need(!node.FLocked, 'Select one idle Parameters of Fields node');
     const status = await node.data.Status;
     const current = rt.requireSession({writable:true});
     rt.need(current.model === model && Number.isInteger(status) && status >= 0 && status < 4,
