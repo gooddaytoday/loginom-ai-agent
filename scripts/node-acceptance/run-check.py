@@ -1918,19 +1918,34 @@ def logreg_normalization_exports(destinations):
 
 
 def save_confirmed(case, receipt, package):
+    if not isinstance(package, str) or not package or not isinstance(receipt, dict):
+        return False
     if receipt.get('status') != 'SUCCEEDED' or receipt.get('action_key') not in ['package.save_checkpoint', 'package.save_as']:
         return False
-    output = receipt.get('output', {})
+    output = receipt.get('output')
+    if not isinstance(output, dict):
+        return False
     if output.get('save_completed') is True:
         package_ref = output.get('package_ref')
-        if 'path' in output and output.get('path') != package:
+        if package_ref is not None and not isinstance(package_ref, dict):
             return False
+        bound = False
+        if 'path' in output:
+            if output.get('path') != package:
+                return False
+            bound = True
         if isinstance(package_ref, dict):
-            if 'path' in package_ref and package_ref.get('path') != package:
+            if 'kind' in package_ref and package_ref.get('kind') != 'package':
                 return False
-            if 'active_identity' in package_ref and package_ref.get('active_identity') != package:
-                return False
-        return True
+            if 'path' in package_ref:
+                if package_ref.get('path') != package:
+                    return False
+                bound = True
+            if 'active_identity' in package_ref:
+                if package_ref.get('active_identity') != package:
+                    return False
+                bound = True
+        return bound
     # The verified save_as v2 receipt has no save_completed field (LAB-1298).
     # Require the complete reopened path identity in every scenario.
     return (receipt.get('action_key') == 'package.save_as'

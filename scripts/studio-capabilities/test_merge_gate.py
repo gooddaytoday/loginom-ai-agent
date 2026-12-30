@@ -227,7 +227,7 @@ class MergeGateTest(unittest.TestCase):
         comment_author="owner", comment_type="member", content="Разрешаю изменение из карточки.",
         merged=True, git=None, head=SHA, base=BASE_SHA, merge_base=None, server_url="https://studio.example.invalid",
         review_threads=(), codex_state=DEFAULT_CODEX, pr_base=None, explicit_cases=(),
-        test_workflow="test", check_app=15368,
+        test_workflow="test", check_app=15368, tree="c" * 40,
     ):
         calls = []
         rows = checks if checks is not None else [
@@ -306,6 +306,8 @@ class MergeGateTest(unittest.TestCase):
                 return ""
             if args[0] == "git" and git:
                 return git(*args[1:], **kwargs)
+            if args == ("git", "rev-parse", "--verify", f"{head}^{{tree}}"):
+                return f"{tree}\n"
             if args == ("git", "merge-base", "--is-ancestor", pr_base or base, base):
                 return ""
             if args[:2] == ("git", "ls-tree"):
@@ -1539,6 +1541,70 @@ class MergeGateTest(unittest.TestCase):
                     self.assertEqual(code, 1, message)
                     self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
+    def test_qa_evidence_validates_contour_b_counters_hashes_and_rejects_extra_lines(self):
+        product_files = [STUDIO_OPS + "feature.mjs"]
+        all_passes = [f"{key}=PASS:{SHA}" for key in gate.QA_KEYS]
+        digest_a = "1" * 64
+        digest_b = "2" * 64
+
+        for label, extra in (
+            ("canonical_four_lines_only", []),
+            ("valid_contour_b_counters_and_hashes", [
+                "Save=0",
+                "Save As=0",
+                "Wizard=0",
+                "DEFECT_DATA_LOSS=0",
+                "package_saved=false",
+                "package_closed=true",
+                "logged_out=true",
+                f"LGP_SHA256_BEFORE={digest_a}",
+                f"LGP_SHA256_AFTER={digest_a}",
+                f"LGP_SHA256_BEFORE:copy={digest_b}",
+                f"LGP_SHA256_AFTER:copy={digest_b}",
+            ]),
+        ):
+            with self.subTest(valid=label):
+                qa_file = self.write_qa_evidence(SHA, lines=[*all_passes, *extra])
+                command, _ = self.services(new_files=product_files)
+                code, message = self.check_pr(command, "--qa-evidence-file", str(qa_file), "--merge")
+                self.assertEqual(code, 0, message)
+
+        fail_cases = (
+            ("audit_12_save_1_and_package_closed_false", ["Save=1", "package_closed=false"]),
+            ("save_without_byte_change", [f"LGP_SHA256_BEFORE={digest_a}", f"LGP_SHA256_AFTER={digest_a}", "Save=1"]),
+            ("save_as_nonzero", ["Save As=1"]),
+            ("package_saved_true", ["package_saved=true"]),
+            ("hash_mismatch_even_with_save_0", ["Save=0", f"LGP_SHA256_BEFORE={digest_a}", f"LGP_SHA256_AFTER={digest_b}"]),
+            ("logged_out_false", ["logged_out=false"]),
+            ("wizard_nonzero", ["Wizard=1"]),
+            ("defect_data_loss_nonzero", ["DEFECT_DATA_LOSS=1"]),
+            ("malformed_save_value", ["Save=0 extra"]),
+            ("bad_hash_format", ["LGP_SHA256_BEFORE=not-a-sha256"]),
+        )
+        for label, extra in fail_cases:
+            with self.subTest(qa_failed=label):
+                qa_file = self.write_qa_evidence(SHA, lines=[*all_passes, *extra])
+                command, calls = self.services(new_files=product_files)
+                code, message = self.check_pr(command, "--qa-evidence-file", str(qa_file), "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn("QA_FAILED", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        required_cases = (
+            ("incomplete_hash_pair", [f"LGP_SHA256_BEFORE={digest_a}"]),
+            ("unrecognized_extra_note", ["extra_note=ok"]),
+            ("unrecognized_save_count_alias", ["SaveCount=1"]),
+            ("other_sha_pass_line", [f"CLI_BUILD=PASS:{BASE_SHA}"]),
+        )
+        for label, extra in required_cases:
+            with self.subTest(qa_required=label):
+                qa_file = self.write_qa_evidence(SHA, lines=[*all_passes, *extra])
+                command, calls = self.services(new_files=product_files)
+                code, message = self.check_pr(command, "--qa-evidence-file", str(qa_file), "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn("QA_REQUIRED", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
     def test_detached_worktree_fallback_push_against_bare_repo(self):
         skill_text = (gate.ROOT / ".agents/skills/studio-orchestrator/SKILL.md").read_text(encoding="utf-8")
         for required in (
@@ -2160,6 +2226,7 @@ class MergeGateTest(unittest.TestCase):
                 "status": "FAIL",
                 "model": gate.NODE_MODEL_ID,
                 "failure_class": "UI_TIMEOUT",
+                "cleanup": "main PASS",
             }
             ev = self.write_node_evidence(
                 SHA,
@@ -2637,7 +2704,7 @@ class MergeGateTest(unittest.TestCase):
                     external_write=True, scenario="exports-warehouse",
                     evidence_overrides={"required_scenarios": required, "external_write_scenarios": external},
                 )
-                with self.assertRaisesRegex(RuntimeError, f"NODE_QA_REQUIRED: {error}"):
+                with patch.object(gate, "resolve_commit_tree", return_value="c" * 40), self.assertRaisesRegex(RuntimeError, f"NODE_QA_REQUIRED: {error}"):
                     gate.verify_node_evidence(node_ev, SHA, {WAREHOUSE_EXPORT}, obligations=obligations)
 
     def test_external_write_audit_validates_ordered_timings_for_each_pass_report(self):
@@ -2651,9 +2718,8 @@ class MergeGateTest(unittest.TestCase):
             phases = report["phase_timings"]
             change(report, phases, {phase["name"]: phase for phase in phases})
             worker_path.write_text(json.dumps(report), encoding="utf-8")
-            gate.verify_node_evidence(
-                node_ev, SHA, {WAREHOUSE_EXPORT}, obligations={"explicit_cases": [scenario]},
-            )
+            with patch.object(gate, "resolve_commit_tree", return_value="c" * 40):
+                gate.verify_node_evidence(node_ev, SHA, {WAREHOUSE_EXPORT}, obligations={"explicit_cases": [scenario]})
 
         def insert_after_model(phases, by_name, name):
             model = by_name["model"]
@@ -2751,12 +2817,12 @@ class MergeGateTest(unittest.TestCase):
             ("non_final_status_pending", import_files, {"worker_runs": [pass_row(), pass_row(), {"scenario": "dw-case-1", "status": "PENDING"}]}, "NODE_QA_REQUIRED"),
             ("two_of_ten_ratio_rejected", import_files, {"worker_runs": [
                 pass_row(), pass_row(),
-                *[{"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "TRANSIENT_UI"} for _ in range(8)],
+                *[{"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "TRANSIENT_UI", "cleanup": "main PASS"} for _ in range(8)],
             ]}, "NODE_QA_REQUIRED"),
             ("import_one_of_three", import_files, {"worker_runs": [
                 pass_row(),
-                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
-                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT", "cleanup": "main PASS"},
+                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT", "cleanup": "main PASS"},
             ]}, "NODE_QA_REQUIRED"),
             ("export_two_of_three_rejected", export_files, {
                 "external_write": True, "worker_runs": [warehouse_pass, warehouse_pass, warehouse_fail],
@@ -2774,7 +2840,7 @@ class MergeGateTest(unittest.TestCase):
                 "evidence_overrides": {"required_scenarios": ["exports-warehouse"]},
                 "worker_runs": [
                     pass_row("exports-warehouse"), pass_row("exports-warehouse"),
-                    {"scenario": "exports-warehouse", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
+                    {"scenario": "exports-warehouse", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT", "cleanup": "both PASS"},
                 ],
                 "reviewer_runs": [pass_row("exports-warehouse") for _ in range(3)],
             }, "NODE_QA_REQUIRED"),
@@ -2836,7 +2902,7 @@ class MergeGateTest(unittest.TestCase):
             with TemporaryDirectory() as directory:
                 p = Path(directory) / "node-evidence.json"
                 p.write_text(ev.read_text(encoding="utf-8"), encoding="utf-8")
-                with self.assertRaisesRegex(RuntimeError, "base-branch scenarios"):
+                with patch.object(gate, "resolve_commit_tree", return_value="c" * 40), self.assertRaisesRegex(RuntimeError, "base-branch scenarios"):
                     gate.verify_node_evidence(
                         p, SHA, set(import_files),
                         obligations={"explicit_cases": ["imports-warehouse"]},
@@ -2845,7 +2911,7 @@ class MergeGateTest(unittest.TestCase):
         with self.subTest(case="import_multi_report_three_attempts_passes"):
             ev = self.write_node_evidence(
                 SHA,
-                worker_multi=[[pass_row()], [pass_row()], [{"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "TRANSIENT_UI"}]],
+                worker_multi=[[pass_row()], [pass_row()], [{"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "TRANSIENT_UI", "cleanup": "main PASS"}]],
                 reviewer_multi=[[pass_row()], [pass_row()], [pass_row()]],
                 evidence_overrides={"required_scenarios": ["dw-case-1"]},
             )
@@ -3299,3 +3365,121 @@ class MergeGateTest(unittest.TestCase):
             rebased = commit({gate.CORE_RESERVED: base_files[gate.CORE_RESERVED] + "\n"})
             with patch.object(gate, "ROOT", root), self.assertRaisesRegex(RuntimeError, "REVIEW_REQUIRED"):
                 gate.verify_trivial_rebase(prev, rebased, new_base)
+
+    def test_transient_failure_cleanup_blocks_failed_or_unconfirmed_post_login_cleanup(self):
+        node_files = ["packages/loginom-runtime/client/lib/control-condition-node.mjs"]
+
+        def pass_row():
+            return {
+                "scenario": "condition-variable", "status": "PASS", "model": "openai/gpt-6.1-terra/high",
+                "save": "PASS", "cold": "PASS", "cleanup": "both PASS",
+            }
+
+        def fail_row(failure_class="UI_TIMEOUT", **extra):
+            return {
+                "scenario": "condition-variable", "status": "FAIL", "model": "openai/gpt-6.1-terra/high",
+                "failure_class": failure_class, **extra,
+            }
+
+        rejected_cases = (
+            ("audit_13_ui_timeout_cleanup_fail", fail_row(cleanup="FAIL")),
+            ("main_cleanup_fail", fail_row(cleanup="main FAIL")),
+            ("cold_cleanup_fail", fail_row(cleanup="cold FAIL")),
+            ("cleanup_bool_false", fail_row(cleanup=False)),
+            ("cleanup_complete_false", fail_row(cleanup_complete=False, cleanup="main PASS")),
+            ("cleanup_confirmed_false", fail_row(cleanup_confirmed=False, cleanup="main PASS")),
+            ("dataset_cleanup_error", fail_row(dataset_cleanup_error="cleanup broke", cleanup="main PASS")),
+            ("missing_cleanup_ui_timeout", fail_row("UI_TIMEOUT")),
+            ("missing_cleanup_model_timeout", fail_row("MODEL_TIMEOUT")),
+            ("dash_cleanup_transient_ui", fail_row("TRANSIENT_UI", cleanup="—")),
+            ("cold_phase_with_only_main_pass", fail_row("UI_TIMEOUT", failed_phase="cold", cleanup="main PASS")),
+            ("cold_fail_with_only_main_pass", fail_row("UI_TIMEOUT", cold="FAIL", cleanup="main PASS")),
+            ("cold_browser_start_failed_main_pass", fail_row("BROWSER_START_FAILED", failed_phase="cold", cleanup="main PASS")),
+            ("browser_start_failed_explicit_cleanup_fail", fail_row("BROWSER_START_FAILED", cleanup="FAIL")),
+            ("browser_start_failed_without_phase", fail_row("BROWSER_START_FAILED")),
+            ("explicit_session_opened", fail_row(failed_phase="gate:setup", session_opened=True)),
+            ("missing_phase_session_false", fail_row(session_opened=False)),
+            ("cold_fail_in_pre_session_phase", fail_row(failed_phase="build", cold="FAIL", cleanup="main PASS")),
+            ("post_login_load_spacing_budget", fail_row("LOAD_SPACING_BUDGET", failed_phase="gate:model")),
+            *((f"{phase}_session_{session.get('session_opened')}", fail_row(failed_phase=phase, **session))
+              for phase in ("gate:model", "fixture-oracle", "fs-expected", "server-inputs", "setup", "model",
+                            "gate:unknown", "unknown")
+              for session in ({}, {"session_opened": False})),
+        )
+        for label, bad_row in rejected_cases:
+            with self.subTest(rejected=label):
+                ev = self.write_node_evidence(
+                    SHA, scenario="condition-variable",
+                    worker_runs=[pass_row(), pass_row(), bad_row],
+                    reviewer_runs=[pass_row(), pass_row(), pass_row()],
+                )
+                command, calls = self.services(new_files=node_files)
+                code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+                self.assertEqual(code, 1, f"{label}: {message}")
+                self.assertIn("NODE_QA_FAILED", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        accepted_cases = (
+            *((f"pre_session_{phase}", fail_row(failed_phase=phase))
+              for phase in ("build", "dependencies", "generate", "gate:build", "gate:dependencies", "gate:generate")),
+            ("pre_session_ui_timeout_gate_phase", fail_row(failed_phase="gate:setup", session_opened=False)),
+            ("pre_session_load_spacing_budget", fail_row("LOAD_SPACING_BUDGET", failed_phase="gate:setup")),
+            ("post_login_model_ui_timeout_main_pass", fail_row(failed_phase="model", cleanup="main PASS")),
+            ("post_login_model_gate_both_pass", fail_row(failed_phase="gate:model", cleanup="both PASS")),
+            ("cold_browser_start_failed_both_pass", fail_row("BROWSER_START_FAILED", failed_phase="cold", cleanup="both PASS")),
+        )
+        for label, ok_row in accepted_cases:
+            with self.subTest(accepted=label):
+                ev = self.write_node_evidence(
+                    SHA, scenario="condition-variable",
+                    worker_runs=[pass_row(), pass_row(), ok_row],
+                    reviewer_runs=[pass_row(), pass_row(), pass_row()],
+                )
+                command, _ = self.services(new_files=node_files)
+                code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+                self.assertEqual(code, 0, f"{label}: {message}")
+
+    def test_node_evidence_verifies_tree_against_git_rev_parse(self):
+        _, git, commit = self.git_fixture()
+        base = commit({"README.md": "init\n"})
+        head = commit({"packages/loginom-runtime/client/lib/control-condition-node.mjs": "export {};\n"})
+        actual_tree = git("rev-parse", f"{head}^{{tree}}").strip()
+        wrong_tree = ("0" if actual_tree[0] != "0" else "1") + actual_tree[1:]
+
+        with self.subTest(case="matching_actual_tree_passes"):
+            ev = self.write_node_evidence(
+                head,
+                worker_overrides={"tree": actual_tree},
+                reviewer_overrides={"tree": actual_tree},
+            )
+            command, _ = self.services(git=git, head=head, base=base)
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge", head=head)
+            self.assertEqual(code, 0, message)
+
+        with self.subTest(case="diverging_trees_between_roles_rejected"):
+            ev = self.write_node_evidence(
+                head,
+                worker_overrides={"tree": actual_tree},
+                reviewer_overrides={"tree": wrong_tree},
+            )
+            command, calls = self.services(git=git, head=head, base=base)
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge", head=head)
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="both_roles_same_wrong_tree_rejected"):
+            ev = self.write_node_evidence(
+                head,
+                worker_overrides={"tree": wrong_tree},
+                reviewer_overrides={"tree": wrong_tree},
+            )
+            command, _ = self.services(git=git, head=head, base=base)
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge", head=head)
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message)
+
+        with self.subTest(case="unresolvable_head_without_override_rejected"):
+            ev = self.write_node_evidence("f" * 40)
+            with self.assertRaisesRegex(RuntimeError, "NODE_QA_REQUIRED: cannot resolve tree SHA"):
+                gate.verify_node_evidence(ev, "f" * 40, {"packages/loginom-runtime/client/lib/imports-warehouse-node.mjs"})

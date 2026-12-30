@@ -71,19 +71,33 @@ class RunCheckV2Tests(unittest.TestCase):
             digest = runner.compute_build_sha256(build)
             self.assertEqual(digest, expected.hexdigest())
 
-    def test_save_confirmed_rejects_mismatched_path_and_allows_legacy_receipt(self):
+    def test_save_confirmed_requires_exact_package_path_binding(self):
         package = "/own/dw.lgp"
-        self.assertTrue(runner.save_confirmed({}, {
-            "status": "SUCCEEDED",
-            "action_key": "package.save_as",
-            "output": {"save_completed": True, "package_ref": {"kind": "package", "path": package, "active_identity": package}},
-        }, package))
-        self.assertTrue(runner.save_confirmed({}, {
-            "status": "SUCCEEDED",
-            "action_key": "package.save_as",
-            "output": {"save_completed": True},
-        }, package))
+        for good in (
+            {"status": "SUCCEEDED", "action_key": "package.save_as", "output": {
+                "save_completed": True,
+                "package_ref": {"kind": "package", "path": package, "active_identity": package},
+            }},
+            {"status": "SUCCEEDED", "action_key": "package.save_as", "output": {
+                "save_completed": True, "path": package,
+            }},
+            {"status": "SUCCEEDED", "action_key": "package.save_checkpoint", "output": {
+                "save_completed": True, "package_ref": {"kind": "package", "path": package},
+            }},
+            {"status": "SUCCEEDED", "action_key": "package.save_checkpoint", "output": {
+                "save_completed": True, "package_ref": {"active_identity": package},
+            }},
+        ):
+            with self.subTest(good=good):
+                self.assertTrue(runner.save_confirmed({}, good, package))
         for bad in (
+            {"status": "SUCCEEDED", "action_key": "package.save_as", "output": {"save_completed": True}},
+            {"status": "SUCCEEDED", "action_key": "package.save_as", "output": {"save_completed": True, "package_ref": {}}},
+            {"status": "SUCCEEDED", "action_key": "package.save_as", "output": {"save_completed": True, "package_ref": {"kind": "package"}}},
+            {"status": "SUCCEEDED", "action_key": "package.save_as", "output": {"save_completed": True, "package_ref": "bad"}},
+            {"status": "SUCCEEDED", "action_key": "package.save_as", "output": {
+                "save_completed": True, "package_ref": {"kind": "other", "path": package},
+            }},
             {"status": "SUCCEEDED", "action_key": "package.save_as", "output": {"save_completed": True, "path": "/other.lgp"}},
             {"status": "SUCCEEDED", "action_key": "package.save_checkpoint", "output": {
                 "save_completed": True,
@@ -172,10 +186,20 @@ class RunCheckV2Tests(unittest.TestCase):
                 {"package_directory": "/own", "loginom": {"username": "u", "url": "http://127.0.0.1:18530/"}},
                 "reviewer.json",
             )
-        self.assertTrue(runner.save_confirmed({}, {
+        self.assertFalse(runner.save_confirmed({}, {
             "status": "SUCCEEDED",
             "action_key": "package.save_checkpoint",
             "output": {"save_completed": True},
+        }, "/own/dw.lgp"))
+        self.assertTrue(runner.save_confirmed({}, {
+            "status": "SUCCEEDED",
+            "action_key": "package.save_checkpoint",
+            "output": {"save_completed": True, "path": "/own/dw.lgp"},
+        }, "/own/dw.lgp"))
+        self.assertTrue(runner.save_confirmed({}, {
+            "status": "SUCCEEDED",
+            "action_key": "package.save_checkpoint",
+            "output": {"save_completed": True, "package_ref": {"kind": "package", "path": "/own/dw.lgp"}},
         }, "/own/dw.lgp"))
         self.assertFalse(runner.save_confirmed({}, {
             "status": "SUCCEEDED",
@@ -721,8 +745,13 @@ class RunCheckV2Tests(unittest.TestCase):
                 profile = Path(env["LOGINOM_AI_AGENT_CLI_PROFILE"])
                 runner.write(profile / "saved-package-cleanup.json", {"package_closed": True, "logged_out": True})
                 runner.write(profile / "runtime-close-1.json", {"closed_ack": True})
+                pkg = instance.current["package"]
                 reply = {
-                    "status": "SUCCEEDED", "action_key": "package.save_as", "output": {"save_completed": True},
+                    "status": "SUCCEEDED", "action_key": "package.save_as",
+                    "output": {
+                        "save_completed": True,
+                        "package_ref": {"kind": "package", "path": pkg, "active_identity": pkg},
+                    },
                 }
                 events = [{"type": "tool_use", "sessionID": "s", "part": {
                     "tool": "loginom_dock_action_run", "state": {"status": "completed", "output": json.dumps(reply)},
