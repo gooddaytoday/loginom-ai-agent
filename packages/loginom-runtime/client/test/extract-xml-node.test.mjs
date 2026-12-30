@@ -10,6 +10,8 @@ import {describeNodeTypes} from '../lib/node-contracts.mjs';
 import {alignReadSchema,buildNodeReadRequest,isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {createRedactor} from '../lib/redact.mjs';
+import {createUserWorkflowBindings,userNodeTool} from '../lib/user-workflow.mjs';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
 
 const type='integration.extract_xml';
 const node={document_id:'document',workflow_id:'workflow',node_id:'extract'};
@@ -54,6 +56,30 @@ test('ExtractXml registers existing XSD execution and rejects edits and one-port
  assert.throws(()=>validateNodeApplyRequest({...request,parameters:{}},support.nodeApplyHandlers),/XSD source/);
  assert.throws(()=>validateNodeApplyRequest({...request,read:{...request.read,ports:[0]}},support.nodeApplyHandlers),/both/);
  assert.throws(()=>validateNodeApplyRequest({...request,target:{...request.target,position:{x:80,y:80}}},support.nodeApplyHandlers),/configured/);
+});
+
+test('user-v1 ExtractXml supplies only missing read settings before validating Execute',()=>{
+ const bindings=createUserWorkflowBindings();
+ bindings.remember(request);
+ const tool=userNodeTool(nodeApiTools.find(tool=>tool.name==='dock_node_apply'));
+ const compact={...request,workflow_ref:{workflow_id:node.workflow_id}};
+ delete compact.read;
+ delete compact.budgets;
+ const expand=args=>{
+  validateActionParameters(tool.inputSchema,args);
+  return bindings.expandNode(args);
+ };
+ const validate=full=>validateNodeApplyRequest(full,support.nodeApplyHandlers,{fresh:true});
+ for(const args of [compact,{...compact,read:{ports:[0,1]}}]){
+  const full=expand(args);
+  assert.deepEqual(full.read,{ports:[0,1],sample_rows:5,require_exact_numbers:true});
+  assert.doesNotThrow(()=>validate(full));
+ }
+ for(const read of [{ports:[0,1],require_exact_numbers:false},{ports:[0,2],require_exact_numbers:true}]){
+  const full=expand({...compact,read});
+  assert.deepEqual(full.read,{sample_rows:5,...read});
+  assert.throws(()=>validate(full),/ExtractXml requires both table outputs/);
+ }
 });
 
 test('ExtractXml graph admission keeps the refusal until a native XSD edge is attested',async()=>{
