@@ -195,7 +195,8 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
       if (!quiet) return null;
       if (command === 'close') return selector(exact(prefix + ';btnClose', wizard));
       const inner = exact(prefix + ';' + wizardName, wizard);
-      if (command === 'next' && request.consumer === 'export' && inner) {
+      if (command === 'next' && request.consumer === 'export' && !inner &&
+          exact(prefix + ';TuneDataSourceInputPortWizard', wizard)) {
         return selector(exact(prefix + ';btnNext', wizard));
       }
       if (command !== 'address' || !inner) return null;

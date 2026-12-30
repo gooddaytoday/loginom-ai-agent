@@ -153,7 +153,7 @@ function scenarioFixture({ address = 'kafka.example.invalid:9092', existing = tr
   function open() {
     menu.remove();
     wizard = f.addWizard(base);
-    const inner = f.addElement(wizard, 'div', { tid: innerTid });
+    const columns = f.addElement(wizard, 'div', { tid: base + ';TuneDataSourceInputPortWizard' });
     controller.Node.data.node = { ParentNode: { ParentNode: workflow } };
     controller.FController = Object.assign(new WizardModelComponentForm(), {
       FModelNode: labels.export, FView: { el: { dom: wizard } },
@@ -161,6 +161,8 @@ function scenarioFixture({ address = 'kafka.example.invalid:9092', existing = tr
     let next;
     next = button(wizard, base + ';btnNext', () => {
       next.remove();
+      columns.remove();
+      const inner = f.addElement(wizard, 'div', { tid: innerTid });
       f.addElement(inner, 'div', { tid: innerTid + ';edtConnection;ValueControl',
         ext: { getValue: () => links.length > 1 ? address : 'Нет подключения', readOnly: true, disabled: true } });
       button(inner, innerTid + ';btnConnect', () => assert.fail('Unexpected activation'));
