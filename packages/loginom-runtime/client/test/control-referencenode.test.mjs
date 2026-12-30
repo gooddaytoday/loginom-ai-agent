@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {createReferenceNodeSupport} from '../lib/control-referencenode-node.mjs';
 import {makeReferenceGraphCode,makeReferenceSourceSelectionCode} from '../lib/control-referencenode-procedure.mjs';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {nodeApplyInputSchema,validateNodeApplyEnvelope} from '../lib/node-api.mjs';
+import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {NODE_TYPES} from '../lib/node-contracts.mjs';
+import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
+import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 
 const type='control.reference_node';
 const ref=node_id=>({document_id:'d',workflow_id:'w',node_id});
@@ -13,6 +19,44 @@ const request={operation_id:'ref',contract_revision:'1.0.0',document_id:'d',work
  finish:'execute',read:{ports:[0],sample_rows:100,require_exact_numbers:true},
  budgets:{configure_ms:1000,execute_ms:1000,total_ms:3000}};
 const existing={type,kind:'existing',ref:ref('reference')};
+
+test('dock_node_apply registers local Reference Node for creation and saved execution',()=>{
+ const {nodeApplyHandlers}=createCandidateNodeSupport({});
+ assert.equal(NODE_TYPES[type]?.palette_group,'Управление');
+ for(const args of [request,{...request,target:existing,parameters:{}}]){
+  validateActionParameters(nodeApplyInputSchema,args);
+  validateNodeApplyEnvelope(args);
+  const {handler}=validateNodeApplyRequest(args,nodeApplyHandlers,{fresh:true});
+  assert.equal(handler.modes[0],'local_table');
+  assert.equal(handler.unchangedExecution(args),args.target.kind==='existing');
+ }
+ assert.throws(()=>validateNodeApplyEnvelope({...request,target:{...request.target,type:'transform.calculator'},mode:'expression'}),/source_node.*Reference Node/);
+});
+
+test('dock_node_read admits only output 0 bound to the completed Reference Node source',()=>{
+ const {nodeApplyHandlers}=createCandidateNodeSupport({});
+ const binding={source_node:ref('source'),source_port_guid:'source-port',reference_port_guid:'reference-port',
+  source_became_active:true,input_port_count:0};
+ const port={port:0,port_guid:binding.reference_port_guid,schema:[{index:0,name:'X',label:'X',type:'integer',data_kind:'column'}]};
+ const source={parameters:{...request,target:{...request.target,label:'Reference'}},outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{
+  node:existing.ref,cleanup_complete:true,execution:{status:'completed',execution_id:'execution'},
+  output:{ports:[port],reference_source:binding},
+ }}};
+ const args={operation_id:'read-ref',source_operation_id:request.operation_id,execution:'execute'};
+ const read=buildNodeReadRequest(args,source);
+ validateNodeApplyRequest(read,nodeApplyHandlers);
+ assert.deepEqual(read.target,existing);
+ assert.deepEqual(read.read.ports,[0]);
+ for(const change of [
+  output=>delete output.reference_source,
+  output=>{output.reference_source.source_node.workflow_id='other';},
+  output=>{output.ports[0].port_guid='changed';},
+ ]){
+  const invalid=structuredClone(source);
+  change(invalid.outcome.output.output);
+  assert.throws(()=>buildNodeReadRequest(args,invalid),/verified Reference Node source and output port/);
+ }
+});
 
 test('local Reference Node accepts a same-workflow source ID without input links',()=>{
  const handler=createReferenceNodeSupport({}).nodeApplyHandlers.get(type);
@@ -37,7 +81,7 @@ test('rerunning a saved Reference Node refuses a replaced source port before Exe
  const previous={source_node:ref('source'),source_port_guid:'original',reference_port_guid:'reference-port'};
  const operation={parameters:{...request,target:existing,parameters:{}}};
  let calls=0;
- const driver=createReferenceNodeSupport({targetOrigin:'https://test.invalid',targetBuild:'7.4.2'}).nodeApplyDriverFactory({
+ const driver=createCandidateNodeSupport({targetOrigin:'https://test.invalid',targetBuild:'7.4.2'}).nodeApplyDriverFactory({
   operation,now:Date.now,
   nodeHistory:()=>[{outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{node:existing.ref,
    configuration:{readback:{kind:'control_reference_node',...previous}}}}}],
@@ -46,6 +90,7 @@ test('rerunning a saved Reference Node refuses a replaced source port before Exe
    return {verified:true,reference:{...previous,source_port_guid:'replaced'}};
   },
  });
+ assert.equal((await driver.verifySource({},{})).source_kind,'unchanged_existing_reference_node');
  await assert.rejects(driver.finishGraph('execute',{node:existing.ref,document_id:request.document_id,
   workflow_ref,deadline:Date.now()+1000}),/saved source or port differs from the earlier verified result/);
  assert.equal(calls,1);

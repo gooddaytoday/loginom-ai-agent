@@ -161,6 +161,17 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
    mappings:[],finish:'done',read:{ports:[0],sample_rows:args.read?.sample_rows??10,require_exact_numbers:true},
    budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
  }
+ const reference=request.target.type==='control.reference_node';
+ if(reference){
+  const {reference_source:binding,ports}=node.output??{};
+  const sourceNode=binding?.source_node;
+  need(sourceNode&&sourceNode.document_id===node.node.document_id&&sourceNode.workflow_id===node.node.workflow_id
+   &&typeof sourceNode.node_id==='string'&&sourceNode.node_id.length>0&&sourceNode.node_id!==node.node.node_id
+   &&binding.input_port_count===0&&typeof binding.source_port_guid==='string'&&binding.source_port_guid.length>0
+   &&typeof binding.reference_port_guid==='string'&&binding.reference_port_guid.length>0
+   &&ports?.length===1&&ports[0].port===0&&ports[0].port_guid===binding.reference_port_guid,
+   'Invalid parameters.source_operation_id: a verified Reference Node source and output port are required');
+ }
  const javascript=request.target.type==='programming.javascript';
  const readback=node.configuration?.readback;
  if(javascript)need(readback?.kind==='javascript', 'JavaScript output reread requires source-bound admission');
@@ -183,7 +194,7 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
  const budget=args.budget_ms??300000;
  return {operation_id:args.operation_id,contract_revision:request.contract_revision,
   document_id:node.node.document_id,workflow_ref:structuredClone(request.workflow_ref),
-  target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(node.node)},inputs:[],
+  target:{kind:'existing',type:request.target.type,...(!reference&&args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(node.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',schemas:structuredClone(schemas.filter(p=>ports.includes(p.port))),
    ...(crossPolicy?{cross_table_policy:crossPolicy}:{}),
    ...(javascript?{javascript_source:javascriptReadSourceBinding(readback.source)}:{})},
@@ -195,6 +206,7 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
 // native freshness and returns the observed output schema as its own evidence.
 function buildRecoveredReadRequest(args,receipt){
  const request=receipt.request;
+ need(request?.target?.type!=='control.reference_node','Invalid parameters.source_operation_id: a verified Reference Node source and output port are required');
  need(receipt.status==='continuable'&&receipt.facts?.includes('node_released_on_quiet_graph')&&receipt.node&&request?.target
   &&!['programming.javascript','exports.text','exports.excel','exports.lgd','exports.warehouse'].includes(request.target.type),
   'Invalid parameters.source_operation_id: this browser recovery receipt has no readable table node');

@@ -71,7 +71,8 @@ export function createReferenceNodeSupport(config){
   let before;
   return {...driver,
    async verifySource(parameters,ctx){
-    if(readOnly)return driver.verifySource(parameters,ctx);
+    if(unchanged)return verified({source_kind:'unchanged_existing_reference_node',node:structuredClone(request.target.ref),settings_changed:false});
+    if(reread)return driver.verifySource(parameters,ctx);
     // The target adapter binds the prepared root workflow before native reads.
     const observed=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
     need(observed.complete===true,'complete prepared graph required');
@@ -83,7 +84,8 @@ export function createReferenceNodeSupport(config){
      history.findLast(h=>sameRef(h.outcome?.output?.node,ctx.node)&&h.outcome?.output?.configuration?.readback?.kind==='control_reference_node'))?.outcome;
     const observed=operation.nodeApply?.phases.find(p=>p.phase==='output_mapping'&&p.status==='verified')?.value?.reference;
     const retained=readOnly&&prior?.status==='SUCCEEDED'&&prior.cleanup_complete===true
-     ?prior.output.configuration?.readback??prior.output.output?.reference_source:observed;
+     ?(reread?prior.output.output?.reference_source:prior.output.configuration?.readback):observed;
+    if(reread)need(retained?.source_node,'verified output source was not retained');
     before=await graph(ctx,retained?.source_node??request.parameters.source_node,ctx.node);
     if(retained?.source_node)need(samePorts(retained,before),'saved source or port differs from the earlier verified result');
     return driver.finishGraph(mode,ctx);
