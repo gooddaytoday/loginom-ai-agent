@@ -12,14 +12,16 @@ function fixture(options) {
   ui.page.evaluate = async expression => structuredClone(await runInNewContext(expression, ui.globals));
   const { prefix } = ui.workspaceContext.studioWorkspace.metadata.workflowRef;
   const model = ui.controller.FController;
-  const root = ui.addElement(ui.document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
+  const cardRoot = ui.addElement(ui.document.body, 'div');
+  ui.card.el = { dom: cardRoot };
+  const root = ui.addElement(cardRoot, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
   const states = new Map();
   const nodes = [];
   const links = [];
   const vendors = new Map();
   const selection = [];
   const graph = { container: root, view: { getState: cell => states.get(cell) }, getSelectionCells: () => selection };
-  const button = (name, state) => ui.addElement(ui.document.body, 'button', {
+  const button = (name, state) => ui.addElement(cardRoot, 'button', {
     tid: prefix + ';ModelForm;' + name, ext: state,
   });
   model.FDiagram = { FmxGraph: graph, FNodes: { FCollection: nodes }, FLinks: { FCollection: links } };
@@ -341,6 +343,98 @@ test('reads nested canvas controls in the prepared tab and refuses an open wizar
   const covered = await ui.run(['first']);
   assert.equal(covered.status, 'NOT_APPLIED');
   assert.match(covered.error.message, /dialog, menu or wizard/);
+});
+
+test('reads the off state from the hidden toolbar toggle in the active nested scenario', async () => {
+  const ui = fixture();
+  ui.addNode('first');
+  ui.controller.Node = { data: { node: { ParentNode: ui.workflow } } };
+  const show = ui.button('btnShowDerivedNodes', { pressed: false });
+  show.style.display = 'none';
+  ui.button('btnDeriveModelNode', { disabled: true }).style.display = 'none';
+
+  const result = await ui.run(['first']);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.show_derived_nodes, false);
+  assert.equal(result.output.derive_enabled, false);
+});
+
+test('reads the on state and derive availability from hidden native buttons', async () => {
+  const ui = fixture();
+  ui.addNode('first');
+  ui.button('btnShowDerivedNodes', { pressed: true }).style.display = 'none';
+  ui.button('btnDeriveModelNode', { disabled: false }).style.display = 'none';
+
+  const result = await ui.run(['first']);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.show_derived_nodes, true);
+  assert.equal(result.output.derive_enabled, true);
+});
+
+test('does not infer derive availability from a hidden button’s DOM disabled state', async () => {
+  const ui = fixture();
+  ui.addNode('first');
+  const derive = ui.button('btnDeriveModelNode', {});
+  derive.style.display = 'none';
+  derive.disabled = true;
+
+  const result = await ui.run(['first']);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.derive_enabled, null);
+});
+
+test('prefers the visible toggle and does not fall back when its state is unknown', async () => {
+  const ui = fixture();
+  ui.addNode('first');
+  const shown = ui.button('btnShowDerivedNodes', { pressed: false });
+  ui.button('btnShowDerivedNodes', { pressed: true }).style.display = 'none';
+
+  for (const pressed of [false, null]) {
+    ui.components.get(shown.id).pressed = pressed;
+    const result = await ui.run(['first']);
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(result.output.show_derived_nodes, pressed);
+  }
+});
+
+test('leaves toolbar state unknown without unique native evidence in the active card', async t => {
+  const cases = [
+    ['missing exact button', (ui, button) => { button.remove(); }],
+    ['duplicate hidden button', ui => {
+      ui.button('btnShowDerivedNodes', { pressed: true }).style.display = 'none';
+    }],
+    ['duplicate visible button', (ui, button) => {
+      button.style.display = '';
+      ui.button('btnShowDerivedNodes', { pressed: false });
+    }],
+    ['same exact button in a different card', (ui, button) => {
+      const foreignCard = ui.addElement(ui.document.body, 'div');
+      foreignCard.appendChild(button);
+    }],
+    ['card does not contain the active canvas', (ui, button) => {
+      ui.card.el.dom = ui.addElement(ui.document.body, 'div');
+      ui.card.el.dom.appendChild(button);
+    }],
+    ['native component owns another element', (ui, button) => {
+      ui.components.get(button.id).el.dom = ui.root;
+    }],
+    ['non-boolean native state', (ui, button) => {
+      ui.components.get(button.id).pressed = 'false';
+    }],
+  ];
+  for (const [name, change] of cases) {
+    await t.test(name, async () => {
+      const ui = fixture();
+      ui.addNode('first');
+      const button = ui.button('btnShowDerivedNodes', { pressed: true });
+      button.style.display = 'none';
+      change(ui, button);
+
+      const result = await ui.run(['first']);
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.equal(result.output.show_derived_nodes, null);
+    });
+  }
 });
 
 test('does not publish an ambiguous base ID even when a native line identifies the source cell', async () => {

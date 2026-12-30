@@ -169,10 +169,22 @@ async function inspectSurface(rt, { idPattern, nodeIds }) {
   const selected_node_ids = Array.isArray(selection) ? [...new Set(nodes
     .filter(node => selection.includes(node.FCell) || selection.includes(node.FLabel?.FCell))
     .map(node => readId(node.FGuid)).filter(Boolean))] : null;
-  const button = name => one(exact(prefix + ';ModelForm;' + name), name);
-  const derive = button('btnDeriveModelNode');
-  const deriveControl = native(derive);
-  const show = native(button('btnShowDerivedNodes'));
+  const scope = current.card?.el?.dom;
+  const button = name => {
+    if (!scope?.contains(root)) return {};
+    const tid = prefix + ';ModelForm;' + name;
+    const shown = exact(tid, scope);
+    if (shown.length > 1) return {};
+    if (shown.length === 1) {
+      const [element] = shown;
+      return { element, control: native(element) };
+    }
+    // Toolbar overflow can hide the original button without changing its native state.
+    const hidden = scope.querySelectorAll(`[data-tid=${JSON.stringify(tid)}]`);
+    return { control: hidden.length === 1 ? native(hidden[0]) : null };
+  };
+  const { element: derive, control: deriveControl } = button('btnDeriveModelNode');
+  const { control: show } = button('btnShowDerivedNodes');
   const disabled = derive?.disabled || derive?.closest('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]');
   const disabledState = observed(deriveControl?.disabled);
   const derive_enabled = disabled ? false : disabledState === null ? null : !disabledState;
