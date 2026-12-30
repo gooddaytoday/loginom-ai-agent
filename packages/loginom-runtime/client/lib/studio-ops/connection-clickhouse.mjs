@@ -391,6 +391,15 @@ export const connectionClickHouseOp = {
       guid, safeAddress, browserSpec, secrets);
   },
   validateReceipt({ parameters: p, browserTask }, outcome) {
+    if (outcome.error?.code === 'CLICKHOUSE_LOCK_TIMEOUT_ZERO_NOT_APPLIED') {
+      const { connection_id, deactivated_for_edit, ...extra } = outcome.output;
+      if (outcome.status !== 'FAILED' || outcome.effect_possible !== true || outcome.cleanup_complete !== true ||
+          !['create', 'update'].includes(p.action) || browserTask.parameters.settings?.lock_timeout !== 0 ||
+          !guid(connection_id) || (p.connection_id !== undefined && connection_id !== guid(p.connection_id)) ||
+          (deactivated_for_edit !== undefined && (deactivated_for_edit !== true || !p.allow_deactivate)) ||
+          Object.keys(extra).length) throw Error('ClickHouse lock timeout receipt differs from the admitted write');
+      return;
+    }
     if (outcome.status !== 'SUCCEEDED') return;
     const o = outcome.output;
     if (p.action === importStatusAction) {

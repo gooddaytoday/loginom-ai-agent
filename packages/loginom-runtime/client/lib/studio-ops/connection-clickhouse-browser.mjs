@@ -343,10 +343,16 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
           const expected = write ? { ...trial } : before;
           if (write && expected.label_mode === 'custom' && expected.title === '') expected.title = 'ClickHouse';
           const applied = await current();
-          if (!equal(expected, settings) || applied.path !== expected.connection_string ||
+          if (applied.path !== expected.connection_string ||
               (write && applied.label !== trial.title && applied.label !== expected.title)) fail('CLICKHOUSE_UNCONFIRMED');
+          // Password writes cannot be verified by the reopened snapshot.
+          const zeroReopenedEmpty = write && patch.lock_timeout === 0 && expected.lock_timeout === 0 &&
+            settings.lock_timeout === null && applied.status !== 'on' && Object.keys(secrets).length === 0 &&
+            equal({ ...expected, lock_timeout: null }, settings);
+          if (!zeroReopenedEmpty && !equal(expected, settings)) fail('CLICKHOUSE_UNCONFIRMED');
           pending = false;
           if (write) changed = true;
+          if (zeroReopenedEmpty) fail('CLICKHOUSE_LOCK_TIMEOUT_ZERO_NOT_APPLIED');
           if (action === 'test') output = { ...tested, tested_settings: trial };
         }
         output = { ...output, settings, ...(properties && { properties }), ...(controls && { controls }),
@@ -579,7 +585,7 @@ export function bindClickHouse(task, runtime, guid, spec) {
       const raw = cmp.getValue();
       const choices = spec.choices[name];
       let v = choices ? Object.keys(choices).find(key => String(choices[key]) === String(raw)) : raw;
-      if (name === 'lock_timeout' && v === undefined) v = raw == null || raw === '' ? null : Number(raw);
+      if (name === 'lock_timeout' && v === undefined && raw !== undefined) v = raw === null || raw === '' ? null : Number(raw);
       if (!choices && v == null) v = spec.strings.includes(name) ? '' : null;
       const editable = choices || typeof v === 'boolean' ? controlEditable(el) : inputEditable(el);
       return v !== undefined ? { value: v, editable } : null;

@@ -1,11 +1,11 @@
 # ClickHouse connections
 
-Use `dock_connection_clickhouse` with a fresh `operation_id` and the `document_id` and `workflow_id` from `dock_prepare` in Studio 7.4.2. Card editing and consumer wizards require a writable package. Card operations target the root scenario. Successful receipts return `package_saved: false`.
+In Studio 7.4.2, use `dock_connection_clickhouse` with a fresh `operation_id` plus `document_id` and `workflow_id` from `dock_prepare`. Use the root scenario for card actions and a writable package for edits and consumer wizards. Success returns `package_saved: false`.
 
 | Action | Behavior |
 | --- | --- |
 | `create` | Add one card with optional settings. Omit the selector. |
-| `read` | Read fields and SSL. Ask for `include_properties` for inspector rows and `include_controls` for policy, hidden pool and character-set controls, and variable selector availability. |
+| `read` | Read fields and SSL. `include_properties` adds inspector rows. `include_controls` adds policy, hidden pool, character-set and variable selector availability. |
 | `update` | Apply settings and reopen the same card to verify them. |
 | `cancel` | Discard a trial and verify the original settings. `verify_stay_open: true` first answers “No” and checks the pending changes. |
 | `test` | Test from the wizard or `scope: "list"` on an inactive card. Wizard tests return `tested_settings` and the restored settings. Use `cluster_probe: true` in wizard scope to explicitly request a cluster list. Failure returns an error category and whether the cluster field remains editable. |
@@ -15,7 +15,7 @@ Use `dock_connection_clickhouse` with a fresh `operation_id` and the `document_i
 | `ssl_files` | Open and cancel all three TLS file pickers and verify unchanged paths. |
 | `inspect_visibility` | Read `current_module` and `other_module` in the active scenario tree for a card GUID. Prepare the neighboring module or enter and prepare the owner's submodel before reading. |
 
-Select existing cards by `connection_id` or exact `label`. Prefer the GUID when labels can change or match several cards. `allow_deactivate: true` permits deactivation when opening an active card. The receipt reports `deactivated_for_edit`. Use `dock_connection_manage` for inventory, rename, reset, clone, access, confirmed deletion and deactivate-all. Use `dock_connection_selection` with `preview_delete_prompt` to cancel and verify a deletion preview. Save and reopen only when separately requested.
+Select by `connection_id` or exact `label`. Prefer GUIDs for changing or duplicate labels. Opening an active card requires `allow_deactivate: true` and reports `deactivated_for_edit`. Use `dock_connection_manage` to list, rename, reset, clone, manage access, confirm deletion or deactivate all. Use `dock_connection_selection` with `preview_delete_prompt` to preview and cancel deletion. Save or reopen on request.
 
 ## Settings
 
@@ -27,10 +27,10 @@ Select existing cards by `connection_id` or exact `label`. Prefer the GUID when 
 | `local_timezone`, `system_tables`, `quote_names` | Booleans. `without_client` is read-only. |
 | `compression` | `none` or `lz4`. |
 | `send_timeout`, `recv_timeout`, `connection_timeout`, `busy_timeout` | Whole seconds from 0 to 2,073,600. Edit the busy timeout when enabled. `single_session` can change its availability. |
-| `lock_timeout` | `default`, `infinite`, or 0 to 2,147,483,647 seconds. If 0 reopens empty, the write is `AMBIGUOUS`. Read returns `null`. Repair with 1. |
+| `lock_timeout` | `default`, `infinite`, or 0 to 2,147,483,647 seconds. See CH-78 below. |
 | `ssl` | `use_ssl`, `cert_check_mode` (`disable` or `full`), `ca_cert_path`, `client_cert_path`, `client_key_path`. Test explicitly to check files or the server. `cancel_ssl: true` discards and verifies the child draft. |
 
-Use `connection_dialog` with `inspect`, `apply`, or `cancel`. Apply requires both `server` and `database` and excludes a simultaneous direct address. Pass an empty database to omit it. Studio can interpret `host:9440:db` as `host` and `9440` in this dialog. Reopening it in the same wizard may show cancelled values.
+Use `connection_dialog` with `inspect`, `apply` or `cancel`. Apply needs `server` and `database` (empty to omit), with no direct address. Studio may split `host:9440:db` into `host` and `9440`. Reopening in the same wizard may show cancelled values.
 
 ## Consumers
 
@@ -43,6 +43,8 @@ Use node IDs from a fresh graph observation. Supply `target_node_id` and `refere
 
 ## Secrets and recovery
 
-Pass `auth.password_ref`, `ssl_key_password_ref` or `prompt_auth.password_ref` with `{"env":"LOGINOM_CH_SECRET_EXAMPLE"}` or `{"file":"relative/path"}`. Files must be regular UTF-8 files of up to 4,096 bytes under `LOGINOM_CH_SECRETS_DIR` without NUL, CR or LF. Use `prompt_auth.action: "submit"` with a reference and optional login, or `"cancel"`. The tool cancels an unanswered prompt. Applied flags confirm entry only. Studio policy can reject disabling the prompt or editing the stored password.
+For `auth.password_ref`, `ssl_key_password_ref` or `prompt_auth.password_ref` use `{"env":"LOGINOM_CH_SECRET_EXAMPLE"}` or `{"file":"relative/path"}`. Use regular UTF-8 files under `LOGINOM_CH_SECRETS_DIR`, up to 4,096 bytes, without NUL, CR or LF. Set `prompt_auth.action` to `"submit"` with a reference and optional login, or `"cancel"`. Unanswered prompts are cancelled. Applied flags confirm entry only. Policy may block disabling prompts or editing passwords.
 
-If Studio keeps a wizard open after “Done” or an outcome is uncertain, inspect the original `operation_id` and the target before retrying.
+If “Done” leaves the wizard open or the effect is uncertain, inspect the original `operation_id` and target before retrying.
+
+CH-78 returns `FAILED` for an isolated 0 → `null` after verified readback and cleanup, with `CLICKHOUSE_LOCK_TIMEOUT_ZERO_NOT_APPLIED`, `effect_possible: true` and `connection_id`. In the same session, read by GUID and update to 1 if requested. A reopened 0 succeeds. Shutdown may report `AMBIGUOUS_OPERATION` after repair.

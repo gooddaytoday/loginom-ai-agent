@@ -42,7 +42,7 @@ const ped = name => 'ped' + name + ';ValueControl';
 
 function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false, stuck = false, busyDisabled = false,
   race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [], readOnlyInputs = [],
-  certModeStore, clearsZeroLockTimeout = true } = {}) {
+  certModeStore, clearsZeroLockTimeout = true, afterDone, stuckCleanup = false } = {}) {
   const f = createStudioFixture(), { document, globals, pkg, workflow, controller, components } = f;
   const { workflow_ref: ref } = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
@@ -92,7 +92,9 @@ function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false
   const crumb = el(document.body, prefix + ';cnrNaviMode;b.s_Demo', { _node: { data: { node: module } } });
   actions.set(crumb, () => navigate(module, { FView: { el: { dom: moduleRoot } } }));
   button(moduleRoot, 'ListView;headercontainer;title_Подключения', () => navigate(connections, view), 'Подключения');
-  button(moduleRoot, 'ListView;headercontainer;title_Scenario', () => navigate(workflow, scenarioView), 'Scenario');
+  button(moduleRoot, 'ListView;headercontainer;title_Scenario', () => {
+    if (!stuckCleanup) navigate(workflow, scenarioView);
+  }, 'Scenario');
   navigate(workflow, scenarioView);
   const add = (title, state, connectionStatus = 0) => {
     const model = { ParentNode: connections, FConnectionNode: { Guid: Promise.resolve(sampleId(records.length + 1)) } };
@@ -305,6 +307,7 @@ function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false
       record.data.Title = state.title;
       record.data.ConnectionPath = state.connection_string;
       if (name === 'btnExecute') record.data.ConnectionStatus = 1;
+      if (name === 'btnDone') afterDone?.(record);
       discard();
     });
     button(form, 'btnTestConnection', () => {
@@ -364,15 +367,13 @@ function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false
     },
   };
   const execute = code => runInNewContext(code, { Date: globals.Date })(page);
-  const newRuntime = () => createActionRuntime({
+  const runtime = createActionRuntime({
     ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() }, now: () => tick,
     execute, onRecord: record => journal.push(record),
     redactor: Object.assign(value => value, { prime: obj => primed.push(obj.secret) }),
   });
-  let runtime = newRuntime();
   return {
     records, base, clicks, journal, primed, submitted, workspaceContext: f.workspaceContext,
-    startFreshRuntime() { runtime = newRuntime(); },
     runBrowser(browserTask) {
       const task = { ...browserTask, operationId: request.operation_id, deadline: tick + 20_000 };
       return execute('async page => ' + op().browserCode(task));
@@ -882,25 +883,30 @@ test('only an explicit cluster probe opens the picker and reports its cancelled 
 });
 
 for (const action of ['create', 'update']) {
-  test(`CH-78 reports unconfirmed ${action} when zero reopens as an empty lock timeout`, async () => {
+  test(`CH-78 reports a failed ${action} and permits same-session repair when zero reopens empty`, async () => {
     const f = fixture({ empty: action === 'create' });
     const selector = { connection_id: sampleId(1) };
     const outcome = await f.run(action, {
-      ...(action === 'update' && selector), settings: { lock_timeout: 0 },
+      ...(action === 'update' && selector), settings: { lock_timeout: 0, send_timeout: 45 },
     });
-    assert.equal(outcome.status, 'AMBIGUOUS', JSON.stringify(outcome));
-    assert.equal(outcome.error.code, 'CLICKHOUSE_UNCONFIRMED');
+    assert.equal(outcome.status, 'FAILED', JSON.stringify(outcome));
+    assert.equal(outcome.error.code, 'CLICKHOUSE_LOCK_TIMEOUT_ZERO_NOT_APPLIED');
     assert.equal(outcome.effect_possible, true);
     assert.equal(outcome.cleanup_complete, true);
-    assert.equal(outcome.output.settings, undefined);
-    await assert.rejects(f.run('read', selector), /Resolve the pending Dock operation first/);
-    f.startFreshRuntime();
+    assert.deepEqual(outcome.output, selector);
     const read = await f.run('read', selector);
     assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+    assert.equal(read.output.connection_id, outcome.output.connection_id);
     assert.equal(read.output.settings.lock_timeout, null);
+    assert.equal(read.output.settings.send_timeout, 45);
     const fixed = await f.run('update', { ...selector, settings: { lock_timeout: 1 } });
     assert.equal(fixed.status, 'SUCCEEDED', JSON.stringify(fixed));
+    assert.equal(fixed.output.connection_id, outcome.output.connection_id);
     assert.equal(fixed.output.settings.lock_timeout, 1);
+    assert.equal(fixed.output.package_saved, false);
+    assert.equal(f.records.length, 1);
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 2);
+    assert.ok(!f.clicks.some(tid => /;btnSave(?:As)?$/.test(tid)));
   });
 }
 
@@ -910,6 +916,26 @@ test('CH-78 confirms zero if the card reopens with a literal zero', async () => 
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.settings.lock_timeout, 0);
 });
+
+for (const [label, afterDone] of [
+  ['the timeout value is unavailable', record => { delete record.state.lock_timeout; }],
+  ['another setting differs', record => { record.state.send_timeout = 46; }],
+  ['the list address differs', record => { record.data.ConnectionPath = 'other.example.test:9440:db'; }],
+  ['the list label differs', record => { record.data.Title = 'Different card label'; }],
+  ['the card GUID changes', record => { record.data.Data.FConnectionNode.Guid = Promise.resolve(sampleId(2)); }],
+  ['scenario cleanup is incomplete', undefined],
+]) {
+  test(`CH-78 keeps the operation pending when ${label}`, async () => {
+    const f = fixture({ afterDone, stuckCleanup: !afterDone });
+    const selector = { connection_id: sampleId(1) };
+    const outcome = await f.run('update', { ...selector, settings: { lock_timeout: 0, send_timeout: 45 } });
+    assert.equal(outcome.status, 'AMBIGUOUS', JSON.stringify(outcome));
+    assert.equal(outcome.error.code, 'CLICKHOUSE_UNCONFIRMED');
+    assert.equal(outcome.effect_possible, true);
+    assert.equal(outcome.cleanup_complete, Boolean(afterDone));
+    await assert.rejects(f.run('read', selector), /Resolve the pending Dock operation first/);
+  });
+}
 
 test('CH-51 cancels only the SSL dialog and applies independent fields after confirming SSL rollback', async () => {
   const f = fixture();
