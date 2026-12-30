@@ -55,6 +55,7 @@ function fixture(options = {}) {
   makeQuery(root);
   list.Store.getRange = () => [record];
   const gestures = new Map(), journal = [], inputs = new Map(), presses = new Map();
+  const obscured = new Set();
   globals.bg.ext = { GetSelectedGridRecords: () => list.selected, GetStoreSource: store => store };
   let tick = Date.now(), opId = 0;
   const control = (parent, tid, caption, dispatch, ext = {}) => {
@@ -84,6 +85,7 @@ function fixture(options = {}) {
       const id = selector.slice(1).replace(/:visible$/, '');
       const click = async ({ trial }) => {
         assert.ok(gestures.has(id), 'unexpected gesture selector');
+        if (obscured.has(id)) throw Error('checkbox display intercepts the pointer');
         if (!trial) gestures.get(id)();
       };
       return { click, dblclick: click, fill: async value => inputs.get(id)(value), press: async key => presses.get(id)?.(key) };
@@ -94,7 +96,7 @@ function fixture(options = {}) {
     execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: entry => journal.push(entry),
   });
   return { ...f, scenario, list, root, record, gestures, control, setView, connections, journal,
-    inputs, presses, tick: () => tick, run(action, args = {}, tool = 'dock_connection_odbc_read') {
+    inputs, presses, obscured, tick: () => tick, run(action, args = {}, tool = 'dock_connection_odbc_read') {
       const op = findStudioOp(tool);
       assert.ok(op, 'ODBC tool is registered');
       return runtime.runStudioOp(op, {
@@ -118,13 +120,15 @@ test('lists ODBC by native identity without disclosing automatic labels, address
   assert.doesNotMatch(JSON.stringify([outcome, f.journal]), /synthetic-(address|config)-marker/);
 });
 
-function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false, lockLoginPrompt = false, onDiscard } = {}) {
+function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false, lockLoginPrompt = false,
+  quoteDisplay, onDiscard } = {}) {
   const { document, control, list, record, setView, connections, root, components } = f;
   const wizardTid = prefix + ';WizardModelConnectionForm', fieldTid = wizardTid + ';DBConnectionWizard;';
-  const counts = { done: 0, closed: 0, readsBeforeLoad: 0, opened: 0 };
+  const counts = { done: 0, closed: 0, readsBeforeLoad: 0, opened: 0, checkboxClicks: [] };
   let saved = {
     busy: 0, connection: 20, address: record.data.ConnectionPath,
     auto: record.data.GeneratedTitle, title: record.data.Title,
+    systemTables: false, quoteNames: true,
   };
 
   control(root, prefix + ';ConnectionsViewWizard;tbrActions;btnConfigConnection', 'Настроить', () => {
@@ -174,8 +178,25 @@ function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false, lockLo
     ped('Login', 'synthetic-login-marker');
     const loginPrompt = ped('LoginPrompt', true);
     components.get(loginPrompt.id).disabled = lockLoginPrompt;
-    ped('SystemTables', false);
-    ped('QuotedObjectNames', true);
+    const checkbox = (name, key) => {
+      const host = ped(name, () => draft[key]);
+      const toggle = () => {
+        counts.checkboxClicks.push(key);
+        draft[key] = !draft[key];
+      };
+      const input = control(host, null, '', toggle);
+      const display = control(host, null, '', toggle);
+      f.obscured.add(input.id);
+      const component = components.get(host.id);
+      component.inputEl = { dom: input };
+      component.displayEl = { dom: display };
+      return component;
+    };
+    const systemTables = checkbox('SystemTables', 'systemTables');
+    const quoteNames = checkbox('QuotedObjectNames', 'quoteNames');
+    if (quoteDisplay === 'disabled') quoteNames.displayEl.dom.disabled = true;
+    if (quoteDisplay === 'hidden') quoteNames.displayEl.dom.style.visibility = 'hidden';
+    if (quoteDisplay === 'foreign') quoteNames.displayEl = systemTables.displayEl;
     ped('ClearPoolOnDeactivate', false);
     ped('SingleConnectionMode', false);
     ped('WithoutClient', false);
@@ -262,7 +283,7 @@ test('applies a partial update once and verifies the persisted address inside th
   assert.equal(outcome.output.settings.connection_timeout, 0);
   assert.equal(outcome.output.settings.busy_timeout, 0);
   assert.equal(f.record.data.ConnectionPath, next);
-  assert.deepEqual(counts, { done: 1, closed: 1, readsBeforeLoad: 0, opened: 2 });
+  assert.deepEqual(counts, { done: 1, closed: 1, readsBeforeLoad: 0, opened: 2, checkboxClicks: [] });
   assert.doesNotMatch(JSON.stringify([outcome, f.journal]), /synthetic-(address|new|login|comment|password)-marker/);
 });
 
@@ -276,11 +297,11 @@ test('cancels a sensitive edit and checks the original settings after reopening'
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.settings.connection_timeout, 20);
   assert.equal(f.record.data.ConnectionPath, address);
-  assert.deepEqual(counts, { done: 0, closed: 2, readsBeforeLoad: 0, opened: 2 });
+  assert.deepEqual(counts, { done: 0, closed: 2, readsBeforeLoad: 0, opened: 2, checkboxClicks: [] });
   assert.doesNotMatch(JSON.stringify([outcome, f.journal]), /Fixture-Cancelled-Sample|synthetic-address-marker/);
 });
 
-test('creates only the ODBC vendor row and verifies its applied settings', async () => {
+test('creates an ODBC card, applies both checkboxes once and returns after readback', async () => {
   const f = fixture();
   const counts = mountWizard(f);
   f.list.Store = f.makeStore([]);
@@ -289,15 +310,56 @@ test('creates only the ODBC vendor row and verifies its applied settings', async
   const vendor = f.control(f.root, vendorTid, 'ODBC', () => { ++inserted; f.list.Store = f.makeStore([f.record]); });
   vendor.classList.add(icon);
   const outcome = await f.run('create', {
-    settings: { connection_string: 'Fixture-DSN', connection_timeout: 7 },
+    settings: { connection_string: 'Fixture-DSN', connection_timeout: 7, system_tables: true, quote_names: false },
   }, 'dock_connection_odbc');
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.card.connection_id, connectionId);
+  assert.equal(outcome.output.settings.system_tables, true);
+  assert.equal(outcome.output.settings.quote_names, false);
   assert.equal(f.record.data.ConnectionPath, 'Fixture-DSN');
   assert.equal(inserted, 1);
   assert.equal(counts.done, 1);
+  assert.equal(counts.opened, 2);
+  assert.equal(counts.closed, 1);
+  assert.deepEqual(counts.checkboxClicks, ['systemTables', 'quoteNames']);
   assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.equal(f.controller.FController, f.scenario);
+  assert.equal(outcome.cleanup_complete, true);
+  assert.doesNotMatch(JSON.stringify([outcome, f.journal]), /Fixture-DSN|synthetic-(login|comment|password)-marker/);
 });
+
+for (const quoteDisplay of ['disabled', 'hidden', 'foreign']) {
+  test('discards the partial ODBC draft when the next checkbox display is ' + quoteDisplay, async () => {
+    const f = fixture();
+    let discarded;
+    const counts = mountWizard(f, {
+      quoteDisplay,
+      onDiscard(draft) { discarded ??= [draft.systemTables, draft.quoteNames]; },
+    });
+    const result = await f.run('update', {
+      connection_id: connectionId,
+      settings: { system_tables: true, quote_names: false },
+    }, 'dock_connection_odbc');
+
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'ODBC_DRAFT_UNVERIFIED');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(counts.checkboxClicks, ['systemTables']);
+    assert.deepEqual(discarded, [true, true]);
+    assert.equal(counts.done, 0);
+    assert.equal(counts.closed, 1);
+    assert.equal(f.controller.Node.data.node, f.workflow);
+    assert.equal(f.controller.FController, f.scenario);
+
+    const readback = await f.run('read', { connection_id: connectionId });
+    assert.equal(readback.status, 'SUCCEEDED', JSON.stringify(readback));
+    assert.equal(readback.output.card.connection_id, connectionId);
+    assert.equal(readback.output.settings.system_tables, false);
+    assert.equal(readback.output.settings.quote_names, true);
+    assert.doesNotMatch(JSON.stringify([result, readback, f.journal]), /synthetic-(address|login|comment|password)-marker/);
+  });
+}
 
 function mountFailingListTest(f) {
   let launched = 0;

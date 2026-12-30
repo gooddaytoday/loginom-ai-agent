@@ -49,15 +49,16 @@ export function bindOdbcWizard(task, ui, W, select) {
   const desired = name => patch[name];
   let armed, baseline, accepted, dsnAddress;
   const control = (root, name) => {
-    const field = cmp(root, name);
+    const host = editor(root, name);
+    const field = ui.native(host);
     if (typeof field?.getValue !== 'function') return null;
     const value = field.getValue();
     const actual = name === 'label_mode' ? value === true ? 'auto' : 'custom' : value ?? '';
     if (actual === desired(name)) return { current: true };
     if (!editable(root, name)) return { blocked: true };
     const mode = name === 'label_mode' ? 'pick' : flags.includes(name) ? 'check' : 'fill';
-    const element = mode === 'pick' ? editor(root, name)
-      : field.inputEl?.dom ?? (mode === 'check' ? editor(root, name) : null);
+    const element = mode === 'pick' ? host : mode === 'check' ? field.displayEl?.dom : field.inputEl?.dom;
+    if (mode === 'check' && (!element || element === host || !host.contains(element))) return null;
     const selector = select(element);
     return selector ? { mode, selector, current: false } : null;
   };
