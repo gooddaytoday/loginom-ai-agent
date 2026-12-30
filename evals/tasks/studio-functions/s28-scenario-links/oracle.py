@@ -42,6 +42,10 @@ PORT_NUMBER_SUFFIX = re.compile(
     re.IGNORECASE,
 )
 LINK_ENDPOINT = re.compile(r"\b(?:Source|Sorted)\b", re.IGNORECASE)
+NEGATED_CONNECTOR = re.compile(
+    r"\b(?:not|no|never|isn't|aren't|doesn't|cannot|can't|не|нет|отсутств\w*|без)\b",
+    re.IGNORECASE,
+)
 # A counter label starts a new clause only when a value follows it.
 CLAUSE_END = re.compile(
     r"[\r\n!?;]|\.(?!\d)"
@@ -184,6 +188,7 @@ def matches_link_clause(clause):
     output = clause[source.end():target.start()]
     return (
         "←" not in output and "<-" not in output
+        and not NEGATED_CONNECTOR.search(output)
         and matches_port_zero(output, "output")
         and matches_port_zero(clause[target.end():], "input")
     )

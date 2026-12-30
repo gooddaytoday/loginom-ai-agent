@@ -100,6 +100,14 @@ class TestOracle(unittest.TestCase):
                 result = self.run_case(final_text=text)
                 self.assertEqual(result["verdict"], "PASS", result)
 
+    def test_rejects_negated_linking_phrases(self):
+        for text in (
+            "Source output 0 is not connected to Sorted input 0.",
+            "Source, выходной порт 0 не подключён к Sorted, входной порт 0.",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
     def test_accepts_ordered_link_in_prose_or_table(self):
         for text in (
             "Source (Output_Data-0) → Sorted (Input_Data-0)",
