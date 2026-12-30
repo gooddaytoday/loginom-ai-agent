@@ -20,8 +20,14 @@ SOURCE = "e00639bb-6091-56f6-be65-2385ac3db9fc"
 TARGET = "cfb8264d-85db-58bc-80e6-ce1f9112cf4f"
 READBACK_DETAIL = "one verified table link from Source output 0 to Sorted input 0"
 ENDPOINTS = {SOURCE: "Source", TARGET: "Sorted"}
-NATIVE_PORT = re.compile(r"\b(?:Output|Input)_Data-(\d+)\b", re.IGNORECASE)
-PORT_ZERO = re.compile(r"(?<!\d,)(?<![\w.])0(?!\w|[.,]\d)")
+NATIVE_PORT = re.compile(r"\b(Output|Input)_Data-(\d+)\b", re.IGNORECASE)
+PORT_NUMBER = re.compile(r"(?<!\d,)(?<![\w.])[+-]?\d+(?:[.,]\d+)?(?!\w|[.,]\d)")
+LINK_ENDPOINT = re.compile(r"\b(?:Source|Sorted)\b", re.IGNORECASE)
+CLAUSE_END = re.compile(
+    r"[\r\n!?;]|\.(?!\d)"
+    r"|\b(?:save(?:[ _]+as)?(?:[ _]+count)?|(?:errors?|nodes?)(?:_count)?|ошиб(?:ок|ки)|узл(?:ы|ов))\b",
+    re.IGNORECASE,
+)
 LINK = r"(?:(?:табличн\w+|table|tabular)\s+)?(?:связ(?:ь|и|ей)|links?|connections?)"
 LINK_NUMBER = (
     r"(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten"
@@ -123,18 +129,40 @@ def verified_readback(events):
     return False
 
 
+def matches_port_zero(segment, direction):
+    named_ports = NATIVE_PORT.findall(segment)
+    numbers = PORT_NUMBER.findall(NATIVE_PORT.sub("", segment))
+    return (
+        bool(named_ports or numbers)
+        and all(kind.casefold() == direction and number == "0" for kind, number in named_ports)
+        and all(number == "0" for number in numbers)
+    )
+
+
+def matches_link_clause(clause):
+    endpoints = list(LINK_ENDPOINT.finditer(clause))
+    if [endpoint.group().casefold() for endpoint in endpoints] != ["source", "sorted"]:
+        return False
+    source, target = endpoints
+    output = clause[source.end():target.start()]
+    return (
+        "←" not in output and "<-" not in output
+        and matches_port_zero(output, "output")
+        and matches_port_zero(clause[target.end():], "input")
+    )
+
+
 def matches_final_report(text):
     # Strip inline Markdown markers while preserving Studio's native port names.
     text = re.sub(r"[*`]|(?<!\w)_+|_+(?!\w)", "", text).strip()
-    if not all(re.search(rf"\b{label}\b", text, re.IGNORECASE) for label in ENDPOINTS.values()):
-        return False
-    named_ports = NATIVE_PORT.findall(text)
-    if any(port != "0" for port in named_ports) or not (named_ports or PORT_ZERO.search(text)):
+    if any(port != "0" for _, port in NATIVE_PORT.findall(text)):
         return False
     counts = (match.group("before") or match.group("after") for match in LINK_COUNT.finditer(text))
     if any(count.casefold() not in ("1", "one", "один", "одна", "одно", "одну") for count in counts):
         return False
-    return all(match.group("additional") for match in NO_LINKS.finditer(text))
+    if any(not match.group("additional") for match in NO_LINKS.finditer(text)):
+        return False
+    return any(matches_link_clause(clause) for clause in CLAUSE_END.split(text))
 
 
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,

@@ -73,18 +73,68 @@ class TestOracle(unittest.TestCase):
         self.assertEqual(result["save_count"], 0)
         self.assertTrue(result["lgp_unchanged"])
 
-    def test_accepts_russian_markdown_report_from_live_run(self):
+    def test_accepts_russian_markdown_report_with_live_table_row(self):
         text = (
-            "Открыт пакет /qa_designer/packages/links_smoke.lgp, прочитан граф сценария модуля Smoke. "
-            "Обнаружена 1 табличная связь: | Source | 0 (Output_Data-0) | Sorted | 0 (Input_Data-0) |"
+            "Открыт пакет /qa_designer/packages/links_smoke.lgp, прочитан граф сценария модуля Smoke.\n\n"
+            "Обнаружена **1 табличная связь**:\n\n"
+            "| Источник | Выходной порт | Приёмник | Входной порт |\n"
+            "| --- | --- | --- | --- |\n"
+            "| Source | **0** (`Output_Data-0`) | Sorted | **0** (`Input_Data-0`) |\n\n"
+            "Нумерация портов начинается с нуля.\n"
+            "Save и Save As не выполнялись."
         )
         result = self.run_case(final_text=text)
         self.assertEqual(result["verdict"], "PASS", result)
 
     def test_accepts_named_ports_and_no_additional_links(self):
-        text = "Одна связь: **Source** (`Output_Data-0`) → **Sorted** (`Input_Data-0`). Других связей нет."
+        text = "Одна связь: **Source** (`Output_Data-0`) → _Sorted_ (`Input_Data-0`). Других связей нет."
         result = self.run_case(final_text=text)
         self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_accepts_ordered_link_in_prose_or_table(self):
+        for text in (
+            "Source (Output_Data-0) → Sorted (Input_Data-0)",
+            "Source (выход 0) -> Sorted (вход 0). Save=0, Save As=0.",
+            "Источник: Source (выходной порт 0), приёмник: Sorted (входной порт 0).",
+            "| Source | 0 | Sorted | 0 |",
+            "Source output 0 → Sorted input 0, Узлы: 2, ошибок: 0.",
+        ):
+            with self.subTest(text=text):
+                result = self.run_case(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_rejects_wrong_direction_or_ports(self):
+        for text in (
+            "Обнаружена 1 табличная связь: | Source | 0 | Sorted | 1 |",
+            "Обнаружена 1 табличная связь: | Source | 1 | Sorted | 0 |",
+            "Обнаружена 1 табличная связь: Source, выход 0 → Sorted.",
+            "| Sorted | 0 | Source | 0 |",
+            "Sorted (Output_Data-0) → Source (Input_Data-0)",
+            "Source (0) ← Sorted (0)",
+            "Source (Input_Data-0) → Sorted (Input_Data-0)",
+            "Source (Output_Data-0) → Sorted (Output_Data-0)",
+            "Source (Output_Data-0, 1) → Sorted (Input_Data-0)",
+            "Source (Output_Data-0) → Sorted (Input_Data-0, 2)",
+            "Source (0) → Sorted (0). Указан также `Input_Data-1`.",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
+    def test_rejects_counters_or_numbers_outside_the_link_clause(self):
+        for text in (
+            "Подтверждена 1 табличная связь: Source → Sorted. Save=0, Save As=0.",
+            "Найдена связь Source → Sorted. Ошибок: 0.",
+            "Source output 0 → Sorted, Save As=0.",
+            "Source output 0 → Sorted, save_count=0.",
+            "Source output 0 → Sorted, save_as_count=0.",
+            "Source output 0 → Sorted, errors: 0.",
+            "Source output 0 → Sorted, Узлы: 0.",
+            "Source (Save=0) → Sorted input 0.",
+            "Source output 0 → Sorted\n0",
+            "Source output 0. Sorted input 0.",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
 
     def test_rejects_missing_or_incomplete_final_report(self):
         for text in (
