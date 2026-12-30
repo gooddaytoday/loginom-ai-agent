@@ -1,9 +1,12 @@
-export function portsInspectSurface(rt, {step, point, node_id, port_suffix, operationId, source}) {
+export function portsInspectSurface(rt, {step, point, node_id, port_suffix, operationId, source, outcome, verifyCleanupOnly}) {
   const {need, requireSession, exact, one, all, visible, native} = rt;
-  if (step === 'release') {
+  if (step === 'finish') {
     const prep = globalThis.__loginomDockPreparationV1;
     const receipt = prep?.document === document ? prep.receipts.get(source) : null;
-    if (receipt?.portsInspection?.operationId === operationId) delete receipt.portsInspection;
+    const bound = receipt?.portsInspection;
+    need(bound?.operationId === operationId, 'The original port inspection is unavailable');
+    if (outcome.status === 'SUCCEEDED' || !outcome.cleanupComplete) bound.outcome = outcome;
+    else delete receipt.portsInspection;
     return true;
   }
   const {prefix, model, app, prep, prepare} = requireSession({writable: false});
@@ -22,6 +25,17 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
     need(!menus.length, 'Close the existing Studio menu before inspecting ports');
   need(!graph.isMouseDown && !graph.isEditing?.() && !graph.connectionHandler?.first
     && !model.FCreateDraggedNodeStarted && !model.FDraggingOverGraph, 'The canvas is busy');
+
+  const bound = prepare.portsInspection;
+  if (step === 'verify') {
+    const expected = verifyCleanupOnly ? 'NOT_APPLIED' : 'SUCCEEDED';
+    need(bound?.operationId === operationId && bound.model === model && bound.graph === graph && bound.canvas === canvas
+      && bound.outcome?.status === expected, 'The original port inspection on this canvas is unavailable');
+    need(!menus.length, 'A Studio menu is still open. Close it and observe the original canvas again');
+    return verifyCleanupOnly ? {
+      ...bound.outcome, cleanupComplete: true, message: bound.outcome.message + ' Menu closure is now confirmed.',
+    } : bound.outcome;
+  }
 
   const nodes = diagram.FNodes?.FCollection;
   need(Array.isArray(nodes), 'The native node inventory is unavailable');
@@ -71,9 +85,11 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
     const href = image?.getAttribute('href') ?? image?.getAttribute('xlink:href') ?? '';
     const path = href.startsWith(location.origin + '/') ? href.slice(location.origin.length) : href;
     const icon = /^\/(?!\/)(?:[^?#]*\/)?bg\/app\/css\/images\/ports\/([a-z0-9_]{1,96}\.svg)(?:[?#].*)?$/.exec(path)?.[1] ?? null;
-    const markers = /^(optional_)?(input|output)_(table|variable|datatree|connection)_(error|warning|inactive|active)(_no_automapping)?\.svg$/.exec(icon);
+    const markers = /^(optional_)?(input|output)_(table|variable|datatree|connection)_(error|warning|inactive|active|hover)(_no_automapping)?\.svg$/.exec(icon);
     const iconKind = {table: 'table', variable: 'variables', datatree: 'tree', connection: 'connection'}[markers?.[3]];
-    const known = markers && markers[2] === direction && iconKind === kind && (direction === 'input' || !markers[1]);
+    const matchesPort = markers && markers[2] === direction && iconKind === kind && (direction === 'input' || !markers[1]);
+    const known = matchesPort && markers[4] !== 'hover';
+    const hovered = matchesPort && markers[4] === 'hover' && !markers[1] && !markers[5];
     const inactiveSpecial = (kind === 'add' && icon === 'add_inactive.svg')
       || (port.FSubType === 9 && icon === 'orderport_inactive.svg');
     const status = known ? markers[4] : inactiveSpecial ? 'inactive' : null;
@@ -89,7 +105,7 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
       svg_size: image ? size(Number(image.getAttribute('width')), Number(image.getAttribute('height'))) : null,
       rendered_size: box ? size(box.width, box.height) : null,
     };
-    return {port, shape, box, info, ordinary: Boolean(known)};
+    return {port, shape, box, info, ordinary: Boolean(known), hovered};
   };
   const targetPoint = ({port, shape, box}) => {
     const bounds = canvas.getBoundingClientRect();
@@ -112,24 +128,33 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
     const entries = [...nativePorts].map(readPort).filter(Boolean);
     need(entries.length <= 128, 'The node has too many visible ports for this inspection');
     const snapshot = {node_frame: nodeFrame, ports: entries.map(entry => entry.info)};
-    if (!port_suffix) return snapshot;
+    const binding = {operationId, model, canvas, graph, node, nodeCell: node.FCell};
+    if (!port_suffix) {
+      prepare.portsInspection = binding;
+      return snapshot;
+    }
     const target = one(entries.filter(entry => entry.info.suffix === port_suffix), 'visible port suffix');
     confirmTarget(target);
     const point = targetPoint(target);
     prepare.portsInspection = {
-      operationId, model, canvas, node, nodeCell: node.FCell, graph, port: target.port,
-      portCell: target.port.FCell, portId: target.info.port_id, priorTips: new Set(all('.x-tip').filter(shown)),
+      ...binding, port: target.port,
+      portCell: target.port.FCell, portId: target.info.port_id, suffix: target.info.suffix,
+      portType: target.port.FType, portSubtype: target.port.FSubType, priorTips: new Set(all('.x-tip').filter(shown)),
     };
     return {...snapshot, target: target.info, point};
   }
 
-  const bound = prepare.portsInspection;
   need(bound?.operationId === operationId && bound.model === model && bound.graph === graph && bound.canvas === canvas
     && bound.node === node && bound.nodeCell === node.FCell && nativePorts.has(bound.port)
-    && bound.portCell === bound.port.FCell && bound.portId === bound.port.FGuid,
+    && bound.portCell === bound.port.FCell && bound.portId === bound.port.FGuid
+    && bound.port.parent === node && bound.portCell.parent === bound.nodeCell
+    && bound.portType === bound.port.FType && bound.portSubtype === bound.port.FSubType,
   'The original native port or scenario changed');
-  const target = readPort(bound.port);
-  confirmTarget(target);
+  const cleanup = step === 'hide' || step === 'closed';
+  const target = cleanup ? null : readPort(bound.port);
+  if (!cleanup)
+    need(target?.info.suffix === bound.suffix && bound.suffix === port_suffix && (target.ordinary || target.hovered),
+      'The original visible port changed. Verify its exact suffix, direction and kind before retrying');
   if (step === 'point') return targetPoint(target);
   if (step === 'tooltip') {
     const current = targetPoint(target);

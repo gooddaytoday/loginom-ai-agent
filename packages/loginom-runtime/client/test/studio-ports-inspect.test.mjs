@@ -5,7 +5,7 @@ import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
-function fixture() {
+function fixture({loseReply = false} = {}) {
   const ui = createStudioFixture({readOnly: true});
   const prefix = ui.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
   const canvas = ui.addElement(ui.document.body, 'div', {tid: prefix + ';ModelForm;cmpDiagram'});
@@ -30,7 +30,25 @@ function fixture() {
   const runtime = createActionRuntime({
     ...ui.workspaceContext,
     pinned: {actions: new Map(), selectors: new Map()},
-    execute: code => runInNewContext(code)(ui.page),
+    execute: async code => {
+      if (code.includes('function workspaceUiCapability(')) {
+        const tabTid = ui.main.Items.Workspace.getActiveTab().tab.el.dom.getAttribute('data-tid');
+        return {
+          status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1',
+          operation_id: 'observe-ports', phase: 'observed', effect_possible: false, error: null, trace: [],
+          output: {
+            origin: ui.globals.location.origin, loginom_build: '7.4.2', authenticated: true,
+            workflow_ref: {tab_tid: tabTid, prefix: 'MF;TF-' + tabTid.split('-').at(-1)}, ui: {elements: []},
+          },
+        };
+      }
+      const outcome = await runInNewContext(code)(ui.page);
+      if (loseReply && code.includes('function browserReceipt(') && !code.includes('"receipt_read":true')) {
+        loseReply = false;
+        throw Error('Fixture reply lost');
+      }
+      return outcome;
+    },
   });
   function addPort(suffix, subtype, asset, x, direction = 0) {
     const port = {FGuid: suffix, parent: node, FType: direction, FSubType: subtype, FCell: {parent: node.FCell}};
@@ -50,10 +68,10 @@ function fixture() {
       operation_id: 'ports-inspect-1', document_id: 'doc-1', workflow_id: 'wf-1', node_id: 'node-1', ...fields,
     });
   }
-  return {...ui, canvas, model, graph, nodes, node, layer, nodeTid, addPort, run, gestures};
+  return {...ui, canvas, model, graph, nodes, node, layer, nodeTid, addPort, run, gestures, runtime};
 }
 
-function portMenu(ui, target, items, {tooltip, owner = target.port, opensOnLeft = false} = {}) {
+function portMenu(ui, target, items, {tooltip, hoverIcon, owner = target.port, opensOnLeft = false} = {}) {
   const {port, image} = target;
   const {document, model, graph, gestures} = ui;
   let menu, tip;
@@ -65,6 +83,7 @@ function portMenu(ui, target, items, {tooltip, owner = target.port, opensOnLeft 
   ui.page.mouse.move = async (x, y) => {
     assert.equal(document.elementFromPoint(x, y), image);
     gestures.push('hover');
+    if (hoverIcon) image.attrs.href = '/app/bg/app/css/images/ports/' + hoverIcon + '?v=1';
     if (tooltip) tip = ui.addElement(document.body, 'div', {className: 'x-tip', text: tooltip});
   };
   ui.page.mouse.click = async (x, y, {button = 'left'} = {}) => {
@@ -146,7 +165,7 @@ test('PORTS-13 observes a table input tooltip and left-click absence before read
     ['mniConfigurePort', 'x-menu-item-disabled'],
     ['mniEditPortDisplayName'],
     ['mniShowDataPreview', 'bg-menuitem-main', true],
-  ], {tooltip: 'Обязательный порт'});
+  ], {tooltip: 'Обязательный порт', hoverIcon: 'input_table_hover.svg'});
   const result = await ui.run({port_suffix: 'Input_Data-0'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.menu, {
@@ -158,6 +177,7 @@ test('PORTS-13 observes a table input tooltip and left-click absence before read
     ],
   });
   assert.deepEqual(ui.gestures, ['hover', 'left', 'right', 'hide-owned-menu']);
+  assert.equal(result.output.ports[0].status, 'inactive');
   assert.equal(menu().style.display, 'none');
 });
 
@@ -193,11 +213,13 @@ for (const [suffix, subtype, icon] of [
   test('PORTS-14 observes enabled main Quick Preview on ' + suffix, async () => {
     const ui = fixture();
     const target = ui.addPort(suffix, subtype, icon, 160, 1);
-    portMenu(ui, target, [['mniShowDataPreview', 'bg-menuitem-main']]);
+    const hoverIcon = icon.replace('_warning.svg', '_hover.svg');
+    portMenu(ui, target, [['mniShowDataPreview', 'bg-menuitem-main']], {hoverIcon});
     const result = await ui.run({port_suffix: suffix});
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.deepEqual(result.output.menu.items, [{id: 'mniShowDataPreview', enabled: true, main: true}]);
     assert.equal(result.output.menu.tooltip_optionality, null);
+    assert.equal(result.output.ports[0].status, 'warning');
     assert.deepEqual(ui.gestures, ['hover', 'right', 'hide-owned-menu']);
   });
 }
@@ -207,6 +229,7 @@ for (const [suffix, subtype, icon] of [
   ['Output_Add', 10, 'add_inactive.svg'],
   ['Input_ControlVar', 4, 'input_variable_inactive.svg'],
   ['Input_Data-0', 1, 'unknown.svg'],
+  ['Input_Data-0', 1, 'input_table_hover.svg'],
 ]) {
   test('refuses gestures on an unconfirmed ordinary port ' + suffix, async () => {
     const ui = fixture();
@@ -228,6 +251,31 @@ test('refuses an ambiguous visible suffix before touching either port', async ()
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
   assert.match(result.error.message, /Ambiguous visible port suffix/);
   assert.deepEqual(ui.gestures, []);
+});
+
+test('refuses a different port kind shown after hover before clicking', async () => {
+  const ui = fixture();
+  const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
+  portMenu(ui, target, [], {hoverIcon: 'output_variable_hover.svg'});
+  const result = await ui.run({port_suffix: 'Output_Data-0'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.match(result.error.message, /original visible port changed/);
+  assert.deepEqual(ui.gestures, ['hover']);
+});
+
+test('refuses a substituted native cell even when the hover icon and suffix still match', async () => {
+  const ui = fixture();
+  const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
+  portMenu(ui, target, [], {hoverIcon: 'output_table_hover.svg'});
+  const move = ui.page.mouse.move;
+  ui.page.mouse.move = async (...args) => {
+    await move(...args);
+    target.port.FCell = {...target.port.FCell};
+  };
+  const result = await ui.run({port_suffix: 'Output_Data-0'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.match(result.error.message, /original native port or scenario changed/);
+  assert.deepEqual(ui.gestures, ['hover']);
 });
 
 for (const [kind, overlay, reason] of [
@@ -271,6 +319,23 @@ test('dismisses the owned menu and stops if a single left click unexpectedly ope
   assert.deepEqual(ui.gestures, ['hover', 'left', 'hide-owned-menu']);
 });
 
+test('dismisses only the owned menu when the icon changes again after right click', async () => {
+  const ui = fixture();
+  const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
+  const menu = portMenu(ui, target, [['mniShowDataPreview']], {hoverIcon: 'output_table_hover.svg'});
+  const click = ui.page.mouse.click;
+  ui.page.mouse.click = async (...args) => {
+    await click(...args);
+    target.image.attrs.href = '/app/bg/app/css/images/ports/unknown.svg';
+  };
+  const result = await ui.run({port_suffix: 'Output_Data-0'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.match(result.error.message, /original visible port changed/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(menu().checkVisibility(), false);
+  assert.deepEqual(ui.gestures, ['hover', 'right', 'hide-owned-menu']);
+});
+
 test('stops after hover when the prepared native workflow changes', async () => {
   const ui = fixture();
   const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
@@ -284,4 +349,82 @@ test('stops after hover when the prepared native workflow changes', async () => 
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
   assert.match(result.error.message, /active Studio workflow changed/);
   assert.deepEqual(ui.gestures, ['hover']);
+});
+
+test('recovers a tab-switch refusal only after returning to the prepared canvas with the menu closed', async () => {
+  const ui = fixture();
+  const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
+  const menu = portMenu(ui, target, [['mniShowDataPreview']]);
+  const otherTab = ui.addElement(ui.document.body, 'div', {tid: 'MF;Workspace;t.br;tb-2', className: 'x-tab'});
+  const workspace = ui.main.Items.Workspace;
+  const click = ui.page.mouse.click;
+  ui.page.mouse.click = async (...args) => {
+    await click(...args);
+    ui.tab.className = 'x-tab';
+    otherTab.className = 'x-tab x-tab-active';
+    workspace.getActiveTab = () => ({tab: {el: {dom: otherTab}}, Controller: {}});
+    menu().style.display = 'none';
+  };
+  const result = await ui.run({port_suffix: 'Output_Data-0'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, false);
+  assert.match(result.error.message, /original Studio session is unavailable/);
+  assert.deepEqual(ui.gestures, ['hover', 'right']);
+
+  const inspect = () => ui.runtime.inspect({operationId: result.operation_id});
+  const held = await inspect();
+  assert.equal(held.output.state, 'pending');
+  assert.deepEqual(held.output.recovery_options, ['accept_observed_state']);
+  const observe = async () => {
+    const observation = await ui.runtime.observe({scope: 'roots'});
+    assert.equal(observation.status, 'SUCCEEDED', JSON.stringify(observation));
+    assert.ok(observation.output.workflow_ref, JSON.stringify(observation));
+    return observation;
+  };
+  const recover = (observation, recoveryOperationId) => ui.runtime.recover(result.operation_id, {
+    strategy: 'accept_observed_state', observationId: observation.output.observation_id, recoveryOperationId,
+  });
+  const wrongTab = await observe();
+  assert.equal(wrongTab.output.workflow_ref.tab_tid, otherTab.getAttribute('data-tid'));
+  await assert.rejects(() => recover(wrongTab, 'other-tab'), /Observe the original module tab/);
+
+  otherTab.className = 'x-tab';
+  ui.tab.className = 'x-tab x-tab-active';
+  workspace.getActiveTab = () => ui.card;
+  menu().style.display = '';
+  const originalTab = await observe();
+  await assert.rejects(() => recover(originalTab, 'still-open'), /menu.*open/i);
+  assert.equal(menu().checkVisibility(), true);
+  const foreign = ui.addElement(ui.document.body, 'div', {tid: 'mn', className: 'x-menu'});
+  await assert.rejects(() => recover(originalTab, 'ambiguous'), /menu.*open/i);
+  assert.equal(foreign.checkVisibility(), true);
+  assert.equal((await inspect()).output.state, 'pending');
+  await assert.rejects(() => ui.run({operation_id: 'next-inspection'}), /pending Dock operation/);
+
+  menu().style.display = 'none';
+  foreign.remove();
+  const recovered = await recover(await observe(), 'menu-closed');
+  assert.equal(recovered.operation_id, result.operation_id);
+  assert.equal(recovered.status, 'NOT_APPLIED');
+  assert.equal(recovered.effect_possible, false);
+  assert.equal(recovered.cleanup_complete, true);
+  assert.equal(recovered.error.code, result.error.code);
+  assert.match(recovered.error.message, /original Studio session is unavailable/);
+  assert.equal((await inspect()).output.state, 'resolved');
+  assert.equal((await ui.run({operation_id: 'next-inspection'})).status, 'SUCCEEDED');
+  assert.deepEqual(ui.gestures, ['hover', 'right']);
+});
+
+test('inspection reconciles a lost successful reply without repeating the menu probe', async () => {
+  const ui = fixture({loseReply: true});
+  const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
+  portMenu(ui, target, [['mniShowDataPreview']], {hoverIcon: 'output_table_hover.svg'});
+  const result = await ui.run({port_suffix: 'Output_Data-0'});
+  assert.equal(result.status, 'AMBIGUOUS');
+  const inspected = await ui.runtime.inspect({operationId: result.operation_id});
+  assert.equal(inspected.output.state, 'resolved', JSON.stringify(inspected));
+  assert.equal(inspected.output.outcome.status, 'SUCCEEDED');
+  assert.deepEqual(inspected.output.outcome.output.menu.items, [{id: 'mniShowDataPreview', enabled: true, main: false}]);
+  assert.deepEqual(ui.gestures, ['hover', 'right', 'hide-owned-menu']);
 });

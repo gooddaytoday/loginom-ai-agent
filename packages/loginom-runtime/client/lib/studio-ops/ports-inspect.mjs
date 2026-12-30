@@ -4,10 +4,12 @@ import {
   prepareStudioScenario,
   makeStudioBrowserCode,
   makeStudioReceipt,
+  makeStudioVerifyCode,
 } from './shared-browser.mjs';
 import {portsInspectSurface} from './ports-inspect-browser.mjs';
 
 const actionKey = 'scenario.ports.inspect';
+const browserArgs = [portsInspectSurface, makeStudioReceipt, actionKey];
 const id = description => ({...STUDIO_ID_SCHEMA, description});
 const identity = {
   document_id: id('Document identifier returned by workspace preparation.'),
@@ -81,7 +83,8 @@ export const portsInspectOp = {
       throw Error(error.message + '. Run dock_prepare for the active scenario and use its current document and workflow IDs.');
     }
   },
-  browserCode: task => makeStudioBrowserCode(runPortsInspect, task, portsInspectSurface, makeStudioReceipt, actionKey),
+  browserCode: task => makeStudioBrowserCode(runPortsInspect, task, ...browserArgs),
+  verifyCode: task => makeStudioVerifyCode(runPortsInspect, task, ...browserArgs),
   validateReceipt({parameters}, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
     const {menu, ports} = outcome.output;
@@ -96,9 +99,13 @@ export const portsInspectOp = {
 
 async function runPortsInspect(page, task, runtime, poll, evaluate, surface, receipt, actionKey) {
   const {port_suffix, ...identity} = task.parameters;
-  const read = (step, point) => evaluate(page, task, runtime, surface, {
-    step, point, node_id: identity.node_id, port_suffix, operationId: task.operationId, source: task.sourceOperation,
+  const read = (step, extra) => evaluate(page, task, runtime, surface, {
+    step, node_id: identity.node_id, port_suffix, operationId: task.operationId, source: task.sourceOperation, ...extra,
   });
+  if (task.verifyOnly) {
+    const outcome = await read('verify', {verifyCleanupOnly: task.verifyCleanupOnly});
+    return receipt(task, {actionKey, ...outcome});
+  }
   const reason = error => String(error?.message ?? error).split('\n', 1)[0].replace(/^page\.evaluate: (?:Error: )?/, '');
   const refuse = (message, cleanupComplete) => ({
     status: 'NOT_APPLIED', code: 'PORTS_INSPECT_UNAVAILABLE', cleanupComplete,
@@ -108,12 +115,12 @@ async function runPortsInspect(page, task, runtime, poll, evaluate, surface, rec
     await read('hide');
     await poll(page, task.deadline, () => read('closed'), {label: 'closure of the inspected port menu'});
   };
-  let bound = false;
+  let observed = false;
   let cleanupComplete = true;
   let outcome;
   try {
     const {target, point, ...snapshot} = await read('observe');
-    bound = Boolean(target);
+    observed = true;
     let menu = null;
     if (target) {
       await page.mouse.move(point.x, point.y);
@@ -121,7 +128,7 @@ async function runPortsInspect(page, task, runtime, poll, evaluate, surface, rec
       if (target.direction === 'input') {
         const until = Date.now() + 1_000;
         ({tooltip} = await poll(page, task.deadline - 2_500, async () => {
-          const value = await read('tooltip', point);
+          const value = await read('tooltip', {point});
           return value || Date.now() >= until ? {tooltip: value} : null;
         }, {label: 'the target input tooltip observation'}));
       }
@@ -159,17 +166,18 @@ async function runPortsInspect(page, task, runtime, poll, evaluate, surface, rec
         await closeMenu();
         cleanupComplete = true;
       } catch (cleanupError) {
-        message += ' Menu cleanup could not be confirmed. ' + reason(cleanupError) + '.';
+        message += ' Menu cleanup could not be confirmed. ' + reason(cleanupError) + '.'
+          + ' Return to the original prepared canvas and close any open menu. Inspect the original operation, observe the workspace and recover with accept_observed_state.';
       }
     }
     outcome = refuse(message, cleanupComplete);
   }
-  if (bound) {
+  if (observed) {
     try {
-      await read('release');
+      await read('finish', {outcome});
     } catch (error) {
       outcome = refuse((outcome.message ? outcome.message + ' ' : '') +
-        'The inspection context could not be released. Reopen or prepare the scenario again. ' + reason(error), cleanupComplete);
+        'The inspection result could not be retained in the prepared canvas. ' + reason(error), cleanupComplete);
     }
   }
   return receipt(task, {actionKey, ...outcome});
