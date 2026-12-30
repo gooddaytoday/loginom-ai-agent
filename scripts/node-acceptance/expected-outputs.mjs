@@ -1,4 +1,5 @@
 import {sameJsonValues,sameRestEchoValues} from './tree-conversion.mjs';
+import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {calculatorConfigurationReadback} from '../../packages/loginom-runtime/client/lib/calculator-readback.mjs';
 import {alignReadSchema,NODE_READ_MODE} from '../../packages/loginom-runtime/client/lib/node-read-contract.mjs';
@@ -570,7 +571,7 @@ export function verifyColdReferenceGraph(graph,native,expected){
  return nodes;
 }
 
-export function verifyReferenceTable(observed,execution,node,want,portGuid){
+function verifiedReferencePort(observed,execution,node,portGuid){
  const port=observed?.output;
  need(observed?.verified===true&&observed.cleanup_complete===true&&observed.node_context?.verified===true
   &&sameReferenceOwner(observed.node_context,node),'REFERENCE_PORT_OWNER');
@@ -578,17 +579,22 @@ export function verifyReferenceTable(observed,execution,node,want,portGuid){
   &&evidenceId(execution.execution_id)&&evidenceId(execution.process_id)&&evidenceId(execution.process_record_id)
   &&port?.execution_id===execution.execution_id&&port.fresh===true
   &&port.freshness_basis==='completed_execution_port_source','REFERENCE_PORT_EXECUTION');
- need(port.port===0&&evidenceId(port.port_guid)&&(portGuid===undefined||port.port_guid===portGuid)
-  &&port.sample_complete===true&&port.sample_rows===port.row_count&&port.precision?.numbers_verified===true
-  &&Array.isArray(port.sample)&&port.sample.every(row=>Array.isArray(row)&&row.length===want.columns.length
-   &&row.every(cell=>cell?.is_null===false&&cell.precision==='exact_integer'))
-  &&Array.isArray(port.precision.limitations)&&port.precision.limitations.length===0
-  &&matchesExpectedOutput(port,want),'REFERENCE_PORT_CONTENT');
+ need(port.port===0&&evidenceId(port.port_guid)&&(portGuid===undefined||port.port_guid===portGuid),'REFERENCE_PORT_CONTENT');
  if(port.window_binding){
   need(sameReferenceOwner(port.window_binding,node)
    &&['execution_id','process_id','process_record_id'].every(key=>port.window_binding[key]===execution[key]),
   'REFERENCE_PORT_EXECUTION');
  }
+ return port;
+}
+
+export function verifyReferenceTable(observed,execution,node,want,portGuid){
+ const port=verifiedReferencePort(observed,execution,node,portGuid);
+ need(port.sample_complete===true&&port.sample_rows===port.row_count&&port.precision?.numbers_verified===true
+  &&Array.isArray(port.sample)&&port.sample.every(row=>Array.isArray(row)&&row.length===want.columns.length
+   &&row.every(cell=>cell?.is_null===false&&cell.precision==='exact_integer'))
+  &&Array.isArray(port.precision.limitations)&&port.precision.limitations.length===0
+  &&matchesExpectedOutput(port,want),'REFERENCE_PORT_CONTENT');
  return port;
 }
 
@@ -610,6 +616,56 @@ function referenceLaunches(entries){
     &&outcome.cleanup_complete===true,'REFERENCE_LAUNCH_UNCONFIRMED');
    return [step];
   });
+}
+
+function verifyReferenceComments(events,replies,launch,owners,sources,name){
+ const {document_id,workflow_id}=owners.reference;
+ const sameWorkflow=value=>value?.document_id===document_id&&value.workflow_id===workflow_id;
+ const roles=new Map(['primary','control'].map(role=>[owners[role].node_id,role]));
+ const admitted=new Map(),comments=new Map();
+ for(let index=0;index<launch.index;index++){
+  const {operation_id,action_key,phase,parameters,outcome}=events[index];
+  if(action_key!=='scenario.notes'||!sameWorkflow(parameters)||!evidenceId(operation_id))continue;
+  const {action,node_id}=parameters;
+  const reading=action==='read';
+  if(!reading&&(!roles.has(node_id)||!['comment_set','comment_delete'].includes(action)))continue;
+  if(phase==='studio_op_admitted'){
+   admitted.set(operation_id,{action,node_id,previous:comments.get(node_id)});
+   if(!reading)comments.delete(node_id);
+   continue;
+  }
+  const prior=admitted.get(operation_id);
+  if(phase!=='studio_op_completed'||prior?.action!==action||prior.node_id!==node_id
+   ||outcome?.operation_id!==operation_id||outcome.action_key!==action_key||outcome.cleanup_complete!==true)continue;
+  admitted.delete(operation_id);
+  if(outcome.status==='NOT_APPLIED'&&outcome.effect_possible===false){
+   if(prior.previous)comments.set(node_id,prior.previous);
+   continue;
+  }
+  if(action==='comment_delete'||outcome.status!=='SUCCEEDED'||outcome.effect_possible!==(action==='comment_set'))continue;
+  const {output}=outcome;
+  const notes=replies.find(r=>r.operation_id===operation_id&&r.notes)?.notes;
+  const ids=reading?roles.keys():[node_id];
+  if(reading)comments.clear();
+  if(!sameWorkflow(output)||!sameWorkflow(notes)||output.action!==action||notes.action!==action
+   ||output.package_saved!==false||notes.package_saved!==false)continue;
+  const receiptRows=reading?output.comments:[output.comment];
+  const replyRows=reading?notes.comments:[notes.comment];
+  if(!Array.isArray(receiptRows)||!Array.isArray(replyRows))continue;
+  for(const id of ids){
+   const native=receiptRows.filter(row=>row?.node_id===id);
+   const projected=replyRows.filter(row=>row?.node_id===id);
+   if(native.length===1&&projected.length===1&&native[0].text_length===projected[0].text_length
+    &&native[0].text_truncated===false&&projected[0].text_truncated===false&&evidenceId(projected[0].text_sha256)){
+    comments.set(id,projected[0].text_sha256);
+   }
+  }
+ }
+ for(const [id,role] of roles){
+  need(comments.has(id),'REFERENCE_CALCULATOR_COMMENT_MISSING:'+name+':'+role);
+  need(comments.get(id)===createHash('sha256').update(sources[role].comment).digest('hex'),
+   'REFERENCE_CALCULATOR_COMMENT:'+name+':'+role);
+ }
 }
 
 export function auditReferenceHistory(events,expected,replies,files){
@@ -792,6 +848,7 @@ export function auditReferenceHistory(events,expected,replies,files){
  ]){
   const launch=launches.find(step=>step.operation_id===refCall.id);
   nativeGraph(refCall,launch);
+  verifyReferenceComments(events,replies,launch,owners,checks.sources,name);
   const want=checks.phases[name],source=readback(importCall).source?.source_path;
   const admitted=phase(importCall,'source').source,fixture=files?.[want.input];
   const importFields=importCall.result.configuration.readback.output_mapping?.fields;
@@ -812,21 +869,46 @@ export function auditReferenceHistory(events,expected,replies,files){
   'REFERENCE_EXECUTION_RECEIPT');
   const candidates=calls.filter(c=>(c===refCall||c.index>refCall.completed)&&c.completed<until
    &&c.request.target?.type===referenceType&&sameReferenceOwner(c.result.node,node)&&c.result.output?.ports?.length);
-  let matched;
+  let executePort,matched;
   for(const call of candidates){
    const portReads=call.entries.filter(e=>e.phase==='node_port_output_read'&&e.index>call.index&&e.index<call.completed);
    const observed=portReads[0]?.outcome,ran=phaseReceipt(call,'execute'),readPhase=phaseReceipt(call,'read');
    const receipt=ran.receipt.value,read=readPhase.receipt.value;
+   const output=call.result.output;
    need(portReads.length===1&&ran.index<portReads[0].index&&portReads[0].index<readPhase.index
-    &&call.result.output.ports.length===1&&call.result.output.status==='complete'
+    &&output.ports.length===1&&read.status===output.status
     &&matchesPortReceipt(call,observed?.output)
+    &&call.result.execution?.status==='completed'
     &&call.result.execution?.execution_id===receipt.execution_id
-    &&call.result.output.execution_id===receipt.execution_id
-    &&read.execution_id===receipt.execution_id&&isDeepStrictEqual(read.ports,call.result.output.ports)
-    &&call.result.output.evidence_ref===call.id+':read','REFERENCE_READ_RECEIPT');
+    &&output.execution_id===receipt.execution_id
+    &&read.execution_id===receipt.execution_id&&isDeepStrictEqual(read.ports,output.ports)
+    &&output.evidence_ref===call.id+':read','REFERENCE_READ_RECEIPT');
    need(['execution_id','group_id','process_id','process_record_id'].every(key=>receipt[key]===execution[key]),
     'REFERENCE_PORT_EXECUTION');
-   const port=verifyReferenceTable(observed,receipt,node,{...table,rows:want.reference_rows});
+   if(call===refCall&&output.status==='partial'){
+    executePort=verifiedReferencePort(observed,receipt,node);
+    need(call.request.read?.sample_rows===0&&executePort.sample_complete===false&&executePort.sample_rows===0
+     &&isDeepStrictEqual(executePort.sample,[])&&executePort.row_count===want.reference_rows.length
+     &&Array.isArray(executePort.schema)&&executePort.schema.length===table.columns.length&&columnIndices(executePort,table),
+    'REFERENCE_PORT_CONTENT');
+    continue;
+   }
+   if(call!==refCall){
+    const source=phaseReceipt(call,'source'),done=phaseReceipt(call,'finish');
+    need(executePort&&call.request.mode===NODE_READ_MODE&&call.request.finish==='done'
+     &&call.request.parameters?.execution_policy==='existing'
+     &&call.request.target.kind==='existing'&&sameReferenceOwner(call.request.target.ref,node)
+     &&call.request.parameters.source_operation_id===refCall.id
+     &&source.receipt.value.source_kind==='completed_local_node'&&source.receipt.value.source_operation_id===refCall.id
+     &&isDeepStrictEqual(call.request.parameters.schemas,[{port:0,schema:refCall.result.output.ports[0].schema}])
+     &&source.index<done.index&&done.index<ran.index&&done.receipt.value.mode==='done'
+     &&done.receipt.value.execution_started===false&&done.receipt.value.settings_applied===false
+     &&done.receipt.value.execution_id===execution.execution_id,'REFERENCE_READ_RECEIPT');
+   }
+   need(output.status==='complete','REFERENCE_READ_RECEIPT');
+   const port=verifyReferenceTable(observed,receipt,node,{...table,rows:want.reference_rows},executePort?.port_guid);
+   if(call===refCall)executePort=port;
+   else need(isDeepStrictEqual(port.schema,executePort.schema),'REFERENCE_PORT_CONTENT');
    matched={operation_id:call.id,port_guid:port.port_guid,execution_id:receipt.execution_id,
     group_id:receipt.group_id,process_record_id:receipt.process_record_id};
   }

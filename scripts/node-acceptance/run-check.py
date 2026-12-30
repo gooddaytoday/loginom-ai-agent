@@ -1680,6 +1680,45 @@ def model_replies(events):
     return replies
 
 
+def reference_replies(events, replies, spec, package):
+    note_lines = {line for line, event in events
+                  if event.get('part', {}).get('tool') == 'loginom_dock_scenario_notes'}
+
+    def comment_digest(comment):
+        if (not isinstance(comment, dict) or not isinstance(comment.get('text'), str)
+                or comment.get('text_truncated') is not False):
+            return None
+        text = comment['text']
+        if comment.get('text_length') != len(text.encode('utf-16-le', errors='surrogatepass')) // 2:
+            return None
+        try:
+            digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
+        except UnicodeEncodeError:
+            return None
+        return dict(node_id=comment.get('node_id'), text_length=comment['text_length'],
+                    text_truncated=False, text_sha256=digest)
+
+    result = []
+    for line, reply in replies:
+        record = dict(line=line, operation_id=reply.get('operation_id'),
+                      save_requested=reply.get('action_key') in ('package.save_checkpoint', 'package.save_as'),
+                      save_confirmed=save_confirmed(spec, reply, package))
+        output = reply.get('output')
+        # The durable journal removes note text. Keep only the observed text's
+        # digest and bind it to the journal receipt in the phase audit.
+        if (line in note_lines and reply.get('action_key') == 'scenario.notes'
+                and reply.get('status') == 'SUCCEEDED' and reply.get('cleanup_complete') is True
+                and isinstance(output, dict) and output.get('action') in ('comment_set', 'read')):
+            notes = {key: output.get(key) for key in ('document_id', 'workflow_id', 'action', 'package_saved')}
+            if output['action'] == 'comment_set':
+                notes['comment'] = comment_digest(output.get('comment'))
+            elif isinstance(output.get('comments'), list):
+                notes['comments'] = [comment_digest(row) for row in output['comments']]
+            record['notes'] = notes
+        result.append(record)
+    return result
+
+
 def check_node_delete(events, refused):
     # Every model deletion reply, including tool errors, is part of the verdict.
     deletes = []
@@ -4575,12 +4614,7 @@ class Runner:
                 self.current['execnode_warm'] = check_execnode_warm(expected, profile, build / 'resources/loginom/bin/node')
             if spec.get('reference_stage1'):
                 write(folder / 'reference-events.json', load_execution_events(profile, 'REFERENCE'))
-                write(folder / 'reference-replies.json', [
-                    dict(line=line, operation_id=reply.get('operation_id'),
-                         save_requested=reply.get('action_key') in ('package.save_checkpoint', 'package.save_as'),
-                         save_confirmed=save_confirmed(spec, reply, package))
-                    for line, reply in replies
-                ])
+                write(folder / 'reference-replies.json', reference_replies(events, replies, spec, package))
                 self.phase('reference-oracle', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/expected-outputs.mjs',
                     case, folder / 'expected.json', folder / 'reference-events.json', folder / 'reference-replies.json',
                     src.parents[1] / 'fixtures/manifest.json'], folder, timeout=60)

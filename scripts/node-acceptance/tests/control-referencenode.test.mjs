@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {
@@ -60,15 +61,44 @@ function owner(node_id,document_id='warm'){
   return {document_id,workflow_id:'flow',node_id};
 }
 
-function history({enrich=false,savedSchema=false}={}){
+function history({enrich=false,savedSchema=false,summary=false,swappedPhase,noteRead=false}={}){
   const events=[],replies=[];
   const table=expected.outputs[0];
   const schema=table.columns.map((field,index)=>({index,...field}));
   const savedFields=schema.map((field,index)=>({
     ...field,record_id:'field-'+index,data_kind:index===0?'Дискретный':'Непрерывный',
   }));
+  const setComments=(stage,swapped=false)=>{
+    const observed=[];
+    for(const [role,other] of [['primary','control'],['control','primary']]){
+      const {document_id,workflow_id,node_id}=owner(role);
+      const operation_id='comment-'+stage+'-'+role,action_key='scenario.notes';
+      const parameters={document_id,workflow_id,action:'comment_set',node_id};
+      const text=expected.reference_checks.sources[swapped?other:role].comment;
+      const comment={node_id,text_length:text.length,text_truncated:false};
+      const delivered={...comment,text_sha256:createHash('sha256').update(text).digest('hex')};
+      observed.push({comment,delivered});
+      if(noteRead)continue;
+      const output={document_id,workflow_id,action:'comment_set',package_saved:false,comment};
+      events.push({operation_id,action_key,phase:'studio_op_admitted',parameters});
+      events.push({operation_id,action_key,phase:'studio_op_completed',parameters,
+        outcome:{operation_id,action_key,status:'SUCCEEDED',cleanup_complete:true,effect_possible:true,output}});
+      replies.push({operation_id,line:replies.length+1,notes:{...output,
+        comment:delivered}});
+    }
+    if(noteRead){
+      const {document_id,workflow_id}=owner('reference');
+      const operation_id='notes-'+stage,action_key='scenario.notes';
+      const parameters={document_id,workflow_id,action:'read'};
+      const output={document_id,workflow_id,action:'read',package_saved:false,comments:observed.map(row=>row.comment)};
+      events.push({operation_id,action_key,phase:'studio_op_admitted',parameters});
+      events.push({operation_id,action_key,phase:'studio_op_completed',parameters,
+        outcome:{operation_id,action_key,status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,output}});
+      replies.push({operation_id,line:replies.length+1,notes:{...output,comments:observed.map(row=>row.delivered)}});
+    }
+  };
   let retainedReferenceSchema;
-  const operation=(id,type,role,{readback,parameters={},inputs=[],rows,group,existing=false}={})=>{
+  const operation=(id,type,role,{readback,parameters={},inputs=[],rows,group,existing=false,sourceId}={})=>{
     const node=owner(role),context={...node,verified:true};
     const event=(phase,fields)=>events.push({phase,operation_id:id,...fields});
     const request={
@@ -79,6 +109,14 @@ function history({enrich=false,savedSchema=false}={}){
       request.mode=NODE_READ_MODE;
       request.parameters={source_operation_id:'reference-r01',execution_policy:'execute',
         schemas:[{port:0,schema:structuredClone(retainedReferenceSchema)}]};
+    }
+    if(group)request.read={ports:[0],sample_rows:summary&&!sourceId?0:rows.length};
+    if(sourceId){
+      const source=events.find(e=>e.operation_id===sourceId&&e.phase==='node_checkpoint').result;
+      request.finish='done';
+      request.mode=NODE_READ_MODE;
+      request.parameters={source_operation_id:sourceId,execution_policy:'existing',
+        schemas:source.output.ports.map(({port,schema})=>({port,schema:structuredClone(schema)}))};
     }
     event('node_apply_prepared',{request});
     const phases=[];
@@ -94,7 +132,7 @@ function history({enrich=false,savedSchema=false}={}){
       complete('source',{source:{destination,...files[fixture]}});
     }
     if(request.mode===NODE_READ_MODE)complete('source',{
-      source_kind:'completed_local_node',source_operation_id:'reference-r01',
+      source_kind:'completed_local_node',source_operation_id:request.parameters.source_operation_id,
     });
     const graph=coldEvidence('warm').graph;
     if(id==='reference-r01')graph.nodes[0].outputs=[];
@@ -125,15 +163,18 @@ function history({enrich=false,savedSchema=false}={}){
     if(group){
       const execution_id='warm:root:'+group,process_id=group+'.2';
       const internal_operation_id=id+':launch';
-      event('node_step_prepared',{internal_operation_id,action:{verb:'execute_graph_node'}});
-      event('node_step_completed',{internal_operation_id,outcome:{operation_id:internal_operation_id,status:'SUCCEEDED',cleanup_complete:true,
-        trace:[{event:'ui_gesture_applied',verb:'execute_graph_node'}]}});
-      complete('finish',{execution_id,execution_started:true});
+      if(!sourceId){
+        event('node_step_prepared',{internal_operation_id,action:{verb:'execute_graph_node'}});
+        event('node_step_completed',{internal_operation_id,outcome:{operation_id:internal_operation_id,status:'SUCCEEDED',cleanup_complete:true,
+          trace:[{event:'ui_gesture_applied',verb:'execute_graph_node'}]}});
+      }
+      complete('finish',{execution_id,execution_started:!sourceId,...(sourceId?{mode:'done',settings_applied:false}:{})});
       complete('execute',{status:'completed',owner_verified:true,execution_id,group_id:String(group),
         process_id,process_record_id:'process-'+process_id});
+      const sample=rows.slice(0,request.read.sample_rows);
       const port={port:0,port_guid:'reference-port',execution_id,fresh:true,freshness_basis:'completed_execution_port_source',
-        schema,sample_complete:true,row_count:rows.length,sample_rows:rows.length,
-        precision:{numbers_verified:true,limitations:[]},sample:rows.map(row=>table.columns.map(c=>({
+        schema,sample_complete:sample.length===rows.length,row_count:rows.length,sample_rows:sample.length,
+        precision:{numbers_verified:true,limitations:[]},sample:sample.map(row=>table.columns.map(c=>({
           type:c.type,precision:'exact_integer',is_null:false,value:String(row[c.name]),
         })))};
       event('node_port_output_read',{outcome:{verified:true,cleanup_complete:true,node_context:context,output:structuredClone(port)}});
@@ -142,8 +183,9 @@ function history({enrich=false,savedSchema=false}={}){
       const saved=request.parameters.schemas?.[0].schema??retained;
       const returnedPort=enrich?{...port,schema:alignReadSchema(port.schema,saved)}:port;
       if(id==='reference-r01')retainedReferenceSchema=returnedPort.schema;
-      result.output={status:'complete',execution_id,
-        evidence_ref:complete('read',{execution_id,ports:[returnedPort]}),ports:[returnedPort]};
+      const status=port.sample_complete?'complete':'partial';
+      result.output={status,execution_id,
+        evidence_ref:complete('read',{status,execution_id,ports:[returnedPort]}),ports:[returnedPort]};
     }
     result.phases=phases.map(({phase,receipt_id,status})=>({phase,receipt_id,status}));
     event('node_checkpoint',{result});
@@ -158,10 +200,15 @@ function history({enrich=false,savedSchema=false}={}){
     if(index===0)for(const role of ['primary','control']){
       operation('configure-'+role,'transform.calculator',role,{inputs:[{input:0,output:0,source:owner('import')}]});
     }
+    if(index===0||swappedPhase===name)setComments(name,swappedPhase===name);
     operation('reference-'+name,'control.reference_node','reference',{group:index+1,existing:index>0,
       ...(index===0?{parameters:{source_ref:owner('primary')},readback:{kind:'reference_node',mode:'local_table',
         source_ref:owner('primary'),input_port_count:0,output_mapping_editable:false}}:{}),
       rows:phase.reference_rows});
+    if(summary)operation('read-'+name,'control.reference_node','reference',{
+      group:index+1,existing:true,sourceId:'reference-'+name,rows:phase.reference_rows,
+    });
+    if(swappedPhase===name)setComments('restore-'+name);
   }
   events.push({phase:'completed',operation_id:'save',action_key:'package.save_as',outcome:{
     status:'SUCCEEDED',cleanup_complete:true,output:{package_ref:{path:expected.package_path}},
@@ -176,6 +223,78 @@ test('both phases accept complete native reads from the only executed node, the 
   assert.equal(proof.status,'PASS');
   assert.deepEqual(Object.keys(proof.phases),['r01','r02']);
   assert.deepEqual(Object.keys(proof.phases.r02.reads),['reference']);
+});
+
+test('each Execute summary can be followed by a full native read of the same execution',()=>{
+  const {events,replies}=history({summary:true,enrich:true});
+  const proof=auditReferenceHistory(events,expected,replies,files);
+  assert.equal(proof.status,'PASS');
+  for(const name of ['r01','r02'])assert.equal(proof.phases[name].reads.reference.operation_id,'read-'+name);
+});
+
+test('a summary without a full read in its phase does not count',()=>{
+  const {events,replies}=history({summary:true});
+  const read=events.filter(e=>e.operation_id==='read-r01');
+  const rest=events.filter(e=>e.operation_id!=='read-r01');
+  for(const journal of [rest,[...rest.slice(0,-1),...read,rest.at(-1)]]){
+    assert.throws(()=>auditReferenceHistory(journal,expected,replies,files),/REFERENCE_PHASE_READ_MISSING:r01/);
+  }
+});
+
+for(const [fault,detail,substitute] of [
+  ['execution','PORT_EXECUTION',({execute})=>{execute.process_record_id='other-process';}],
+  ['source operation','READ_RECEIPT',({request,source})=>{
+    request.parameters.source_operation_id=source.source_operation_id='reference-r01';
+  }],
+  ['port identity','PORT_CONTENT',({ports})=>{for(const port of ports)port.port_guid='foreign-port';}],
+  ['native schema','PORT_CONTENT',({ports})=>{
+    for(const port of ports)port.schema=port.schema.map((field,index)=>index===0?{...field,data_kind:'Непрерывный'}:field);
+  }],
+  ['port receipt','PHASE_RECEIPT',({read})=>{read.receipt_id='reference-r01:read';}],
+]){
+  test('a full read after a summary refuses substituted '+fault,()=>{
+    const {events,replies}=history({summary:true});
+    const entries=events.filter(e=>e.operation_id==='read-r02');
+    const phase=name=>entries.find(e=>e.receipt?.phase===name).receipt;
+    const read=phase('read');
+    const result=entries.find(e=>e.phase==='node_checkpoint').result;
+    const native=entries.find(e=>e.phase==='node_port_output_read').outcome.output;
+    substitute({read,request:entries[0].request,execute:phase('execute').value,source:phase('source').value,
+      ports:[native,read.value.ports[0],result.output.ports[0]]});
+    assert.throws(()=>auditReferenceHistory(events,expected,replies,files),new RegExp('REFERENCE_'+detail));
+  });
+}
+
+test('warm audit refuses swapped calculator comments restored before Save in either phase',()=>{
+  for(const name of ['r01','r02']){
+    const {events,replies}=history({swappedPhase:name});
+    assert.throws(()=>auditReferenceHistory(events,expected,replies,files),
+      new RegExp('REFERENCE_CALCULATOR_COMMENT:'+name+':primary'));
+  }
+});
+
+test('a saved comment or a delivered comment without its own native receipt cannot prove a phase',()=>{
+  const {events,replies}=history();
+  const id='comment-r01-control';
+  for(const [journal,delivered] of [
+    [events,replies.filter(r=>r.operation_id!==id)],
+    [events.filter(e=>e.operation_id!==id||e.phase!=='studio_op_completed'),replies],
+  ]){
+    assert.throws(()=>auditReferenceHistory(journal,expected,delivered,files),/REFERENCE_CALCULATOR_COMMENT_MISSING:r01:control/);
+  }
+});
+
+test('a native scenario notes read can establish both calculator comments',()=>{
+  const {events,replies}=history({noteRead:true});
+  assert.equal(auditReferenceHistory(events,expected,replies,files).status,'PASS');
+});
+
+test('a later unconfirmed comment change invalidates earlier native evidence',()=>{
+  const {events,replies}=history();
+  const admitted=events.find(e=>e.operation_id==='comment-r01-control'&&e.phase==='studio_op_admitted');
+  const r02=events.findIndex(e=>e.operation_id==='reference-r02'&&e.phase==='node_apply_prepared');
+  events.splice(r02,0,{...admitted,operation_id:'comment-unconfirmed'});
+  assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_CALCULATOR_COMMENT_MISSING:r02:control/);
 });
 
 test('warm audit refuses matching reference data with the wrong native calculator formula',()=>{
