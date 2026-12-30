@@ -1,3 +1,4 @@
+import {connectionBigQueryOp} from './connection-bigquery.mjs';
 import {connectionCardOp} from './connection-card.mjs';
 import {connectionManageOp} from './connection-manage.mjs';
 import {connectionUiOp} from './connection-ui.mjs';
@@ -13,6 +14,7 @@ import {connectionClickHouseOp} from './connection-clickhouse.mjs';
 
 export const CONNECTIONS_DB_STUDIO_OPS = Object.freeze([
   connectionCardOp,
+  connectionBigQueryOp,
   connectionManageOp,
   connectionUiOp,
   connectionSelectionOp,

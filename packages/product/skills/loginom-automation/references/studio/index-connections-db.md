@@ -13,6 +13,7 @@ Use `UTF8` or `WIN1251` for Cyrillic Deductor Warehouse [Firebird] data even whe
 | Connections workbench | [Inspect the catalog, configure the list, and manage scenario connection nodes](connections-ui.md) |
 | Connection selection | [Inspect selection, menus, drafts, and delete confirmation with cancellation](connections-selection.md) |
 | Connection wizard dialogs | [Inspect and discard blank wizards, handle active warnings, and edit common fields](connections-dialogs.md) |
+| BigQuery | [Read, configure and validate an inactive BigQuery card](connections-bigquery.md) |
 | SQLite | [Use the SQLite connection wizard](connections-sqlite.md) |
 | SQLite inventory/references | [Inspect, link, replace or delete SQLite references and cards](connections-sqlite-manage.md) |
 | PostgreSQL | [Configure, verify, connect, or disconnect a PostgreSQL card with SSL](connections-postgresql.md) |

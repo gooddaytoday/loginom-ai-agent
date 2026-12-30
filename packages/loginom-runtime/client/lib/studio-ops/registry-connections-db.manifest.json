@@ -1,5 +1,11 @@
 [
   {
+    "module": "./connection-bigquery.mjs",
+    "symbol": "connectionBigQueryOp",
+    "tool": "dock_connection_bigquery",
+    "action_key": "connection.bigquery"
+  },
+  {
     "module": "./connection-card.mjs",
     "symbol": "connectionCardOp",
     "tool": "dock_connection_card",
