@@ -26,11 +26,13 @@ Pass changes in `settings`.
 | `connection_string` | Direct entry as `host[:port][:database]`. Exclude credentials and control characters. A single space is preserved literally as an automatic title. |
 | `label_mode`, `title`, `comment` | `auto` or `custom`, title up to 5,000 characters, multiline comment. Supplying `title` selects custom mode. `allow_empty_title: true` allows an empty title (Studio sets `MySQL`). `refresh_title: true` resets a custom title to `MySQL` and keeps custom mode. |
 | `login`, `login_prompt`, `without_client` | Login, whether to prompt, and editable Direct mode (`without_client: true` bypasses the client library). |
-| `system_tables`, `quote_names`, `clear_pool` | Booleans. `clear_pool` cannot be combined with `single_session: true`. |
+| `system_tables`, `quote_names`, `clear_pool` | Booleans. Change `clear_pool` in pool mode. |
 | `wait_timeout_transaction` | Whole seconds, 1 to 31,536,000 (default 30) on writes. Existing out-of-range values such as `0` or `31536001` can still be read. |
-| `single_session`, `busy_timeout`, `connection_timeout` | Boolean and whole seconds, 0 to 2,073,600 (default connect 20). `busy_timeout` is edited only when Studio enables it. Toggling `single_session` updates `clear_pool` and `busy_timeout` in a safe order. |
+| `single_session`, `busy_timeout`, `connection_timeout` | Boolean and whole seconds, 0 to 2,073,600 (default connect 20). `busy_timeout` is edited only when Studio enables it. |
 | `lock_timeout` | `default` (`-1`), `infinite` (`2147483647`), or 1 to 2,147,483,647 seconds. Reads accept `null` when Studio left the field blank. |
 | `ssl` | `use_ssl`, `cert_check_mode` (`disable`, `ca_only`, or `full`), `ca_cert_path`, `client_cert_path`, `client_key_path`. Returned `summary` is read-only. Turning SSL off keeps stored paths. |
+
+For `create` and `update`, Studio locks `clear_pool` when the resulting mode is single-session and keeps the original flag. Create starts with `clear_pool: false`. Changing the flag in that mode returns `MYSQL_POOL_MODE_REQUIRED` before applying settings. To change it and finish in single-session mode, first apply `single_session: false` with the desired `clear_pool`. Then apply `single_session: true` in a separate update. Omitting `clear_pool` or repeating the original value preserves it.
 
 Top-level `connection_dialog` supports `inspect`, `apply`, and `cancel`. Supply both `server` and `database` explicitly for `apply` (use `""` for no database). Rejects empty `server` with nonempty `database` because Studio writes `null:<database>`. For a three-part address (`host:3306:db`), Studio's dialog shows `host` and `3306` and drops the third part; use direct `connection_string` entry instead. Reopening the dialog in the same wizard can retain cancelled edits, so the tool verifies both fields and the resulting address.
 

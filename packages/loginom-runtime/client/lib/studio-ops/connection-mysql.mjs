@@ -241,7 +241,8 @@ export const connectionMySqlOp = {
         (request.allow_empty_title !== undefined && !wizardEdits) ||
         ((request.confirm_delete !== undefined || request.cancel_delete !== undefined) && action !== 'delete') ||
         (action === 'delete' && deleteFlags !== 1) ||
-        (settings?.single_session === true && settings?.clear_pool === true) ||
+        ((action === 'cancel' || action === 'test') &&
+          settings?.single_session === true && settings?.clear_pool === true) ||
         (settings?.login_prompt === true && auth?.password_ref !== undefined) ||
         (dialog && !wizardEdits && !(action === 'read' && dialog.action === 'inspect')) ||
         (dialog?.action === 'inspect' && (dialog.server !== undefined || dialog.database !== undefined)) ||

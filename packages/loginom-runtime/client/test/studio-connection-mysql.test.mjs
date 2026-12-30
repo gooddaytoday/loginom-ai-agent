@@ -48,7 +48,7 @@ const peds = {
 const ped = name => 'ped' + name + ';ValueControl';
 
 function fixture({ status = 0, mode = 'success', policy = false, stuck = false, busyDisabled = false,
-  race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [],
+  race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [], stuckClose = false,
   deletable = true, quickUntested = false, consumers = [], submodels = [],
   visibility = 0, delayedSummary = false, delayedLockTimeout = undefined, fieldAccess = {}, propertyRows, recordExecution } = {}) {
   const f = createStudioFixture(), { document, globals, pkg, workflow, controller, components } = f;
@@ -282,10 +282,12 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
       button(root, 'btnCancel', () => root.remove(), 'Отмена');
     });
     button(wizard, 'btnClose', () => msg('Вы действительно хотите закрыть мастер настройки?',
-      [['yes', 'Да', discard], ['no', 'Нет']]));
+      [['yes', 'Да', () => { if (!stuckClose) discard(); }], ['no', 'Нет']]));
     for (const name of ['btnDone', 'btnExecute']) button(wizard, name, () => {
       if (stuck && name === 'btnDone') return;
       const { password, ...state } = values;
+      // Studio ignores a changed pool flag on Done while single-session mode locks it.
+      if (name === 'btnDone' && state.single_session) state.clear_pool = record.state.clear_pool;
       if (password !== '\x1b'.repeat(8)) submitted.wizard = password;
       record.state = state;
       record.ssl = sslValues;
@@ -791,6 +793,138 @@ test('handles active card deactivation warning and late race without clicking gl
   assert.ok(![...raced.clicks, ...active.clicks].includes('msgbox;tlb;no'));
 });
 
+test('refuses a conflicting MySQL create before adding a card', async () => {
+  const f = fixture({ empty: true });
+  const result = await f.run('create', { settings: { single_session: true, clear_pool: true } });
+
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error?.code, 'MYSQL_POOL_MODE_REQUIRED');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.records, []);
+  assert.ok(!f.clicks.some(tid => tid.endsWith('>MySQL;TreeText') || tid.endsWith(';btnDone')));
+});
+
+test('refuses clearing the stored pool flag while enabling single-session mode', async () => {
+  const f = fixture();
+  f.base.state.clear_pool = true;
+  const before = { ...f.base.state };
+
+  const result = await f.run('update', {
+    label: 'Example MySQL', settings: { single_session: true, clear_pool: false, busy_timeout: 17 },
+  });
+
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error?.code, 'MYSQL_POOL_MODE_REQUIRED');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.ok(f.clicks.some(tid => tid.endsWith(';btnClose')));
+  assert.ok(f.clicks.includes('msgbox;tlb;yes'));
+  assert.ok(!f.clicks.some(tid => tid.endsWith(';btnDone')));
+  assert.deepEqual(f.base.state, before);
+});
+
+test('refuses setting a new pool flag in single-session mode with or without an explicit mode', async () => {
+  for (const settings of [{ clear_pool: true }, { single_session: true, clear_pool: true }]) {
+    const f = fixture();
+    f.base.state.single_session = true;
+    const before = { ...f.base.state };
+
+    const result = await f.run('update', { label: 'Example MySQL', settings });
+
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error?.code, 'MYSQL_POOL_MODE_REQUIRED');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.ok(f.clicks.includes('msgbox;tlb;yes'));
+    assert.ok(!f.clicks.some(tid => tid.endsWith(';btnDone')));
+    assert.deepEqual(f.base.state, before);
+  }
+});
+
+test('enables single-session mode with the stored pool flag and allows repeating the flag', async () => {
+  const f = fixture({ busyDisabled: true });
+  const pooled = await f.run('update', { label: 'Example MySQL', settings: { clear_pool: true } });
+  assert.equal(pooled.status, 'SUCCEEDED', JSON.stringify(pooled));
+  assert.equal(pooled.output.settings.single_session, false);
+  assert.equal(pooled.output.settings.clear_pool, true);
+  const clicksBeforeSingleSession = f.clicks.length;
+
+  const enabled = await f.run('update', {
+    label: 'Example MySQL', settings: { single_session: true, busy_timeout: 17 },
+  });
+  assert.equal(enabled.status, 'SUCCEEDED', JSON.stringify(enabled));
+  assert.equal(enabled.output.settings.single_session, true);
+  assert.equal(enabled.output.settings.busy_timeout, 17);
+  assert.equal(enabled.output.settings.clear_pool, true);
+
+  const repeated = await f.run('update', {
+    label: 'Example MySQL', settings: { single_session: true, clear_pool: true, busy_timeout: 18 },
+  });
+  assert.equal(repeated.status, 'SUCCEEDED', JSON.stringify(repeated));
+  assert.equal(repeated.output.settings.clear_pool, true);
+  assert.equal(repeated.output.settings.busy_timeout, 18);
+  assert.ok(!f.clicks.slice(clicksBeforeSingleSession).some(tid => tid.endsWith(';pedClearPoolOnDeactivate;ValueControl;DisplayEl')));
+});
+
+test('cancels a single-session trial and preserves the original pool settings', async () => {
+  const f = fixture();
+  f.base.state.clear_pool = true;
+  const before = { ...f.base.state };
+
+  const result = await f.run('cancel', {
+    label: 'Example MySQL', verify_stay_open: true,
+    settings: { single_session: true, clear_pool: false, busy_timeout: 17 },
+  });
+
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.stayed_open, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.ok(f.clicks.includes('msgbox;tlb;no'));
+  assert.ok(f.clicks.includes('msgbox;tlb;yes'));
+  assert.ok(!f.clicks.some(tid => tid.endsWith(';btnDone')));
+  assert.deepEqual(f.base.state, before);
+});
+
+test('reports confirmed deactivation even when the requested pool edit is refused', async () => {
+  const f = fixture({ status: 1 });
+  f.base.state.clear_pool = true;
+  const before = { ...f.base.state };
+
+  const result = await f.run('update', {
+    label: 'Example MySQL', allow_deactivate: true, settings: { single_session: true, clear_pool: false },
+  });
+
+  assert.equal(result.status, 'FAILED', JSON.stringify(result));
+  assert.equal(result.error?.code, 'MYSQL_POOL_MODE_REQUIRED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.deactivated_for_edit, true);
+  assert.equal(f.base.data.ConnectionStatus, 2);
+  assert.ok(f.clicks.some(tid => tid.endsWith(';btnClose')));
+  assert.ok(!f.clicks.some(tid => tid.endsWith(';btnDone')));
+  assert.deepEqual(f.base.state, before);
+});
+
+test('keeps the pool edit refusal ambiguous when wizard cleanup cannot be confirmed', async () => {
+  const f = fixture({ stuckClose: true });
+  f.base.state.clear_pool = true;
+  const before = { ...f.base.state };
+
+  const result = await f.run('update', {
+    label: 'Example MySQL', settings: { single_session: true, clear_pool: false },
+  });
+
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.error?.code, 'MYSQL_UNCONFIRMED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+  assert.ok(f.clicks.includes('msgbox;tlb;yes'));
+  assert.ok(!f.clicks.some(tid => tid.endsWith(';btnDone')));
+  assert.deepEqual(f.base.state, before);
+});
+
 test('coordinates single_session, clear_pool, and busy_timeout and reports AMBIGUOUS when stuck', async () => {
   const disabled = fixture({ busyDisabled: true });
   const refused = await disabled.run('update', { label: 'Example MySQL', settings: { busy_timeout: 11 } });
@@ -885,7 +1019,6 @@ test('validates selector, ranges, combinations, credentials, and delete flags at
     { settings: { lock_timeout: -1 } },
     { settings: { lock_timeout: 0 } },
     { settings: { lock_timeout: 2147483648 } },
-    { settings: { single_session: true, clear_pool: true } },
     { settings: { connection_string: 'mysql://login:synthetic@db.example.test/db' } },
     { settings: { connection_string: 'host\u001b:db' } },
     { connection_dialog: { action: 'apply', server: 'db.example.test' } },
@@ -896,6 +1029,11 @@ test('validates selector, ranges, combinations, credentials, and delete flags at
   ];
   for (const patch of rejects) {
     assert.throws(() => op().prepare({ ...request, action: 'create', ...patch }, workspaceContext), JSON.stringify(patch));
+  }
+  for (const action of ['cancel', 'test']) {
+    assert.throws(() => op().prepare({
+      ...request, action, label: 'Example MySQL', settings: { single_session: true, clear_pool: true },
+    }, workspaceContext));
   }
   assert.throws(() => op().prepare({ ...request, action: 'read' }, workspaceContext));
   assert.throws(() => op().prepare({ ...request, action: 'read', label: 'dual', connection_id: sampleId(1) }, workspaceContext));

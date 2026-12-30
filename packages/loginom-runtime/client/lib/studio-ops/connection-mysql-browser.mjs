@@ -1,5 +1,8 @@
 export async function runMySql(page, task, runtime, poll, _evaluate, bind, receipt, guid, safeAddress, spec, secrets) {
   const p = task.parameters, { action, scope } = p, patch = p.settings ?? {};
+  const writesSettings = action === 'create' || action === 'update';
+  const requiresPoolMode = original => (patch.single_session ?? original.single_session) === true &&
+    patch.clear_pool !== undefined && patch.clear_pool !== original.clear_pool;
   const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const fail = code => { throw Error(code); };
   let handle, target, card, output, failure, dialogState, tested, consumers;
@@ -177,7 +180,8 @@ export async function runMySql(page, task, runtime, poll, _evaluate, bind, recei
         await set('clear_pool', patch.clear_pool);
       }
     } else if (patch.single_session === true) {
-      if (patch.clear_pool === false) await set('clear_pool', false);
+      // A wizard trial can still edit the flag before locking it because it discards the edits.
+      if (!writesSettings && patch.clear_pool === false) await set('clear_pool', false);
       await set('single_session', true);
       if (patch.busy_timeout !== undefined) {
         await waitEditable('busy_timeout');
@@ -242,6 +246,9 @@ export async function runMySql(page, task, runtime, poll, _evaluate, bind, recei
     if (action === 'connect' && scope === 'list' && p.verify === true) fail('MYSQL_VERIFY_REQUIRES_WIZARD');
     handle = await page.evaluateHandle(`(${bind})(${JSON.stringify(task)},${runtime},${guid},${JSON.stringify(spec)})`);
     await ready('scenario');
+    if (action === 'create' && requiresPoolMode({ single_session: false, clear_pool: false })) {
+      fail('MYSQL_POOL_MODE_REQUIRED');
+    }
     if (action === 'delete' && p.confirm_delete) {
       consumers = await wait(() => send('consumers'));
     }
@@ -350,6 +357,7 @@ export async function runMySql(page, task, runtime, poll, _evaluate, bind, recei
         }
       } else {
         const before = await readSettings();
+        if (action === 'update' && requiresPoolMode(before)) fail('MYSQL_POOL_MODE_REQUIRED');
         let write = false;
         if (action === 'read') {
           if (p.connection_dialog) dialogState = await editPath(p.connection_dialog);
@@ -453,6 +461,8 @@ export async function runMySql(page, task, runtime, poll, _evaluate, bind, recei
     actionKey: 'connection.mysql',
     status: ambiguous ? 'AMBIGUOUS' : failure ? (changed ? 'FAILED' : 'NOT_APPLIED') : 'SUCCEEDED',
     output: redact(output), code: ambiguous ? 'MYSQL_UNCONFIRMED' : failure,
+    message: !ambiguous && failure === 'MYSQL_POOL_MODE_REQUIRED'
+      ? 'Change clear_pool in pool mode before enabling single_session.' : undefined,
     effectPossible: changed || ambiguous, cleanupComplete: clean,
   });
 }
