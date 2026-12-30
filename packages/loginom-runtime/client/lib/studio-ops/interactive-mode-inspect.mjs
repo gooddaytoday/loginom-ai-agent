@@ -191,9 +191,10 @@ function inspectNode(rt, task, state, nodes) {
     const nativeTid = nativeTag(cell);
     if (domTid && nativeTid && domTid !== nativeTid) continue;
     const marker = domTid || nativeTid;
-    if (!marker && socket.FSubType === 10) continue;
     const tag = marker && /^(.*);(Output_[A-Za-z][A-Za-z0-9_]*)(?:-(\d+))?$/u.exec(marker);
     if (marker && (!tag || !ownsTag(tag[1]))) continue;
+    if (socket.FSubType === 10 && (!tag ||
+        (socket.FGuid == null && tag[2] === 'Output_Add' && tag[3] === undefined))) continue;
     const icons = images([element]);
     const icon = icons.length === 1 ? icons[0] : '';
     const signal = /^output_(table|variable|datatree|model|connection)_(active|inactive|warning|error)(?:_no_automapping)?\.svg$/u.exec(icon);

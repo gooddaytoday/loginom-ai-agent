@@ -176,6 +176,33 @@ test('observes an exact target independently of the selected node', async () => 
   ]);
 });
 
+test('excludes the JavaScript AddPort control from outputs and execution state', async t => {
+  for (const source of ['untagged', 'DOM tag', 'native tag']) {
+    await t.test(source, async () => {
+      const f = fixture();
+      const target = f.addNode('node-b', 'JavaScript', 260, '#71b1e4');
+      f.select([target.node.FCell]);
+      target.icon('Output_Data-0', 'output_table_inactive');
+
+      const tag = target.drawing.getAttribute('data-tid') + ';Output_Add';
+      const drawing = f.addElement(f.canvas, 'g', source === 'DOM tag' ? {tid:tag} : {});
+      drawing.rect = {x:328, y:170, width:12, height:12};
+      const cell = {parent:target.node.FCell, drawing, visible:true};
+      target.node.FPorts[1].FCollection.push({FType:1, FSubType:10, parent:target.node, FCell:cell});
+      if (source === 'native tag') {
+        f.controller.FController.FDiagram.TestIdentifier = {GetId:portCell => portCell === cell ? tag : null};
+      }
+
+      const result = await f.run({node_id:'node-b'});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(result.output.target, {node_id:'node-b', border:'selected', execution:'inactive',
+        stop_visible:false, status_icon_visible:false, outputs:[{port:'Output_Data-0', state:'inactive'}]});
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.output.package_saved, false);
+    });
+  }
+});
+
 test('reports running, completed, error and unknown from separate SVG signals', async () => {
   const f = fixture();
   const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');
