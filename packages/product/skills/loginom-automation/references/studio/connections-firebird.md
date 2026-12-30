@@ -19,7 +19,8 @@ Prepare a writable root scenario and pass its `document_id`, `workflow_id` and a
 - `label_mode` is `auto` or `custom`. Supplying `title` selects custom mode. Use a nonblank title of at most 5,000 characters. Studio updates automatic titles after address blur or «Готово».
 - `comment` accepts multiple lines. `login` can be set or cleared when editable. The wizard reports the login prompt and Without Client flags and reports password editability. Supply no passwords, password references, or connection secrets.
 - Set `system_tables`, `quote_names`, and `character_set` as needed. Choose a charset offered by Studio, such as `UTF8` or `WIN1251`.
-- `clear_pool_on_deactivate` is editable in pool mode. `single_session` enables the session wait editor. `busy_timeout` takes integer seconds from 0 to 2073600. For a combined patch Dock sets values in the mode where their controls are available. Consult `settings.editable` for locks.
+- `clear_pool_on_deactivate:true` requires pool mode (`single_session:false`). Dock rejects an explicit request to enable both flags before navigating to the card. When a partial patch omits `single_session`, Dock checks the current mode in the wizard before editing any fields.
+- Enabling `single_session` makes Studio clear `clear_pool_on_deactivate` when applying the settings. To enable clearing when returning to pool mode, pass both `single_session:false` and `clear_pool_on_deactivate:true`. `busy_timeout` takes integer seconds from 0 to 2073600. Set it in single-session mode or in the same patch that switches back to pool mode. Consult `settings.editable` for locks.
 
 ## Address constructor
 
@@ -28,6 +29,8 @@ Pass `connection_dialog:{action:"inspect"}` with `read` to compare the construct
 ## Active cards and connection tests
 
 An active card can be opened through the wizard only with `allow_deactivate:true`. A confirmed deactivation is reported as `deactivated_for_edit:true` and persists even when draft settings are discarded. The operation uses the one-time confirmation.
+
+For `update`, `cancel`, and `test`, an unsafe address in the card list prevents opening the wizard or deactivating the card.
 
 A wizard test requires the locked login-prompt policy. Dock cancels the owned login prompt without entering credentials. `login_required` and `empty_connection_string` describe local observations. Other native failures are returned as categories, with raw messages excluded. `test_passed:false` and `live_verified:false` distinguish this test from verification against a working external Firebird or RedDB database. Card status, including `on`, is separate from connectivity.
 

@@ -148,6 +148,9 @@ export const connectionFirebirdOp = {
         [settings?.title, settings?.comment].some(value => value !== undefined && !safeFirebirdText(value))) {
       throw Error('Supply only safe arguments and confirmations for the selected Firebird action');
     }
+    if (settings?.single_session === true && settings.clear_pool_on_deactivate === true) {
+      throw Error('clear_pool_on_deactivate requires pool mode (single_session: false)');
+    }
     const { safe, compose } = firebirdAddress();
     const built = expectsDialogEdits ? compose(dialog) : null;
     if ((settings?.connection_string !== undefined && !safe(settings.connection_string)) ||
@@ -309,7 +312,9 @@ async function runFirebird(page, task, runtime, poll, _evaluate, bind, receipt, 
       : after.connection_string !== source.connection_string || after.title !== source.title) fail('PATH_UNCONFIRMED');
     return { ...verified, ...(apply && { applied_string: applied }) };
   };
-  const configure = async () => {
+  const configure = async original => {
+    const singleSession = patch.single_session ?? original.single_session;
+    if (singleSession && patch.clear_pool_on_deactivate === true) fail('POOL_MODE_REQUIRED');
     if (patch.connection_string !== undefined) await set('connection_string', patch.connection_string);
     if (p.connection_dialog) dialogState = await editPath(p.connection_dialog);
     if (patch.label_mode !== undefined || patch.title !== undefined) await set('label_mode', patch.label_mode ?? 'custom');
@@ -319,10 +324,14 @@ async function runFirebird(page, task, runtime, poll, _evaluate, bind, receipt, 
     const disableSingle = patch.single_session === false;
     if (disableSingle && patch.busy_timeout !== undefined) await set('busy_timeout', patch.busy_timeout);
     if (disableSingle) await set('single_session', false);
-    if (patch.clear_pool_on_deactivate !== undefined) await set('clear_pool_on_deactivate', patch.clear_pool_on_deactivate);
+    if (!singleSession && patch.clear_pool_on_deactivate !== undefined) {
+      await set('clear_pool_on_deactivate', patch.clear_pool_on_deactivate);
+    }
     if (patch.single_session === true) await set('single_session', true);
     if (!disableSingle && patch.busy_timeout !== undefined) await set('busy_timeout', patch.busy_timeout);
     const trial = await snapshot();
+    // Studio clears the disabled pool setting when it applies single-session mode.
+    if (trial.single_session) trial.clear_pool_on_deactivate = false;
     if (Object.entries(patch).some(([name, value]) => trial[name] !== value)) fail('SETTINGS_UNCONFIRMED');
     return trial;
   };
@@ -408,6 +417,7 @@ async function runFirebird(page, task, runtime, poll, _evaluate, bind, receipt, 
       else if (sharedResult.output.connection_id !== target.connection_id || sharedResult.output.deleted !== true) fail('UNCONFIRMED');
       else output = { deleted: true };
     } else {
+      if (action !== 'read' && !safe(target.path)) fail('UNSAFE_ADDRESS');
       await open();
       const original = await snapshot();
       if (original.connection_string !== target.path) fail('CARD_SETTINGS_MISMATCH');
@@ -419,7 +429,7 @@ async function runFirebird(page, task, runtime, poll, _evaluate, bind, receipt, 
         dialogState = await editPath(p.connection_dialog);
       }
       if (write) {
-        const trial = await configure();
+        const trial = await configure(original);
         if (!safe(trial.connection_string)) fail('UNSAFE_ADDRESS');
         if (!trial.connection_string) fail('EMPTY_CONNECTION_STRING');
         if (trial.label_mode === 'custom' && !trial.title.trim()) fail('INVALID_TITLE');
@@ -433,7 +443,7 @@ async function runFirebird(page, task, runtime, poll, _evaluate, bind, receipt, 
         changed = true;
         pending = false;
       } else if (action === 'cancel' || action === 'test') {
-        const trial = await configure();
+        const trial = await configure(original);
         if (action === 'test') {
           const category = await testConnection(trial);
           output = { test_passed: false, test_error_category: category, live_verified: false,

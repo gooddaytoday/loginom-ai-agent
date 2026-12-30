@@ -55,7 +55,9 @@ test('Firebird admits a writable draft with a native TCP address and refuses cre
 const sampleId = 'e0000000-0000-4000-8000-000000000001';
 const fixtureAddress = 'db.example.test/3050:db.fdb';
 
-function firebirdFixture({ connectionString = fixtureAddress, status = 0, icon = 'fbunidacdbconnection', testFailure } = {}) {
+function firebirdFixture({
+  connectionString = fixtureAddress, status = 0, icon = 'fbunidacdbconnection', testFailure, staleClearPoolDisplay = false,
+} = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -69,6 +71,7 @@ function firebirdFixture({ connectionString = fixtureAddress, status = 0, icon =
   const connections = module.FConnectionsNode, scenario = controller.FController;
   const actions = new Map(), edits = new Map(), clicks = [], journal = [];
   let tick = Date.now(), chosen, sequence = 0;
+  let showStaleClearPool = staleClearPoolDisplay;
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   const tid = el => el.getAttribute('data-tid');
@@ -151,6 +154,10 @@ function firebirdFixture({ connectionString = fixtureAddress, status = 0, icon =
   const open = () => {
     const { settings, data } = chosen, model = data.Data;
     const wizard = el(document.body, W), form = el(wizard, F), values = { ...settings };
+    if (showStaleClearPool && values.single_session) {
+      values.clear_pool_on_deactivate = true;
+      showStaleClearPool = false;
+    }
     navigate({ ParentNode: model }, { FModelNode: model.FConnectionNode });
     const peds = {
       connection_string: 'DatabasePath', login: 'Login', password: 'Password', login_prompt: 'LoginPrompt',
@@ -226,6 +233,7 @@ function firebirdFixture({ connectionString = fixtureAddress, status = 0, icon =
     button(wizard, 'btnDone', () => {
       autoTitle();
       Object.assign(settings, values);
+      if (settings.single_session) settings.clear_pool_on_deactivate = false;
       Object.assign(data, { Title: values.title, GeneratedTitle: values.label_mode, ConnectionPath: values.connection_string });
       discard();
     });
@@ -326,29 +334,78 @@ test('explicit Firebird read returns the verified address and locked login contr
 test('editing Firebird settings uses the visible flags, validates dependencies and reopens the applied card', async () => {
   const fixture = firebirdFixture();
   const settings = { title: 'Firebird example', comment: 'Line one\nLine two', login: 'demo_login',
-    character_set: 'WIN1251', system_tables: true, quote_names: false, clear_pool_on_deactivate: true,
-    single_session: true, busy_timeout: 2073600 };
+    character_set: 'WIN1251', system_tables: true, quote_names: false, clear_pool_on_deactivate: true };
   const out = await fixture.run('update', { settings });
   assert.equal(out.status, 'SUCCEEDED', JSON.stringify(out));
   for (const [name, value] of Object.entries(settings)) assert.equal(out.output.settings[name], value, name);
   assert.equal(out.output.settings.label_mode, 'custom');
   assert.equal(out.output.settings.connection_string, fixtureAddress);
-  assert.equal(out.output.settings.editable.clear_pool_on_deactivate, false);
-  assert.ok(fixture.clicks.some(tid => tid.endsWith('pedSingleConnectionMode;ValueControl;DisplayEl')));
+  assert.equal(out.output.settings.editable.clear_pool_on_deactivate, true);
 
-  const changed = await fixture.run('update', { settings: { single_session: false, busy_timeout: 0 } });
+  const single = await fixture.run('update', { settings: { single_session: true, busy_timeout: 2073600 } });
+  assert.equal(single.status, 'SUCCEEDED', JSON.stringify(single));
+  assert.equal(single.output.settings.single_session, true);
+  assert.equal(single.output.settings.busy_timeout, 2073600);
+  assert.equal(single.output.settings.clear_pool_on_deactivate, false);
+  assert.equal(single.output.settings.editable.clear_pool_on_deactivate, false);
+  assert.equal(single.output.settings.character_set, 'WIN1251');
+
+  const clicksBefore = fixture.clicks.length;
+  const denied = await fixture.run('update', { settings: { clear_pool_on_deactivate: true, quote_names: true } });
+  assert.equal(denied.status, 'NOT_APPLIED', JSON.stringify(denied));
+  assert.equal(denied.error.code, 'FIREBIRD_POOL_MODE_REQUIRED');
+  assert.equal(denied.effect_possible, false);
+  assert.ok(!fixture.clicks.slice(clicksBefore).some(tid => /btnDone|pedQuotedObjectNames/.test(tid)));
+
+  const changed = await fixture.run('update', {
+    settings: { single_session: false, busy_timeout: 0, clear_pool_on_deactivate: true },
+  });
   assert.equal(changed.status, 'SUCCEEDED', JSON.stringify(changed));
+  assert.equal(changed.output.settings.single_session, false);
   assert.equal(changed.output.settings.busy_timeout, 0);
   assert.equal(changed.output.settings.clear_pool_on_deactivate, true);
 });
 
+test('explicitly incompatible Firebird flags are rejected before Studio actions', async () => {
+  const fixture = firebirdFixture({ status: 1 });
+  for (const action of ['create', 'update', 'cancel', 'test']) {
+    await assert.rejects(() => fixture.run(action, {
+      ...(action !== 'create' && { allow_deactivate: true }),
+      settings: { connection_string: fixtureAddress, single_session: true, clear_pool_on_deactivate: true, busy_timeout: 9 },
+    }), /clear_pool_on_deactivate requires pool mode/);
+  }
+  assert.deepEqual(fixture.clicks, []);
+  assert.equal(fixture.records.length, 1);
+  assert.equal(fixture.record.data.ConnectionStatus, 1);
+});
+
+test('disabling pool clearing in single-session mode leaves the locked control and mode untouched', async () => {
+  const fixture = firebirdFixture({ staleClearPoolDisplay: true });
+  fixture.settings.single_session = true;
+  const out = await fixture.run('update', {
+    settings: { single_session: true, clear_pool_on_deactivate: false },
+  });
+  assert.equal(out.status, 'SUCCEEDED', JSON.stringify(out));
+  assert.equal(out.output.settings.single_session, true);
+  assert.equal(out.output.settings.clear_pool_on_deactivate, false);
+  assert.equal(out.output.settings.editable.clear_pool_on_deactivate, false);
+  assert.ok(!fixture.clicks.some(tid => /pedClearPoolOnDeactivate|pedSingleConnectionMode/.test(tid)));
+  assert.equal(fixture.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 2);
+});
+
 test('cancel discards Firebird changes and confirms the previous settings in a reopened wizard', async () => {
   const fixture = firebirdFixture();
-  const out = await fixture.run('cancel', { settings: { connection_string: 'other.example.test:trial.fdb', quote_names: false } });
+  fixture.settings.clear_pool_on_deactivate = true;
+  const out = await fixture.run('cancel', {
+    settings: { connection_string: 'other.example.test:trial.fdb', quote_names: false, single_session: true, busy_timeout: 9 },
+  });
   assert.equal(out.status, 'SUCCEEDED', JSON.stringify(out));
   assert.equal(out.output.rolled_back, true);
   assert.equal(out.output.settings.connection_string, fixtureAddress);
   assert.equal(out.output.settings.quote_names, true);
+  assert.equal(out.output.settings.single_session, false);
+  assert.equal(out.output.settings.clear_pool_on_deactivate, true);
+  assert.equal(out.output.settings.busy_timeout, 0);
   assert.equal(out.effect_possible, false);
   assert.equal(fixture.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 2);
   assert.ok(!fixture.clicks.some(tid => tid.endsWith(';btnDone')));
@@ -419,6 +476,20 @@ test('unsafe existing Firebird data is omitted from a read and cannot be tested'
   assert.equal(attempt.error.code, 'FIREBIRD_UNSAFE_ADDRESS');
   assert.ok(!fixture.clicks.some(tid => tid.endsWith(';btnTestConnection')));
   assert.ok(!JSON.stringify(fixture.journal).includes(marker));
+});
+
+test('unsafe Firebird list addresses prevent opening or deactivating an active card', async () => {
+  const fixture = firebirdFixture({ connectionString: 'db.example.test:../db.fdb', status: 1 });
+  for (const action of ['update', 'cancel', 'test']) {
+    const outcome = await fixture.run(action, {
+      allow_deactivate: true, settings: { connection_string: fixtureAddress },
+    });
+    assert.equal(outcome.status, 'NOT_APPLIED', JSON.stringify(outcome));
+    assert.equal(outcome.error.code, 'FIREBIRD_UNSAFE_ADDRESS');
+    assert.equal(outcome.effect_possible, false);
+    assert.equal(fixture.record.data.ConnectionStatus, 1);
+    assert.ok(!fixture.clicks.some(tid => tid.endsWith(';btnConfigConnection')));
+  }
 });
 
 test('active cards require explicit deactivation and the wizard never suppresses future warnings', async () => {
