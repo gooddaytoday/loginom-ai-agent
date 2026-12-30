@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Order xmlns="urn:example:imports-xml:order" id="O6">
+  <PlacedAt>2024-02-29T12:30:00Z</PlacedAt>
+  <Billing><Code>B6</Code></Billing>
+  <Shipping><Code>S6</Code></Shipping>
+  <Item><Id>7</Id><Amount>10</Amount><RecordedAt>2024-02-29T12:30:00Z</RecordedAt></Item>
+  <Item><Id>8</Id><Amount>10</Amount><RecordedAt>2024-02-29T15:30:00+03:00</RecordedAt></Item>
+  <Item><Id>9</Id><Amount>10</Amount><RecordedAt>2024-02-29T15:30:00</RecordedAt></Item>
+</Order>

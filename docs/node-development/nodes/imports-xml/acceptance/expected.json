@@ -1,0 +1,81 @@
+{
+  "package_path": "/own/imports-xml-draft.lgp",
+  "nodes": [
+    {
+      "type": "imports.xml"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "imports.xml",
+      "ordered": true,
+      "column_order": "exact",
+      "columns": [
+        {
+          "name": "Order_id",
+          "label": "Order|@id",
+          "type": "string"
+        },
+        {
+          "name": "Order_PlacedAt",
+          "label": "Order|PlacedAt",
+          "type": "datetime"
+        },
+        {
+          "name": "Order_Billing_Code",
+          "label": "Order|Billing|Code",
+          "type": "string"
+        },
+        {
+          "name": "Order_Shipping_Code",
+          "label": "Order|Shipping|Code",
+          "type": "string"
+        },
+        {
+          "name": "Order_Item_Id",
+          "label": "Order|Item|Id",
+          "type": "integer"
+        },
+        {
+          "name": "Order_Item_Name",
+          "label": "Order|Item|Name",
+          "type": "string"
+        },
+        {
+          "name": "Order_Item_Amount",
+          "label": "Order|Item|Amount",
+          "type": "integer"
+        }
+      ],
+      "rows": [
+        {
+          "Order_id": "O1",
+          "Order_PlacedAt": "2024-02-29T12:30:00.000",
+          "Order_Billing_Code": "Склад & <А>",
+          "Order_Shipping_Code": "Пункт \"Б\"",
+          "Order_Item_Id": 1,
+          "Order_Item_Name": "А",
+          "Order_Item_Amount": 10
+        },
+        {
+          "Order_id": "O1",
+          "Order_PlacedAt": "2024-02-29T12:30:00.000",
+          "Order_Billing_Code": "Склад & <А>",
+          "Order_Shipping_Code": "Пункт \"Б\"",
+          "Order_Item_Id": 2,
+          "Order_Item_Name": "",
+          "Order_Item_Amount": 20
+        },
+        {
+          "Order_id": "O1",
+          "Order_PlacedAt": "2024-02-29T12:30:00.000",
+          "Order_Billing_Code": "Склад & <А>",
+          "Order_Shipping_Code": "Пункт \"Б\"",
+          "Order_Item_Id": 3,
+          "Order_Item_Name": null,
+          "Order_Item_Amount": 25
+        }
+      ]
+    }
+  ]
+}

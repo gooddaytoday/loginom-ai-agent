@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Order xmlns="urn:example:imports-xml:order"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="O1">
+  <PlacedAt>2024-02-29T12:30:00Z</PlacedAt>
+  <Billing><Code>Склад &amp; &lt;А&gt;</Code></Billing>
+  <Shipping><Code>Пункт "Б"</Code></Shipping>
+  <Item><Id>1</Id><Name>А</Name><Amount>10</Amount></Item>
+  <Item><Id>2</Id><Name/><Amount>20</Amount></Item>
+  <Item><Id>3</Id><Name xsi:nil="true"/><Amount>25</Amount></Item>
+</Order>

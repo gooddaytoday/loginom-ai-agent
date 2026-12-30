@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:o="urn:example:imports-xml:order"
+           targetNamespace="urn:example:imports-xml:order"
+           elementFormDefault="qualified">
+  <xs:complexType name="Party">
+    <xs:sequence>
+      <xs:element name="Code" type="xs:string"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:element name="Order">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="PlacedAt" type="xs:dateTime"/>
+        <xs:element name="Billing" type="o:Party"/>
+        <xs:element name="Shipping" type="o:Party"/>
+        <xs:element name="Item" minOccurs="0" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="Id" type="xs:int"/>
+              <xs:element name="Name" type="xs:string" minOccurs="0" nillable="true"/>
+              <xs:element name="Amount" type="xs:int"/>
+              <xs:element name="RecordedAt" type="xs:dateTime" minOccurs="0"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+      <xs:attribute name="id" type="xs:string" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>
