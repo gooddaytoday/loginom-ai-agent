@@ -14,6 +14,7 @@ function graphFixture(options = {}) {
   const body = f.document.body;
   const form = f.addElement(body, 'div', {tid: 'MF;TF-1;ModelForm'});
   const canvas = f.addElement(form, 'div', {tid: canvasTid});
+  const svg = f.addElement(canvas, 'svg');
   const nodes = [];
   const labels = new Map();
   const events = [];
@@ -52,14 +53,17 @@ function graphFixture(options = {}) {
     const cell = {};
     nodes.push({FLabel: {FRawValue: label, FCell: cell}});
     const render = () => {
-      const tag = renderedText === undefined ? 'g' : 'div';
-      const drawing = f.addElement(canvas, tag, {tid: 'MF;TF-1;Graph;' + label + ';Label;Label', text: label});
-      if (renderedText !== undefined) drawing.innerText = renderedText;
+      const directHtml = renderedText !== undefined;
+      const drawing = f.addElement(directHtml ? canvas : svg, directHtml ? 'div' : 'g', {
+        tid: 'MF;TF-1;Graph;' + label + ';Label;Label', text: label,
+      });
+      if (directHtml) drawing.innerText = renderedText;
+      else drawing.namespaceURI = 'http://www.w3.org/2000/svg';
       if (hidden) drawing.style.visibility = 'hidden';
       labels.set(cell, {text: {node: drawing}});
+      return drawing;
     };
-    if (!delayed) render();
-    return render;
+    return delayed ? render : render();
   };
   const page = {
     ...f.page,
@@ -117,21 +121,30 @@ test('compares labels by multiplicity in any order and returns missing and extra
 
 test('distinguishes rendered line breaks from a single line and preserves repeated labels', async () => {
   const f = graphFixture();
-  // Studio renders HTML labels in a div inside foreignObject. A<br>B has innerText A\nB and textContent AB.
-  f.addLabel('AB', {renderedText: 'A\nB'});
-  f.addLabel('AB');
-  f.addLabel('AB', {renderedText: 'A\nB'});
-  f.addLabel('Mixed  case');
+  const addHtmlLabel = renderedText => {
+    // The SVG group carries data-tid and exposes only the collapsed textContent.
+    const group = f.addLabel('AB');
+    const foreignObject = f.addElement(group, 'foreignObject', {attrs: {width: 460, height: 80}});
+    const wrapper = f.addElement(foreignObject, 'div', {text: 'AB'});
+    const content = f.addElement(wrapper, 'div', {text: 'AB'});
+    if (renderedText.includes('\n')) f.addElement(content, 'br');
+    wrapper.innerText = content.innerText = renderedText;
+  };
+  addHtmlLabel('A\nB');
+  addHtmlLabel('AB');
+  addHtmlLabel('A\nB');
+  f.addLabel('Mixed  case', {renderedText: 'Mixed\u00a0 case'});
 
-  const same = await f.run({expected_labels: ['A\nB', 'A\nB', 'Mixed  case', 'AB']});
+  const same = await f.run({expected_labels: ['A\nB', 'A\nB', 'Mixed\u00a0 case', 'AB']});
   assert.equal(same.status, 'SUCCEEDED', same.error?.message);
-  assert.deepEqual(same.output.labels, ['A\nB', 'AB', 'A\nB', 'Mixed  case']);
+  assert.deepEqual(same.output.labels, ['A\nB', 'AB', 'A\nB', 'Mixed\u00a0 case']);
+  assert.equal(same.output.label_count, 4);
   assert.deepEqual(same.output.comparison, {matches: true, missing_labels: [], extra_labels: []});
 
-  const different = await f.run({operation_id: 'graph-single-line', expected_labels: ['AB', 'AB', 'A\nB', 'mixed case']});
+  const different = await f.run({operation_id: 'graph-single-line', expected_labels: ['AB', 'AB', 'A\nB', 'Mixed  case']});
   assert.equal(different.status, 'SUCCEEDED', different.error?.message);
   assert.deepEqual(different.output.comparison, {
-    matches: false, missing_labels: ['AB', 'mixed case'], extra_labels: ['A\nB', 'Mixed  case'],
+    matches: false, missing_labels: ['AB', 'Mixed  case'], extra_labels: ['A\nB', 'Mixed\u00a0 case'],
   });
 });
 

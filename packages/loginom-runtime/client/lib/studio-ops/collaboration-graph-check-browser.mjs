@@ -175,7 +175,14 @@ export async function graphCheckInStudio(rt, task, poll) {
       }
       const observed = rt.all('[data-tid]', canvas)
         .filter(el => shown(el) && tid(el).endsWith(';Label;Label'))
-        .map(el => (el.innerText ?? el.textContent).trim());
+        .map(el => {
+          // SVG groups lack innerText, but their rendered HTML preserves line breaks.
+          const html = el.namespaceURI === 'http://www.w3.org/2000/svg' && el.matches('g')
+            ? rt.all('foreignObject', el).flatMap(object => [...object.children])
+              .find(child => shown(child) && typeof child.innerText === 'string')
+            : null;
+          return (html?.innerText ?? el.innerText ?? el.textContent).trim();
+        });
       const sample = JSON.stringify(observed);
       if (sample === previousSample) return observed;
       previousSample = sample;
