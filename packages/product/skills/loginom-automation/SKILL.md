@@ -15,7 +15,7 @@ compatibility: Loginom AI Agent Linux Desktop and standalone CLI; Loginom 7.4.2,
 Reply in the same language as the user's message.
 Look for task files only in the working directory and at exact paths from the request.
 In the CLI, `glob`, `read`, and `list` outside the working directory are rejected and terminate the run.
-The skill's `Base directory for this skill` (from SkillTool or `--command`) is whitelisted for reading skill references (`references/studio/index-*.md`, `references/nodes/*.md`).
+Read `references/studio/index-*.md` and `references/nodes/*.md` in the whitelisted `Base directory for this skill` (SkillTool or `--command`).
 Export destinations are server paths.
 
 Compute and verify totals in Loginom. `loginom_file_profile` checks whether a file is eligible for upload.
@@ -94,11 +94,11 @@ Do not repeat Execute on calculating nodes to read, answer, or export.
 ## Node Selection
 
 Use the specified native nodes and modes below without substituting Calculator («Калькулятор») or JavaScript.
-[Unconnected nodes, REST replacement, deletion](references/chain-run.md#выбор-узлов).
-Before `dock_node_apply`, call `dock_action_describe` with the node type and required `modes` (`{node_types:["imports.text"],modes:["delimited"]}`). Follow `guidance` and `parameter_schema`. See [markup](references/nodes/README.md).
+[Node procedures](references/chain-run.md#выбор-узлов).
+Before `dock_node_apply`, call `dock_action_describe` with the node type and required `modes` (`{node_types:["imports.text"],modes:["delimited"]}`). Follow `guidance` and `parameter_schema` ([markup](references/nodes/README.md)).
 After every `loginom_dock_prepare` (including `open_package`), cards are reset. Call `dock_action_describe` again with the type and `modes` before apply.
 In `action_describe`, never combine a single `action_key` with `action_keys` or `node_types`.
-Batch example `{"action_keys":["package.save_checkpoint"],"node_types":["imports.text"]}`. Describe Save separately (`USER_RESPONSE_BUDGET`).
+Batch `{"action_keys":["package.save_checkpoint"],"node_types":["imports.text"]}`. Describe Save alone (`USER_RESPONSE_BUDGET`).
 Calculator for formulas/text parsing. Replace for typed lookups. Localize «Этот режим пока не поддерживается» for unsupported modes.
 
 |Request| Node / mode|
@@ -126,6 +126,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |Factor analysis| [`research.factor_analysis`](references/nodes/research.factor_analysis.md) / pca_fixed, apply|
 |REST GET| [`integration.rest_request`](references/nodes/integration.rest_request.md) / request|
 |Linear regression or prediction| [`datamining.lin_regression`](references/nodes/datamining.lin_regression.md) / enter, apply, forward|
+|Neural regression| [`datamining.neural_net_reg`](references/nodes/datamining.neural_net_reg.md) / manual, apply|
 |Clustering/scaling| [`datamining.clustering`](references/nodes/datamining.clustering.md) / k_means|
 |Association rules| [`datamining.assn_rules`](references/nodes/datamining.assn_rules.md) / fp_growth|
 |Crosstab| [`transform.cross_table`](references/nodes/transform.cross_table.md) / pivot|
