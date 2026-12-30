@@ -215,9 +215,9 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
     changed = true;
     return after;
   };
-  const apply = async draft => {
+  const apply = async (draft, exposure) => {
     if (draft.values.connection_string === '' && !request.allow_empty_address) fail('ORACLE_EMPTY_ADDRESS_REQUIRES_CONFIRMATION');
-    if (!await send('oracleApplyExposure')) fail('ORACLE_UPDATE_EXPOSURE_UNVERIFIED');
+    if (!await send('oracleApplyExposure', exposure)) fail('ORACLE_UPDATE_EXPOSURE_UNVERIFIED');
     await gesture('oracleButton', 'done', { arm: 'apply', effect: true });
     const next = await wait(async () => await send('listQuiet') ? 'list'
       : await send('oracleButton', 'acceptEmpty') ? 'empty' : await send('applyError') ? 'error' : null);
@@ -301,11 +301,18 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
       return after;
     }
     const draft = Object.keys(patch).length || request.reset_title ? await configure(before) : before;
+    const exposure = {
+      pathChanged: draft.values.connection_string !== before.values.connection_string,
+      titleEdited: draft.values.title !== before.values.title || draft.values.label_mode !== before.values.label_mode,
+      title: draft.values.title,
+      labelMode: draft.values.label_mode,
+    };
     if (action === 'test' || request.test_oci_before_apply) {
       if (request.test_oci_before_apply) {
         if (draft.values.without_client || draft.values.connection_string !== 'SYNTHETIC_TNS') {
           fail('ORACLE_OCI_SYNTHETIC_TARGET_REQUIRED');
         }
+        if (!await send('oracleApplyExposure', exposure)) fail('ORACLE_UPDATE_EXPOSURE_UNVERIFIED');
         await until('oraclePinTestWizard');
       }
       await runTest(draft, false);
@@ -316,7 +323,7 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
         fail('ORACLE_OCI_ERROR_REQUIRED');
       }
     }
-    if (action === 'update') await apply(draft);
+    if (action === 'update') await apply(draft, exposure);
     else await discard(request.keep_then_discard);
 
     const expected = { ...(action === 'update' ? draft.values : before.values) };
@@ -335,6 +342,7 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
     await open(false);
     const reopened = await until('oracleSnapshot');
     if (!equal(reopened.values, expected)) fail('ORACLE_UNCONFIRMED');
+    if (action === 'update' && exposure.titleEdited) await until('oracleConfirmExposure');
     await discard();
     readOutput(reopened);
     pending = false;
@@ -381,7 +389,10 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
       status = target.status;
       await until('bindTarget', connectionId);
       if (action === 'update') {
-        if (!await send('oracleUpdateExposure')) fail('ORACLE_UPDATE_EXPOSURE_UNVERIFIED');
+        const hidden = !inventory.visible_connections.some(row => row.connection_id === connectionId);
+        if (!await send('oracleUpdateExposure', { hidden, hiddenCount: inventory.hidden_count, count: inventory.total_count })) {
+          fail('ORACLE_UPDATE_EXPOSURE_UNVERIFIED');
+        }
         await until('snapshotExposure');
       }
       status = await manageCard(target.status);
@@ -406,7 +417,7 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
         if (await send('closeAnswer', 'yes')) await gesture('closeAnswer', 'yes');
         if (await send('ownedWizard')) await discard();
         if (listEntered && await send('at', 'list')) {
-          const restore = action === 'update' ? ['restoreExposure', 'restoreSelection'] : ['restoreSelection'];
+          const restore = action === 'update' ? ['restoreExposure', 'restoreSelection', 'oracleVerifyLayout'] : ['restoreSelection'];
           for (const command of restore) {
             try { await until(command); }
             catch { clean = false; }

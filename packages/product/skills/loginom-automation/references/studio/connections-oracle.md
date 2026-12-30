@@ -25,6 +25,8 @@ Changing `clear_pool` with a final single-session mode returns `NOT_APPLIED` for
 
 A test cancels the login prompt by default. Use `prompt: "wait"` to observe the timeout. `submit_synthetic` and `submit_synthetic_enter` accept only the synthetic alias or Direct loopback on port 1. A classified refusal or cancellation can return `live_verified: false`.
 
+With collapsed groups, `update` can return `ORACLE_UPDATE_EXPOSURE_UNVERIFIED` before applying if a changed path or a blank manual title could move the card and the list restoration cannot verify that move. Use a flat list for that edit.
+
 ## Scenario and common operations
 
 Use `dock_connection_oracle_scenario` with `node_id`. Select the target node on the canvas first for wizard or context-menu operations.

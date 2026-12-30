@@ -15,7 +15,7 @@ const defaults = {
 
 function oracleFixture(initial = {}, {
   layeredTestError = false, foreignTestError = false, suppressWarning = false, filterByAddress = false,
-  disableWarningYes = false, initiallySelected = false,
+  disableWarningYes = false, initiallySelected = false, groupBy, sortBy, automaticTitle = false, flipSortOnApply = false,
 } = {}) {
   const ui = createStudioFixture();
   const { globals, controller, components, document, workflow, pkg, workspaceContext } = ui;
@@ -55,16 +55,27 @@ function oracleFixture(initial = {}, {
   el(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Сценарий', () => navigate(workflow, model));
 
   const applied = { ...defaults, ...initial };
+  const generatedTitle = path => path || 'Oracle';
   let appliedComment = '';
   const Data = { Guid: connectionId };
   const record = { data: {
-    Data, Title: 'Oracle', ConnectionPath: applied.DatabasePath, Group: 'Oracle',
-    IconCls: 'bg-vendor-icon-oracleunidacdbconnection', ConnectionStatus: 0, GeneratedTitle: false,
+    Data, Title: automaticTitle ? generatedTitle(applied.DatabasePath) : 'Oracle',
+    ConnectionPath: applied.DatabasePath, Group: 'Oracle',
+    IconCls: 'bg-vendor-icon-oracleunidacdbconnection', ConnectionStatus: 0, GeneratedTitle: automaticTitle,
   } };
   let selected = initiallySelected ? [record] : [];
   const row = el(listRoot, base + ';row_0', 'Oracle', () => { selected = [record]; });
   const entries = [record];
   const gridRows = new Map([[record, row]]);
+  const collapsed = new Set();
+  if (groupBy) {
+    const neighbor = { data: { ...record.data, Title: 'Sibling', ConnectionPath: 'SYNTHETIC_TNS_MIDDLE',
+      Data: { Guid: connectionId.slice(0, -1) + '3' } } };
+    entries.push(neighbor);
+    gridRows.set(neighbor, el(listRoot, base + ';row_2', 'Sibling'));
+    collapsed.add(record.data[groupBy]);
+    selected = [neighbor];
+  }
   const tree = el(listRoot, base + ';pnlConnectionsTree');
   const vendorTid = base + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Базы_данных>Oracle;TreeText';
   const vendor = el(tree, vendorTid, 'Oracle', () => {
@@ -84,15 +95,29 @@ function oracleFixture(initial = {}, {
   view.Items = { pnlConnectionsTree: cmp(tree) };
   const source = { getRange: () => entries.slice(), getCount: () => entries.length };
   const filter = { getDisabled: () => false, getProperty: () => 'ConnectionPath' };
-  const visibleEntries = () => entries.filter(item => !filterByAddress || item.data.ConnectionPath === defaults.DatabasePath);
+  let sortDirection = 'ASC';
+  const orderedEntries = () => {
+    const rows = entries.filter(item => !filterByAddress || item.data.ConnectionPath === defaults.DatabasePath);
+    if (sortBy) rows.sort((a, b) => a.data[sortBy].localeCompare(b.data[sortBy]) * (sortDirection === 'ASC' ? 1 : -1));
+    return rows;
+  };
+  const visibleEntries = () => orderedEntries().filter(item => !collapsed.has(item.data[groupBy]));
   const store = {
-    getRange: visibleEntries, getCount: () => visibleEntries().length,
+    getRange: orderedEntries, getCount: () => orderedEntries().length,
     getFilters: () => ({ items: filterByAddress ? [filter] : [] }),
+    getSorters: () => ({ items: sortBy ? [{ getProperty: () => sortBy, getDirection: () => sortDirection }] : [] }),
+    getGrouper: () => groupBy ? { getProperty: () => groupBy } : null,
+    getGroups: () => ({ items: [...new Set(orderedEntries().map(item => item.data[groupBy]))].map(key => ({
+      getGroupKey: () => key,
+      getRange: () => orderedEntries().filter(item => item.data[groupBy] === key),
+    })) }),
   };
   view.Store = store;
   view.ListView = {
     el: { dom: listRoot }, getNode: item => visibleEntries().includes(item) ? gridRows.get(item) : null,
     getRecord: node => [...gridRows].find(([, element]) => element === node)?.[0],
+    groupingFeature: { isExpanded: key => !collapsed.has(key), collapse: key => collapsed.add(key),
+      expand: key => collapsed.delete(key) },
     getSelectionModel: () => ({ deselectAll: () => { selected = []; }, select: records => { selected = records; } }),
   };
   globals.bg.ext = { GetStoreSource: () => source, GetSelectedGridRecords: () => selected };
@@ -216,8 +241,11 @@ function oracleFixture(initial = {}, {
     }
     const password = field(panel, formTid + ';pedPassword;ValueControl', () => assert.fail('Password read'), () => true);
     password.type = 'password';
-    cmp(el(root, wizardTid + ';cbxConnectionTitleMode')).getValue = () => false;
-    field(root, wizardTid + ';fldLabel', input => input.value).value = record.data.Title;
+    cmp(el(root, wizardTid + ';cbxConnectionTitleMode')).getValue = () => automaticTitle;
+    const readTitle = input => automaticTitle ? generatedTitle(draft.DatabasePath) : input.value;
+    const title = field(root, wizardTid + ';fldLabel', readTitle);
+    title.value = record.data.Title || 'Oracle';
+    handlers.set(title, value => { title.value = value; });
     const comment = field(root, wizardTid + ';fldDescription', input => input.value);
     comment.value = appliedComment;
     handlers.set(comment, value => { comment.value = value; });
@@ -233,7 +261,9 @@ function oracleFixture(initial = {}, {
       if (draft.SingleConnectionMode) draft.ClearPoolOnDeactivate = applied.ClearPoolOnDeactivate;
       Object.assign(applied, draft);
       appliedComment = comment.value;
+      record.data.Title = readTitle(title);
       record.data.ConnectionPath = applied.DatabasePath;
+      if (flipSortOnApply) sortDirection = 'DESC';
       close();
     });
   }
@@ -268,18 +298,96 @@ function oracleFixture(initial = {}, {
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page) });
-  return { applied, steps, entries, selection: () => selected.map(item => item.data.Data.Guid), async run(action, args = {}) {
+  return { applied, steps, entries, collapsed, orderedEntries, visibleEntries,
+    selection: () => selected.map(item => item.data.Data.Guid), async run(action, args = {}, cleanupComplete = !foreignTestError) {
     const op = findStudioOp('dock_connection_oracle');
     assert.ok(op, 'Oracle Dock operation must be registered');
     const { connection_id, ...ids } = request;
     const target = action === 'create' ? {} : { connection_id };
     const result = await runtime.runStudioOp(op, { ...ids, ...target, action, operation_id: 'oracle-' + ++index, ...args });
-    assert.equal(result.cleanup_complete, !foreignTestError, JSON.stringify(result));
+    assert.equal(result.cleanup_complete, cleanupComplete, JSON.stringify(result));
     if (!foreignTestError) assert.equal(controller.Node.data.node, workflow);
     assert.ok(!steps.some(tid => /;(btnSave|btnSaveAs)$/.test(tid)));
     return result;
   } };
 }
+
+test('restores a collapsed Oracle group after its edited card moves under label sorting', async () => {
+  const fixture = oracleFixture({}, { groupBy: 'Group', sortBy: 'Title' });
+  const neighbor = fixture.entries[1];
+  const result = await fixture.run('update', { settings: { title: 'Zulu' }, expect: { title: 'Zulu' } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.connection_id, connectionId);
+  assert.equal(result.output.matches.title, true);
+  assert.deepEqual(fixture.orderedEntries().map(item => item.data.Title), ['Sibling', 'Zulu']);
+  assert.deepEqual([...fixture.collapsed], ['Oracle']);
+  assert.deepEqual(fixture.selection(), [neighbor.data.Data.Guid]);
+  assert.equal(fixture.steps.filter(tid => tid.endsWith(';btnDone')).length, 1);
+});
+
+test('confirms the applied automatic label and path by GUID after the original label group disappears', async () => {
+  const fixture = oracleFixture({}, { groupBy: 'Title', sortBy: 'ConnectionPath', automaticTitle: true });
+  const neighbor = fixture.entries[1];
+  const address = 'SYNTHETIC_TNS_ZULU';
+  const result = await fixture.run('update', {
+    settings: { connection_string: address }, expect: { connection_string: address, title: address },
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.connection_id, connectionId);
+  assert.deepEqual(result.output.matches, { connection_string: true, title: true });
+  assert.deepEqual(fixture.visibleEntries(), [neighbor, fixture.entries[0]]);
+  assert.deepEqual(fixture.selection(), [neighbor.data.Data.Guid]);
+  assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_TNS/);
+});
+
+test('refuses a path-only edit before it can move a card in a collapsed path-sorted group', async () => {
+  const fixture = oracleFixture({}, { groupBy: 'Group', sortBy: 'ConnectionPath' });
+  const neighbor = fixture.entries[1];
+  const result = await fixture.run('update', { settings: { connection_string: 'SYNTHETIC_TNS_ZULU' } });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ORACLE_UPDATE_EXPOSURE_UNVERIFIED');
+  assert.equal(result.effect_possible, false);
+  assert.equal(fixture.applied.DatabasePath, defaults.DatabasePath);
+  assert.deepEqual(fixture.orderedEntries(), fixture.entries);
+  assert.deepEqual([...fixture.collapsed], ['Oracle']);
+  assert.deepEqual(fixture.selection(), [neighbor.data.Data.Guid]);
+  assert.ok(!fixture.steps.some(tid => tid.endsWith(';btnDone')));
+});
+
+test('allows path edits in a collapsed vendor group when the path is outside the sort keys', async () => {
+  const fixture = oracleFixture({}, { groupBy: 'Group', sortBy: 'Title' });
+  const result = await fixture.run('update', {
+    settings: { connection_string: 'SYNTHETIC_TNS_ZULU' },
+    expect: { connection_string: 'SYNTHETIC_TNS_ZULU' },
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.matches.connection_string, true);
+  assert.deepEqual(fixture.orderedEntries(), fixture.entries);
+  assert.deepEqual(fixture.visibleEntries(), []);
+  assert.deepEqual(fixture.selection(), [fixture.entries[1].data.Data.Guid]);
+});
+
+test('refuses to blank an Oracle title when the wizard fallback would hide a collapsed group change', async () => {
+  const fixture = oracleFixture({}, { groupBy: 'Title' });
+  const result = await fixture.run('update', { settings: { title: '' } });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ORACLE_UPDATE_EXPOSURE_UNVERIFIED');
+  assert.equal(fixture.entries[0].data.Title, 'Oracle');
+  assert.deepEqual(fixture.visibleEntries(), [fixture.entries[1]]);
+  assert.deepEqual(fixture.selection(), [fixture.entries[1].data.Data.Guid]);
+  assert.ok(!fixture.steps.some(tid => tid.endsWith(';btnDone')));
+});
+
+test('reports unconfirmed cleanup when the sort direction changes with the same row order', async () => {
+  const fixture = oracleFixture({}, { sortBy: 'Title', flipSortOnApply: true, initiallySelected: true });
+  const result = await fixture.run('update', { settings: { system_tables: true } }, false);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'ORACLE_UNCONFIRMED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(fixture.applied.SystemTables, true);
+  assert.deepEqual(fixture.selection(), [connectionId]);
+  assert.equal(fixture.steps.filter(tid => tid.endsWith(';btnDone')).length, 1);
+});
 
 test('rejects both clear_pool changes in the final single-session mode before applying any field', async () => {
   for (const applied of [false, true]) {

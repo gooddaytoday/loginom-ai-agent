@@ -19,7 +19,14 @@ export function bindOracle(task, runtime, bindDialog, bindList, bindTest, bindEd
   const vendor = base + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Базы_данных>Oracle;TreeText';
   const modalOwner = () => [card.el?.dom, card.Controller.FController?.FView?.el?.dom];
   const test = bindTest(ui, dialog, locator, wizard, modalOwner);
-  let beforeCreate, testedWizard, updateStore;
+  let beforeCreate, testedWizard, updateStore, updateLayout, updateVisibility, originalTitle;
+  const listLayout = view => {
+    const grouper = view.ListView.isGrouping === false ? null : view.Store.getGrouper?.();
+    const sorters = view.Store.getSorters?.();
+    const active = sorters?.items ?? [sorters?.first?.()].filter(Boolean);
+    const key = item => [item?.getProperty?.(), item?.getDirection?.()];
+    return { group: key(grouper), sort: active.map(key) };
+  };
   const canVerifyUpdate = store => {
     const filters = store?.getFilters?.()?.items;
     const source = store && globalThis.bg.ext.GetStoreSource(store);
@@ -42,6 +49,10 @@ export function bindOracle(task, runtime, bindDialog, bindList, bindTest, bindEd
       || data.some(entry => !entry.connection_id || !entry.status)
       || new Set(data.map(entry => entry.connection_id)).size !== data.length
       || !rows.every((row, i) => row === source.getRange()[i])) return null;
+    if (task.parameters.action === 'update') {
+      const index = data.findIndex(entry => entry.connection_id === guid(task.parameters.connection_id));
+      originalTitle = rows[index]?.data.Title;
+    }
     return data;
   };
 
@@ -51,10 +62,17 @@ export function bindOracle(task, runtime, bindDialog, bindList, bindTest, bindEd
     if (command === 'oracleCards') return value === 'before' ? beforeCreate : cards();
     if (command === 'oracleUpdateExposure') {
       if (!await dialog('listQuiet')) return false;
-      const store = card.Controller.FController.Store;
-      if (!canVerifyUpdate(store)) return false;
-      updateStore = store;
+      const view = card.Controller.FController;
+      if (!canVerifyUpdate(view.Store) || typeof originalTitle !== 'string') return false;
+      updateStore = view.Store;
+      updateLayout = listLayout(view);
+      updateVisibility = value;
       return true;
+    }
+    if (command === 'oracleVerifyLayout') {
+      if (!updateLayout) return true;
+      return await dialog('verifyView')
+        && JSON.stringify(listLayout(card.Controller.FController)) === JSON.stringify(updateLayout);
     }
     if (command === 'oracleVendor') {
       if (!await dialog('listQuiet')) return null;
@@ -96,7 +114,20 @@ export function bindOracle(task, runtime, bindDialog, bindList, bindTest, bindEd
       return store.complete ? { count: store.items.length } : null;
     }
     if (overlays.hasBlockingOverlay) return null;
-    if (command === 'oracleApplyExposure') return canVerifyUpdate(updateStore);
+    if (command === 'oracleApplyExposure') {
+      if (!canVerifyUpdate(updateStore)) return false;
+      const canMove = field => (updateVisibility.hiddenCount > 0 && updateLayout.group[0] === field)
+        || (updateVisibility.hidden && updateVisibility.count > 1 && updateLayout.sort.some(([key]) => key === field));
+      const blankTitle = value.labelMode === 'manual' && value.title === '';
+      // The list can store a blank title which reopens as Oracle in the wizard.
+      if (blankTitle && originalTitle === 'Oracle' && canMove('Title')) return false;
+      const reopenedTitle = blankTitle ? 'Oracle' : value.title;
+      return !value.pathChanged || !canMove('ConnectionPath') || (value.titleEdited && reopenedTitle !== originalTitle);
+    }
+    if (command === 'oracleConfirmExposure') {
+      // Oracle has already verified the full applied draft, including Studio's title normalization.
+      return await dialog('rememberFields') && dialog('appliedFields');
+    }
     if (command === 'oraclePinTestWizard') {
       testedWizard = { root, panel, controller: card.Controller.FController };
       return true;
