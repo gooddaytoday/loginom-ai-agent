@@ -167,3 +167,34 @@ for (const {action, button, ref, expected} of [
   assert.deepEqual(gestures.map(action => action.ref), [ref, 'next']);
   assert.deepEqual(result.configuration.expressions.map(expression => expression.name), expected);
 });
+
+test('tree calculator rereads an owned result with same-named leaves in different branches', async () => {
+  const {createCandidateNodeSupport} = await import('../lib/node-support.mjs');
+  const {buildNodeReadRequest} = await import('../lib/node-read-contract.mjs');
+  const {validateNodeApplyRequest} = await import('../lib/node-apply.mjs');
+  const node = {document_id: 'doc', workflow_id: 'workflow', node_id: 'calculator'};
+  const schema = [
+    {path: '', name: 'Root', label: 'Root', type: 'object'},
+    {path: '/Left', name: 'Left', label: 'Left', type: 'object'},
+    {path: '/Left/Value', name: 'Value', label: 'Left value', type: 'integer'},
+    {path: '/Right', name: 'Right', label: 'Right', type: 'object'},
+    {path: '/Right/Value', name: 'Value', label: 'Right value', type: 'integer'},
+  ];
+  const source = {
+    parameters: {contract_revision: '1.0.0', target: {type: 'trees.calculator'},
+      workflow_ref: {workflow_id: node.workflow_id, prefix: 'MF;TF-1',
+        tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', navigation_path: [{tid: 'scenario', label: 'Scenario'}]}},
+    outcome: {status: 'SUCCEEDED', cleanup_complete: true, output: {
+      node, cleanup_complete: true, execution: {status: 'completed', execution_id: 'execution'},
+      output: {ports: [{port: 0, port_kind: 'tree', tree: {schema, complete: true}}]},
+    }},
+  };
+  const handlers = createCandidateNodeSupport({}).nodeApplyHandlers;
+  const request = buildNodeReadRequest({operation_id: 'read', source_operation_id: 'completed'}, source);
+  assert.deepEqual(request.parameters.schemas, [{port: 0, schema}]);
+  assert.doesNotThrow(() => validateNodeApplyRequest(request, handlers));
+
+  const duplicate = structuredClone(request);
+  duplicate.parameters.schemas[0].schema[4].path = '/Left/Value';
+  assert.throws(() => validateNodeApplyRequest(duplicate, handlers), /tree paths/);
+});
