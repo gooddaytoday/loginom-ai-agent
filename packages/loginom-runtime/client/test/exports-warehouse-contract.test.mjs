@@ -87,10 +87,11 @@ async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorF
    {ref:{...node,node_id:'dw-ref'},type:WAREHOUSE_REFERENCE_ICON,inputs:[],outputs:[],locked:false}],
   links:[{source:upstream.node_id,output:0,target:node.node_id,input:0}],
   rest_connection_links:[{source:'dw-ref',output:'connection:0',target:node.node_id,input:'connection:0'}]};
- const proof={root_id:'root',record_id:'child',process_id:'1.1',node_id:node.node_id,owner_verified:true,
+ const proof={root_id:'root',record_id:'child',process_id:'4.1',node_id:node.node_id,owner_verified:true,
   can_cancel:true,source:'native_process_model_identity'};
  let pending,consoleOpen=false,menu=false,wizard=false,launched=false,toast=false,messageBox,state='running',failureUi={};
  let childSelected=false,preview=false,selectedNode=node;
+ let activated=false;
  const waiting=Promise.withResolvers();
  const uiRef=tid=>'ui-'+tid.replace(/[^a-zA-Z0-9-]/g,'-');
  const element=(tid,allowed_actions=['click'],extra={})=>({tid,ref:uiRef(tid),signature:{tid},enabled:true,allowed_actions,...extra});
@@ -100,10 +101,11 @@ async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorF
   const error=state==='failed';
   return {verified:consoleOpen,inventory_complete:true,root_id:'root',show_completed:true,node_context:context(),
    processes:[...(priorFailure?[{process_id:'2',record_id:'previous',parent_id:null,
-    state:'pending_or_failed',error:true,error_details:firebirdError}]:[]),...(launched?[
-    {process_id:'1',record_id:'group',parent_id:null,rendered:true,expanded:true,children_loaded:true,
+    state:'pending_or_failed',error:true,error_details:firebirdError}]:[]),
+    ...(activated?[{process_id:'3',record_id:'activation',parent_id:null,state:'completed',error:false}]:[]),...(launched?[
+    {process_id:'4',record_id:'group',parent_id:null,rendered:true,expanded:true,children_loaded:true,
      progress_state,state:state==='completed'?'completed':'pending_or_failed',error,...(error?{error_details:firebirdError}:{})},
-    {process_id:'1.1',record_id:'child',parent_id:'1',rendered:true,process_tid:'child-row',caption:'Export',
+    {process_id:'4.1',record_id:'child',parent_id:'4',rendered:true,process_tid:'child-row',caption:'Export',
      progress_state,state:state==='completed'?'completed':'pending_or_failed',error,selected:childSelected,...(error?{error_details:firebirdError}:{}),
      owner:{verified:true,node_id:node.node_id,source:'native_process_model_identity'}},
    ]:[])]};
@@ -131,7 +133,10 @@ async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorF
    element('body',['click'],{graph_node:{part:'body'},interaction:{state:'point_observed',point:{x:200,y:200}},
     bounding_box:{x:180,y:160,width:40,height:80}}),
    element('body;Setting',['begin_wizard'],{wizard_open:{node:{node_label:'Export'},workflow_path:workflow_ref.navigation_path}}),
-   ...(wizard?[element('W;btnExecute',['execute_wizard']),element('W;btnDone',['finish_wizard']),element('W;btnClose')]:[]),
+   ...(wizard?[element('W;btnDone',['finish_wizard']),element('W;btnClose')]:[]),
+   ...(!wizard&&selectedNode===node?[element('graph-execute',['execute_graph_node'],{graph_execution:{
+    node_id:node.node_id,node_ref:uiRef('body'),mode:'execute',source:'native_selected_graph_node',
+   }})]:[]),
    ...(selectedNode===upstream?[element(port.tid,['click','press'],{kind:'port'})]:[]),
    ...(preview?[element(previewClose)]:[]),
    ...(toast&&withToast?[element('toast;p.h;close',['click'],{signature:{dialog_ref:'ui-toast'}})]:[]),
@@ -143,7 +148,8 @@ async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorF
   evaluate:async code=>{
    if(typeof code==='function')return context();
    if(code.includes(',"state",null,'))return {stage:['DWObjectWizard','DWExportWizard','DoneWizard'][stage],
-    quiet:true,connection_present:true,connected:true};
+    quiet:true,connection_present:true,connected:activated,can_connect:!activated};
+   if(code.includes(',"control","btnConnect",'))return 'btnConnect';
    if(code.includes(',"control","btnNext",'))return 'btnNext';
    if(code.includes(',"object",null,'))return {item:'dimension',id:'PRODUCT_EXPORT'};
    if(code.includes(',"links",null,'))return {sources,branches:[],leaves:links.map(({target_field:name},i)=>({
@@ -151,7 +157,16 @@ async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorF
    }))};
    assert.fail('Unexpected wizard observation');
   },
-  locator:control=>({click:async options=>{if(!options.trial){assert.equal(control,'btnNext');stage++;}}}),
+  locator:control=>({click:async options=>{
+   if(options.trial)return;
+   if(control==='btnConnect'){
+    assert.ok(wizard&&stage===0);
+    activated=true;
+    return;
+   }
+   assert.equal(control,'btnNext');
+   stage++;
+  }}),
  };
  const onRecord=async event=>{
    records.push(structuredClone(event));
@@ -203,7 +218,11 @@ async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorF
    if(verb==='begin_wizard')wizard=true;
    if(verb==='finish_wizard'||ref===uiRef('W;btnClose'))wizard=false;
    if(verb==='show_process_node')menu=false;
-   if(verb==='execute_wizard'){wizard=false;launched=true;}
+   if(verb==='execute_graph_node'){
+    assert.ok(!wizard&&selectedNode===node);
+    launched=true;
+    return {...receipt,action_revision:'1',output:{gesture_applied:true}};
+   }
    if(verb==='cancel_process'){state='cancelled';menu=false;}
    if(ref===uiRef('toast;p.h;close'))toast=false;
    return receipt;
@@ -234,6 +253,34 @@ async function executionFixture(t,options){
  return {...fixture,run:()=>driver.waitExecution({...ctx,execution:launchedExecution.execution_group})};
 }
 
+test('warehouse export identifies one graph execution after DW activation creates a wizard process group',async t=>{
+ const request={...makeRequest(),finish:'execute'};
+ const {driver,ctx,actions,records}=await warehouseBrowserFixture(t,request,{priorFailure:true});
+ await driver.openWizard(ctx);
+ await driver.configureWarehouseExport(ctx,request.parameters);
+ const finish=await driver.finish('execute',ctx);
+
+ const doneIndex=records.findIndex(e=>e.phase==='node_step_prepared'&&e.action.verb==='finish_wizard');
+ const baselineIndex=records.findIndex(e=>e.phase==='node_observation_sample'
+  &&e.readiness.condition==='completed process menu closed');
+ const launchIndex=records.findIndex(e=>e.phase==='node_step_prepared'&&e.action.verb==='execute_graph_node');
+ assert.ok(doneIndex>=0&&doneIndex<baselineIndex&&baselineIndex<launchIndex);
+ const baseline=records[baselineIndex].outcome.output;
+ assert.equal(baseline.prepared_node_context.surface,'graph');
+ assert.deepEqual(baseline.node_processes.processes.map(p=>p.record_id),['previous','activation']);
+ assert.deepEqual(actions.filter(a=>['finish_wizard','execute_wizard','execute_graph_node'].includes(a.verb)).map(a=>a.verb),
+  ['finish_wizard','execute_graph_node']);
+ assert.equal(finish.effect_possible,true);
+ assert.equal(finish.execution_started,true);
+ assert.equal(finish.execution_group.group_record_id,'group');
+ assert.equal(finish.execution_id,'doc:root:4');
+ assert.equal(finish.launch_receipt.gesture_applied,true);
+ assert.equal(finish.continuation_surface.wizard.status,'absent');
+ assert.deepEqual(finish.continuation_surface.node_processes.processes.filter(p=>p.parent_id===null).map(p=>p.record_id),
+  ['previous','activation','group']);
+ assert.equal(finish.continuation_surface.node_processes.processes[0].error_details,'[redacted]');
+});
+
 test('warehouse export validates a retained input mapping in the owned wizard',async t=>{
  const request=makeRequest();
  request.target={kind:'existing',type:'exports.warehouse',ref:node};
@@ -246,6 +293,8 @@ test('warehouse export validates a retained input mapping in the owned wizard',a
   &&e.outcome?.action_key==='node.rest.warehouse_export_configure.internal'
   &&e.outcome.output.configuration.links[0].source_column==='ProductKey'));
  assert.ok(!fixture.actions.some(a=>a.key==='F3'));
+ assert.deepEqual(fixture.actions.filter(a=>['finish_wizard','execute_graph_node'].includes(a.verb)).map(a=>a.verb),['finish_wizard']);
+ assert.ok(!fixture.records.some(e=>e.phase==='node_observation_sample'&&e.readiness.condition==='completed process menu closed'));
 });
 
 for(const target of ['new','replacement','retained'])test('warehouse export refuses an unknown field on a '+target+' input',async t=>{
@@ -257,7 +306,7 @@ for(const target of ['new','replacement','retained'])test('warehouse export refu
  const fixture=await warehouseBrowserFixture(t,request);
  const result=await fixture.runtime.runNodeApply(request);
  assert.equal(result.cleanup_complete,true,JSON.stringify(result.output));
- assert.ok(!fixture.actions.some(a=>['finish_wizard','execute_wizard'].includes(a.verb)));
+ assert.ok(!fixture.actions.some(a=>['finish_wizard','execute_wizard','execute_graph_node'].includes(a.verb)));
  assert.ok(!fixture.records.some(e=>e.phase==='node_target_effect_prepared'));
  if(target==='retained'){
   assert.equal(result.status,'FAILED',JSON.stringify(result.output));
@@ -304,7 +353,8 @@ for(const checkpoint of ['unchanged','changed graph','expired'])test('warehouse 
   assert.deepEqual(checks.map(e=>e.verified),checkpoint==='expired'?[]:[false]);
  }
  assert.equal(fixture.actions.filter(a=>a.verb==='rest_warehouse_export_configure').length,1);
- assert.equal(fixture.actions.filter(a=>a.verb==='execute_wizard').length,1);
+ assert.deepEqual(fixture.actions.filter(a=>['execute_wizard','execute_graph_node'].includes(a.verb)).map(a=>a.verb),
+  ['execute_graph_node']);
  assert.equal(fixture.records.filter(e=>e.phase==='node_phase_prepared'&&e.receipt.phase==='execute').length,
   checkpoint==='unchanged'?2:1);
 });
@@ -395,7 +445,7 @@ test('warehouse export removes Firebird ErrorDetails before journaling and retur
  const sample=fixture.records.find(e=>e.phase==='node_observation_sample'&&e.outcome?.output?.node_processes?.processes[0]?.error===true);
  assert.ok(sample,'failed process was observed');
  const process=sample.outcome.output.node_processes.processes[0];
- assert.deepEqual([process.process_id,process.state,process.error],['1','pending_or_failed',true]);
+ assert.deepEqual([process.process_id,process.state,process.error],['4','pending_or_failed',true]);
  assert.equal(JSON.stringify(result).includes(databasePath),false);
  assert.equal(JSON.stringify(fixture.records).includes(databasePath),false,'onRecord received a database path');
  assert.equal((await fixture.journal()).includes(databasePath),false,'journal retained a database path');
@@ -406,7 +456,7 @@ test('warehouse export redacts an owned native error toast and still closes it',
  fixture.fail({withToast:true});
  await assert.rejects(fixture.run(),error=>{
   assert.equal(error.nodeExecutionFailure?.code,'NODE_EXECUTION_FAILED');
-  assert.equal(error.nodeExecutionFailure?.native.process_id,'1.1');
+  assert.equal(error.nodeExecutionFailure?.native.process_id,'4.1');
   assert.equal(error.message.includes(databasePath),false);
   assert.equal(JSON.stringify(error.nodeExecutionFailure).includes(databasePath),false);
   return true;

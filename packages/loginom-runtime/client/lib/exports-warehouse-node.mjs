@@ -1,6 +1,6 @@
 import {withBrowserReceipt} from './executor.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
-import {createNodeExecutionProcedure} from './node-execution-procedure.mjs';
+import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
 import {openPreparedWizard} from './node-wizard-open.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {selectPreparedGraphNode} from './node-graph-selection.mjs';
@@ -160,7 +160,6 @@ export function createWarehouseExportNodeSupport(config){
    },
    async openWizard(ctx){
     enter(ctx);
-    if(request.finish==='execute'){driver=createNodeExecutionProcedure(channel,ctx.node);await driver.prepare();}
     await channel.revealGraphNode({target:request.target.kind==='existing'?'body':'drawing'});
     const graph=await channel.observe({condition:'warehouse export graph ready',ready:s=>s.prepared_node_context?.surface==='graph'});
     await selectPreparedGraphNode(channel,graph,'select warehouse export node');
@@ -188,23 +187,28 @@ export function createWarehouseExportNodeSupport(config){
    },
    async finish(mode,ctx){
     enter(ctx);
-    const executing=mode==='execute',verb=executing?'execute_wizard':'finish_wizard',key=executing?'btnExecute':'btnDone';
-    need(executing?driver:mode==='done','unknown completion action');
+    need(['done','execute'].includes(mode),'unknown completion action');
     if(request.target.label!==undefined)
      await configureNodeTitle(channel,{mode:'custom',label:request.target.label},{subject:'Warehouse export',maxLength:200});
+    const verb='finish_wizard',key='btnDone';
     const ready=s=>s.wizard?.stage==='done'&&s.prepared_node_context?.surface==='wizard'&&getControl(s,key,verb).length===1;
     try{
-     await channel.perform({condition:'warehouse export '+mode,ready,identity:s=>s.prepared_node_context,
+     await channel.perform({condition:'warehouse export done',ready,identity:s=>s.prepared_node_context,
       resolve:s=>({verb,ref:getControl(s,key,verb)[0].ref})});
      const graph=await channel.observe({condition:'warehouse export returns to owned graph',
       ready:s=>s.wizard?.status==='absent'&&s.prepared_node_context?.surface==='graph'});
-     const launched=executing?await driver.identify():null;
-     const continuation=launched?redactWarehouseEvidence(exportContinuationSurface(await channel.observe({
+     if(mode==='done')return verified({effect_possible:true,mode,settings_applied:true,execution_started:false,
+      node_context:graph.prepared_node_context});
+     // DW activation creates its own process group before the wizard closes.
+     driver=createNodeExecutionProcedure(channel,ctx.node);
+     await driver.prepare();
+     const launched=await finishConfiguredGraph(channel,driver,'execute',ctx.node);
+     const continuation=redactWarehouseEvidence(exportContinuationSurface(await channel.observe({
       condition:'warehouse export execution continuity checkpoint',readProcesses:true,
-      ready:s=>s.prepared_node_context?.surface==='graph'&&s.node_processes?.verified===true}))):null;
-     return verified({effect_possible:true,mode,settings_applied:true,execution_started:executing,
-      node_context:graph.prepared_node_context,...(launched?{execution_id:launched.execution_id,execution_group:launched,
-       continuation_surface:continuation}:{})});
+      ready:s=>s.prepared_node_context?.surface==='graph'&&s.node_processes?.verified===true})));
+     return verified({effect_possible:true,mode,settings_applied:true,execution_started:true,
+      node_context:launched.node_context,execution_id:launched.execution_id,execution_group:launched.execution_group,
+      ...(launched.launch_receipt?{launch_receipt:launched.launch_receipt}:{}),continuation_surface:continuation});
     }catch(error){throw warehouseExecutionError(error);}
    },
    async waitExecution(ctx){
