@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 
@@ -9,6 +10,66 @@ spec.loader.exec_module(runner)
 
 
 class XmlAcceptanceTests(unittest.TestCase):
+    def export_storage_configs(self, out, *, audit_cleanup=None):
+        instance = object.__new__(runner.Runner)
+        instance.out = out
+        folder = out / 'exports-xml' / 'exports-xml'
+        folder.mkdir(parents=True)
+        login = {'package_directory': '/test/worker'}
+        configs = {}
+
+        def phase(name, command, workdir, **kwargs):
+            self.assertEqual(workdir, folder)
+            self.assertEqual(command[1].name, 'exports-excel-modes.mjs')
+            configs[name] = runner.read(command[-2])
+            command[-1].mkdir()
+            receipt = {'package_closed': True, 'logged_out': True}
+            if name == 'xml-export-after' and audit_cleanup is not None:
+                receipt = audit_cleanup
+            runner.write(command[-1] / 'result.json', {'cleanup': receipt})
+
+        instance.phase = phase
+        before, _ = instance.xml_export_storage(folder, login, out / 'build', 'xml-export-before')
+        after, snapshot = instance.xml_export_storage(folder, login, out / 'build', 'xml-export-after')
+        prepared = configs['xml-export-before']
+        audited = configs['xml-export-after']
+        self.assertEqual(prepared['login'], login)
+        self.assertEqual(audited['login'], login)
+        self.assertNotIn('text_folders', audited)
+        self.assertEqual(prepared['text_folders']['children'], ['output'])
+        parent = login['package_directory'] + '/' + prepared['text_folders']['parent']
+        self.assertEqual(audited['fs_audit'], parent)
+        self.assertEqual(before, parent + '/output')
+        self.assertEqual(after, before)
+        self.assertEqual(snapshot, folder / 'xml-export-after' / 'files.zip')
+        return parent
+
+    def test_export_directory_for_spaced_local_output_is_valid_for_both_phases(self):
+        with TemporaryDirectory() as temporary:
+            out = Path(temporary) / 'xml review'
+            parent = self.export_storage_configs(out)
+            self.assertRegex(parent, r'\A/test/worker/[A-Za-z0-9_-]{1,100}\Z')
+            self.assertTrue((out / 'exports-xml' / 'exports-xml' / 'xml-export-after.json').is_file())
+
+    def test_export_directory_preserves_ordinary_run_name(self):
+        with TemporaryDirectory() as temporary:
+            parent = self.export_storage_configs(Path(temporary) / 'xml-review')
+            self.assertEqual(parent, '/test/worker/xml-review-exports-xml-xml')
+
+    def test_export_directory_keeps_distinct_local_runs_separate(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            outputs = [root / name for name in ('xml review', 'xml-review', 'xml_review',
+                                                'long-' + 'a' * 100, 'other/xml review')]
+            parents = [self.export_storage_configs(out) for out in outputs]
+            for parent in parents:
+                self.assertRegex(parent, r'\A/test/worker/[A-Za-z0-9_-]{1,100}\Z')
+            self.assertEqual(len(set(parents)), len(outputs))
+
+    def test_export_audit_requires_its_own_cleanup_receipt(self):
+        with TemporaryDirectory() as temporary, self.assertRaisesRegex(AssertionError, 'XML_STORAGE_CLEANUP'):
+            self.export_storage_configs(Path(temporary) / 'xml review', audit_cleanup={'package_closed': True})
+
     def test_import_attaches_only_inputs_and_uses_frozen_ordered_port(self):
         case = runner.scenario('imports-xml')
         self.assertEqual(case['input_files'], ['orders.xml', 'schema.xsd'])

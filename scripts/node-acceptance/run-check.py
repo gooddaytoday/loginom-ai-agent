@@ -4263,6 +4263,10 @@ class Runner:
 
     def xml_export_storage(self, folder, login, build, phase):
         parent = self.out.name + '-' + folder.parent.name + '-xml'
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', parent):
+            # Use a run-specific name accepted by both the seeder and the audit.
+            # The digest suffix keeps it separate from the existing *-xml names.
+            parent = 'xml-' + hashlib.sha256(os.fsencode(folder)).hexdigest()
         run_directory = login['package_directory'].rstrip('/') + '/' + parent
         directory = run_directory + '/output'
         config = dict(login=login, books=[], overwrite='reject')
