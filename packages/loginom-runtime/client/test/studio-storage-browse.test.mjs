@@ -334,6 +334,37 @@ function setupFilesOpen(f, {reuse = false} = {}) {
     open: () => f.run('open', {directory: '/', tab_tid: f.tab.getAttribute('data-tid')})};
 }
 
+function suspendFilesForm(form) {
+  const {FView, FFileSenderManager} = form;
+  const root = FView.el.dom;
+  const parent = root.parentElement;
+  root.remove();
+  delete form.FView;
+  form.FFileSenderManager = null;
+  return () => {
+    parent.appendChild(root);
+    Object.assign(form, {FView, FFileSenderManager});
+  };
+}
+
+function setupFilesOpenWithNeighbor(f, {dormant = false} = {}) {
+  const setup = setupFilesOpen(f, {reuse: true});
+  const form = setup.filesCard.Controller.FController;
+  const neighbor = addBrowseTab(f, '-3');
+  const neighborRoot = mountBrowseFiles(f, neighbor, directory, form);
+  neighborRoot.style.display = 'none';
+  if (dormant) {
+    const wake = suspendFilesForm(form);
+    const activate = setup.button.click;
+    setup.button.click = () => {
+      wake();
+      activate();
+    };
+  }
+  f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+  return {...setup, form, neighbor, neighborRoot};
+}
+
 async function observeRecovery(f, result, destinationTid) {
   assert.equal(result.status, 'AMBIGUOUS');
   assert.equal(result.effect_possible, true);
@@ -384,6 +415,122 @@ test('reactivates the existing root Files tab from the prepared scenario', async
   assert.deepEqual(workspace.items.items, [f.card, filesCard, exportCard]);
   assert.ok([f.tab, filesTab, exportTab].every(tab => tab.isConnected));
   assert.equal(f.workspaceContext.studioWorkspace.metadata.workflowRef, scenarioRef);
+});
+
+test('LAB-9950: reactivates dormant tb-2 from tb-1 while retaining the Files subfolder in tb-3', async () => {
+  const f = storageFixture();
+  const {open, clicks, filesCard, form, neighbor, neighborRoot} = setupFilesOpenWithNeighbor(f, {dormant: true});
+  const workspace = f.main.Items.Workspace;
+  const roster = workspace.items.items.map(card => ({
+    card, tab: card.tab, element: card.tab.el.dom, controller: card.Controller, form: card.Controller.FController,
+  }));
+  const scenarioRef = f.workspaceContext.studioWorkspace.metadata.workflowRef;
+  const scenarioRoot = f.card.Controller.FController.FView.el.dom;
+  assert.equal(workspace.getActiveTab(), f.card);
+  assert.equal(form.FFileSenderManager, null);
+  assert.equal(form.FView, undefined);
+  assert.equal(f.formEl.isConnected, false);
+
+  const result = await open();
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.tab_tid, tabTid);
+  assert.equal(result.output.directory, '/');
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(clicks(), 1);
+  assert.equal(workspace.getActiveTab(), filesCard);
+  assert.equal(workspace.items.items.length, roster.length);
+  for (const [index, {card, tab, element, controller, form}] of roster.entries()) {
+    assert.equal(workspace.items.items[index], card);
+    assert.equal(card.tab, tab);
+    assert.equal(tab.el.dom, element);
+    assert.equal(element.isConnected, true);
+    assert.equal(card.Controller, controller);
+    assert.equal(controller.FController, form);
+  }
+  assert.equal(form.FFileSenderManager.CurrentDirectory, '/');
+  assert.equal(form.FView.el.dom, f.formEl);
+  assert.equal(f.formEl.isConnected, true);
+  assert.equal(f.card.Controller.FController.FView.el.dom, scenarioRoot);
+  assert.equal(neighbor.Controller.FController.FView.el.dom, neighborRoot);
+  assert.equal(neighborRoot.isConnected, true);
+  assert.equal(neighbor.Controller.FController.FFileSenderManager.CurrentDirectory, directory);
+  assert.equal(f.workspaceContext.studioWorkspace.metadata.workflowRef, scenarioRef);
+});
+
+for (const [mode, dormant] of [
+  ['a live root and a dormant form', false],
+  ['two dormant forms', true],
+  ['no manager on a mounted form', false],
+  ['a disconnected root', false],
+  ['a replaced neighboring root', true],
+  ['a replaced neighboring form', true],
+]) test('refuses Files reactivation with ' + mode, async () => {
+  const f = storageFixture();
+  const {open, button, clicks, form, neighbor, neighborRoot} = setupFilesOpenWithNeighbor(f, {dormant});
+  const neighborForm = neighbor.Controller.FController;
+  const wakeNeighbor = mode === 'a live root and a dormant form' || mode === 'two dormant forms'
+    ? suspendFilesForm(neighborForm) : null;
+  if (mode === 'no manager on a mounted form') form.FFileSenderManager = null;
+  if (mode === 'a disconnected root') f.formEl.remove();
+
+  const activate = button.click;
+  button.click = () => {
+    if (mode === 'no manager on a mounted form') form.FFileSenderManager = f.sender;
+    if (mode === 'a disconnected root') f.document.body.appendChild(f.formEl);
+    activate();
+    wakeNeighbor?.();
+    if (mode === 'a replaced neighboring root') {
+      neighborRoot.remove();
+      const replacement = f.addElement(f.document.body, 'div', {tid: neighborRoot.getAttribute('data-tid')});
+      replacement.style.display = 'none';
+      neighborForm.FView.el.dom = replacement;
+    }
+    if (mode === 'a replaced neighboring form') {
+      neighbor.Controller.FController = Object.assign(new neighborForm.constructor(), neighborForm);
+    }
+  };
+
+  const result = await open();
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.error.code, 'STORAGE_BROWSE_UNCONFIRMED');
+  assert.equal(result.output.recovery_tab, undefined);
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(clicks(), 1);
+});
+
+test('recovers the same dormant Files form after it wakes and finishes loading late', async t => {
+  const f = storageFixture();
+  const {open, clicks, filesCard, form, neighbor} = setupFilesOpenWithNeighbor(f, {dormant: true});
+  t.mock.timers.enable({apis: ['Date'], now: 5000});
+  f.globals.Date = Date;
+  f.store.isLoading = () => true;
+  f.page.waitForTimeout = () => t.mock.timers.tick(10000);
+
+  const pending = await open();
+  assert.equal(Date.now(), 15000);
+  assert.equal(pending.error.code, 'STORAGE_BROWSE_UNCONFIRMED');
+  assert.deepEqual(pending.output.recovery_tab, {tab_tid: tabTid, prefix});
+  const recover = await observeRecovery(f, pending, tabTid);
+  f.store.isLoading = () => false;
+
+  filesCard.Controller.FController = Object.assign(new form.constructor(), form);
+  await assert.rejects(() => recover('replaced-woken-form'), /does not prove/);
+  filesCard.Controller.FController = form;
+  const neighborSender = neighbor.Controller.FController.FFileSenderManager;
+  neighborSender.CurrentDirectory = '/';
+  await assert.rejects(() => recover('second-root-after-wakeup'), /does not prove/);
+  neighborSender.CurrentDirectory = directory;
+
+  const result = await recover('recover-dormant-files');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.operation_id, pending.operation_id);
+  assert.equal(result.output.tab_tid, tabTid);
+  assert.equal(result.output.directory, '/');
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.runtime.hasUnsettledWork(), false);
+  assert.equal(clicks(), 1);
 });
 
 for (const reuse of [true, false]) test(
