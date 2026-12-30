@@ -17,3 +17,4 @@ Operations for scenario canvas editing, links, notes/comments, execution/process
 | Canvas node controls | [Node view, layout, viewport, palette, labels, setup, delete](canvas-nodes.md) |
 | Canvas commands | [Commands, clipboard, port labels, quick access, link labels](canvas-nodes-commands.md) |
 | Node inspector | [Inspect and edit selected node properties](canvas-nodes-inspector.md) |
+| Caching in Parameters of Fields | [Read caching, edit exact fields, and verify apply or cancellation](caching-fields.md) |

@@ -1,3 +1,4 @@
+import {cachingFieldsEditOp, cachingFieldsReadOp} from './caching-fields.mjs';
 import {scenarioLinkOp} from './scenario-link.mjs';
 import {scenarioLinkRemoveOp} from './scenario-link-remove.mjs';
 import {scenarioCloneNodeOp} from './scenario-clone-node.mjs';
@@ -33,6 +34,8 @@ import {canvasNodesInspectorOp} from './canvas-nodes-inspector.mjs';
 import {propertyInspectorUiOp} from './property-inspector-ui.mjs';
 
 export const SCENARIO_STUDIO_OPS = Object.freeze([
+  cachingFieldsEditOp,
+  cachingFieldsReadOp,
   scenarioLinkOp,
   scenarioLinkRemoveOp,
   scenarioCloneNodeOp,
