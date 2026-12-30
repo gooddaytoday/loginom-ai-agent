@@ -98,7 +98,7 @@ export function compactNodeRequestFailure(outcome,request={}) {
 
 export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
   const outcome = result.outcome, node = outcome?.output, data = node?.output;
-  const output = data ? pick(data, ['status', 'evidence_ref', 'execution_id', 'no_output_requested', 'javascript_source','server_profile','full_import_verification']) : {};
+  const output = data ? pick(data, ['status', 'evidence_ref', 'execution_id', 'no_output_requested', 'javascript_source','server_profile','full_import_verification','xml_full_output']) : {};
   if(data?.variable_ports){
     output.variable_ports=data.variable_ports.map(port=>({...pick(port,['port','kind','port_guid','fresh','source','native_source','read_id','execution_id','complete','count','completeness','package_modified']),
       variables:port.variables.map(variable=>{
@@ -156,7 +156,7 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
   };
   // JS configuration/source bindings remain complete; only ordinary analytical
   // rows may be omitted. Native full-table evidence keeps its strict contract.
-  if(node?.configuration?.readback?.kind!=='user_variables'&&!node?.configuration?.variable_mappings?.length)budgetUserPreview(reply,
+  if(data?.xml_full_output!==true&&node?.configuration?.readback?.kind!=='user_variables'&&!node?.configuration?.variable_mappings?.length)budgetUserPreview(reply,
     {allowCompleteTreePreview:node?.configuration?.readback?.kind==='json_to_tree',
      preserveConfiguration:node?.configuration?.readback?.kind==='javascript'||node?.configuration?.bindings!==undefined||data?.javascript_source?.policy==='javascript-module-v1',
       wireSize:value=>wireSize({...value,limitations:[...value.limitations,...previewLimitations(value.output)]})});

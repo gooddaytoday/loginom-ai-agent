@@ -9,6 +9,22 @@ import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 
 import {Page,Element,Document,build,origin,clone,fixtureClock,scriptGraphFixture} from './support/workspace-ui-fixture.mjs';
 
+test('DataToXml recognizes the discovered XSD and grouping cards in the same wizard',async()=>{
+ const page=new Page(),root='MF;TF-1;WizrdMCF';
+ const wizard=page.add('div',root);
+ page.add('div',root+';cardWizardPanel;p.h;p.t','Сопоставление полей для формирования XML',undefined,wizard);
+ page.add('button',root+';btnNext','Далее',undefined,wizard);
+ const marker=page.add('div',root+';DataToXmlRequestWizard;cbxRootElement','',undefined,wizard);
+ const mapping=await page.observe();
+ assert.equal(mapping.wizard.stage,'data_to_xml_mapping');
+ assert.equal(mapping.ui.elements.find(e=>e.tid===root+';btnNext')?.wizard_step?.stage,'data_to_xml_mapping');
+ marker.remove();
+ page.add('div',root+';DataToXmlParamsWizard;pedDocIDColumn','',undefined,wizard);
+ const grouping=await page.observe();
+ assert.equal(grouping.wizard.stage,'data_to_xml_grouping');
+ assert.equal(grouping.ui.elements.find(e=>e.tid===root+';btnNext')?.wizard_step?.stage,'data_to_xml_grouping');
+});
+
 test('private quiet graph observation refuses only visible port menus even outside the scanned root',async()=>{
  const page=new Page(),menu=page.add('div','mn');
  const tid='MF;TF-1;ModelForm;cmpDiagram';

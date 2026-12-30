@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {bindDataToXmlTarget} from '../lib/data-to-xml-target.mjs';
 import { inspectNodeTarget, prepareNodeTarget, releaseNodeTarget, verifyNodeTargetEffect } from '../lib/node-target.mjs';
 import { describeNodeTypes, validateNodeTargetRequest } from '../lib/node-contracts.mjs';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -128,6 +129,38 @@ function fixture() {
   }};
  return {adapter,operation,calls,events,get graph(){return graph;},run:(r=request())=>prepareNodeTarget({request:r,operation,adapter,record:async e=>{events.push(e);return e;}})};
 }
+for(const changed of [false,true])test('DataToXml input replacement requires the same XSD edge through every step: changed='+changed,async()=>{
+ const f=fixture(),xml=ref('xml'),xsd=ref('schema'),replacement=ref('replacement');
+ f.graph.nodes.push({ref:xml,type:'integration.data_to_xml',label:'XML',inputs:[0],outputs:[0]},
+  {ref:xsd,type:'bg-vendor-icon-xsdfilesconnection',inputs:[],outputs:[]},
+  {...source,ref:replacement,label:'Replacement'});
+ const original={source:'source',output:0,target:'xml',input:0};
+ const edge={source:'schema',target:'xml',output:'Output_Connection-0',input:'Input_Connection-0',
+  source_port_guid:'xsd-output',target_port_guid:'xsd-input',native_link_guid:'xsd-edge'};
+ f.graph.links.push(original);
+ f.graph.foreign_links=[];f.graph.xsd_connection_link=structuredClone(edge);
+ const mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{
+  const result=await mutate(effect);
+  if(changed&&effect.kind==='remove_link')f.graph.xsd_connection_link.native_link_guid='alternate-edge';
+  return result;
+ };
+ const graphRequest={document_id:'doc',workflow_ref:workflow,target:{kind:'existing',type:'integration.data_to_xml',ref:xml},
+  inputs:[{source:replacement,output:0,input:0,replace_existing:true}]};
+ const adapter=bindDataToXmlTarget(f.adapter,{...graphRequest,parameters:{xsd_source_node_id:xsd.node_id}});
+ const result=await prepareNodeTarget({request:graphRequest,operation:f.operation,adapter,record:async e=>e});
+ if(changed){
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.match(result.error,/XSD/);
+  assert.deepEqual(f.calls,['remove_link']);
+ }else{
+  assert.equal(result.status,'SUCCEEDED',result.error);
+  assert.deepEqual(f.calls,['remove_link','connect']);
+  assert.deepEqual(result.replaced_links,[{removed:original,created:{...original,source:'replacement'}}]);
+  assert.deepEqual(f.graph.xsd_connection_link,edge);
+ }
+});
+
 test('a later node target journals the safe origin of an OData reference caption',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'dock-node-target-odata-'));
  t.after(()=>rm(directory,{recursive:true,force:true}));

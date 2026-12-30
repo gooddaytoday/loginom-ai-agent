@@ -133,9 +133,9 @@ export function validateNodeApplyRequest(request, handlers, {fresh=false}={}) {
   requireValue(request.read.coverage===undefined||['full','sample'].includes(request.read.coverage),'Invalid output coverage');
   if(request.read.coverage==='full')requireValue(request.finish==='execute'&&JSON.stringify(request.read.ports)==='[0]'
     &&(['transform.collapse_columns','transform.cross_table'].includes(request.target.type)
-      ||request.target.type==='programming.javascript'&&handler.fullUiOutput===true
+      ||['programming.javascript','integration.data_to_xml'].includes(request.target.type)&&handler.fullUiOutput===true
         &&request.read.sample_rows===100&&request.read.require_exact_numbers===true),
-    'Invalid parameters.read.coverage: full requires executed Collapse or CrossTable output 0 or installed JavaScript UI full-read support with 100 exact rows');
+    'Invalid parameters.read.coverage: full requires executed Collapse or CrossTable output 0 or installed JavaScript/DataToXml UI full-read support with 100 exact rows');
   requireValue(Array.isArray(request.read.ports) && request.read.ports.length <= 16
     && new Set(request.read.ports).size === request.read.ports.length
     && request.read.ports.every(p=>Number.isInteger(p) && p>=0 && p<100)
@@ -357,7 +357,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
       }
       const importClosed=refusal?.proof?.closed;
       if(name==='configure'&&(request.target.type==='imports.lgd'&&refusal?.verification==='lgd_import_native_refused'
-        ||(request.target.type==='imports.database'&&refusal?.verification==='database_import_login_prompt_refused'
+        ||(request.target.type==='integration.data_to_xml'&&refusal?.verification==='data_to_xml_draft_discarded'
+          ||request.target.type==='imports.database'&&refusal?.verification==='database_import_login_prompt_refused'
           ||request.target.type==='imports.warehouse'&&refusal?.verification==='warehouse_import_draft_discarded')
           &&operation.cleanupConfirmed===true&&!operation.transportUncertain&&importClosed?.mode==='close'
           &&importClosed.package_saved===false&&importClosed.node_context?.locked===false)
@@ -647,7 +648,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
             &&p.execution_id===state.execution.execution_id&&p.fresh===true&&p.complete===true&&typeof p.read_id==='string'&&p.read_id.length>0
             &&p.count===p.variables?.length&&p.count===p.completeness?.count&&p.count===p.completeness.store_count&&p.count===p.completeness.unique_ids))
         && value.ports.every((p,i)=>p.port===request.read.ports[i] && p.fresh===true)
-        &&(request.read.coverage!=='full'||request.target.type!=='programming.javascript'
+        &&(request.read.coverage!=='full'||!['programming.javascript','integration.data_to_xml'].includes(request.target.type)
           ||value.status==='complete'&&value.ports.every(p=>p.sample_complete===true&&p.sample_rows===p.row_count)),
         'Output is not bound to the requested execution, ports or full JavaScript row coverage')});
       state.output=output;
@@ -687,7 +688,9 @@ export async function applyNode({request, operation, handlers, drivers, record,
     if(['imports.text','imports.excel'].includes(request.target.type)&&operation.importBindingInventory)result.configuration.bindings=structuredClone(operation.importBindingInventory);
     const variableMappings=state.phases.flatMap(p=>p.value?.variable_mappings??[]);
     if(variableMappings.length)result.configuration.variable_mappings=structuredClone(variableMappings);
-    if(!readingOnly&&request.finish!=='close'&&handler.configurationReadback){
+    if(!readingOnly&&(request.finish!=='close'||request.target.type==='integration.data_to_xml')&&handler.configurationReadback){
+      if(request.target.type==='integration.data_to_xml'&&request.finish!=='close'&&finish.settings_applied===false)
+        result.configuration.status='not_requested';
       try{
         result.configuration.readback=handler.configurationReadback({node:state.node,phases:state.phases,operation_id:operation.id});
         const bindings=state.phases.find(p=>p.phase==='node_finish')?.value?.bindings;

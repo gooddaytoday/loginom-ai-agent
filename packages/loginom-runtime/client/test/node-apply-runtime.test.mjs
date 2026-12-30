@@ -252,6 +252,28 @@ test('DataToXml can be added as a bare node for a separate XSD link',async()=>{
  assert.deepEqual(f.graph.foreign_links,[]);
 });
 
+for(const replace_existing of [false,true])test('DataToXml refuses a foreign XSD drawing before any gesture: replace='+replace_existing,async()=>{
+ const support=createCandidateNodeSupport({});
+ const node={document_id:'doc',workflow_id:'wf',node_id:'xml'};
+ let sourceId;
+ const f=fixture({wrapAdapter:(adapter,options)=>{
+  sourceId=options.xsdSourceNodeId;
+  return {...adapter,verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow})};
+ },wrapDrivers:context=>support.nodeApplyDriverFactory(context)});
+ f.handlers.set('integration.data_to_xml',support.nodeApplyHandlers.get('integration.data_to_xml'));
+ f.graph.nodes.push({ref:node,type:'integration.data_to_xml',inputs:[0],outputs:[0]});
+ f.graph.foreign_links.push('MF;TF-1;Graph;Schema|Output_Connection-0|XML|Input_Connection-0');
+ const result=await f.runtime.runNodeApply({...request(),target:{kind:'existing',type:'integration.data_to_xml',ref:node},
+  inputs:replace_existing?[{input:0,output:0,source:{...node,node_id:'table'},replace_existing}]:[],
+  mode:'xsd',parameters:{xsd_source_node_id:'schema'}});
+ assert.equal(sourceId,'schema');
+ assert.equal(result.status,'NOT_APPLIED');
+ assert.equal(result.cleanup_complete,true);
+ assert.match(result.error.message,/XSD/);
+ assert.deepEqual(f.calls,[]);
+ assert.equal(f.graph.foreign_links.length,1);
+});
+
 function addOnlyWindowFixture(browserRecovery){
  const f=fixture({browserRecovery}),mutate=f.adapter.mutate;
  f.adapter.mutate=async effect=>{
