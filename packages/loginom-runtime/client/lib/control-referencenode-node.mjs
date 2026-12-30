@@ -39,7 +39,7 @@ export function createReferenceNodeSupport(config){
    return verified({effect_possible:true,configuration:{source_node:chosen.source_node,source_port_guid:chosen.source_port_guid}});
   },
   configureAllOutputs:async(channel,configuration)=>{
-   const reference=await channel.inspectReferenceNode(configuration.source_node);
+   const {reference}=await channel.inspectReferenceNode(configuration.source_node);
    need(reference.source_port_guid===configuration.source_port_guid,'source port changed while applying settings');
    return verified({not_applicable:true,reference});
   },
