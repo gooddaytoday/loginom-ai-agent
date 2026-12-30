@@ -2,7 +2,7 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
   const p = task.parameters, { action, scope } = p, patch = p.settings ?? {};
   const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const fail = code => { throw Error(code); };
-  let handle, target, card, output, failure, dialogState, tested;
+  let handle, target, card, output, failure, dialogState, tested, sslControls;
   let changed = false, pending = false, clean = false, restoring = false, deactivated = false;
   const send = (command, value) => handle.evaluate((dispatch, args) => dispatch(...args), [command, value]);
   const wait = (step, ms = 5000) => poll(page, Math.min(Date.now() + ms, task.deadline - (restoring ? 0 : 10000)), step);
@@ -21,6 +21,8 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
     } else if (method === 'blur') {
       await locator.focus(options);
       await locator.press('Tab', options);
+    } else if (method === 'escape') {
+      await locator.press('Escape', options);
     } else await locator[method](options);
   };
   const where = () => send('where');
@@ -129,16 +131,43 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
     return { initial_server, initial_database, applied_string };
   };
   const ssl = async (edits, keyPassword) => {
+    const changed = Object.keys(edits ?? {}).length > 0 || keyPassword !== undefined;
+    const cancel = changed && p.cancel_ssl === true;
+    const originalSummary = cancel ? (await field('summary')).value : null;
     await gesture('sslOpen', { arm: 'sslOpen' });
+    const original = cancel ? await wait(() => send('ssl')) : null;
     for (const [name, value] of Object.entries(edits ?? {})) await set(name, value);
     if (keyPassword !== undefined) await fillSecret('keyPassword', keyPassword);
     const settings = await wait(() => send('ssl'));
-    const apply = Object.keys(edits ?? {}).length > 0 || keyPassword !== undefined;
-    await gesture(apply ? 'sslApply' : 'sslCancel');
+    if (p.include_controls) sslControls = await wait(() => send('sslControls'));
+    if (action === 'ssl_files') {
+      for (const name of spec.sslPickers) {
+        await gesture(['sslPicker', name]);
+        await gesture('sslFileCancel');
+        if (!equal(settings, await wait(() => send('ssl')))) fail('CLICKHOUSE_SSL_ROLLBACK_UNCONFIRMED');
+      }
+    }
+    await gesture(changed && !cancel ? 'sslApply' : 'sslCancel');
     await ready('wizard');
+    if (cancel) {
+      const restored = await ssl();
+      if (!equal(restored, { ...original, summary: originalSummary })) fail('CLICKHOUSE_SSL_ROLLBACK_UNCONFIRMED');
+      return restored;
+    }
     return { ...settings, summary: (await field('summary')).value };
   };
   const readSettings = async () => ({ ...await wait(() => send('snapshot')), ssl: await ssl() });
+  const verifyResize = async () => {
+    const baseline = await wait(() => send('snapshot'));
+    const width = await wait(() => send('width'));
+    await gesture('resize');
+    await wait(async () => {
+      const current = await send('width');
+      return current && current !== width && equal(await send('snapshot'), baseline);
+    });
+    await gesture('resize');
+    await wait(async () => await send('width') === width && equal(await send('snapshot'), baseline));
+  };
   const configure = async () => {
     if (secrets.password !== undefined || patch.login_prompt === false) {
       const policy = await wait(() => send('passwordPolicy'));
@@ -174,11 +203,14 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
   };
 
   const runTest = async () => {
+    const cluster = p.cluster_probe === true;
     const address = scope === 'list'
       ? (await current()).path
       : (await wait(() => send('snapshot'))).connection_string;
     if (!safeAddress(address)) fail('CLICKHOUSE_UNSAFE_ADDRESS');
-    await gesture(scope === 'list' ? 'listTest' : 'test', { arm: 'test', address, effect: true });
+    await gesture(cluster ? 'clusterPicker' : scope === 'list' ? 'listTest' : 'test', {
+      arm: cluster ? 'cluster' : 'test', address, effect: true,
+    });
     let result = await wait(() => send('result'), 68000);
     if (result === 'prompt') {
       if (p.prompt_auth?.action !== 'submit') await gesture('promptCancel');
@@ -196,8 +228,13 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
       await gesture('details');
       result = await wait(async () => await send('detailsVisible') && await send('result'));
     }
-    await gesture('resultOK');
+    if (cluster) {
+      if (result.test_passed) await gesture('clusterInput', { method: 'escape' });
+      else if (await selector('clusterClose')) await gesture('clusterClose');
+      await wait(async () => !await selector('clusterInput'));
+    } else await gesture('resultOK');
     await ready(scope === 'list' ? 'list' : 'wizard');
+    if (cluster) result.cluster_editable = (await field('cluster')).editable;
     if (action === 'test' || result.test_passed) {
       pending = false;
       changed = true;
@@ -247,7 +284,7 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
       if (target.status === 'on') fail('CLICKHOUSE_TEST_UNAVAILABLE');
       await select();
       output = await runTest();
-    } else if (action === 'connect' && !verified && target.status === 'on') {
+    } else if (action === 'connect' && !verified && !p.settings && target.status === 'on') {
       output = { live_verified: false };
     } else {
       let properties;
@@ -259,8 +296,11 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
         finally { if (!wasOpen.open) await gesture('inspectorToggle'); }
       }
       await open();
-      let settings;
+      let settings, controls;
       if (action === 'connect') {
+        if (patch.connection_string !== undefined) await set('connection_string', patch.connection_string);
+        if (patch.connection_timeout !== undefined) await set('connection_timeout', patch.connection_timeout);
+        const draft = p.settings && await autoTitle();
         if (verified) tested = await runTest();
         if (verified && !tested.test_passed) {
           failure = 'CLICKHOUSE_CONNECT_TEST_FAILED';
@@ -268,19 +308,28 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
         } else {
           await gesture('execute', { arm: 'execute', effect: true });
           await ready('list');
-          if ((await current()).status !== 'on') fail('CLICKHOUSE_UNCONFIRMED');
+          await wait(async () => {
+            const active = await send('row');
+            return active?.status === 'on' && (!draft || active.path === draft.connection_string);
+          });
           pending = false;
           changed = true;
           output = { live_verified: verified };
         }
       } else {
         const before = await readSettings();
-        if (action === 'read') {
+        if (action === 'read' || action === 'ssl_files') {
+          if (p.include_controls) {
+            const observed = await wait(() => send('controls'));
+            controls = { ...observed, ssl: sslControls.fields,
+              variable_sources: { ...observed.variable_sources, ...sslControls.variable_sources } };
+          }
           if (p.connection_dialog) dialogState = await editPath(p.connection_dialog);
           await close();
           settings = before;
         } else {
           const trial = await configure();
+          if (action === 'resize') await verifyResize();
           if (action === 'test') tested = await runTest();
           const write = action === 'update' || (action === 'create' &&
             (p.settings || p.connection_dialog?.action === 'apply' || p.refresh_title || Object.keys(secrets).length));
@@ -293,6 +342,8 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
           await close();
           const expected = write ? { ...trial } : before;
           if (write && expected.label_mode === 'custom' && expected.title === '') expected.title = 'ClickHouse';
+          // Studio 7.4.2 can reopen a saved zero as an empty lock timeout.
+          if (write && expected.lock_timeout === 0 && settings.lock_timeout === null) expected.lock_timeout = null;
           const applied = await current();
           if (!equal(expected, settings) || applied.path !== expected.connection_string ||
               (write && applied.label !== trial.title && applied.label !== expected.title)) fail('CLICKHOUSE_UNCONFIRMED');
@@ -300,7 +351,11 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
           if (write) changed = true;
           if (action === 'test') output = { ...tested, tested_settings: trial };
         }
-        output = { ...output, settings, ...(properties && { properties }), ...(dialogState && { connection_dialog_state: dialogState }),
+        output = { ...output, settings, ...(properties && { properties }), ...(controls && { controls }),
+          ...(dialogState && { connection_dialog_state: dialogState }),
+          ...(p.cancel_ssl && { ssl_dialog_cancelled: true }),
+          ...(action === 'ssl_files' && { ssl_file_pickers: spec.sslPickers }),
+          ...(action === 'resize' && { resize_verified: true }),
           ...(p.verify_stay_open && { stayed_open: true }),
           ...(secrets.password !== undefined && { secret_applied: true }),
           ...(secrets.keyPassword !== undefined && { ssl_key_secret_applied: true }) };
@@ -308,6 +363,7 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
     }
     card = await current();
     if (failure === 'CLICKHOUSE_CONNECT_TEST_FAILED') {
+      if (card.path !== target.path) fail('CLICKHOUSE_UNCONFIRMED');
       changed = deactivated || card.status !== target.status;
       pending = false;
     }
@@ -319,11 +375,15 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
       if (handle) {
         if (await selector('deactivateNo')) await gesture('deactivateNo');
         if (await selector('pathCancel')) await gesture('pathCancel');
+        if (await selector('sslFileCancel')) await gesture('sslFileCancel');
         if (await selector('sslCancel')) await gesture('sslCancel');
         if (await selector('promptCancel')) {
           await gesture('promptCancel');
-          await wait(() => selector('resultOK'));
+          if (p.cluster_probe) await wait(() => send('result'));
+          else await wait(() => selector('resultOK'));
         }
+        if (await selector('clusterClose')) await gesture('clusterClose');
+        if (await selector('clusterInput')) await gesture('clusterInput', { method: 'escape' });
         if (await selector('resultOK')) await gesture('resultOK');
         if (await selector('submitErrorOK')) await gesture('submitErrorOK');
         if (await selector('closeYes')) await gesture('closeYes');
@@ -406,7 +466,7 @@ export function bindClickHouse(task, runtime, guid, spec) {
   const timeouts = ['send_timeout', 'recv_timeout', 'connection_timeout', 'busy_timeout'];
   const flags = ['login_prompt', 'local_timezone', 'system_tables', 'quote_names',
     'without_client', 'single_session', 'use_ssl'];
-  let target, submission;
+  let target, submission, sslPickerArmed;
 
   function checkSession() {
     ui.need(Date.now() < task.deadline && location.origin === task.origin && location.pathname === task.pathname &&
@@ -447,6 +507,19 @@ export function bindClickHouse(task, runtime, guid, spec) {
 
     const wizard = where === 'wizard' && exact(W), root = view?.FView?.el?.dom;
     const overlays = ui.classifyOverlays();
+    const picker = wizard && sslPickerArmed && exact('OpenDialogForm');
+    if (picker) {
+      const sslParent = exact(S), box = ui.native(picker), manager = globalThis.Ext.WindowManager;
+      const layer = ui.classifyOverlays({ prep, ownedWizard: wizard, expectedModal: picker });
+      if (submission?.button !== 'sslOpen' || sslPickerArmed !== sslParent ||
+          !overlays.dialogs.includes(picker) || !overlays.dialogs.includes(sslParent) ||
+          box?.$className !== 'bg.filedialog.view.OpenDialogForm' || box.modal !== true ||
+          box.zIndexManager !== manager || manager?.getActive?.() !== box || layer.menus.length ||
+          layer.foreignDialogs.some(el => el !== sslParent) ||
+          layer.blockingMasks.some(el => el !== sslParent || !el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))) return null;
+      return command === 'control' && value === 'sslFileCancel'
+        ? control(exact('OpenDialogForm;btnCancel', picker), 'Отмена') : null;
+    }
     const dialog = ui.one(overlays.dialogs, 'Studio dialog');
     const quiet = !overlays.hasBlockingOverlay;
     const maskSelector = '.bg-mask-message:not(.x-mask):not(.x-mask-msg)';
@@ -474,7 +547,7 @@ export function bindClickHouse(task, runtime, guid, spec) {
     const ssl = wizard && box && armed === 'sslOpen' && dialog === exact(S) &&
       box.$className === 'bg.wizards.connection.view.SSLParamsForm';
     const promptPath = box && dialog === exact(P) && ui.native(exact(P + ';edtDatabasePath', dialog));
-    const prompt = promptPath?.readOnly === true && armed === 'test' &&
+    const prompt = promptPath?.readOnly === true && ['test', 'cluster'].includes(armed) &&
       box.$className === 'bg.app.view.DBLoginPromptForm' &&
       ui.native(exact(P + ';edtDatabaseTag', dialog))?.readOnly === true &&
       promptPath.getValue?.() === submission.address;
@@ -482,6 +555,14 @@ export function bindClickHouse(task, runtime, guid, spec) {
     const failed = armed === 'test' && ownedError;
     const detail = ends(dialog, ';cmpDetailText');
     const diagnostics = failed ? [message, ui.text(ends(dialog, ';MessagesView')), ui.text(detail)].join(' ') : '';
+    const clusterToast = armed === 'cluster' && wizard && ui.one([...new Set(ui.all('.bg-notify-msg-color-error')
+      .filter(el => /кластер|cluster/i.test(ui.text(el)) && !submission.toasts.includes(el))
+      .map(el => el.closest('.x-window') ?? el))], 'cluster notification');
+    const clusterOverlay = clusterToast && ui.classifyOverlays({ prep, ownedWizard: wizard, expectedModal: clusterToast });
+    const ownsClusterToast = clusterOverlay && !clusterOverlay.hasBlockingOverlay;
+    const clusterField = armed === 'cluster' && wizard && exact(F + ';' + spec.fields.cluster, wizard);
+    const clusterCmp = ui.native(clusterField);
+    const clusterPicker = clusterCmp?.isExpanded && clusterCmp.getPicker?.()?.el?.dom;
 
     const field = name => {
       if (wizard && quiet && spec.fields[name]) return exact(F + ';' + spec.fields[name], wizard);
@@ -517,17 +598,50 @@ export function bindClickHouse(task, runtime, guid, spec) {
       });
       return incomplete ? null : Object.fromEntries(entries);
     };
+    const raw = (root, tid) => ui.one([...root.querySelectorAll('[data-tid=' + JSON.stringify(tid) + ']')]);
+    const variableSources = (root, base, names) => Object.fromEntries(Object.entries(names).map(([name, suffix]) => {
+      const property = base + ';ped' + suffix;
+      const toggle = raw(root, property + ';SwitchButton');
+      const selector = raw(root, property + ';VariableControl');
+      const store = ui.native(selector)?.getStore?.(), count = store?.getCount?.();
+      return [name, {
+        switch_visible: ui.visible(toggle), selector_visible: ui.visible(selector),
+        option_count: !store?.isLoading?.() && Number.isInteger(count) && count >= 0 ? count : null,
+      }];
+    }));
+    const availability = (el, editable) => ({ present: Boolean(el), visible: ui.visible(el), editable });
 
     if (command === 'where') return where;
     if (command === 'quiet') return quiet;
     if (command === 'target' && where === 'list' && quiet) { target = value; return true; }
     if (command === 'arm' && quiet) {
-      submission = { ...value, normal: globalThis.Ext.Msg?.cfg, error: errorBox()?.cfg };
+      const store = value.button === 'cluster' && ui.native(field('cluster'))?.getStore?.();
+      submission = { ...value, normal: globalThis.Ext.Msg?.cfg, error: errorBox()?.cfg,
+        toasts: ui.all('.bg-notify-msg-color-error'), store, loadCount: store?.loadCount, loaded: store?.isLoaded?.() };
+      sslPickerArmed = null;
       return true;
     }
     if (command === 'field') return state(value);
     if (command === 'snapshot' && wizard && quiet) return snapshot(spec.snapshotFields);
+    if (command === 'width' && wizard && quiet) {
+      return exact(W + ';cntCenter', wizard)?.getBoundingClientRect().width || null;
+    }
     if (command === 'ssl' && ssl) return snapshot(spec.sslNames);
+    if (command === 'sslControls' && ssl) return {
+      fields: Object.fromEntries(Object.entries(spec.sslFields).map(([name, suffix]) => {
+        const el = raw(dialog, S + ';' + suffix);
+        return [name, availability(el, ['use_ssl', 'cert_check_mode'].includes(name) ? controlEditable(el) : inputEditable(el))];
+      })),
+      variable_sources: variableSources(dialog, S, spec.sslVariableSources),
+    };
+    if (command === 'controls' && wizard && quiet) {
+      const fields = Object.fromEntries(Object.entries(spec.availability).map(([name, suffix]) => {
+        const el = raw(wizard, F + ';' + suffix);
+        const editable = name === 'password' || name === 'busy_timeout' ? inputEditable(el) : controlEditable(el);
+        return [name, availability(el, editable)];
+      }));
+      return { ...fields, variable_sources: variableSources(wizard, F, spec.variableSources) };
+    }
     if (command === 'passwordPolicy' && wizard && quiet) {
       const loginPrompt = state('login_prompt'), password = field('password');
       return loginPrompt && password && { prompt: loginPrompt.value, promptEditable: loginPrompt.editable, passwordEditable: inputEditable(password) };
@@ -541,6 +655,13 @@ export function bindClickHouse(task, runtime, guid, spec) {
       if (prompt) return 'prompt';
       if (passed) return { test_passed: true };
       if (failed) return { test_passed: false, test_error_category: category(diagnostics) };
+      if (ownsClusterToast) return { test_passed: false, test_error_category: category(ui.text(clusterToast)) };
+      if (quiet && ui.visible(clusterPicker)) {
+        const store = clusterCmp.getStore?.(), rows = ui.readCompleteStoreRows(store);
+        const newLoad = store !== submission.store || store?.loadCount > (submission.loadCount ?? 0) ||
+          (submission.loaded === false && store?.isLoaded?.() === true);
+        if (newLoad && rows.complete) return { test_passed: true, cluster_count: rows.items.length };
+      }
       return null;
     }
 
@@ -559,8 +680,15 @@ export function bindClickHouse(task, runtime, guid, spec) {
       if (ssl && value === 'sslCancel') return control(exact(S + ';btnCancel', dialog), 'Отмена');
       if (prompt && value === 'promptApply') return control(exact(P + ';btnApply', dialog), 'Подключиться');
       if (prompt && value === 'promptCancel') return control(exact(P + ';btnCancel', dialog), 'Отмена');
+      if (ownsClusterToast && value === 'clusterClose') return control(ends(clusterToast, ';p.h;close'));
+      if (quiet && value === 'clusterInput' && ui.visible(clusterPicker)) return control(clusterCmp.inputEl?.dom);
       if (Array.isArray(value)) {
         const [kind, name, choice] = value, el = field(name), cmp = ui.native(el);
+        if (kind === 'sslPicker' && ssl && task.parameters.action === 'ssl_files' && spec.sslPickers.includes(name)) {
+          const button = control(exact(S + ';' + spec.sslFields[name] + ';trg_picker', dialog));
+          if (button) sslPickerArmed = dialog;
+          return button;
+        }
         if (!(kind === 'input' ? inputEditable(el) : controlEditable(el))) return null;
         if (kind === 'input') {
           const input = cmp?.inputEl?.dom;
@@ -593,6 +721,8 @@ export function bindClickHouse(task, runtime, guid, spec) {
           close: W + ';btnClose', done: W + ';btnDone', execute: W + ';btnExecute',
           test: F + ';btnTestConnection', pathOpen: F + ';pedDatabasePath;ValueControl;trg_picker',
           sslOpen: F + ';edtSSLParams;trg_btnSSLOpenParams', refreshTitle: F + ';fldLabel;trg_trgReturnDefaultConnectionTitle',
+          clusterPicker: F + ';' + spec.fields.cluster + ';trg_picker',
+          resize: W + ';btnResize',
         };
         return buttons[value] ? control(exact(buttons[value], wizard)) : null;
       }

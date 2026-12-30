@@ -1,42 +1,48 @@
 # ClickHouse connections
 
-Use `dock_connection_clickhouse` in a writable root scenario prepared by `dock_prepare` in Loginom Studio 7.4.2. Supply a fresh `operation_id` and the prepared `document_id` and `workflow_id`. The tool applies changes to the open package in memory and returns `package_saved: false`.
-
-## Actions
+Use `dock_connection_clickhouse` with a fresh `operation_id` and the `document_id` and `workflow_id` from `dock_prepare` in Studio 7.4.2. Card editing and consumer wizards require a writable package. Card operations target the root scenario. Successful receipts return `package_saved: false`.
 
 | Action | Behavior |
 | --- | --- |
-| `create` | Add a ClickHouse card. Supply optional settings without a selector. |
-| `read` | Read current settings. Use `include_properties: true` for inspector rows and `connection_dialog: {"action":"inspect"}` to see the address dialog's interpretation. Inspector values outside the safe set are redacted. |
-| `update` | Change the supplied fields and reopen the card to verify the applied settings. |
-| `cancel` | Try settings and discard them. `verify_stay_open: true` first answers “No” and checks the wizard remains open with the edits, then closes it and verifies the original settings. |
-| `test` | Check the current connection or try temporary settings in `scope: "wizard"` (default). The result includes `test_passed` and, on failure, `test_error_category`. Wizard tests return `tested_settings` and the restored `settings`. `scope: "list"` tests a selected inactive card without edits. |
-| `connect` | Wizard scope tests the connection first and activates it only after Studio reports success. Explicit `verify: true` requires wizard scope. `verify: false` or `scope: "list"` confirms the activation flag and reports `live_verified: false`. Studio can set the flag even on a closed port. |
-| `disconnect` | Deactivate the target card from the list. |
+| `create` | Add one card with optional settings. Omit the selector. |
+| `read` | Read fields and SSL. Ask for `include_properties` for inspector rows and `include_controls` for policy, hidden pool and character-set controls, and variable selector availability. |
+| `update` | Apply settings and reopen the same card to verify them. |
+| `cancel` | Discard a trial and verify the original settings. `verify_stay_open: true` first answers “No” and checks the pending changes. |
+| `test` | Test from the wizard or `scope: "list"` on an inactive card. Wizard tests return `tested_settings` and the restored settings. Use `cluster_probe: true` in wizard scope to explicitly request a cluster list. Failure returns an error category and whether the cluster field remains editable. |
+| `connect` | Wizard scope tests first by default and activates only after the test passes. Wizard settings may include `connection_string` and `connection_timeout`. With `verify: false` or list scope, an activation flag gives `live_verified: false`. Explicit `verify: true` requires wizard scope. |
+| `disconnect` | Deactivate the target from the list. |
+| `resize` | Resize the wizard in both directions, verify the draft fields and discard the trial. |
+| `ssl_files` | Open and cancel all three TLS file pickers and verify unchanged paths. |
+| `inspect_visibility` | Read `current_module` and `other_module` in the active scenario tree for a card GUID. Prepare the neighboring module or enter and prepare the owner's submodel before reading. |
 
-For existing cards supply exactly one of `connection_id` (Studio GUID) or the exact `label`. Prefer the GUID when labels can change or match multiple cards. Opening an active card requires `allow_deactivate: true`. This authorizes deactivation before opening the wizard, including for reads and cancel. Check `deactivated_for_edit` in the receipt. Use the existing list tools for inventory, clone, access, rename, and deletion.
+Select existing cards by `connection_id` or exact `label`. Prefer the GUID when labels can change or match several cards. `allow_deactivate: true` permits deactivation when opening an active card. The receipt reports `deactivated_for_edit`. Use `dock_connection_manage` for inventory, rename, reset, clone, access, confirmed deletion and deactivate-all. Use `dock_connection_selection` with `preview_delete_prompt` to cancel and verify a deletion preview. Save and reopen only when separately requested.
 
 ## Settings
 
-Pass changes in `settings`.
-
 | Field | Values |
 | --- | --- |
-| `connection_string` | Full address as Studio expects it, e.g. `host:9440:database`. Use direct entry when the full address is known. Exclude credentials and control characters. |
-| `label_mode`, `title`, `comment` | `auto` or `custom`, title up to 5,000 characters, multiline comment. A title selects custom mode. Top-level `allow_empty_title: true` permits an empty title. `refresh_title: true` resets the custom title to ClickHouse. The automatic title follows the address after the address field loses focus. |
-| `login`, `login_prompt`, `cluster` | Login, whether to prompt, and a literal cluster name. The tool uses direct cluster input to avoid opening the server-backed list. |
+| `connection_string` | Full address such as `host:9440:database`. Exclude credentials and control characters. |
+| `label_mode`, `title`, `comment` | `auto` or `custom`, title up to 5,000 characters, multiline comment. A title selects custom mode. `allow_empty_title: true` permits a blank title. `refresh_title: true` resets a custom title to ClickHouse. Automatic titles follow the address after blur. |
+| `login`, `login_prompt`, `cluster` | Login, prompt flag and literal cluster name. Direct entry avoids a cluster lookup. |
 | `local_timezone`, `system_tables`, `quote_names` | Booleans. `without_client` is read-only. |
 | `compression` | `none` or `lz4`. |
-| `send_timeout`, `recv_timeout`, `connection_timeout`, `busy_timeout` | Whole seconds, 0 to 2,073,600. Default send/receive is 120, connect is 20. Edit `busy_timeout` only when Studio enables it. Toggling `single_session` off can disable it. |
-| `single_session`, `lock_timeout` | Boolean and `default`, `infinite`, or 1 to 2,147,483,647 seconds. Studio displays 2,147,483,647 as infinity. |
-| `ssl` | Object with `use_ssl`, `cert_check_mode` (`disable` or `full`), `ca_cert_path`, `client_cert_path`, and `client_key_path`. The returned `summary` is read-only. Path existence and certificate validity are checked by a connection test. |
+| `send_timeout`, `recv_timeout`, `connection_timeout`, `busy_timeout` | Whole seconds from 0 to 2,073,600. Edit the busy timeout when enabled. `single_session` can change its availability. |
+| `lock_timeout` | `default`, `infinite`, or 0 to 2,147,483,647 seconds. Studio can reopen a saved 0 as `null`. |
+| `ssl` | `use_ssl`, `cert_check_mode` (`disable` or `full`), `ca_cert_path`, `client_cert_path`, `client_key_path`. Test explicitly to check files or the server. `cancel_ssl: true` discards and verifies the child draft. |
 
-Top-level `connection_dialog` supports `inspect`, `apply`, and `cancel`. Supply both `server` and `database` explicitly when applying. To omit the database, pass an empty string. With `host:9440:db` the Studio dialog may show `host` and `9440`. Reopening it in the same wizard may show cancelled edits. The tool checks both dialog fields and the resulting full address. Supply either the direct address or a dialog apply.
+Use `connection_dialog` with `inspect`, `apply`, or `cancel`. Apply requires both `server` and `database` and excludes a simultaneous direct address. Pass an empty database to omit it. Studio can interpret `host:9440:db` as `host` and `9440` in this dialog. Reopening it in the same wizard may show cancelled values.
+
+## Consumers
+
+Use node IDs from a fresh graph observation. Supply `target_node_id` and `reference_node_id` for all consumer actions.
+
+- `inspect_consumer` reads the loaded wizard without activation. Pass `expected_address` to verify the current address, including after updating a linked card. An orphaned link reports `missing`. For import, optional `table_filters` with `tables` and `fields` probes the empty offline table view, then discards the draft. For export, `data_linked` confirms the edge. Verify row count separately on its upstream output.
+- `replace_consumer_link` takes the orphan's `old_reference_node_id`, a second existing ClickHouse reference as `reference_node_id`, and its `expected_address`. Call once per occupied input after source-card deletion, or omit the old ID for a free input. It verifies the native drop, neighboring edges and loaded address.
+- `configure_import` takes `expected_address`, `sql` and optional `ignore_errors`. It applies and reopens the SQL draft with no query or preview execution.
+- `read_import_status` reads the import's status output without activation. It reports an inactive output, or `error_code` and a category for a nonzero code. `ErrMsg` stays in Studio. Run the node separately via `dock_scenario_execution` only with explicit permission for external effects.
 
 ## Secrets and recovery
 
-Use only indirect references for passwords. Pass `auth.password_ref` for the wizard, top-level `ssl_key_password_ref` for the TLS key, and `prompt_auth: {"action":"submit","password_ref":{...}}` for the test prompt. Prompt submit can include `login`. Use `{"action":"cancel"}` to decline the prompt. Without a prompt answer, the tool cancels a visible test prompt.
+Pass `auth.password_ref`, `ssl_key_password_ref` or `prompt_auth.password_ref` with `{"env":"LOGINOM_CH_SECRET_EXAMPLE"}` or `{"file":"relative/path"}`. Files must be regular UTF-8 files of up to 4,096 bytes under `LOGINOM_CH_SECRETS_DIR` without NUL, CR or LF. Use `prompt_auth.action: "submit"` with a reference and optional login, or `"cancel"`. The tool cancels an unanswered prompt. Applied flags confirm entry only. Studio policy can reject disabling the prompt or editing the stored password.
 
-A reference is `{"env":"LOGINOM_CH_SECRET_EXAMPLE"}` or `{"file":"relative/path"}`. Files must be regular UTF-8 files of at most 4,096 bytes under the configured `LOGINOM_CH_SECRETS_DIR`, without NUL, CR, or LF. Keep raw passwords out of tool arguments and addresses. A masked field does not prove a password is stored. The `*_applied` flags confirm entry into an editor only. If Studio disables password saving, setting a wizard password or turning off the prompt returns `CLICKHOUSE_PASSWORD_SAVE_DISABLED`.
-
-If Studio keeps the wizard open after “Done”, or the outcome is otherwise uncertain, inspect the original `operation_id` and the target card before retrying.
+If Studio keeps a wizard open after “Done” or an outcome is uncertain, inspect the original `operation_id` and the target before retrying.

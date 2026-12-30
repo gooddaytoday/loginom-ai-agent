@@ -214,6 +214,21 @@ function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false
         busy_timeout: { disabled: () => busy },
       }[name];
       const field = editor(form, ped(peds[name]), values, name, options);
+      if (name === 'cluster' && mode === 'cluster-prompt') button(field, 'trg_picker', () => {
+        const prompt = el(document.body, P, { $className: 'bg.app.view.DBLoginPromptForm' }, '', 'x-window');
+        const login = { label: 'Example CH', path: values.connection_string, user: 'default', pw: '' };
+        editor(prompt, 'edtDatabaseTag', login, 'label', { readOnly: true });
+        editor(prompt, 'edtDatabasePath', login, 'path', { readOnly: true });
+        editor(prompt, 'edtLogin', login, 'user');
+        editor(prompt, 'edtPassword', login, 'pw', { password: true });
+        const finish = message => {
+          prompt.remove();
+          const toast = el(document.body, 'toast-1', {}, message, 'x-window bg-notify-msg-color-error');
+          button(toast, 'p.h;close', () => toast.remove());
+        };
+        button(prompt, 'btnCancel', () => finish('Ошибка получения списка кластеров: подключение прервано'), 'Отмена');
+        button(prompt, 'btnApply', () => finish('Ошибка получения списка кластеров: Connection refused'), 'Подключиться');
+      });
       if (name === 'connection_string') button(field, 'trg_picker', () => {
         if (pathWindow) { document.body.appendChild(pathWindow); return; }
         pathWindow = el(document.body, R, { $className: 'bg.wizards.connection.view.DatabasePathForm' }, '', 'x-window');
@@ -228,6 +243,18 @@ function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false
         button(pathWindow, 'btnCancel', () => pathWindow.remove(), 'Отмена');
       });
     }
+    for (const name of ['pedCharacterSet', 'pedClearPoolOnDeactivate']) {
+      const field = el(form, F + ';' + name);
+      field.style.display = 'none';
+    }
+    const addHiddenSources = (root, fields) => {
+      for (const name of fields) {
+        const base = queryTid(root) + ';ped' + name;
+        el(root, base + ';SwitchButton').style.display = 'none';
+        el(root, base + ';VariableControl', { getStore: () => ({ getCount: () => 0 }) }).style.display = 'none';
+      }
+    };
+    addHiddenSources(form, ['DatabasePath', 'Login', 'SendTimeout', 'Cluster', 'IsLocalTimeZone', 'Password', 'LoginPrompt']);
     const summary = el(form, F + ';edtSSLParams', { getValue: () => sslValues.use_ssl ? 'SSL' : '', readOnly: true });
     button(summary, 'trg_btnSSLOpenParams', () => {
       const root = el(document.body, S, { $className: 'bg.wizards.connection.view.SSLParamsForm' }, '', 'x-window');
@@ -237,8 +264,23 @@ function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false
         hiddenChoice: 1,
         store: { filtered: true, totalCount: 3, ...certModeStore },
       } : { choices: [['Отключена', 0], ['Полная', 2]] };
-      for (const name of Object.keys(sslDefaults)) editor(root, ped(peds[name]), draft, name,
-        name === 'cert_check_mode' ? certModeOptions : {});
+      for (const name of Object.keys(sslDefaults)) {
+        const field = editor(root, ped(peds[name]), draft, name, name === 'cert_check_mode' ? certModeOptions : {});
+        if (!name.endsWith('_path') || mode !== 'ssl-picker') continue;
+        button(field, 'trg_picker', () => {
+          const picker = el(document.body, 'OpenDialogForm', {
+            $className: 'bg.filedialog.view.OpenDialogForm', modal: true, zIndexManager: globals.Ext.WindowManager,
+          }, '', 'x-window');
+          globals.Ext.WindowManager.front = cmp(picker);
+          button(picker, 'up', () => assert.fail('Unexpected file-navigation gesture'));
+          button(picker, 'btnOpen', () => assert.fail('Unexpected file selection'));
+          button(picker, 'btnCancel', () => {
+            picker.remove();
+            globals.Ext.WindowManager.front = null;
+          }, 'Отмена');
+        });
+      }
+      addHiddenSources(root, ['UseSSL', 'CertCheckMode', 'SSLCA', 'SSLKeyPassword']);
       editor(root, ped('SSLKeyPassword'), draft, 'keyPassword', { password: true });
       button(root, 'btnApply', () => {
         const { keyPassword, ...fields } = draft;
@@ -248,11 +290,15 @@ function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false
       });
       button(root, 'btnCancel', () => root.remove(), 'Отмена');
     });
+    const center = el(wizard, W + ';cntCenter');
+    center.rect = { ...center.rect, width: 1232 };
+    button(wizard, 'btnResize', () => { center.rect.width = center.rect.width === 1232 ? 900 : 1232; });
     button(wizard, 'btnClose', () => msg('Вы действительно хотите закрыть мастер настройки?',
       [['yes', 'Да', discard], ['no', 'Нет']]));
     for (const name of ['btnDone', 'btnExecute']) button(wizard, name, () => {
       if (stuck && name === 'btnDone') return;
       const { password, ...state } = values;
+      if (state.lock_timeout === 0) state.lock_timeout = null;
       if (password !== '\x1b'.repeat(8)) submitted.wizard = password;
       record.state = state;
       record.ssl = sslValues;
@@ -621,7 +667,7 @@ test('validates selector, values, credentials, and action-specific arguments at 
     { label: 'extra' }, { auth: { password: 'synthetic' } }, { auth: { password_ref: { env: 'PATH' } } },
     { settings: { without_client: false } }, { settings: { ssl: { cert_check_mode: 'ca_only' } } },
     { settings: { title: 'x'.repeat(5001) } }, { settings: { title: '' } },
-    { settings: { lock_timeout: -1 } }, { settings: { lock_timeout: 0 } }, { settings: { lock_timeout: 2147483648 } },
+    { settings: { lock_timeout: -1 } }, { settings: { lock_timeout: 2147483648 } },
     { settings: { recv_timeout: 2073601 } }, { settings: { send_timeout: 1.5 } },
     { settings: { connection_string: 'clickhouse://login:synthetic@db.example.test/db' } },
     { settings: { connection_string: 'host\u001b:db' } },
@@ -785,4 +831,96 @@ test('reads bounded UTF-8 files under the configured root without following syml
     assert.throws(() => op().beforeExecute(prep(file)), error =>
       error.code === 'CLICKHOUSE_SECRET_REF_UNAVAILABLE' && error.message === error.code, file);
   }
+});
+
+test('CH-40 makes wizard activation with an edited address explicit and keeps verification separate', async () => {
+  const settings = { connection_string: 'closed.example.test:9440:next', connection_timeout: 2 };
+  const draft = fixture({ mode: 'Connection refused' });
+  const result = await draft.run('connect', { label: 'Example CH', settings });
+  assert.equal(result.error?.code, 'CLICKHOUSE_CONNECT_TEST_FAILED', JSON.stringify(result));
+  assert.equal(result.output.live_verified, false);
+  assert.equal(draft.base.data.ConnectionPath, defaults.connection_string);
+  assert.ok(!draft.clicks.some(tid => tid.endsWith(';btnExecute')));
+
+  const activated = fixture({ mode: 'Connection refused' });
+  const flag = await activated.run('connect', { label: 'Example CH', settings, verify: false });
+  assert.equal(flag.status, 'SUCCEEDED', JSON.stringify(flag));
+  assert.equal(flag.output.live_verified, false);
+  assert.equal(activated.base.data.ConnectionPath, settings.connection_string);
+  assert.equal(activated.base.state.connection_timeout, 2);
+  assert.ok(!activated.clicks.some(tid => tid.endsWith(';btnTestConnection')));
+});
+
+test('reports hidden pool and binding controls and password policy without reading secret values', async () => {
+  const f = fixture({ policy: true, busyDisabled: true });
+  const result = await f.run('read', { label: 'Example CH', include_controls: true });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  const controls = result.output.controls;
+  assert.deepEqual(controls.pool_cleanup, { present: true, visible: false, editable: false });
+  assert.deepEqual(controls.character_set, { present: true, visible: false, editable: false });
+  for (const name of ['password', 'login_prompt', 'without_client', 'busy_timeout']) assert.equal(controls[name].editable, false);
+  for (const name of ['address', 'password', 'cluster', 'use_ssl', 'ssl_ca', 'ssl_key_password']) {
+    assert.deepEqual(controls.variable_sources[name], { switch_visible: false, selector_visible: false, option_count: 0 });
+  }
+});
+
+test('only an explicit cluster probe opens the picker and reports its cancelled prompt as a sanitized failure', async () => {
+  const f = fixture({ mode: 'cluster-prompt' });
+  const result = await f.run('test', { label: 'Example CH', cluster_probe: true,
+    settings: { connection_string: '' }, prompt_auth: { action: 'cancel' } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.test_passed, false);
+  assert.equal(result.output.test_error_category, 'prompt_cancelled');
+  assert.equal(result.output.cluster_editable, true);
+  assert.equal(result.output.settings.connection_string, defaults.connection_string);
+  assert.ok(f.clicks.some(tid => tid.endsWith(';pedCluster;ValueControl;trg_picker')));
+  assert.ok(f.clicks.some(tid => tid.endsWith('DBLoginPromptForm;btnCancel')));
+  assert.ok(!f.clicks.some(tid => tid.endsWith(';btnTestConnection') || tid.endsWith(';btnExecute')));
+  assert.equal(JSON.stringify(result).includes('Ошибка получения списка'), false);
+});
+
+test('CH-78 verifies the native empty lock timeout after applying an explicit zero', async () => {
+  const f = fixture();
+  const outcome = await f.run('update', { label: 'Example CH', settings: { lock_timeout: 0 } });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.settings.lock_timeout, null);
+  const fixed = await f.run('update', { label: 'Example CH', settings: { lock_timeout: 1 } });
+  assert.equal(fixed.output.settings.lock_timeout, 1);
+});
+
+test('CH-51 cancels only the SSL dialog and applies independent fields after confirming SSL rollback', async () => {
+  const f = fixture();
+  const outcome = await f.run('update', {
+    label: 'Example CH', cancel_ssl: true, settings: {
+      send_timeout: 45, ssl: { use_ssl: true, cert_check_mode: 'disable', ca_cert_path: 'test/ca.pem' },
+    },
+  });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.ssl_dialog_cancelled, true);
+  assert.equal(outcome.output.settings.send_timeout, 45);
+  assert.deepEqual(outcome.output.settings.ssl, {
+    use_ssl: false, cert_check_mode: 'full', ca_cert_path: '', client_cert_path: '', client_key_path: '', summary: '',
+  });
+  assert.deepEqual(f.base.ssl, sslDefaults);
+});
+
+test('CH-49 opens and cancels all three owned TLS file pickers without changing paths', async () => {
+  const f = fixture({ mode: 'ssl-picker' });
+  const result = await f.run('ssl_files');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.ssl_file_pickers, ['ca_cert_path', 'client_cert_path', 'client_key_path']);
+  assert.equal(result.effect_possible, false);
+  assert.equal(f.clicks.filter(tid => tid === 'OpenDialogForm;btnCancel').length, 3);
+  assert.deepEqual(f.base.ssl, sslDefaults);
+});
+
+test('CH-04 resizes the wizard in both directions and discards the verified trial', async () => {
+  const f = fixture();
+  const result = await f.run('resize', { label: 'Example CH',
+    settings: { connection_string: 'trial.example.test:9440:next', cluster: 'trial-cluster' } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.resize_verified, true);
+  assert.equal(result.output.settings.connection_string, defaults.connection_string);
+  assert.equal(result.effect_possible, false);
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnResize')).length, 2);
 });
