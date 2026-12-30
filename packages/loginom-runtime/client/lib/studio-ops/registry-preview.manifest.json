@@ -1,5 +1,11 @@
 [
   {
+    "module": "./preview-form-selection.mjs",
+    "symbol": "previewFormSelectionOp",
+    "tool": "dock_preview_form_selection",
+    "action_key": "preview.form_selection"
+  },
+  {
     "module": "./preview-panel.mjs",
     "symbol": "previewPanelOp",
     "tool": "dock_preview_panel",
