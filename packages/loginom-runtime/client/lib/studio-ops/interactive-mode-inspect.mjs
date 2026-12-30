@@ -161,17 +161,24 @@ function inspectNode(rt, task, state, nodes) {
   const bodyTag = drawing?.getAttribute('data-tid');
   const bodyNativeTag = nativeTag(nodeCell);
   const tid = bodyTag || bodyNativeTag;
-  const isNodeTag = tag => tag?.startsWith(graphPrefix) && tag.length > graphPrefix.length &&
-    !tag.slice(graphPrefix.length).includes(';');
-  const otherTags = tid ? null : new Set(nodes.filter(other => other !== node).flatMap(({FCell}) => [
-    drawingOf(FCell)?.getAttribute('data-tid'), nativeTag(FCell),
-  ]));
-  const ownsTag = tag => isNodeTag(tag) && (tid ? tag === tid : !otherTags.has(tag));
+  const isGraphTag = tag => tag?.startsWith(graphPrefix) && tag.length > graphPrefix.length;
+  const otherBodies = new Set();
+  const otherTags = new Set();
+  for (const other of nodes) {
+    if (other === node) continue;
+    const body = drawingOf(other.FCell);
+    if (body) otherBodies.add(body);
+    otherTags.add(body?.getAttribute('data-tid'));
+    otherTags.add(nativeTag(other.FCell));
+  }
+  // Only infer a simple label when neither source can identify the body.
+  const ownsTag = tag => tid ? tag === tid : isGraphTag(tag) &&
+    !tag.slice(graphPrefix.length).includes(';') && !otherTags.has(tag);
   const frame = canvas.getBoundingClientRect();
   const confirmedTags = new Set(tid ? [tid] : []);
   if ((bodyTag && bodyNativeTag && bodyTag !== bodyNativeTag) ||
-      (tid && (!isNodeTag(tid) || rt.exact(tid, canvas).some(element => element !== drawing))) ||
-      !rt.visible(drawing) || !canvas.contains(drawing) || !nodeExposed()) {
+      (tid && (!isGraphTag(tid) || otherTags.has(tid) || rt.exact(tid, canvas).some(element => element !== drawing))) ||
+      otherBodies.has(drawing) || !rt.visible(drawing) || !canvas.contains(drawing) || !nodeExposed()) {
     return {error:{code:'INTERACTIVE_MODE_NODE_UNAVAILABLE',
       message:'The requested node is not uniquely visible on the active graph. Reveal that node and uncover its drawing before retrying.'}};
   }
@@ -213,7 +220,7 @@ function inspectNode(rt, task, state, nodes) {
       : kind === 'Order' ? 'Output_Order'
       : kind && Number.isInteger(index) && index >= 0 ? 'Output_' + kind + '-' + index : null;
     const fullTag = marker || (tid && tid + ';' + port);
-    if (!port || (!domTid && !portExposed(socket, element)) || outputs.has(port) ||
+    if (!port || otherBodies.has(element) || (!domTid && !portExposed(socket, element)) || outputs.has(port) ||
         (fullTag && rt.exact(fullTag, canvas).some(match => match !== element))) {
       return {error:{code:'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED',
         message:'A visible output could not be matched to a unique port and index. Uncover the node and its outputs on the active graph, then retry with a fresh operation ID.'}};
@@ -223,15 +230,19 @@ function inspectNode(rt, task, state, nodes) {
     outputs.set(port, status ?? (icon === 'orderport_inactive.svg' ? 'inactive' : 'unknown'));
   }
 
-  if (confirmedTags.size !== 1) return {error:{code:'INTERACTIVE_MODE_CONTROLS_UNCONFIRMED',
-    message:'The execution controls could not be matched to the requested node. Reveal the node body or a tagged output on the active graph, then retry with a fresh operation ID.'}};
   const [controlTag] = confirmedTags;
-  const byName = name => rt.exact(controlTag + ';' + name, canvas);
+  const byName = name => controlTag ? rt.exact(controlTag + ';' + name, canvas)
+    .filter(element => !otherBodies.has(element)) : [];
+  const stop = byName('ControlStop');
+  const status = byName('Status');
+  if (confirmedTags.size !== 1 || stop.length > 1 || status.length > 1) {
+    return {error:{code:'INTERACTIVE_MODE_CONTROLS_UNCONFIRMED',
+      message:'The execution controls could not be matched to the requested node. Reveal the node body or a tagged output on the active graph, then retry with a fresh operation ID.'}};
+  }
   const colors = {'#71b1e4':'selected', '#39b54a':'active', '#9a9faf':'inactive', '#ff0000':'error'};
   const borders = rt.all('rect[stroke]', drawing);
   const border = borders.length === 1 ? colors[borders[0].getAttribute('stroke').toLowerCase()] ?? 'unknown' : 'unknown';
   const result = Array.from(outputs.keys()).sort().map(port => ({port, state:outputs.get(port)}));
-  const stop = byName('ControlStop');
   const statuses = result.filter(({port}) => port !== 'Output_Order').map(({state}) => state);
   const activeOutput = statuses.includes('active');
   const inactiveOutputs = statuses.length > 0 && statuses.every(status => status === 'inactive');
@@ -243,7 +254,7 @@ function inspectNode(rt, task, state, nodes) {
     : border === 'inactive' || inactiveOutputs ? 'inactive'
     : 'unknown';
   return {node_id, border, execution, stop_visible:stop.length > 0,
-    status_icon_visible:iconName(byName('Status')) === 'status.svg', outputs:result};
+    status_icon_visible:iconName(status) === 'status.svg', outputs:result};
 
   function hitAt(x, y) {
     if (x < frame.x || x >= frame.x + frame.width || y < frame.y || y >= frame.y + frame.height) return {};
@@ -277,7 +288,7 @@ function inspectNode(rt, task, state, nodes) {
       if (cell === nodeCell && drawing.contains(hit) &&
           (hitTag === tid || !drawing.contains(tagged))) return true;
       const control = /^(.*);(?:Vertex|NodesControls|Launch|Setting|Visualizers|Actions|ControlStop)$/u.exec(hitTag);
-      if (control && ownsTag(control[1]) &&
+      if (control && !otherBodies.has(tagged) && ownsTag(control[1]) &&
         (cell === nodeCell || cell?.parent === nodeCell || cell?.parent?.parent === nodeCell) &&
         (tid || drawingOf(cell)?.contains(hit))) {
         confirmedTags.add(control[1]);

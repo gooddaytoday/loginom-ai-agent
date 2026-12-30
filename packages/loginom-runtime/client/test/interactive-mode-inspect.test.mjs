@@ -176,6 +176,166 @@ test('observes an exact target independently of the selected node', async () => 
   ]);
 });
 
+test('reads exact output and execution signals for compound Studio node labels', async t => {
+  for (const label of [
+    'cols:_Category;__rows:_Region;__cells:_Amount',
+    'Дубликаты:__out:_Value_Amount;_in:_Key_(+1)',
+    'a;b;c;Output_Data-0',
+  ]) {
+    await t.test(label, async () => {
+      const f = fixture();
+      const selected = f.addNode('node-a', label.slice(0, label.indexOf(';')), 100, '#71b1e4');
+      const target = f.addNode('node-b', label, 260, '#ff0000');
+      const selection = [selected.node.FCell];
+      f.select(selection);
+      f.document.activeElement = f.canvas;
+      selected.icon('ControlStop', 'stop', 170);
+      selected.icon('Output_Data-0', 'output_table_active');
+      target.icon('Output_Data-0', 'output_table_warning');
+      target.icon('Output_Var-1', 'output_variable_error', 170);
+      target.icon('Status', 'status', 188);
+
+      const result = await f.run({node_id:'node-b'});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(result.output.target, {node_id:'node-b', border:'error', execution:'error',
+        stop_visible:false, status_icon_visible:true, outputs:[
+          {port:'Output_Data-0', state:'warning'}, {port:'Output_Var-1', state:'error'},
+        ]});
+      assert.deepEqual(result.output.selection, {cell_count:1, node_ids:['node-a']});
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.output.package_saved, false);
+      assert.equal(f.graph.getSelectionCells(), selection);
+      assert.equal(f.document.activeElement, f.canvas);
+    });
+  }
+});
+
+test('reads an intact native compound label when the body loses data-tid', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'a;b;c;Output_Data-0', 260, '#71b1e4');
+  target.icon('Output_Data-0', 'output_table_active');
+  target.icon('ControlStop', 'stop', 170);
+  const tid = target.drawing.getAttribute('data-tid');
+  delete target.drawing.attrs['data-tid'];
+
+  const unanchored = await f.run({node_id:'node-b'});
+  assert.equal(unanchored.status, 'NOT_APPLIED');
+  assert.equal(unanchored.error.code, 'INTERACTIVE_MODE_CONTROLS_UNCONFIRMED');
+  assert.deepEqual(unanchored.output, {});
+
+  const vertex = f.addElement(f.canvas, 'g', {tid:tid + ';Vertex'});
+  vertex.rect = target.drawing.rect;
+  const vertexCell = {parent:target.node.FCell, drawing:vertex};
+  const getCellAt = f.graph.getCellAt;
+  f.graph.getCellAt = (x, y) => vertex.contains(f.document.elementFromPoint(x, y + f.canvas.rect.y))
+    ? vertexCell : getCellAt(x, y);
+  f.select([target.node.FCell]);
+  f.controller.FController.FDiagram.TestIdentifier = {GetId:cell => cell === target.node.FCell ? tid : null};
+  const confirmed = await f.run({node_id:'node-b'});
+  assert.equal(confirmed.status, 'SUCCEEDED', JSON.stringify(confirmed.error));
+  assert.deepEqual(confirmed.output.target, {node_id:'node-b', border:'selected', execution:'running',
+    stop_visible:true, status_icon_visible:false, outputs:[{port:'Output_Data-0', state:'active'}]});
+  assert.deepEqual(confirmed.output.selection, {cell_count:1, node_ids:['node-b']});
+});
+
+test('ignores a foreign port under the same label prefix and refuses duplicate output tags', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'a;b;c', 260, '#71b1e4');
+  const foreign = f.addNode('node-a', 'a;b;c;child', 100, '#39b54a');
+  const own = target.icon('Output_Data-0', 'output_table_inactive');
+  const misplaced = target.icon('Output_Data-1', 'output_table_error', 170);
+  const foreignPort = foreign.icon('Output_Data-1', 'output_table_error', 170);
+  const foreignTag = foreignPort.group.getAttribute('data-tid');
+  misplaced.group.setAttribute('data-tid', foreignTag);
+
+  const result = await f.run({node_id:'node-b'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.target, {node_id:'node-b', border:'selected', execution:'inactive',
+    stop_visible:false, status_icon_visible:false, outputs:[{port:'Output_Data-0', state:'inactive'}]});
+
+  misplaced.group.setAttribute('data-tid', own.group.getAttribute('data-tid'));
+  const duplicate = await f.run({node_id:'node-b'});
+  assert.equal(duplicate.status, 'NOT_APPLIED');
+  assert.equal(duplicate.error.code, 'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED');
+  assert.deepEqual(duplicate.output, {});
+});
+
+test('does not interpret other node bodies with control suffixes as execution controls', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'a;b;c', 260, '#71b1e4');
+  target.icon('Output_Data-0', 'output_table_inactive');
+  for (const [index, [suffix, image]] of [['ControlStop', 'stop'], ['Status', 'status']].entries()) {
+    const foreign = f.addNode('node-' + index, 'a;b;c;' + suffix, 100 + 380 * index, '#39b54a');
+    const artwork = f.addElement(foreign.drawing, 'image', {attrs:{href:'/assets/' + image + '.svg'}});
+    artwork.rect = foreign.drawing.rect;
+  }
+
+  const result = await f.run({node_id:'node-b'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.target, {node_id:'node-b', border:'selected', execution:'inactive',
+    stop_visible:false, status_icon_visible:false, outputs:[{port:'Output_Data-0', state:'inactive'}]});
+
+  target.icon('ControlStop', 'stop', 170);
+  const duplicate = target.icon('ControlStop', 'stop', 188);
+  duplicate.icon.remove();
+  const ambiguous = await f.run({node_id:'node-b'});
+  assert.equal(ambiguous.status, 'NOT_APPLIED');
+  assert.equal(ambiguous.error.code, 'INTERACTIVE_MODE_CONTROLS_UNCONFIRMED');
+  assert.deepEqual(ambiguous.output, {});
+});
+
+test('refuses a compound body with conflicting, duplicate or unconfirmed identity', async t => {
+  for (const problem of ['conflicting native tag', 'duplicate body', 'duplicate native tag', 'duplicate GUID', 'wrong cell hit']) {
+    await t.test(problem, async () => {
+      const f = fixture();
+      const label = 'a;b;c;Output_Data-0';
+      const target = f.addNode('node-b', label, 260, '#39b54a');
+      const other = f.addNode(problem === 'duplicate GUID' ? 'node-b' : 'node-a',
+        problem === 'duplicate body' ? label : 'a;b;c', 100, '#9a9faf');
+      const ownTag = target.drawing.getAttribute('data-tid');
+      if (problem === 'conflicting native tag') {
+        f.controller.FController.FDiagram.TestIdentifier = {
+          GetId:cell => cell === target.node.FCell ? other.drawing.getAttribute('data-tid') : null,
+        };
+      }
+      if (problem === 'duplicate native tag') {
+        f.controller.FController.FDiagram.TestIdentifier = {GetId:cell => cell === other.node.FCell ? ownTag : null};
+      }
+      if (problem === 'wrong cell hit') f.graph.getCellAt = () => other.node.FCell;
+
+      const result = await f.run({node_id:'node-b'});
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.error.code, problem === 'duplicate GUID'
+        ? 'INTERACTIVE_MODE_NODE_NOT_FOUND' : 'INTERACTIVE_MODE_NODE_UNAVAILABLE');
+      assert.equal(result.effect_possible, false);
+      assert.deepEqual(result.output, {});
+      assert.ok(!JSON.stringify(result).includes(label));
+    });
+  }
+});
+
+test('scopes matching compound tags to the prepared active tab', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'a;b;c;Output_Data-0', 260, '#39b54a');
+  const output = target.icon('Output_Data-0', 'output_table_active');
+  const otherTab = f.addElement(f.document.body, 'div', {tid:'MF;Workspace;t.br;tb-2', className:'x-tab'});
+  for (const [element, x] of [[target.drawing, 460], [output.group, 528]]) {
+    const copy = f.addElement(otherTab, 'g', {tid:element.getAttribute('data-tid')});
+    copy.rect = {...element.rect, x};
+  }
+
+  const result = await f.run({node_id:'node-b'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.target.outputs, [{port:'Output_Data-0', state:'active'}]);
+
+  f.main.Items.Workspace.getActiveTab = () => ({Controller:f.controller, tab:{el:{dom:otherTab}}});
+  const switched = await f.run({node_id:'node-b'});
+  assert.equal(switched.status, 'NOT_APPLIED');
+  assert.equal(switched.error.code, 'INTERACTIVE_MODE_SESSION_UNAVAILABLE');
+  assert.equal(switched.effect_possible, false);
+  assert.deepEqual(switched.output, {});
+});
+
 test('excludes the JavaScript AddPort control from outputs and execution state', async t => {
   for (const source of ['untagged', 'DOM tag', 'native tag']) {
     await t.test(source, async () => {
