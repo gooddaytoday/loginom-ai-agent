@@ -13,6 +13,10 @@ SPEC.loader.exec_module(reviews)
 HEAD = "a" * 40
 OLD_SHA = "b" * 40
 OTHER_SHA = "c" * 40
+CODE_FAILED_AT = "2026-12-30T13:56:51.706100Z"
+SECURITY_FAILED_AT = "2026-12-30T12:51:20.685428Z"
+CODE_QUOTA = "You have reached your Codex usage limits for code reviews"
+SECURITY_QUOTA = "The account paying for this security review has reached its Codex usage limits"
 
 
 def make_thread(
@@ -90,6 +94,17 @@ def clean_state(head=HEAD, *, sec_sha=OLD_SHA, sec_status="completed", sec_unres
             "status": sec_status,
         },
     }
+
+
+def failed_review_row(label, timestamp, sha):
+    return (
+        f'| {label} | ❌ **Failed** <relative-time datetime="{timestamp}">{timestamp}</relative-time>'
+        f'<br/>We couldn’t complete this review. | `{sha[:7]}` | Manual request |'
+    )
+
+
+def quota_comment(message, created_at, *, login="chatgpt-codex-connector[bot]", user_type="Bot"):
+    return {"user": {"login": login, "type": user_type}, "body": message, "created_at": created_at}
 
 
 class PrReviewsTest(unittest.TestCase):
@@ -205,6 +220,175 @@ class PrReviewsTest(unittest.TestCase):
                 code, out, err = self.run_cli(runner, "inspect", "--pr", "42")
                 self.assertEqual(code, 2, out + err)
                 self.assertTrue(out.startswith("PENDING:"), out)
+
+    def test_inspect_accepts_confirmed_code_quota_failure_on_head_after_thread_refresh(self):
+        state = clean_state()
+        state["code_review"].update(status="failed", has_any_findings=True, has_unresolved_findings=True)
+        summary = codex_comment(state, extra=failed_review_row("📝 **Code Review**", CODE_FAILED_AT, HEAD))
+        quota = quota_comment(CODE_QUOTA, "2026-12-30T13:56:52Z")
+        runner, calls = self.make_runner(comment_pages=[[summary], [quota]])
+        code, out, err = self.run_cli(runner, "inspect", "--pr", "42", "--head", HEAD, "--json")
+        self.assertEqual(code, 0, out + err)
+        report = json.loads(out)
+        self.assertEqual(report["verdict"], "CLEAN")
+        self.assertIn("confirmed quota-fail: code_review", report["reason"])
+        self.assertEqual(report["codex"]["quota_failures"], ["code_review"])
+        self.assertEqual(report["codex"]["code_review"], state["code_review"])
+        self.assertEqual(sum("reviewThreads(" in " ".join(call) for call in calls), 2)
+
+    def test_inspect_accepts_security_quota_failure_on_head_or_older_sha(self):
+        for sec_sha in (HEAD, OLD_SHA):
+            for code_failed in (False, True):
+                with self.subTest(sec_sha=sec_sha, code_failed=code_failed):
+                    state = clean_state(sec_sha=sec_sha, sec_status="failed", sec_unresolved=True)
+                    state["security_review"]["has_any_findings"] = True
+                    rows = [failed_review_row("🔒 **Security Review**", SECURITY_FAILED_AT, sec_sha)]
+                    comments = [quota_comment(SECURITY_QUOTA, "2026-12-30T12:51:26Z")]
+                    sections = ["security_review"]
+                    if code_failed:
+                        state["code_review"].update(status="failed", has_any_findings=True, has_unresolved_findings=True)
+                        rows.insert(0, failed_review_row("📝 **Code Review**", CODE_FAILED_AT, HEAD))
+                        comments.append(quota_comment(CODE_QUOTA, "2026-12-30T13:56:55Z"))
+                        sections.insert(0, "code_review")
+                    summary = codex_comment(state, extra="\n".join(rows))
+                    runner, _ = self.make_runner(comment_pages=[[summary, *comments]])
+                    code, out, err = self.run_cli(runner, "inspect", "--pr", "42", "--json")
+                    self.assertEqual(code, 0, out + err)
+                    report = json.loads(out)
+                    self.assertEqual(report["verdict"], "CLEAN")
+                    self.assertIn(f"confirmed quota-fail: {', '.join(sections)}", report["reason"])
+                    self.assertEqual(report["codex"]["quota_failures"], sections)
+                    self.assertEqual(report["codex"]["security_review"], state["security_review"])
+                    gate_code, gate_out, gate_err = self.run_cli(runner, "gate", "--pr", "42", "--reviewed-sha", HEAD)
+                    self.assertEqual(gate_code, 0, gate_out + gate_err)
+
+    def test_inspect_blocks_unconfirmed_code_quota_failures(self):
+        state = clean_state()
+        state["code_review"].update(status="failed", has_any_findings=True, has_unresolved_findings=True)
+        row = failed_review_row("📝 **Code Review**", CODE_FAILED_AT, HEAD)
+        now = "2026-12-30T13:56:55Z"
+        quota = quota_comment(CODE_QUOTA, now)
+        cases = (
+            ("missing comment", row, []),
+            ("wrong bot type", row, [quota_comment(CODE_QUOTA, now, user_type="User")]),
+            ("wrong bot login", row, [quota_comment(CODE_QUOTA, now, login="some-other-app[bot]")]),
+            ("wrong section", row, [quota_comment(SECURITY_QUOTA, now)]),
+            ("too old", row, [quota_comment(CODE_QUOTA, "2026-12-30T13:56:46.706099Z")]),
+            ("too late", row, [quota_comment(CODE_QUOTA, "2026-12-30T14:01:51.706101Z")]),
+            ("missing created_at", row, [quota_comment(CODE_QUOTA, None)]),
+            ("non-UTC created_at", row, [quota_comment(CODE_QUOTA, "2026-12-30T14:56:55+01:00")]),
+            ("missing failure time", row.replace("<relative-time", "<time"), [quota]),
+            ("invalid failure time", row.replace(CODE_FAILED_AT, "2026-12-32T13:56:51.706100Z"), [quota]),
+            ("non-ISO failure time", row.replace("T13:56", " 13:56"), [quota]),
+            ("wrong row status", row.replace("**Failed**", "**Completed**"), [quota]),
+            ("wrong row commit", failed_review_row("📝 **Code Review**", CODE_FAILED_AT, OLD_SHA), [quota]),
+            ("missing code row", failed_review_row("🔒 **Security Review**", CODE_FAILED_AT, HEAD), [quota]),
+            ("superseded summary", "", [codex_comment(state, comment_id=7000, extra=row), quota]),
+        )
+        for label, summary_rows, comments in cases:
+            with self.subTest(case=label):
+                summary = codex_comment(state, extra=summary_rows)
+                runner, _ = self.make_runner(comment_pages=[[*comments, summary]])
+                code, out, err = self.run_cli(runner, "inspect", "--pr", "42", "--json")
+                self.assertEqual(code, 3, out + err)
+                report = json.loads(out)
+                self.assertEqual(report["verdict"], "ACTION_REQUIRED")
+                self.assertEqual(report["codex"]["quota_failures"], [])
+
+    def test_inspect_accepts_code_quota_failure_at_either_window_boundary(self):
+        state = clean_state()
+        state["code_review"].update(status="failed", has_any_findings=True, has_unresolved_findings=True)
+        row = failed_review_row("📝 **Code Review**", CODE_FAILED_AT, HEAD)
+        for timestamp in ("2026-12-30T13:56:46.706100Z", "2026-12-30T14:01:51.706100+00:00"):
+            with self.subTest(created_at=timestamp):
+                comments = [codex_comment(state, extra=row), quota_comment(CODE_QUOTA, timestamp)]
+                runner, _ = self.make_runner(comment_pages=[comments])
+                code, out, err = self.run_cli(runner, "inspect", "--pr", "42")
+                self.assertEqual(code, 0, out + err)
+                self.assertIn("confirmed quota-fail: code_review", out)
+
+    def test_inspect_requires_matching_summary_commit_for_quota_failure(self):
+        for section_name, label, sha, failed_at, message in (
+            ("code_review", "📝 **Code Review**", HEAD, CODE_FAILED_AT, CODE_QUOTA),
+            ("security_review", "🔒 **Security Review**", OLD_SHA, SECURITY_FAILED_AT, SECURITY_QUOTA),
+        ):
+            state = clean_state()
+            state[section_name].update(status="failed", has_any_findings=True, has_unresolved_findings=True)
+            row = failed_review_row(label, failed_at, sha)
+            quota = quota_comment(message, failed_at)
+            for commit in ("", "—", "-", f"`{OTHER_SHA[:7]}`"):
+                with self.subTest(section=section_name, commit=commit):
+                    summary = codex_comment(state, extra=row.replace(f"`{sha[:7]}`", commit))
+                    runner, _ = self.make_runner(comment_pages=[[summary, quota]])
+                    code, out, err = self.run_cli(runner, "inspect", "--pr", "42", "--json")
+                    self.assertEqual(code, 3, out + err)
+                    report = json.loads(out)
+                    self.assertEqual(report["verdict"], "ACTION_REQUIRED")
+                    self.assertEqual(report["codex"]["quota_failures"], [])
+
+    def test_inspect_requires_quota_message_for_each_failed_section(self):
+        state = clean_state(sec_status="failed", sec_unresolved=True)
+        row = failed_review_row("🔒 **Security Review**", SECURITY_FAILED_AT, OLD_SHA)
+        comments = [codex_comment(state, extra=row), quota_comment(CODE_QUOTA, "2026-12-30T12:51:26Z")]
+        runner, _ = self.make_runner(comment_pages=[comments])
+        code, out, err = self.run_cli(runner, "inspect", "--pr", "42")
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("security_review reports unresolved findings", out)
+
+    def test_inspect_keeps_findings_and_pending_statuses_with_quota_comments(self):
+        for section_name, label, sha, failed_at, message, created_at in (
+            ("code_review", "📝 **Code Review**", HEAD, CODE_FAILED_AT, CODE_QUOTA, "2026-12-30T13:56:55Z"),
+            ("security_review", "🔒 **Security Review**", OLD_SHA, SECURITY_FAILED_AT, SECURITY_QUOTA,
+             "2026-12-30T12:51:26Z"),
+        ):
+            for status, expected_code in (("completed", 3), ("pending", 2), ("running", 2), ("queued", 2)):
+                with self.subTest(section=section_name, status=status):
+                    state = clean_state()
+                    state[section_name].update(status=status, has_any_findings=True, has_unresolved_findings=True)
+                    row = failed_review_row(label, failed_at, sha)
+                    comments = [codex_comment(state, extra=row), quota_comment(message, created_at)]
+                    runner, _ = self.make_runner(comment_pages=[comments])
+                    code, out, err = self.run_cli(runner, "inspect", "--pr", "42", "--json")
+                    self.assertEqual(code, expected_code, out + err)
+                    self.assertEqual(json.loads(out)["codex"]["quota_failures"], [])
+
+    def test_inspect_keeps_old_code_quota_failure_pending(self):
+        state = clean_state(OLD_SHA)
+        state["code_review"].update(status="failed", has_any_findings=True, has_unresolved_findings=True)
+        row = failed_review_row("📝 **Code Review**", CODE_FAILED_AT, OLD_SHA)
+        comments = [codex_comment(state, extra=row), quota_comment(CODE_QUOTA, "2026-12-30T13:56:55Z")]
+        runner, _ = self.make_runner(comment_pages=[comments])
+        code, out, err = self.run_cli(runner, "inspect", "--pr", "42", "--json")
+        self.assertEqual(code, 2, out + err)
+        report = json.loads(out)
+        self.assertEqual(report["verdict"], "PENDING")
+        self.assertIn("expected HEAD", report["reason"])
+        self.assertEqual(report["codex"]["quota_failures"], ["code_review"])
+
+    def test_inspect_blocks_open_threads_before_or_after_confirming_quota(self):
+        state = clean_state()
+        state["code_review"].update(status="failed", has_any_findings=True, has_unresolved_findings=True)
+        row = failed_review_row("📝 **Code Review**", CODE_FAILED_AT, HEAD)
+        comments = [codex_comment(state, extra=row), quota_comment(CODE_QUOTA, "2026-12-30T13:56:55Z")]
+        thread = make_thread()
+        initially_open, _ = self.make_runner(thread_pages=[([thread], False, None)], comment_pages=[comments])
+        opened_during_inspection = self.make_thread_refresh_runner([thread], comments=comments)
+        state = clean_state(sec_status="failed", sec_unresolved=True)
+        row = failed_review_row("🔒 **Security Review**", SECURITY_FAILED_AT, OLD_SHA)
+        comments = [codex_comment(state, extra=row), quota_comment(SECURITY_QUOTA, "2026-12-30T12:51:26Z")]
+        opened_during_security_review = self.make_thread_refresh_runner([thread], comments=comments)
+        for label, runner, section in (
+            ("initially open", initially_open, "code_review"),
+            ("opened during code quota check", opened_during_inspection, "code_review"),
+            ("opened during security quota check", opened_during_security_review, "security_review"),
+        ):
+            with self.subTest(case=label):
+                code, out, err = self.run_cli(runner, "inspect", "--pr", "42", "--json")
+                self.assertEqual(code, 3, out + err)
+                report = json.loads(out)
+                self.assertEqual(report["verdict"], "ACTION_REQUIRED")
+                self.assertEqual(report["open_thread_count"], 1)
+                self.assertEqual(report["codex"]["quota_failures"], [section])
 
     def test_inspect_ignores_spoofed_codex_state_from_other_users(self):
         spoofed = [
@@ -682,13 +866,13 @@ class PrReviewsTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("HEAD_CHANGED", err)
 
-    def make_thread_refresh_runner(self, fresh_threads, *, thread_head=HEAD):
+    def make_thread_refresh_runner(self, fresh_threads, *, thread_head=HEAD, comments=None):
         state = clean_state()
         state["code_review"].update(has_any_findings=True, has_unresolved_findings=True)
         resolved = make_thread(is_resolved=True, original_commit=HEAD, last_body="Verified false positive")
         before, calls = self.make_runner(
             thread_pages=[([resolved], False, None)],
-            comment_pages=[[codex_comment(state)]],
+            comment_pages=[comments if comments is not None else [codex_comment(state)]],
         )
         after, _ = self.make_runner(page_heads=[thread_head], thread_pages=[(fresh_threads, False, None)])
 
@@ -721,7 +905,7 @@ class PrReviewsTest(unittest.TestCase):
         with self.assertRaisesRegex(reviews.ReviewBlocked, "HEAD_CHANGED"):
             reviews.inspect_pr(42, expected_head=HEAD, runner=runner)
 
-    def test_inspect_rejects_failed_security_review_on_current_head_only(self):
+    def test_inspect_rejects_failed_security_review_without_quota_on_any_commit(self):
         for status in ("failed", "error", "cancelled", "timed_out"):
             with self.subTest(head_status=status):
                 runner, _ = self.make_runner(
@@ -740,13 +924,13 @@ class PrReviewsTest(unittest.TestCase):
                 )
                 self.assertEqual(code_skip, 0, out_skip + err_skip)
 
-        # Older security_review without unresolved findings still does not block.
-        runner_old, _ = self.make_runner(
-            comment_pages=[[codex_comment(clean_state(HEAD, sec_sha=OLD_SHA, sec_status="failed", sec_unresolved=None))]],
-        )
-        code_old, out_old, err_old = self.run_cli(runner_old, "inspect", "--pr", "42")
-        self.assertEqual(code_old, 0, out_old + err_old)
-        self.assertTrue(out_old.startswith("CLEAN:"), out_old)
+        for status, expected_code in (("failed", 3), ("error", 0)):
+            with self.subTest(old_status=status):
+                runner, _ = self.make_runner(
+                    comment_pages=[[codex_comment(clean_state(sec_sha=OLD_SHA, sec_status=status))]],
+                )
+                code, out, err = self.run_cli(runner, "inspect", "--pr", "42")
+                self.assertEqual(code, expected_code, out + err)
 
     def test_inspect_and_gate_ignore_stale_codex_unresolved_flag_when_threads_resolved(self):
         # Positive 1: DISMISS + reasoned non-bot reply + resolve on HEAD clears stale has_unresolved_findings=True.

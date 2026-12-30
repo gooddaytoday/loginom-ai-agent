@@ -2,6 +2,7 @@
 """Inspect, reply to, resolve, and gate GitHub PR review discussions and Codex reviews."""
 
 import argparse
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,17 @@ SHA = re.compile(r"[0-9a-f]{40}")
 CODEX_BOT_LOGIN = "chatgpt-codex-connector[bot]"
 CODEX_BOT_GRAPHQL_LOGIN = CODEX_BOT_LOGIN.removesuffix("[bot]")
 CODEX_STATE_RE = re.compile(r"<!--\s*codex-review-state:v1\s+(\{(?:(?!-->).)*\})\s*-->", re.DOTALL)
+CODEX_QUOTA_SECTIONS = {
+    "code_review": ("📝 **Code Review**", "You have reached your Codex usage limits for code reviews"),
+    "security_review": (
+        "🔒 **Security Review**",
+        "The account paying for this security review has reached its Codex usage limits",
+    ),
+}
+UTC_TIMESTAMP_RE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)"
+)
+FAILED_TIME_RE = re.compile(r'\*\*Failed\*\*\s+<relative-time datetime="([^"]+)"[^>]*>')
 PENDING_STATUSES = frozenset({"running", "queued", "pending", "in_progress"})
 OK_SECURITY_STATUSES = frozenset({"completed", "skipped", "neutral"})
 COMPACT_LIMIT = 280
@@ -336,16 +348,20 @@ def fetch_pr_head(pr, runner=run):
     }
 
 
-def parse_codex_state(comments):
+def is_codex_issue_comment(comment):
+    user = comment.get("user") if isinstance(comment, dict) else None
+    return isinstance(user, dict) and user.get("login") == CODEX_BOT_LOGIN and user.get("type") == "Bot"
+
+
+def latest_codex_summary(comments):
     latest_state = None
-    latest_comment_id = None
+    latest_comment = {}
     for comment in comments:
-        if not isinstance(comment, dict):
+        if not is_codex_issue_comment(comment):
             continue
-        user = comment.get("user") or {}
-        if user.get("login") != CODEX_BOT_LOGIN or user.get("type") != "Bot":
+        body = comment.get("body")
+        if not isinstance(body, str):
             continue
-        body = comment.get("body") or ""
         for match in CODEX_STATE_RE.finditer(body):
             try:
                 parsed = json.loads(match.group(1))
@@ -353,8 +369,64 @@ def parse_codex_state(comments):
                 continue
             if isinstance(parsed, dict):
                 latest_state = parsed
-                latest_comment_id = comment.get("id")
-    return latest_state, latest_comment_id
+                latest_comment = comment
+    return latest_state, latest_comment
+
+
+def parse_codex_state(comments):
+    state, summary = latest_codex_summary(comments)
+    return state, summary.get("id")
+
+
+def parse_utc_timestamp(value):
+    if not isinstance(value, str) or not UTC_TIMESTAMP_RE.fullmatch(value):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def section_failed_at(body, label, sha):
+    rows = []
+    for line in body.splitlines():
+        cells = line.strip().split("|", 4)
+        if len(cells) >= 4 and cells[0] == "" and cells[1].strip() == label:
+            rows.append(cells)
+    if len(rows) != 1:
+        return None
+    status, commit = (cell.strip() for cell in rows[0][2:4])
+    failure = FAILED_TIME_RE.search(status)
+    if not failure:
+        return None
+    prefix = re.fullmatch(r"`([0-9a-f]{7,40})`", commit)
+    if not prefix or not isinstance(sha, str) or not sha.startswith(prefix.group(1)):
+        return None
+    return parse_utc_timestamp(failure.group(1))
+
+
+def confirmed_quota_failures(state, summary, comments):
+    if state is None:
+        return []
+    confirmed = []
+    for name, (label, message) in CODEX_QUOTA_SECTIONS.items():
+        section = state.get(name)
+        if not isinstance(section, dict) or section.get("status") != "failed":
+            continue
+        failed_at = section_failed_at(summary["body"], label, section.get("commit_sha"))
+        if failed_at is None:
+            continue
+        for comment in comments:
+            if comment is summary or not is_codex_issue_comment(comment):
+                continue
+            body = comment.get("body")
+            if not isinstance(body, str) or message not in body:
+                continue
+            created_at = parse_utc_timestamp(comment.get("created_at"))
+            if created_at is not None and timedelta(seconds=-5) <= created_at - failed_at <= timedelta(seconds=300):
+                confirmed.append(name)
+                break
+    return confirmed
 
 
 def fetch_issue_comments(pr, runner=run):
@@ -389,7 +461,9 @@ def has_trigger_request(comments, section_name, head_sha):
     return False
 
 
-def evaluate_reviews(pr_info, open_threads, codex_state, *, allow_bot_review_skip=False, resolved_codex_threads=None):
+def evaluate_reviews(
+    pr_info, open_threads, codex_state, *, allow_bot_review_skip=False, resolved_codex_threads=None, quota_failures=None,
+):
     head_sha = pr_info["headRefOid"]
     if open_threads:
         return "ACTION_REQUIRED", 3, f"{len(open_threads)} open review thread(s)"
@@ -417,24 +491,31 @@ def evaluate_reviews(pr_info, open_threads, codex_state, *, allow_bot_review_ski
             2,
             f"Codex code_review is on {code_sha or 'unknown'}, expected HEAD {head_sha} (run trigger-codex)",
         )
-    if code_status != "completed":
+    quota_failures = quota_failures or ()
+    code_quota = code_review.get("status") == "failed" and "code_review" in quota_failures
+    security_quota = (
+        security_review is not None and security_review.get("status") == "failed" and "security_review" in quota_failures
+    )
+    if code_status != "completed" and not code_quota:
         return "ACTION_REQUIRED", 3, f"Codex code_review has status {code_status or 'unknown'} on HEAD {head_sha}"
     resolved = pr_info.get("resolved_codex_threads", ()) if resolved_codex_threads is None else resolved_codex_threads
     resolved_stale_flag = False
-    if code_review.get("has_unresolved_findings") is True:
+    if not code_quota and code_review.get("has_unresolved_findings") is True:
         if not codex_findings_resolved_in_threads(code_review, head_sha, resolved):
             return "ACTION_REQUIRED", 3, f"Codex code_review reports unresolved findings on HEAD {head_sha}"
         resolved_stale_flag = True
-    if security_review is not None and security_review.get("has_unresolved_findings") is True:
-        return "ACTION_REQUIRED", 3, "Codex security_review reports unresolved findings"
-    if (
-        security_review is not None
-        and security_review.get("commit_sha") == head_sha
-        and sec_status not in OK_SECURITY_STATUSES
-    ):
-        return "ACTION_REQUIRED", 3, f"Codex security_review has status {sec_status or 'unknown'} on HEAD {head_sha}"
+    if security_review is not None and not security_quota:
+        if security_review.get("has_unresolved_findings") is True:
+            return "ACTION_REQUIRED", 3, "Codex security_review reports unresolved findings"
+        security_sha = security_review.get("commit_sha")
+        if sec_status == "failed" or (security_sha == head_sha and sec_status not in OK_SECURITY_STATUSES):
+            commit = f"HEAD {head_sha}" if security_sha == head_sha else security_sha or "unknown commit"
+            return "ACTION_REQUIRED", 3, f"Codex security_review has status {sec_status or 'unknown'} on {commit}"
     suffix = " (resolved Codex review thread(s))" if resolved_stale_flag else ""
-    return "CLEAN", 0, f"no open review threads and Codex code_review completed on HEAD {head_sha}{suffix}"
+    if code_quota or security_quota:
+        sections = [name for name, confirmed in (("code_review", code_quota), ("security_review", security_quota)) if confirmed]
+        suffix += f" (confirmed quota-fail: {', '.join(sections)})"
+    return "CLEAN", 0, f"no open review threads and Codex code_review {code_status} on HEAD {head_sha}{suffix}"
 
 
 def inspect_pr(pr, *, expected_head=None, allow_bot_review_skip=False, runner=run):
@@ -447,16 +528,17 @@ def inspect_pr(pr, *, expected_head=None, allow_bot_review_skip=False, runner=ru
         raise ReviewBlocked(
             f"HEAD_CHANGED: PR #{pr} is at {head_sha}, expected {expected_head}"
         )
-    codex_state, codex_comment_id = fetch_codex_state(pr, runner=runner)
+    comments = fetch_issue_comments(pr, runner=runner)
+    codex_state, summary = latest_codex_summary(comments)
+    quota_failures = confirmed_quota_failures(codex_state, summary, comments)
     verdict, exit_code, reason = evaluate_reviews(
-        pr_info, open_threads, codex_state, allow_bot_review_skip=allow_bot_review_skip,
+        pr_info, open_threads, codex_state, allow_bot_review_skip=allow_bot_review_skip, quota_failures=quota_failures,
     )
     code_review = codex_state.get("code_review") if isinstance(codex_state, dict) else None
     if (
         verdict == "CLEAN"
         and not allow_bot_review_skip
-        and isinstance(code_review, dict)
-        and code_review.get("has_unresolved_findings") is True
+        and (quota_failures or (isinstance(code_review, dict) and code_review.get("has_unresolved_findings") is True))
     ):
         # Threads can reopen on the same commit while we read the Codex summary.
         pr_info, open_threads = fetch_pr_threads(pr, runner=runner)
@@ -464,7 +546,7 @@ def inspect_pr(pr, *, expected_head=None, allow_bot_review_skip=False, runner=ru
             raise ReviewBlocked(
                 f"HEAD_CHANGED: PR #{pr} moved from {head_sha} to {pr_info['headRefOid']} during inspection"
             )
-        verdict, exit_code, reason = evaluate_reviews(pr_info, open_threads, codex_state)
+        verdict, exit_code, reason = evaluate_reviews(pr_info, open_threads, codex_state, quota_failures=quota_failures)
     latest_head = fetch_pr_head(pr, runner=runner)["headRefOid"]
     if latest_head != head_sha:
         raise ReviewBlocked(
@@ -484,9 +566,10 @@ def inspect_pr(pr, *, expected_head=None, allow_bot_review_skip=False, runner=ru
         "open_threads": open_threads,
         "codex": {
             "found": codex_state is not None,
-            "comment_id": codex_comment_id,
+            "comment_id": summary.get("id"),
             "code_review": code_review if isinstance(code_review, dict) else None,
             "security_review": security_review if isinstance(security_review, dict) else None,
+            "quota_failures": quota_failures,
         },
     }
     return report, exit_code
