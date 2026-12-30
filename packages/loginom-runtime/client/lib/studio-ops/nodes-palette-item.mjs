@@ -14,7 +14,7 @@ const added = studioObjectSchema({
   node_id: STUDIO_ID_SCHEMA, x: {type: 'number'}, y: {type: 'number'}, selected: {type: 'boolean'}, label: {type: ['string', 'null']},
 });
 
-export const nodesPaletteItemOp = canvasOperation({
+const paletteItemOperation = canvasOperation({
   name: 'palette_item',
   actions: ['inspect_commands', 'add'],
   writable: false,
@@ -42,6 +42,8 @@ export const nodesPaletteItemOp = canvasOperation({
   runner: runPaletteItem,
   extras: [paletteItem, readPaletteTree, paletteRowRecord, canvasCommandState, commands, placements, graphInventory],
 });
+
+export const nodesPaletteItemOp = {...paletteItemOperation, mutates_package: true};
 
 async function runPaletteItem(page, task, runtime, poll, _evaluate, surface, receipt, item, readTree, rowRecord,
   commandState, commands, placements, inventory) {
@@ -90,7 +92,7 @@ async function runPaletteItem(page, task, runtime, poll, _evaluate, surface, rec
           message: 'Add node is disabled or absent for the selected component'});
       }
     }
-    return receipt(task, {actionKey: task.key, status: 'SUCCEEDED', effectPossible: effect,
+    return receipt(task, {actionKey: task.key, status: 'SUCCEEDED', effectPossible: Boolean(added),
       output: {document_id, workflow_id, section, path, guid: source.guid, commands: menu.commands, added}});
   } catch (error) {
     const cleanupComplete = !effect;

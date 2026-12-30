@@ -2474,6 +2474,9 @@ test('PAL-31 confirms Подмодель with distinct row and node GUIDs and a 
   globals.bg.ObjectEquals = async (left, right) => left.component === right.component;
   const result = await run('palette_item', {action:'add', ...address});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(findStudioOp('dock_canvas_nodes_palette_item').mutates_package, true);
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
   assert.equal(result.output.guid, 'submodel-row');
   assert.deepEqual(result.output.added, {node_id:'inserted-submodel', x:72, y:72, selected:true, label:'Подмодель'});
   assert.equal(result.output.package_saved, false);
@@ -2773,8 +2776,8 @@ test('PAL-118/119/120 waits for the allowed insert command and never clicks a fo
   }
 });
 
-test('palette inspect resolves native connection GUIDs for same-name rows before reading commands', async () => {
-  const {run, base, document, sections, addElement, handlers, components} = palettePanelFixture();
+test('palette inspect reads the exact connection menu in a read-only package', async () => {
+  const {run, base, document, sections, addElement, handlers, components} = palettePanelFixture({readOnly:true});
   await run('palette_panel', {action:'select_section', section:'connections'});
   const {root, tree} = sections.connections;
   const nativeTree = components.get(tree.id);
@@ -2810,6 +2813,8 @@ test('palette inspect resolves native connection GUIDs for same-name rows before
   const {path,guid} = panel.output.rows[0];
   const result = await run('palette_item', {action:'inspect_commands',section:'connections',path,guid});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
   assert.deepEqual(result.output.commands[1], {id:'mniGoToConnection',state:'available'});
   assert.equal(opened, root.childNodes[0]);
   assert.equal(menu.style.display, 'none');
