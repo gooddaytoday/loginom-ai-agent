@@ -10,6 +10,7 @@ const request = {
 };
 const base = 'MF;TF-1;WizrdMCF';
 const formTid = base + ';DerivedVariablesOutputSocketWizard';
+const inspectGestures = ['port menu', 'configure', 'add', 'cancel', 'close', 'confirm close'];
 
 test('Dock reads the selected output row commands and Add form, then cancels and returns to the graph', async () => {
   const ui = outputFixture();
@@ -27,10 +28,62 @@ test('Dock reads the selected output row commands and Add form, then cancels and
     },
     definitions_unchanged: true, returned_to_graph: true, package_saved: false,
   });
-  assert.deepEqual(ui.gestures, ['port menu', 'configure', 'add', 'cancel', 'close', 'confirm close']);
+  assert.deepEqual(ui.gestures, inspectGestures);
   assert.equal(ui.controller.Node.data.node, ui.workflow);
   assert.deepEqual(ui.records.map(row => row.data.Name), ['Result', 'Other']);
 });
+
+test('Dock waits for cancellation after the unlocked graph returns', async () => {
+  const end = Promise.withResolvers();
+  const ui = outputFixture({ endOperation: end.promise });
+  let waitedForCancellation = false;
+  ui.page.waitForTimeout = async () => {
+    assert.deepEqual(ui.gestures, inspectGestures);
+    assert.equal(ui.controller.Node.data.node, ui.workflow);
+    assert.equal(ui.node.FLocked, false);
+    waitedForCancellation = true;
+    end.resolve();
+  };
+  const result = await runOperation(ui);
+  assert.equal(waitedForCancellation, true, 'An unlocked graph is insufficient to confirm cleanup');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(ui.gestures, inspectGestures);
+  assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+});
+
+test('Dock reports ambiguous cleanup when Studio rejects cancellation', async () => {
+  const end = Promise.withResolvers();
+  const ui = outputFixture({ endOperation: end.promise });
+  ui.page.waitForTimeout = async () => end.reject(Error('Studio rejected cancellation'));
+  const result = await runOperation(ui);
+  assertUnconfirmedCleanup(ui, result);
+});
+
+for (const invokeEndOperation of [true, false]) {
+  const reason = invokeEndOperation ? 'cancellation stays pending' : 'cancellation is never observed';
+  test('Dock reports ambiguous cleanup at the original deadline when ' + reason, async t => {
+    const start = Date.now();
+    t.mock.timers.enable({ apis: ['Date'], now: start });
+    const end = Promise.withResolvers();
+    const ui = outputFixture({ endOperation: end.promise, invokeEndOperation });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const result = await runOperation(ui);
+    assert.equal(Date.now(), start + 2000);
+    assertUnconfirmedCleanup(ui, result);
+    end.resolve();
+    await end.promise;
+    assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+  });
+}
+
+function assertUnconfirmedCleanup(ui, result) {
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.error.code, 'VARIABLES_OUTPUT_FORM_UNCONFIRMED');
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(ui.gestures, inspectGestures);
+  assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+}
 
 test('Dock refuses an active node before opening its port menu', async () => {
   const ui = outputFixture();
@@ -83,11 +136,20 @@ async function runOperation(ui) {
   return result;
 }
 
-function outputFixture({ afterCancel = () => {}, wizardTid = formTid } = {}) {
+function outputFixture({
+  afterCancel = () => {}, wizardTid = formTid, endOperation = Promise.resolve(), invokeEndOperation = true,
+} = {}) {
   const ui = createStudioFixture();
   ui.page.evaluate = async code => structuredClone(await runInNewContext(code, ui.globals));
   const { document, controller, workflow } = ui;
-  const app = ui.globals.bg.app;
+  const bg = ui.globals.bg;
+  const app = bg.app;
+  const nativeResult = Object.assign(endOperation, { done() { endOperation.catch(() => {}); } });
+  const originalEndOperation = bg.EndOperationExNotify = function (assist, cookie, delegate, cancel) {
+    assert.equal(this, bg);
+    assert.deepEqual([assist, cookie, delegate, cancel], ['assist', 'cookie', 'delegate', true]);
+    return nativeResult;
+  };
   const model = controller.FController;
   const canvas = ui.addElement(document.body, 'div', { tid: 'MF;TF-1;ModelForm;cmpDiagram' });
   canvas.rect = { x: 200, y: 120, width: 400, height: 300 };
@@ -151,6 +213,11 @@ function outputFixture({ afterCancel = () => {}, wizardTid = formTid } = {}) {
       controller.FController = model;
       canvas.style.display = '';
       node.FLocked = false;
+      if (invokeEndOperation) {
+        const completion = bg.EndOperationExNotify('assist', 'cookie', 'delegate', true);
+        assert.equal(completion, nativeResult);
+        completion.done();
+      }
     });
   };
   const openWizard = () => {
@@ -197,5 +264,5 @@ function outputFixture({ afterCancel = () => {}, wizardTid = formTid } = {}) {
     assert.ok(gadgets.has(target), 'Unexpected Studio click');
     gadgets.get(target)();
   } };
-  return { ...ui, gestures, records, node };
+  return { ...ui, gestures, records, node, originalEndOperation };
 }

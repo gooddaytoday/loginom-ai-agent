@@ -95,6 +95,7 @@ async function runOutputForm(page, task, runtime, poll, evaluate, surface, recei
         await click(next.point);
       }
     } catch {
+      await inspect('release').catch(() => {});
       return receipt(task, {
         actionKey: task.actionKey, status: 'AMBIGUOUS', cleanupComplete: false,
         code: task.uncertainCode, message: 'Return to the original graph could not be confirmed',
@@ -109,8 +110,18 @@ async function runOutputForm(page, task, runtime, poll, evaluate, surface, recei
 async function inspectOutputForm(studio, { stage, parameters, operationId }) {
   const { node_id, port: index, port_guid, name } = parameters;
   const { need, all, exact, one, inside, native, control, hitPoint, text, visible } = studio;
-  const { app, prep, workflow, active, model, prefix } = studio.requireSession({ allowNested: true });
   const key = Symbol.for('loginom-dock.variables-output-form.v1');
+  if (stage === 'release') {
+    // The session check requires time remaining, even when only releasing the observer.
+    const prep = globalThis.__loginomDockPreparationV1;
+    const owner = prep?.[key];
+    if (prep?.document === document && owner?.operationId === operationId) {
+      owner.cancellation?.restore?.();
+      delete owner.cancellation;
+    }
+    return;
+  }
+  const { app, prep, workflow, active, model, prefix } = studio.requireSession({ allowNested: true });
   const owner = prep[key];
   const base = prefix + ';WizrdMCF';
   const formTid = base + ';DerivedVariablesOutputSocketWizard';
@@ -190,6 +201,10 @@ async function inspectOutputForm(studio, { stage, parameters, operationId }) {
       || (owner.configure && !owner.closing && !owner.declined) || owner.node.FLocked !== false) return null;
     need(model.FDiagram.FNodes.FCollection.includes(owner.node) && owner.port.parent === owner.node
       && owner.node.FPorts.some(group => group.FCollection.includes(owner.port)), 'The output target changed after Close');
+    if (owner.closing) {
+      need(owner.cancellation.status !== 'failed', 'Studio failed to finish cancelling the output wizard');
+      if (owner.cancellation.status !== 'completed') return null;
+    }
     delete prep[key];
     return { closed: true, definitionsUnchanged: owner.definitionsUnchanged };
   }
@@ -258,6 +273,7 @@ async function inspectOutputForm(studio, { stage, parameters, operationId }) {
     const after = owner.cancelled ? definitions() : null;
     const point = button(wrapper, base + ';btnClose');
     if (point) {
+      owner.cancellation = observeWizardCancellation(globalThis.bg);
       owner.definitionsUnchanged = after !== null && after === owner.before;
       owner.closing = true;
     }
@@ -292,4 +308,42 @@ async function inspectOutputForm(studio, { stage, parameters, operationId }) {
   owner.before = definitions();
   owner.add = true;
   return { point, commands };
+
+  function observeWizardCancellation(bg) {
+    const original = bg.EndOperationExNotify;
+    if (typeof original !== 'function') return { status: 'failed' };
+    const cancellation = {
+      status: 'pending',
+      restore() {
+        if (bg.EndOperationExNotify === observe) bg.EndOperationExNotify = original;
+      },
+    };
+    function observe(...args) {
+      if (args[3] !== true) return Reflect.apply(original, this, args);
+      cancellation.restore();
+      let result;
+      try {
+        result = Reflect.apply(original, this, args);
+      } catch (error) {
+        cancellation.status = 'failed';
+        throw error;
+      }
+      try {
+        if (typeof result?.then === 'function') {
+          Promise.resolve(result).then(
+            () => { cancellation.status = 'completed'; },
+            () => { cancellation.status = 'failed'; },
+          );
+        } else {
+          cancellation.status = 'failed';
+        }
+      } catch {
+        cancellation.status = 'failed';
+      }
+      return result;
+    }
+    // Studio destroys the view without awaiting the cancellation request.
+    bg.EndOperationExNotify = observe;
+    return cancellation;
+  }
 }
