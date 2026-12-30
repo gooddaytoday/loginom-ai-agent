@@ -198,16 +198,41 @@ class MergeGateTest(unittest.TestCase):
                 self.assertIn(f"CI_FAILED: evals-unit ({state})", message)
                 self.assertEqual(calls[-1][:3], ("gh", "pr", "checks"))
 
+    def test_accepts_required_test_jobs_under_both_workflow_names(self):
+        for workflow in ("loginom-checks", "test"):
+            with self.subTest(workflow=workflow):
+                command, _ = self.services(test_workflow=workflow)
+                code, message = self.check_pr(command)
+                self.assertEqual(code, 0, message)
+                self.assertIn(f"CI_OK: PR #42 at {SHA}", message)
+
+    def test_does_not_count_test_jobs_from_unrelated_workflow(self):
+        command, _ = self.services(test_workflow="other-workflow")
+        code, message = self.check_pr(command)
+        self.assertEqual(code, 2, message)
+        self.assertIn("CI_PENDING:", message)
+        self.assertIn("unit (missing)", message)
+
+    def test_loginom_checks_requires_actions_results_on_reviewed_commit(self):
+        for evidence in ({"check_head": "c" * 40}, {"check_app": 1}):
+            with self.subTest(evidence=evidence):
+                command, _ = self.services(test_workflow="loginom-checks", **evidence)
+                code, message = self.check_pr(command)
+                self.assertEqual(code, 1, message)
+                self.assertIn("CI_HEAD_MISMATCH: required checks are missing on the reviewed SHA", message)
+
     def services(
         self, *, pr_changes=None, checks=None, check_head=None, check_conclusions=None, paths=None,
         new_files=("docs/studio-capabilities/map.md",),
         comment_author="owner", comment_type="member", content="Разрешаю изменение из карточки.",
         merged=True, git=None, head=SHA, base=BASE_SHA, merge_base=None, server_url="https://studio.example.invalid",
         review_threads=(), codex_state=DEFAULT_CODEX, pr_base=None, explicit_cases=(),
+        test_workflow="test", check_app=15368,
     ):
         calls = []
         rows = checks if checks is not None else [
-            {"workflow": workflow, "event": event, "name": name, "state": "SUCCESS",
+            {"workflow": test_workflow if workflow == "test" else workflow,
+             "event": event, "name": name, "state": "SUCCESS",
              "link": f"https://github.com/example/example/actions/{workflow}/{name}"}
             for (workflow, event), names in gate.PR_CHECKS.items() for name in names
         ]
@@ -273,7 +298,7 @@ class MergeGateTest(unittest.TestCase):
                 self.assertIn(f"/commits/{head}/check-runs?", args[2])
                 return json.dumps([{"check_runs": [
                     {"head_sha": check_head or head, "name": row["name"], "details_url": row["link"],
-                     "status": "completed", "app": {"id": 15368},
+                     "status": "completed", "app": {"id": check_app},
                      "conclusion": (check_conclusions or {}).get(row["name"], row["state"].lower())}
                     for row in rows
                 ]}])
@@ -1109,31 +1134,34 @@ class MergeGateTest(unittest.TestCase):
                 self.assertEqual(code, expected)
                 self.assertIn(message, output.getvalue())
 
-    def unexpanded_matrix_checks(self):
+    def unexpanded_matrix_checks(self, test_workflow="test"):
         expanded_names = {
             "probe-cleanup (ubuntu-24.04)",
             "dashboard-template (ubuntu-24.04)",
             "dashboard-template (windows-2022)",
         }
         rows = [
-            {"workflow": workflow, "event": event, "name": name, "state": "SUCCESS",
+            {"workflow": test_workflow if workflow == "test" else workflow,
+             "event": event, "name": name, "state": "SUCCESS",
              "link": f"https://github.com/example/example/actions/{workflow}/{name}"}
             for (workflow, event), names in gate.PR_CHECKS.items() for name in names
             if workflow != "test" or name not in expanded_names
         ]
         for job, job_id in (("probe-cleanup", 1), ("dashboard-template", 2)):
             rows.append({
-                "workflow": "test", "event": "pull_request", "name": job + " (${{ matrix.os }})",
+                "workflow": test_workflow, "event": "pull_request", "name": job + " (${{ matrix.os }})",
                 "state": "SKIPPED", "link": f"https://github.com/example/example/actions/runs/42/job/{job_id}",
             })
         return rows
 
     def test_accepts_unexpanded_skipped_matrices_for_studio_scoped_pr(self):
-        command, _ = self.services(checks=self.unexpanded_matrix_checks(),
-                                   new_files=[STUDIO_OPS + "shared-browser.mjs"])
-        code, message = self.check_pr(command, "--qa-evidence-file", str(self.write_qa_evidence(SHA)))
-        self.assertEqual(code, 0, message)
-        self.assertIn(f"CI_OK: PR #42 at {SHA}", message)
+        for workflow in ("test", "loginom-checks"):
+            with self.subTest(workflow=workflow):
+                command, _ = self.services(checks=self.unexpanded_matrix_checks(workflow),
+                                           new_files=[STUDIO_OPS + "shared-browser.mjs"])
+                code, message = self.check_pr(command, "--qa-evidence-file", str(self.write_qa_evidence(SHA)))
+                self.assertEqual(code, 0, message)
+                self.assertIn(f"CI_OK: PR #42 at {SHA}", message)
 
     def test_rejects_unexpanded_skipped_matrices_outside_studio_scope(self):
         command, _ = self.services(checks=self.unexpanded_matrix_checks(),
@@ -1167,16 +1195,19 @@ class MergeGateTest(unittest.TestCase):
         self.assertIn("CI_HEAD_MISMATCH: skipped checks do not match the reviewed SHA", message)
 
     def test_accepts_skipped_non_studio_jobs_for_studio_scoped_pr(self):
-        rows = [
-            {"workflow": workflow, "event": event, "name": name,
-             "state": "SKIPPED" if workflow == "test" and name in gate.STUDIO_SCOPED_SKIPPABLE else "SUCCESS",
-             "link": f"https://github.com/example/example/actions/{workflow}/{name}"}
-            for (workflow, event), names in gate.PR_CHECKS.items() for name in names
-        ]
-        command, _ = self.services(checks=rows, new_files=[STUDIO_OPS + "shared-browser.mjs"])
-        code, message = self.check_pr(command, "--qa-evidence-file", str(self.write_qa_evidence(SHA)))
-        self.assertEqual(code, 0, message)
-        self.assertIn(f"CI_OK: PR #42 at {SHA}", message)
+        for test_workflow in ("test", "loginom-checks"):
+            with self.subTest(workflow=test_workflow):
+                rows = [
+                    {"workflow": test_workflow if workflow == "test" else workflow,
+                     "event": event, "name": name,
+                     "state": "SKIPPED" if workflow == "test" and name in gate.STUDIO_SCOPED_SKIPPABLE else "SUCCESS",
+                     "link": f"https://github.com/example/example/actions/{workflow}/{name}"}
+                    for (workflow, event), names in gate.PR_CHECKS.items() for name in names
+                ]
+                command, _ = self.services(checks=rows, new_files=[STUDIO_OPS + "shared-browser.mjs"])
+                code, message = self.check_pr(command, "--qa-evidence-file", str(self.write_qa_evidence(SHA)))
+                self.assertEqual(code, 0, message)
+                self.assertIn(f"CI_OK: PR #42 at {SHA}", message)
 
     def test_studio_scoped_skips_use_pr_diff_after_base_advances(self):
         _, git, commit = self.git_fixture()
