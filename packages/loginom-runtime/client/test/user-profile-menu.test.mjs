@@ -350,3 +350,33 @@ test('accepts distinct command states through actionRuntime and keeps a differen
   assert.deepEqual(await runtime.runStudioOp(op, request), result);
   await assert.rejects(() => runtime.runStudioOp(op, {...request, command: 'lock'}), /Invalid parameters.command/);
 });
+
+test('rejects stale profile scenario identifiers before browser execution', async t => {
+  const {workspaceContext} = setup();
+  const {studioWorkspace} = workspaceContext;
+  const runtime = createActionRuntime({
+    pinned: {actions: new Map(), selectors: new Map()},
+    studioWorkspace,
+    execute: async () => assert.fail('must not dispatch a browser action'),
+  });
+  const op = findStudioOp('dock_user_profile');
+  const request = {document_id: 'doc-1', workflow_id: 'wf-1', tab_tid: tabTid, command: 'menu_state'};
+
+  for (const [field, staleId] of [['document_id', 'previous-doc'], ['workflow_id', 'previous-wf']]) {
+    await t.test(field, async () => {
+      await assert.rejects(
+        () => runtime.runStudioOp(op, {...request, operation_id: 'stale-' + field, [field]: staleId}),
+        {message: `${field} does not match the prepared Studio scenario. `
+          + 'Use the current identifiers from the latest successful dock_prepare for the intended scenario.'},
+      );
+    });
+  }
+
+  await t.test('workspace is not ready', async () => {
+    studioWorkspace.metadata.workspaceReady = false;
+    await assert.rejects(
+      () => runtime.runStudioOp(op, {...request, operation_id: 'not-ready', document_id: 'previous-doc'}),
+      {message: 'A matching prepared Studio scenario is required'},
+    );
+  });
+});

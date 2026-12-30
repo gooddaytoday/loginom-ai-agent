@@ -69,6 +69,18 @@ export const userProfileOp = {
     }, ['command', 'document_id', 'tab_tid', 'package_saved', 'toolbar', 'menu_open', 'floating_processes_visible']),
   },
   prepare(request, context) {
+    const {metadata} = context.studioWorkspace;
+    const state = metadata.workspacePreparation?.state;
+    const workflowId = state?.workflow_ref?.workflow_id;
+    if (metadata.workspaceReady === true && state?.status === 'READY'
+      && workflowId && workflowId === metadata.workflowRef?.workflow_id) {
+      const current = {document_id: state.document_id, workflow_id: workflowId};
+      const field = Object.keys(current).find(name => request[name] !== current[name]);
+      if (field) {
+        throw Error(`${field} does not match the prepared Studio scenario. `
+          + 'Use the current identifiers from the latest successful dock_prepare for the intended scenario.');
+      }
+    }
     return prepareStudioScenario(request, context, {writable: false, extraTask: {actionKey: key, menuCommands}});
   },
   browserCode: task => makeStudioBrowserCode(runUserProfile, task, ...browserArgs),
