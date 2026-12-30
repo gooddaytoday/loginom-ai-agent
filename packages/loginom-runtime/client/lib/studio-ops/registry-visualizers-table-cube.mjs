@@ -15,6 +15,8 @@ import {visualizerCubeChartsOp} from './visualizer-cube-charts.mjs';
 import {visualizerDataQualityOp} from './visualizer-data-quality.mjs';
 import {visualizerDataQualityManageOp} from './visualizer-data-quality-manage.mjs';
 
+import {reportsGroupsOp, reportsListOp} from './reports-groups.mjs';
+
 export const VISUALIZERS_TABLE_CUBE_STUDIO_OPS = Object.freeze([
   visualizerCardOp,
   visualizerTableOp,
@@ -32,4 +34,6 @@ export const VISUALIZERS_TABLE_CUBE_STUDIO_OPS = Object.freeze([
   visualizerCubeChartsOp,
   visualizerDataQualityOp,
   visualizerDataQualityManageOp,
+  reportsGroupsOp,
+  reportsListOp,
 ]);

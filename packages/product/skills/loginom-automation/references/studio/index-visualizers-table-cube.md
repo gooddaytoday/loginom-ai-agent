@@ -10,6 +10,7 @@ Operations for Table, Cube, and Data Quality visualizers, cards, reports, format
 | Table cards and reports | [Manage Table cards and report placements](visualizer-table-manage.md) |
 | Table details | [Details panel, row navigation and cell copy](visualizer-table-detail.md) |
 | Table wizard preview | [Read the node wizard preview and adjust temporary columns](visualizer-table-wizard-preview.md) |
+| Reports groups | [List direct cards, create groups and group selected cards](reports-groups.md) |
 | Cube cards, reports, exports | [Manage Cubes and export summaries](visualizer-cube-manage.md) |
 | Cube layout | [Read the matrix and configure axes, hierarchy, sort and display](visualizer-cube-layout.md) |
 | Cube detail statistics | [Read and configure embedded statistics and histograms](visualizer-cube-detail-stats.md) |

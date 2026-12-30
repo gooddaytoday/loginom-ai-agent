@@ -1,5 +1,17 @@
 [
   {
+    "module": "./reports-groups.mjs",
+    "symbol": "reportsGroupsOp",
+    "tool": "dock_reports_groups",
+    "action_key": "reports.groups"
+  },
+  {
+    "module": "./reports-groups.mjs",
+    "symbol": "reportsListOp",
+    "tool": "dock_reports_list",
+    "action_key": "reports.list"
+  },
+  {
     "module": "./visualizer-card.mjs",
     "symbol": "visualizerCardOp",
     "tool": "dock_visualizer_card",
