@@ -10,9 +10,18 @@ function fixture({loseReply = false} = {}) {
   const prefix = ui.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
   const canvas = ui.addElement(ui.document.body, 'div', {tid: prefix + ';ModelForm;cmpDiagram'});
   canvas.rect = {x: 0, y: 0, width: 800, height: 600};
-  const layer = ui.addElement(canvas, 'g');
+  const svg = ui.addElement(canvas, 'svg');
+  const layer = ui.addElement(svg, 'g');
+  const hoverLayer = ui.addElement(svg, 'g');
+  function addGroup(parent, options) {
+    const group = ui.addElement(parent, 'g', options);
+    Object.defineProperty(group, 'ownerSVGElement', {
+      get: () => group.parentElement?.closest('svg') ?? null,
+    });
+    return group;
+  }
   const nodeTid = prefix + ';Graph;Одинаковая метка';
-  const nodeDrawing = ui.addElement(layer, 'g', {tid: nodeTid});
+  const nodeDrawing = addGroup(layer, {tid: nodeTid});
   const frame = ui.addElement(nodeDrawing, 'rect', {attrs: {stroke: '#71b1e4'}});
   frame.rect = {x: 100, y: 100, width: 60, height: 48};
   const node = {FGuid: 'node-1', FCell: {}, FPorts: [{FCollection: []}]};
@@ -53,7 +62,7 @@ function fixture({loseReply = false} = {}) {
   function addPort(suffix, subtype, asset, x, direction = 0) {
     const port = {FGuid: suffix, parent: node, FType: direction, FSubType: subtype, FCell: {parent: node.FCell}};
     node.FPorts[0].FCollection.push(port);
-    const drawing = ui.addElement(layer, 'g', {tid: nodeTid + ';' + suffix});
+    const drawing = addGroup(layer, {tid: nodeTid + ';' + suffix});
     const image = ui.addElement(drawing, 'image', {attrs: {
       href: '/app/bg/app/css/images/ports/' + asset + '?v=1', width: '15', height: '24',
     }});
@@ -68,11 +77,11 @@ function fixture({loseReply = false} = {}) {
       operation_id: 'ports-inspect-1', document_id: 'doc-1', workflow_id: 'wf-1', node_id: 'node-1', ...fields,
     });
   }
-  return {...ui, canvas, model, graph, diagrams, nodes, node, layer, nodeTid, addPort, run, gestures, runtime};
+  return {...ui, canvas, model, graph, diagrams, nodes, node, layer, hoverLayer, nodeTid, addGroup, addPort, run, gestures, runtime};
 }
 
 function portMenu(ui, target, items, {
-  tooltip, hoverIcon, splitHover = false, owner = target.port, opensOnLeft = false,
+  tooltip, hoverIcon, splitHover = false, moveMarked = false, owner = target.port, opensOnLeft = false,
 } = {}) {
   const {port, drawing} = target;
   let {image} = target;
@@ -87,18 +96,22 @@ function portMenu(ui, target, items, {
     assert.equal(document.elementFromPoint(x, y), image);
     gestures.push('hover');
     if (splitHover) {
-      const tid = drawing.getAttribute('data-tid');
-      delete drawing.attrs['data-tid'];
-      drawing.remove();
-      const marked = ui.addElement(ui.layer, 'g', {tid});
-      const overlay = ui.addElement(ui.layer, 'g');
-      marked.rect = overlay.rect = drawing.rect;
+      if (moveMarked) {
+        ui.hoverLayer.appendChild(drawing);
+      } else {
+        const marked = ui.addGroup(ui.hoverLayer, {tid: drawing.getAttribute('data-tid')});
+        marked.rect = drawing.rect;
+        const originalImage = image;
+        image = ui.addElement(marked, 'image', {attrs: originalImage.attrs});
+        image.rect = originalImage.rect;
+        drawing.remove();
+      }
+      const overlay = ui.addGroup(ui.layer);
+      overlay.rect = drawing.rect;
       const highlight = ui.addElement(overlay, 'image', {attrs: {
         ...image.attrs, href: '/app/bg/app/css/images/ports/' + hoverIcon,
       }});
       highlight.rect = image.rect;
-      image = ui.addElement(marked, 'image', {attrs: {...image.attrs}});
-      image.rect = highlight.rect;
       ui.diagrams.set(port.FCell, overlay);
     } else if (hoverIcon) {
       image.attrs.href = '/app/bg/app/css/images/ports/' + hoverIcon + '?v=1';
@@ -224,17 +237,19 @@ test('PORTS-03 reads optionality on a variable input tooltip independently of it
   assert.deepEqual(ui.gestures, ['hover', 'right', 'hide-owned-menu']);
 });
 
-for (const [suffix, subtype, iconKind, status, splitHover] of [
+for (const [suffix, subtype, iconKind, status, splitHover, moveMarked] of [
   ['Output_Data-0', 1, 'table', 'warning', true],
+  ['Output_Data-0', 1, 'table', 'warning', true, true],
   ['Output_Var-0', 3, 'variable', 'inactive', true],
   ['Output_DataTree-0', 2, 'datatree', 'warning', false],
 ]) {
-  test('PORTS-14 observes enabled main Quick Preview on ' + suffix, async () => {
+  const label = suffix + (moveMarked ? ' after moving its tagged group' : '');
+  test('PORTS-14 observes enabled main Quick Preview on ' + label, async () => {
     const ui = fixture();
     const target = ui.addPort(suffix, subtype, `output_${iconKind}_${status}.svg`, 160, 1);
     if (splitHover) target.image.rect = target.drawing.rect = {x: 160, y: 110, width: 15, height: 24};
     const menu = portMenu(ui, target, [['mniShowDataPreview', 'bg-menuitem-main']], {
-      hoverIcon: `output_${iconKind}_hover.svg`, splitHover,
+      hoverIcon: `output_${iconKind}_hover.svg`, splitHover, moveMarked,
     });
     const result = await ui.run({port_suffix: suffix});
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
@@ -300,11 +315,35 @@ test('refuses a substituted native cell even when the hover icon and suffix stil
   assert.deepEqual(ui.gestures, ['hover']);
 });
 
+test('refuses a native port drawing in a different layer of the same SVG before hovering', async () => {
+  const ui = fixture();
+  const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
+  ui.hoverLayer.appendChild(target.drawing);
+  const result = await ui.run({port_suffix: 'Output_Data-0'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.match(result.error.message, /visible port does not match the native node/);
+  assert.deepEqual(ui.gestures, []);
+});
+
 for (const [label, change, reason] of [
   ['only the native highlight remains', ({hit}) => hit.parentElement.remove(),
     /original visible port changed/],
   ['the tagged group belongs to another node', ({hit}) => {
     hit.parentElement.setAttribute('data-tid', 'OtherNode;Output_Data-0');
+  }, /original visible port changed/],
+  ['the tagged group belongs to another SVG within the canvas', ({ui, hit}) => {
+    const otherSvg = ui.addElement(ui.canvas, 'svg');
+    ui.addElement(otherSvg, 'g').appendChild(hit.parentElement);
+  }, /visible port does not match the native node/],
+  ['the tagged group is outside the canvas', ({ui, hit}) => {
+    ui.document.body.appendChild(hit.parentElement);
+  }, /original visible port changed/],
+  ['the native highlight belongs to another layer of the same SVG', ({ui, highlight}) => {
+    ui.hoverLayer.appendChild(highlight.parentElement);
+  }, /visible port does not match the native node/],
+  ['another group takes the tag while the original group remains connected', ({ui, drawing}) => {
+    delete drawing.attrs['data-tid'];
+    ui.layer.appendChild(drawing);
   }, /original visible port changed/],
   ['two visible groups have the exact tag', ({ui, hit}) => {
     const duplicate = ui.addElement(ui.layer, 'g', {tid: hit.parentElement.getAttribute('data-tid')});
@@ -315,6 +354,10 @@ for (const [label, change, reason] of [
   }, /original visible port changed/],
   ['the highlight is offset from the tagged group', ({highlight}) => {
     highlight.rect = {...highlight.rect, x: highlight.rect.x + 1};
+  }, /Align the tagged output/],
+  ['the group rectangles differ with aligned images', ({hit}) => {
+    const group = hit.parentElement;
+    group.rect = {...group.rect, x: group.rect.x + 1};
   }, /Align the tagged output/],
   ['the pointer hits the highlight instead of the tagged image', ({ui, highlight, port}) => {
     ui.document.elementFromPoint = () => highlight;
@@ -331,10 +374,10 @@ for (const [label, change, reason] of [
     const move = ui.page.mouse.move;
     ui.page.mouse.move = async (x, y) => {
       await move(x, y);
-      const {port} = target;
+      const {port, drawing} = target;
       const hit = ui.document.elementFromPoint(x, y);
       const highlight = ui.graph.view.getState(port.FCell).shape.node.querySelectorAll('image')[0];
-      change({ui, port, hit, highlight});
+      change({ui, port, drawing, hit, highlight});
     };
     const result = await ui.run({port_suffix: 'Output_Data-0'});
     assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));

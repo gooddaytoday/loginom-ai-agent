@@ -61,10 +61,15 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
     ...node.FPorts.flatMap(group => group.FCollection),
     ...[node.FOrderInputPort, node.FOrderOutputPort].filter(Boolean),
   ]);
-  const readPort = (port, shape = drawing(port.FCell), untaggedSuffix) => {
+  const readPort = (port, shape = drawing(port.FCell), untaggedSuffix, splitMarked = false) => {
     if (!canvas.contains(shape ?? null) || !visible(shape)) return null;
+    const parent = shape.parentElement;
+    const matchesLayer = splitMarked
+      ? Boolean(nodeDrawing.ownerSVGElement) && shape.ownerSVGElement === nodeDrawing.ownerSVGElement
+        && parent?.tagName.toLowerCase() === 'g' && canvas.contains(parent)
+      : parent === nodeDrawing.parentElement;
     need(port.parent === node && port.FCell.parent === node.FCell && [0, 1].includes(port.FType)
-      && shape.tagName.toLowerCase() === 'g' && shape.parentElement === nodeDrawing.parentElement,
+      && shape.tagName.toLowerCase() === 'g' && matchesLayer,
     'The visible port does not match the native node');
     const direction = port.FType === 0 ? 'input' : 'output';
     const directionTag = port.FType === 0 ? 'Input' : 'Output';
@@ -159,9 +164,10 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
 
     // Studio draws the output highlight separately from the tagged socket after hover.
     need(bound.portType === 1 && [1, 3].includes(bound.portSubtype)
-      && !bound.portDrawing.isConnected && current?.info.suffix === null && current.hovered, changed);
+      && current?.info.suffix === null && current.hovered, changed);
     const marked = one(exact(bound.portTag, canvas), 'visible drawings with the original port tag. Expose one exact socket');
-    const target = readPort(bound.port, marked);
+    need(marked !== current.shape && (!bound.portDrawing.isConnected || marked === bound.portDrawing), changed);
+    const target = readPort(bound.port, marked, undefined, true);
     const aligned = (a, b) => a && b && a.width > 0 && a.height > 0
       && ['x', 'y', 'width', 'height'].every(key => Math.abs(a[key] - b[key]) <= 1 / 64);
     need(target?.ordinary && aligned(target.box, current.box)
