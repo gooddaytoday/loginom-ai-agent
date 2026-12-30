@@ -21,6 +21,10 @@ function fixture() {
   const graph = {
     container:canvas, getSelectionCells:() => cells, view:{getState:cell => ({shape:{node:cell.drawing}})},
     getCellAt(x, y) {
+      const hit = document.elementFromPoint(x + canvas.rect.x, y + canvas.rect.y);
+      const port = nodes.flatMap(node => node.FPorts?.flatMap(group => group.FCollection) ?? [])
+        .find(({FCell}) => FCell.drawing.contains(hit));
+      if (port) return port.FCell;
       return nodes.find(({FCell}) => {
         const rect = FCell.drawing.rect;
         return x >= rect.x && x <= rect.x + rect.width
@@ -44,7 +48,7 @@ function fixture() {
       icon.rect = group.rect;
       const kind = /^Output_(Data|Var)-(\d+)$/.exec(name);
       const port = kind && {FType:1, FSubType:kind[1] === 'Data' ? 1 : 3, FPortIndex:Number(kind[2]),
-        parent:node, FCell:{parent:node.FCell, drawing:group}};
+        FGuid:id + '-' + name, data:{}, parent:node, FCell:{parent:node.FCell, drawing:group}};
       if (port) outputs.push(port);
       return {group, icon, port};
     }};
@@ -201,6 +205,22 @@ test('reports running, completed, error and unknown from separate SVG signals', 
   assert.equal(uncertain.outputs[0].state, 'unknown');
 });
 
+test('refuses to assign an index to an untagged variable output after a data output', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');
+  target.icon('Output_Data-0', 'output_table_active');
+  const variable = target.icon('Output_Var-0', 'output_variable_error', 170);
+  delete variable.group.attrs['data-tid'];
+  delete variable.port.FPortIndex;
+
+  const result = await f.run({node_id:'node-b'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.output));
+  assert.equal(result.error.code, 'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED');
+  assert.match(result.error.message, /index.*retry/i);
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(result.output, {});
+});
+
 test('reads an active output after preview removes its tag and native test ID', async () => {
   const f = fixture();
   const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');
@@ -209,12 +229,47 @@ test('reads an active output after preview removes its tag and native test ID', 
   hidden.group.style.display = 'none';
   const active = target.icon('Output_Data-1', 'output_table_active', 170);
   delete active.group.attrs['data-tid'];
-  delete active.port.FPortIndex;
+  const variable = target.icon('Output_Var-0', 'output_variable_warning', 188);
+  delete variable.group.attrs['data-tid'];
 
   const result = await f.run({node_id:'node-b'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-  assert.deepEqual(result.output.target.outputs, [{port:'Output_Data-1', state:'active'}]);
+  assert.deepEqual(result.output.target.outputs, [
+    {port:'Output_Data-1', state:'active'}, {port:'Output_Var-0', state:'warning'},
+  ]);
   assert.equal(result.output.target.execution, 'active');
+});
+
+test('refuses an untagged error output whose confirmed index collides with an active output', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');
+  target.icon('Output_Var-0', 'output_variable_inactive');
+  const failed = target.icon('Output_Data-0', 'output_table_error', 170);
+  target.icon('Output_Data-1', 'output_table_active', 188);
+  delete failed.group.attrs['data-tid'];
+  failed.port.FPortIndex = 1;
+
+  const result = await f.run({node_id:'node-b'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.output));
+  assert.equal(result.error.code, 'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED');
+  assert.deepEqual(result.output, {});
+});
+
+test('refuses a confirmed index when the untagged drawing hits a different graph cell', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');
+  const first = target.icon('Output_Data-0', 'output_table_error');
+  const second = target.icon('Output_Data-1', 'output_table_active', 170);
+  delete first.group.attrs['data-tid'];
+  const getCellAt = f.graph.getCellAt;
+  f.graph.getCellAt = (x, y) => {
+    const cell = getCellAt(x, y);
+    return cell === first.port.FCell ? second.port.FCell : cell;
+  };
+
+  const result = await f.run({node_id:'node-b'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.output));
+  assert.equal(result.error.code, 'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED');
 });
 
 test('reads the exact graph node when its visible body loses data-tid after preview', async () => {
@@ -226,6 +281,49 @@ test('reads the exact graph node when its visible body loses data-tid after prev
   const result = await f.run({node_id:'node-b'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.deepEqual(result.output.target.outputs, [{port:'Output_Data-0', state:'active'}]);
+});
+
+test('reads only the target execution controls when the body has no tag or native test ID', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');
+  const other = f.addNode('node-a', 'Other', 100, '#71b1e4');
+  f.select([target.node.FCell]);
+  target.icon('Output_Data-0', 'output_table_inactive');
+  const stop = target.icon('ControlStop', 'stop', 170);
+  const status = target.icon('Status', 'status', 188);
+  other.icon('ControlStop', 'stop', 170);
+  other.icon('Status', 'status', 188);
+  delete target.drawing.attrs['data-tid'];
+
+  const running = await f.run({node_id:'node-b'});
+  assert.equal(running.status, 'SUCCEEDED', JSON.stringify(running.error));
+  assert.deepEqual(running.output.target, {node_id:'node-b', border:'selected', execution:'running',
+    stop_visible:true, status_icon_visible:true, outputs:[{port:'Output_Data-0', state:'inactive'}]});
+  assert.deepEqual(running.output.selection, {cell_count:1, node_ids:['node-b']});
+  assert.equal(running.output.package_saved, false);
+
+  stop.group.remove();
+  status.group.remove();
+  const stopped = await f.run({node_id:'node-b'});
+  assert.equal(stopped.status, 'SUCCEEDED', JSON.stringify(stopped.error));
+  assert.deepEqual(stopped.output.target, {node_id:'node-b', border:'selected', execution:'inactive',
+    stop_visible:false, status_icon_visible:false, outputs:[{port:'Output_Data-0', state:'inactive'}]});
+});
+
+test('refuses to infer control absence when no node tag can be confirmed', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'Worker', 260, '#9a9faf');
+  const output = target.icon('Output_Data-0', 'output_table_inactive');
+  target.icon('ControlStop', 'stop', 170);
+  delete target.drawing.attrs['data-tid'];
+  delete output.group.attrs['data-tid'];
+
+  const result = await f.run({node_id:'node-b'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.output));
+  assert.equal(result.error.code, 'INTERACTIVE_MODE_CONTROLS_UNCONFIRMED');
+  assert.match(result.error.message, /tagged output.*retry/i);
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(result.output, {});
 });
 
 test('discards output tags that disagree with the node, port index or native tag', async () => {
@@ -246,9 +344,9 @@ test('discards output tags that disagree with the node, port index or native tag
   assert.deepEqual(await read(), []);
   delete target.drawing.attrs['data-tid'];
   active.group.setAttribute('data-tid', otherTag + ';Output_Data-0');
-  assert.deepEqual(await read(), []);
+  assert.equal((await f.run({node_id:'node-b'})).error?.code, 'INTERACTIVE_MODE_CONTROLS_UNCONFIRMED');
   diagram.TestIdentifier = {GetId:cell => cell === active.port.FCell ? ownTag + ';Output_Data-0' : null};
-  assert.deepEqual(await read(), []);
+  assert.equal((await f.run({node_id:'node-b'})).error?.code, 'INTERACTIVE_MODE_CONTROLS_UNCONFIRMED');
   delete active.group.attrs['data-tid'];
   assert.deepEqual(await read(), [{port:'Output_Data-0', state:'active'}]);
 });
