@@ -12,6 +12,7 @@ import {makeWarehouseConnectionCode,makeWarehouseLinkCode,WAREHOUSE_REFERENCE_IC
 import {makeWarehouseExportConfigureCode} from './exports-warehouse-procedure.mjs';
 import {validateWarehouseExportParameters,warehouseExportParametersSchema} from './exports-warehouse-parameters.mjs';
 import {warehouseExportReadback} from './exports-warehouse-readback.mjs';
+import {exportContinuationSurface,verifyExportContinuation} from './text-export-continuation.mjs';
 
 const target_type='bg-vendor-icon-ddwexport';
 const verified=value=>({verified:true,cleanup_complete:true,effect_possible:false,...value});
@@ -118,9 +119,9 @@ export function createWarehouseExportNodeSupport(config){
      error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
     }
     source={node:input.source,output:input.output};
-    // Validate the requested source names and scalar types before the graph is edited.
-    // DW field types and the key are available only in the activated export wizard.
-    return preflightTabularSource(options,ctx,config,{required:true,existingSource:true,input,label:'warehouse_export',
+    // Validate explicit source names before editing the graph. Retained input
+    // mappings can rename fields and must be checked in the export wizard.
+    return preflightTabularSource(options,ctx,config,{required:true,existingSource:request.inputs.length>0,input,label:'warehouse_export',
      resolve:(_parameters,fields)=>{
       for(const link of settings.links){
        const matches=fields.filter(field=>field.name===link.source_column);
@@ -188,8 +189,12 @@ export function createWarehouseExportNodeSupport(config){
      const graph=await channel.observe({condition:'warehouse export returns to owned graph',
       ready:s=>s.wizard?.status==='absent'&&s.prepared_node_context?.surface==='graph'});
      const launched=executing?await driver.identify():null;
+     const continuation=launched?redactWarehouseEvidence(exportContinuationSurface(await channel.observe({
+      condition:'warehouse export execution continuity checkpoint',readProcesses:true,
+      ready:s=>s.prepared_node_context?.surface==='graph'&&s.node_processes?.verified===true}))):null;
      return verified({effect_possible:true,mode,settings_applied:true,execution_started:executing,
-      node_context:graph.prepared_node_context,...(launched?{execution_id:launched.execution_id,execution_group:launched}:{})});
+      node_context:graph.prepared_node_context,...(launched?{execution_id:launched.execution_id,execution_group:launched,
+       continuation_surface:continuation}:{})});
     }catch(error){throw warehouseExecutionError(error);}
    },
    async waitExecution(ctx){
@@ -215,8 +220,19 @@ export function createWarehouseExportNodeSupport(config){
      'verified execution receipt required');
     return verified({status:'complete',ports:[],execution_id:execution.execution_id,evidence_ref:ctx.receipt_id});
    },
-   // Unknown wizard or launch effects require inspection and release, never replay.
-   verifyContinuation:async()=>false,
+   async verifyContinuation(state,{signal:resumeSignal}={}){
+    if(!channel||!driver||state.pending||state.cleanup_complete!==true||state.phases.at(-1)?.phase!=='finish')return false;
+    const deadline=Math.min(state.deadline,state.execution_wait?.deadline??Infinity);
+    if(now()>=deadline)return false;
+    signal=resumeSignal;signal?.throwIfAborted();operation.deadline=Math.min(deadline,now()+15000);
+    const surface=redactWarehouseEvidence(exportContinuationSurface(await channel.observe({
+     condition:'warehouse export execution checkpoint retained',readProcesses:true,
+     ready:s=>s.prepared_node_context?.surface==='graph'&&s.node_processes?.verified===true})));
+    const confirmed=verifyExportContinuation({node:state.node,finish:state.phases.at(-1).value,surface,checkpoint:state.execution_wait});
+    const saved=await record({operation_id:operation.id,phase:'node_continuation_checked',
+     boundary:'warehouse_export_execute_wait',verified:confirmed,surface});
+    return saved?.phase==='node_continuation_checked'&&saved.operation_id===operation.id&&saved.verified===confirmed&&confirmed;
+   },
    releasePendingPhases:['input_mapping','open','configure','output_mapping','finish','execute'],
    async releasePending(state,{signal:releaseSignal}={}){
     const deadline=now()+NODE_RELEASE_BUDGET_MS;

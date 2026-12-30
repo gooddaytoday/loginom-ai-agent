@@ -7,9 +7,10 @@ import {createExecutionJournal} from '../lib/execution-journal.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
 import {nodeApplyInputSchema,validateNodeApplyEnvelope} from '../lib/node-api.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {inputMappingGraph} from '../lib/node-input-mapping-recovery.mjs';
-import {warehouseConnectionReference} from '../lib/imports-warehouse-connection.mjs';
+import {WAREHOUSE_REFERENCE_ICON,warehouseConnectionReference} from '../lib/imports-warehouse-connection.mjs';
 import {makeWarehouseExportConfigureCode,planWarehouseExportLinks} from '../lib/exports-warehouse-procedure.mjs';
 import {compactKnowledgeBundle} from '../lib/user-results.mjs';
 import {warehouseExportReadback} from '../lib/exports-warehouse-readback.mjs';
@@ -65,9 +66,9 @@ const firebirdError='I/O error during "open" operation for file "'+databasePath+
 
 // Keep the procedure, execution driver and journal real. Supply Studio
 // observations and receipts at the browser transport boundary.
-async function executionFixture(t,{acknowledgeStop=true}={}){
- const parameters={...makeRequest(),finish:'execute'};
+async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorFailure=false}={}){
  const {workflow_ref}=parameters;
+ let clockOffset=0;
  const deadline=Date.now()+15000,records=[],actions=[];
  const directory=await mkdtemp(join(tmpdir(),'warehouse-journal-'));
  t.after(()=>rm(directory,{recursive:true,force:true}));
@@ -76,28 +77,43 @@ async function executionFixture(t,{acknowledgeStop=true}={}){
  const operation={id:parameters.operation_id,action:{action_key:'node.apply',revision:'1'},parameters};
  const toolbar='MF;cntMain;tlbMainToolbar;btnProgress',grid='ConsoleForm;ProgressForm;trpProgress;grd;tbl';
  const close='ConsoleForm;btnClose',filter='mnContextMenu;mniShowCompletedProcesses',cancel='mnContextMenu;mniCancel';
+ const showNode='mnContextMenu;mniShowNodeToProcess',upstream={...node,node_id:'csv'};
+ const port={index:0,port_guid:'source-guid',tid:workflow_ref.prefix+';Graph;Source;Output_Data-0',active:true};
+ const previewRoot='Preview',previewClose=previewRoot+';p.h;close';
+ const graph={complete:true,interaction_ready:true,document_id:node.document_id,workflow_ref,
+  dom_epoch:{document:'browser',revision:1},foreign_links:[],
+  nodes:[{ref:upstream,type:'imports.text',inputs:[],outputs:[0],locked:false},
+   {ref:node,type:'exports.warehouse',inputs:[0],outputs:[],locked:false},
+   {ref:{...node,node_id:'dw-ref'},type:WAREHOUSE_REFERENCE_ICON,inputs:[],outputs:[],locked:false}],
+  links:[{source:upstream.node_id,output:0,target:node.node_id,input:0}],
+  rest_connection_links:[{source:'dw-ref',output:'connection:0',target:node.node_id,input:'connection:0'}]};
  const proof={root_id:'root',record_id:'child',process_id:'1.1',node_id:node.node_id,owner_verified:true,
   can_cancel:true,source:'native_process_model_identity'};
  let pending,consoleOpen=false,menu=false,wizard=false,launched=false,toast=false,messageBox,state='running';
+ let childSelected=false,preview=false,selectedNode=node;
+ const waiting=Promise.withResolvers();
  const uiRef=tid=>'ui-'+tid.replace(/[^a-zA-Z0-9-]/g,'-');
  const element=(tid,allowed_actions=['click'],extra={})=>({tid,ref:uiRef(tid),signature:{tid},enabled:true,allowed_actions,...extra});
- const context=()=>({...node,tid:'body',verified:true,surface:wizard?'wizard':'graph',locked:false});
+ const context=()=>({...selectedNode,tid:'body',verified:true,surface:wizard?'wizard':'graph',locked:false});
  const inventory=()=>{
   const progress_state={verified:true,state,terminal:state!=='running',can_cancel:state==='running',source:'native_progress_record'};
   const error=state==='failed';
   return {verified:consoleOpen,inventory_complete:true,root_id:'root',show_completed:true,node_context:context(),
-   processes:launched?[
+   processes:[...(priorFailure?[{process_id:'2',record_id:'previous',parent_id:null,
+    state:'pending_or_failed',error:true,error_details:firebirdError}]:[]),...(launched?[
     {process_id:'1',record_id:'group',parent_id:null,rendered:true,expanded:true,children_loaded:true,
-     progress_state,state:'pending_or_failed',error,...(error?{error_details:firebirdError}:{})},
+     progress_state,state:state==='completed'?'completed':'pending_or_failed',error,...(error?{error_details:firebirdError}:{})},
     {process_id:'1.1',record_id:'child',parent_id:'1',rendered:true,process_tid:'child-row',caption:'Export',
-     progress_state,state:'pending_or_failed',error,...(error?{error_details:firebirdError}:{}),
+     progress_state,state:state==='completed'?'completed':'pending_or_failed',error,selected:childSelected,...(error?{error_details:firebirdError}:{}),
      owner:{verified:true,node_id:node.node_id,source:'native_process_model_identity'}},
-   ]:[]};
+   ]:[])]};
  };
  const owner={tid:'a>Export',label:'Export'};
  const snapshot=withToast=>({origin:'https://example.test',loginom_build:'7.4.2',workflow_ref,
-  dom_epoch:{document:'browser',revision:1},scan:{complete:true},geometry:{viewport:{width:1280,height:800}},
+  dom_epoch:graph.dom_epoch,scan:{complete:true},geometry:{viewport:{width:1280,height:800}},
   navigation_context:{status:'observed'},prepared_node_context:context(),
+  nodes:[{bounding_box:{x:60,y:80,width:40,height:80},node_ref:{workflow_ref,node_label:'Source'},
+   ports:[{tid:port.tid,ui_ref:uiRef(port.tid)}]}],
   wizard:wizard?{status:'observed',stage:'done',root_tid:'W',owner_context:{status:'observed',
    node:owner,path:[...workflow_ref.navigation_path,owner,{tid:'settings',label:'Settings'}]}}:{status:'absent'},
   ui:{dialogs:toast?[{ref:'ui-toast',identity:{anchor_tid:'toast'},text:firebirdError,
@@ -109,54 +125,187 @@ async function executionFixture(t,{acknowledgeStop=true}={}){
    element(workflow_ref.prefix+';NavigationBar;NavigationPanel'),
    ...(consoleOpen?[element(grid,['right_click']),element(close),
     element('child-row',['right_click'],{process_row:{record_id:'child'}})]:[]),
-   ...(menu?[element(filter,['click','press']),element(cancel,['cancel_process'],{process_menu:{cancellation:proof}})]:[]),
+   ...(menu?[element(filter,['click','press']),element(cancel,['cancel_process'],{process_menu:{cancellation:proof}}),
+    element(showNode,['show_process_node'])]:[]),
    element('body',['click'],{graph_node:{part:'body'},interaction:{state:'point_observed',point:{x:200,y:200}},
     bounding_box:{x:180,y:160,width:40,height:80}}),
    element('body;Setting',['begin_wizard'],{wizard_open:{node:{node_label:'Export'},workflow_path:workflow_ref.navigation_path}}),
-   ...(wizard?[element('W;btnExecute',['execute_wizard'])]:[]),
+   ...(wizard?[element('W;btnExecute',['execute_wizard']),element('W;btnDone',['finish_wizard']),element('W;btnClose')]:[]),
+   ...(selectedNode===upstream?[element(port.tid,['click','press'],{kind:'port'})]:[]),
+   ...(preview?[element(previewClose)]:[]),
    ...(toast&&withToast?[element('toast;p.h;close',['click'],{signature:{dialog_ref:'ui-toast'}})]:[]),
   ]}});
- const driver=nodeApplyDriverFactory({operation,now:Date.now,receiptOptions:()=>({}),
-  onRecord:async event=>{
+ const sources=links.map(({source_column:name},index)=>({name,index,type:5}));
+ let stage=0;
+ const wizardPage={
+  evaluate:async code=>{
+   if(typeof code==='function')return context();
+   if(code.includes(',"state",null,'))return {stage:['DWObjectWizard','DWExportWizard','DoneWizard'][stage],
+    quiet:true,connection_present:true,connected:true};
+   if(code.includes(',"control","btnNext",'))return 'btnNext';
+   if(code.includes(',"object",null,'))return {item:'dimension',id:'PRODUCT_EXPORT'};
+   if(code.includes(',"links",null,'))return {sources,branches:[],leaves:links.map(({target_field:name},i)=>({
+    name,type:5,group:i===0?1:6,linked:{...sources[i],current:true},
+   }))};
+   assert.fail('Unexpected wizard observation');
+  },
+  locator:control=>({click:async options=>{if(!options.trial){assert.equal(control,'btnNext');stage++;}}}),
+ };
+ const onRecord=async event=>{
    records.push(structuredClone(event));
    if(event.phase==='node_server_stop_requested'&&!acknowledgeStop)return null;
    if(event.phase==='node_step_prepared')pending=event;
+   if(event.phase==='node_observation_sample'&&event.readiness.condition==='new node execution completed')waiting.resolve();
+   if(event.phase==='node_continuation_checked'&&event.verified)state='completed';
    return record(event);
-  },
-  execute:async code=>{
+ };
+ const execute=async code=>{
    const withToast=code.includes('"node_error_toast_observation":true');
+   if(code.includes('function readOutputContext')){
+    selectedNode=code.includes('"node_id":"csv"')?upstream:node;
+    return {verified:true,node_context:context(),node_selected:true,ports:selectedNode===upstream?[port]:[]};
+   }
+   if(code.includes('function readNodePreviewSchema'))return {verified:preview,settings_changed:false,
+    node_id:upstream.node_id,port_guid:port.port_guid,port:0,root_tid:previewRoot,
+    fields:[{name:'RawProductKey',type:'string'},{name:'Amount',type:'string'}]};
    if(messageBox&&code.includes('function readBlockingWindows'))return {status:'observed',windows:[]};
    if(messageBox?.readDetail&&code.includes('"root_ref":'+JSON.stringify(messageBox.ui.dialogs[0].ref)))
     return messageBox.readDetail();
    if(code.includes('return {nativeProcesses,result}'))
     return {nativeProcesses:inventory(),result:{status:'SUCCEEDED',output:snapshot(withToast)}};
    if(code.includes('function readNodeProcesses'))return inventory();
+   if(!pending&&code.includes('"node_id":"csv"'))selectedNode=upstream;
+   if(!pending&&code.includes('"node_id":"export"'))selectedNode=node;
    if(!pending)return {status:'SUCCEEDED',output:snapshot(withToast)};
    const step=pending;pending=null;
    const {verb,ref}=step.action;
    actions.push(step.action);
    const receipt={status:'SUCCEEDED',operation_id:step.internal_operation_id,action_key:'ui.act',effect_possible:true,cleanup_complete:true};
+   if(verb==='rest_warehouse_export_configure'){
+    const result=await Function('return '+code)()(wizardPage);
+    return result.output?.value??result;
+   }
+   if(['rest_connection','rest_warehouse_reference','rest_warehouse_link'].includes(verb)){
+    const output={verified:true,effect_possible:false,cleanup_complete:true,
+     connection:{provider:'warehouse',connection_id},reference_node_id:'dw-ref'};
+    return {...receipt,action_key:'node.rest.'+verb.slice(5)+'.internal',effect_possible:false,output};
+   }
    if(verb==='reveal_prepared_node')return {...receipt,action_key:'node.viewport.reveal.internal',
     output:{verified:true,graph_unchanged:true,fully_visible:true,settings_applied:false,node}};
    if(ref===uiRef(toolbar))consoleOpen=true;
    if(ref===uiRef(close))consoleOpen=false;
-   if(verb==='right_click')menu=true;
+   if(verb==='right_click'){menu=true;if(ref===uiRef('child-row'))childSelected=true;}
    if(verb==='press')menu=false;
+   if(step.action.key==='F3')preview=true;
+   if(ref===uiRef(previewClose))preview=false;
    if(verb==='begin_wizard')wizard=true;
+   if(verb==='finish_wizard'||ref===uiRef('W;btnClose'))wizard=false;
+   if(verb==='show_process_node')menu=false;
    if(verb==='execute_wizard'){wizard=false;launched=true;}
    if(verb==='cancel_process'){state='cancelled';menu=false;}
    if(ref===uiRef('toast;p.h;close'))toast=false;
    return receipt;
-  }});
+ };
+ const adapter={observe:async()=>structuredClone(graph),preflight:async()=>{},
+  verifyWorkflow:async binding=>({...binding,status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false}),
+  mutate:async()=>assert.fail('Unexpected graph mutation')};
+ const now=()=>Date.now()+clockOffset;
+ const driver=nodeApplyDriverFactory({operation:{...operation,nodeTargetAdapter:adapter,deadline},now,receiptOptions:()=>({}),onRecord,execute});
+ const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},now,onRecord,
+  nodeApplyHandlers,nodeApplyDriverFactory,nodeTargetAdapterFactory:()=>adapter,
+  execute:async code=>({status:'SUCCEEDED',output:{value:await execute(code)}})});
  const ctx={document_id:node.document_id,workflow_ref,node,deadline,stopSignal:controller.signal};
- await driver.openWizard(ctx);
- const launchedExecution=await driver.finish('execute',ctx);
- return {actions,records,run:()=>driver.waitExecution({...ctx,execution:launchedExecution.execution_group}),
+ return {actions,records,driver,runtime,ctx,waiting:waiting.promise,
+  changeGraph:()=>{graph.dom_epoch.revision++;},
+  expireWait:()=>{clockOffset=records.find(e=>e.phase==='node_phase_paused').receipt.deadline-Date.now();},
   stop:()=>controller.abort(Error('User requested Stop')),
   showMessageBox:(ui,readDetail)=>{messageBox={ui,readDetail};},
   fail:({withToast=false}={})=>{state='failed';toast=withToast;},
   journal:()=>readFile(join(directory,'execution-events.jsonl'),'utf8')};
 }
+
+async function executionFixture(t,options){
+ const fixture=await warehouseBrowserFixture(t,{...makeRequest(),finish:'execute'},options);
+ const {driver,ctx}=fixture;
+ await driver.openWizard(ctx);
+ const launchedExecution=await driver.finish('execute',ctx);
+ return {...fixture,run:()=>driver.waitExecution({...ctx,execution:launchedExecution.execution_group})};
+}
+
+test('warehouse export validates a retained input mapping in the owned wizard',async t=>{
+ const request=makeRequest();
+ request.target={kind:'existing',type:'exports.warehouse',ref:node};
+ request.inputs=[];
+ const fixture=await warehouseBrowserFixture(t,request);
+ const result=await fixture.runtime.runNodeApply(request);
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.output));
+ assert.deepEqual(result.output.configuration.readback.links,links);
+ assert.ok(fixture.records.some(e=>e.phase==='node_step_completed'
+  &&e.outcome?.action_key==='node.rest.warehouse_export_configure.internal'
+  &&e.outcome.output.configuration.links[0].source_column==='ProductKey'));
+ assert.ok(!fixture.actions.some(a=>a.key==='F3'));
+});
+
+for(const target of ['new','replacement','retained'])test('warehouse export refuses an unknown field on a '+target+' input',async t=>{
+ const request=makeRequest();
+ if(target!=='new')request.target={kind:'existing',type:'exports.warehouse',ref:node};
+ if(target==='replacement')request.inputs[0].replace_existing=true;
+ if(target==='retained')request.inputs=[];
+ request.parameters.warehouse.links[0].source_column='MissingProductKey';
+ const fixture=await warehouseBrowserFixture(t,request);
+ const result=await fixture.runtime.runNodeApply(request);
+ assert.equal(result.cleanup_complete,true,JSON.stringify(result.output));
+ assert.ok(!fixture.actions.some(a=>['finish_wizard','execute_wizard'].includes(a.verb)));
+ assert.ok(!fixture.records.some(e=>e.phase==='node_target_effect_prepared'));
+ if(target==='retained'){
+  assert.equal(result.status,'FAILED',JSON.stringify(result.output));
+  assert.ok(fixture.records.some(e=>e.phase==='node_phase_refused'&&e.receipt.verification==='warehouse_export_draft_discarded'));
+  assert.ok(fixture.actions.some(a=>a.ref==='ui-W-btnClose'));
+ }else{
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result.output));
+  assert.match(result.output.error.message,/source column must exist/);
+  assert.ok(fixture.actions.some(a=>a.key==='F3'));
+  assert.ok(!fixture.actions.some(a=>a.verb==='begin_wizard'));
+ }
+});
+
+for(const checkpoint of ['unchanged','changed graph','expired'])test('warehouse export resume after cancel with '+checkpoint+' checkpoint',async t=>{
+ const request={...makeRequest(),target:{kind:'existing',type:'exports.warehouse',ref:node},inputs:[],finish:'execute',
+  budgets:{configure_ms:5000,execute_ms:5000,total_ms:15000}};
+ const fixture=await warehouseBrowserFixture(t,request,{priorFailure:checkpoint==='unchanged'});
+ const {runtime}=fixture,id=request.operation_id;
+ runtime.startNodeApply(request);
+ const beforePause=await Promise.race([fixture.waiting,runtime.waitNodeApply(id,{timeoutMs:2500})]);
+ assert.equal(beforePause,undefined,JSON.stringify(beforePause));
+ runtime.cancelNodeApply(id);
+ const paused=await runtime.waitNodeApply(id,{timeoutMs:1000});
+ assert.equal(paused.outcome.status,'AMBIGUOUS');
+ assert.equal(paused.outcome.cleanup_complete,true);
+ assert.equal(paused.progress.pending_phase,null);
+ const pause=fixture.records.find(e=>e.phase==='node_phase_paused').receipt;
+ assert.equal(pause.execution_id,paused.progress.execution.execution_id);
+ if(checkpoint==='changed graph')fixture.changeGraph();
+ if(checkpoint==='expired')fixture.expireWait();
+ runtime.startNodeApply({operation_id:id},{resume:true});
+ const resumed=await runtime.waitNodeApply(id,{timeoutMs:1000});
+ const checks=fixture.records.filter(e=>e.phase==='node_continuation_checked'&&e.boundary==='warehouse_export_execute_wait');
+ if(checkpoint==='unchanged'){
+  assert.equal(resumed.outcome.status,'SUCCEEDED',JSON.stringify(resumed.outcome.output));
+  assert.deepEqual(resumed.outcome.output.execution,{status:'completed',execution_id:pause.execution_id});
+  assert.deepEqual(checks.map(e=>e.verified),[true]);
+  assert.equal(checks[0].surface.node_processes.processes.find(p=>p.record_id==='previous').error_details,'[redacted]');
+  assert.ok(!(await fixture.journal()).includes(databasePath));
+  runtime.assertPreparationAllowed();
+ }else{
+  assert.equal(resumed.outcome.status,'AMBIGUOUS');
+  assert.match(resumed.outcome.output.error.message,/differ from checkpoint/);
+  assert.deepEqual(checks.map(e=>e.verified),checkpoint==='expired'?[]:[false]);
+ }
+ assert.equal(fixture.actions.filter(a=>a.verb==='rest_warehouse_export_configure').length,1);
+ assert.equal(fixture.actions.filter(a=>a.verb==='execute_wizard').length,1);
+ assert.equal(fixture.records.filter(e=>e.phase==='node_phase_prepared'&&e.receipt.phase==='execute').length,
+  checkpoint==='unchanged'?2:1);
+});
 
 test('warehouse export records Stop before cancelling the owned server process',async t=>{
  const fixture=await executionFixture(t);
