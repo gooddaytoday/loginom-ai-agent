@@ -126,6 +126,12 @@
     "action_key": "canvas.nodes.palette_panel"
   },
   {
+    "module": "./ports-inspect.mjs",
+    "symbol": "portsInspectOp",
+    "tool": "dock_ports_inspect",
+    "action_key": "scenario.ports.inspect"
+  },
+  {
     "module": "./property-inspector-ui.mjs",
     "symbol": "propertyInspectorUiOp",
     "tool": "dock_canvas_nodes_inspector_ui",
