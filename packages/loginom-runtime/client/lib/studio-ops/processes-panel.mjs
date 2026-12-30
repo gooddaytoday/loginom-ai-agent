@@ -27,7 +27,8 @@ export const processesPanelOp = {
     name: 'dock_processes_panel',
     description: 'Inspect the Studio 7.4.2 Processes panel, tree and history in the prepared session. '
       + 'Control panel placement, select and expand rows, read errors or copy their details, locate their nodes, cancel or delete exact processes, '
-      + 'or answer an explicit bulk confirmation. See references/studio/processes-panel.md.',
+      + 'or answer an explicit bulk confirmation. See references/studio/processes-panel.md.'
+      + ' Call action "show" first when the panel is closed.',
     inputSchema: studioObjectSchema({operation_id: id, ...identity, action: {enum: actions}, target,
       side: {enum: ['left', 'right']}, via: {enum: ['header', 'menu', 'row']}, details: {type: 'boolean'}, scroll_x: {type: 'integer', minimum: 0, maximum: 100_000},
       copy_details: {type: 'boolean', description: 'With error, copy cleaned technical details to the browser clipboard.'},
@@ -309,7 +310,7 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
       return matches(current.panel.tid) && sameCompanion && focusReturned
         && (wanted !== null || !current.panel.menu_open) && (!wanted || current.tree) ? current : null;
     }, 'Processes panel placement'));
-  } catch {
+  } catch (error) {
     if (action === 'show_node') {
       try { await read('clear_navigation'); } catch { /* The original page is unavailable. */ }
     }
@@ -322,7 +323,16 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
         // Leave an unverified overlay alone.
       }
     }
-    if (!effect && cleanup && !settlingScroll) return notApplied('The prepared Studio session or the requested Processes control could not be verified.');
+    if (!effect && cleanup && !settlingScroll) {
+      const reason = String(error?.message ?? '');
+      if (reason.includes('Processes panel is not open')) {
+        return notApplied('The Processes panel is not open. Call action "show" first.');
+      }
+      if (reason.includes('Show completed history before deleting')) {
+        return notApplied('Completed process history is hidden. Call action "set_history" with show_completed: true first.');
+      }
+      return notApplied('The prepared Studio session or the requested Processes control could not be verified.');
+    }
     return receipt(task, {actionKey: task.key, status: 'AMBIGUOUS', effectPossible: effect, cleanupComplete: false,
       code: 'PROCESSES_PANEL_UNCONFIRMED',
       message: 'The Processes panel did not confirm the requested result. Inspect the original operation.'});

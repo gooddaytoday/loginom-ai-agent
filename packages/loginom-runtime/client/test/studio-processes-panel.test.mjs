@@ -65,6 +65,17 @@ test('inspects a hidden Processes panel on a secondary page without an open pack
   assert.equal(result.output.package_saved, false);
 });
 
+test('asks to show the closed Processes panel before setting history or scrolling', async () => {
+  const f = fixture();
+  for (const [action, params] of [['set_history', {show_completed: true}], ['scroll', {scroll_x: 12}]]) {
+    const result = await f.run(action, params);
+    assert.equal(result.status, 'NOT_APPLIED', action);
+    assert.equal(result.error.code, 'PROCESSES_PANEL_PRECONDITION', action);
+    assert.equal(result.effect_possible, false, action);
+    assert.match(result.error.message, /action "show" first/, action);
+  }
+});
+
 function mounted(f, tid = 'ConsoleForm') {
   const panel = f.addElement(f.document.body, 'div', {tid, ext: {$className: 'bg.app.view.ConsoleForm'}});
   const base = tid + ';ProgressForm';
@@ -1060,6 +1071,19 @@ function historyToggle(f, tree, {show = false, onToggle, onOpen = () => {}}) {
   }};
   return clicks;
 }
+
+test('asks to enable completed history before clearing processes', async () => {
+  const f = fixture();
+  const tree = mounted(f);
+  tree.addRecord('1', {Status: 3, CanDeleteProcess: true});
+  const clicks = historyToggle(f, tree, {show: false});
+  const result = await f.run('clear', {via: 'header', answer: 'yes'});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'PROCESSES_PANEL_PRECONDITION');
+  assert.equal(result.effect_possible, false);
+  assert.match(result.error.message, /"set_history" with show_completed: true/);
+  assert.deepEqual(clicks, ['open']);
+});
 
 test('history waits for a changing tree before reopening its menu', async () => {
   const f = fixture();

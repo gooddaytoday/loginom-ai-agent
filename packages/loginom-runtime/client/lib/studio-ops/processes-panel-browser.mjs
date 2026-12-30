@@ -229,6 +229,9 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
   };
   const scope = {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, main,
     terminal, closedBranch, toastComponent, toastPart, boxPart, isErrorToast, bindControl, blockingMasksOf};
+  if (['open_menu', 'scroll', 'command', 'diagnostic_open', 'row'].includes(step) && !data?.verifyOnly && !panel) {
+    need(false, 'Processes panel is not open');
+  }
   if (step === 'scroll') {
     const overlay = classifyOverlays({prep});
     need(tree && !blockingMasksOf(overlay).length && !overlay.menus.length && overlay.foreignDialogs.every(isErrorToast)
