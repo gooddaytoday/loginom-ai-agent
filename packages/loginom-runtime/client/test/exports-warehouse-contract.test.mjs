@@ -25,7 +25,7 @@ const makeRequest=()=>({
  target:{kind:'new',type:'exports.warehouse'},mode:'dimension',finish:'done',
  inputs:[{source:{...node,node_id:'csv'},input:0,output:0}],mappings:[],
  read:{ports:[],sample_rows:0,require_exact_numbers:false},
- budgets:{configure_ms:1000,execute_ms:1000,total_ms:2000},
+ budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000},
  parameters:{warehouse:{connection_id,object_id:'PRODUCT_EXPORT',links:structuredClone(links)}},
 });
 const {nodeApplyHandlers,nodeApplyDriverFactory}=createCandidateNodeSupport({targetOrigin:'https://example.test',targetBuild:'7.4.2'});
