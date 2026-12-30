@@ -35,9 +35,11 @@ function fixture(options) {
   const classes = { GenericNode, InheritedNode, GenericInheritedNode, ExecuteNode, LoopNode, ReferenceNode };
   ui.globals.mx = { node: classes, link: { InheritanceLink } };
 
-  function addNode(id, { type = 'GenericInheritedNode', label = 'Same caption', key = label, vendorId, modified } = {}) {
-    const vendor = vendorId ? {} : undefined;
-    if (vendor) vendors.set(vendor, { VendorGuid: vendorId });
+  function addNode(id, {
+    type = 'GenericInheritedNode', label = 'Same caption', key = label, vendorId, modified,
+    vendor = vendorId ? {} : undefined,
+  } = {}) {
+    if (vendorId) vendors.set(vendor, { VendorGuid: vendorId });
     const data = Object.freeze({ GlobalNodeID: 'global-' + id, Vendor: vendor, VendorModified: modified });
     const node = Object.assign(new classes[type](), {
       FGuid: id, FCell: {}, FLabel: { FRawValue: label, FCell: {} }, GetData: () => data,
@@ -95,6 +97,58 @@ test('reads per-instance change and definition identity for identical captions i
     ['current', 'global-current', 'v2', false],
     ['waiting', 'global-waiting', 'v1', true],
     ['unknown', 'global-unknown', 'v1', null],
+  ]);
+});
+
+test('keeps the mixed snapshot when an external definition has no local item', async () => {
+  const ui = fixture({ readOnly: true });
+  const external = { Guid: '{External}' };
+  const local = ui.addNode('local', { vendor: { Guid: 'different-guid' }, vendorId: 'v1', modified: false });
+  const derived = ui.addNode('external', { label: 'External', vendor: external, modified: true });
+  ui.line(local, derived);
+  ui.marker(derived, 'InheritanceInfo');
+  ui.marker(derived, 'Status', 'image', { href: 'images/status.svg' });
+  const lookup = ui.model.FModelUnit.GetReferringVendorItem;
+  ui.model.FModelUnit.GetReferringVendorItem = vendor => {
+    if (vendor === external) throw Error('External vendor has no local item');
+    return lookup(vendor);
+  };
+
+  const result = await ui.run(['external', 'local']);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(result.output.nodes.map(n => [
+    n.node_id, n.vendor_id, n.vendor_modified, n.status_svg_visible,
+    n.inheritance_info_visible, n.canvas_base_node_id, n.inheritance_line_visible,
+  ]), [
+    ['external', 'external', true, true, true, 'local', true],
+    ['local', 'v1', false, false, false, null, false],
+  ]);
+});
+
+test('tries each definition ID independently when proxy reads fail', async () => {
+  const ui = fixture();
+  ui.addNode('fallback', {
+    vendor: {
+      get Guid() { throw Error('Definition Guid is unavailable'); },
+      VendorGuid: '{External}',
+    },
+  });
+  ui.addNode('unknown', {
+    vendor: {
+      Guid: 'invalid id',
+      get VendorGuid() { return Promise.reject(Error('Definition VendorGuid is unavailable')); },
+    },
+  });
+  ui.model.FModelUnit.GetReferringVendorItem = () => ({
+    get VendorGuid() { return Promise.reject(Error('Local VendorGuid is unavailable')); },
+  });
+
+  const result = await ui.run(['fallback', 'unknown']);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.nodes.map(n => [n.node_id, n.vendor_id]), [
+    ['fallback', 'external'],
+    ['unknown', null],
   ]);
 });
 
@@ -207,10 +261,9 @@ test('refuses another active tab, including a switch while native instance data 
   assert.match(wrongTab.error.message, /original Studio session is unavailable/);
 
   workspace.getActiveTab = () => ui.card;
-  const lookup = ui.model.FModelUnit.GetReferringVendorItem;
-  ui.model.FModelUnit.GetReferringVendorItem = async vendor => {
+  ui.model.FModelUnit.GetReferringVendorItem = async () => {
     workspace.getActiveTab = () => foreign;
-    return lookup(vendor);
+    throw Error('External vendor has no local item');
   };
   const changedTab = await ui.run(['first']);
   assert.equal(changedTab.status, 'NOT_APPLIED');

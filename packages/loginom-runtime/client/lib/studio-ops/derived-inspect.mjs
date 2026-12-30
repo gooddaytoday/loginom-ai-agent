@@ -148,8 +148,7 @@ async function inspectSurface(rt, { idPattern, nodeIds }) {
     const data = (await node.GetData?.()) ?? node.data;
     const vendor_modified = kind === 'derived' ? observed(await data?.VendorModified) : null;
     const vendor = kind === 'derived' ? await data?.Vendor : null;
-    const item = vendor && await model.FModelUnit?.GetReferringVendorItem?.(vendor);
-    const vendorId = readId(await item?.VendorGuid) ?? readId(await vendor?.Guid) ?? readId(await vendor?.VendorGuid);
+    const vendorId = vendor ? await readVendorId(vendor) : null;
     return {
       node_id: node.FGuid,
       global_node_id: readId(await data?.GlobalNodeID),
@@ -188,6 +187,24 @@ async function inspectSurface(rt, { idPattern, nodeIds }) {
       ...visual(targets[i]),
     })),
   };
+
+  async function readVendorId(vendor) {
+    const unit = model.FModelUnit;
+    return await optionalVendorId(async () => {
+      const item = await unit?.GetReferringVendorItem?.(vendor);
+      return item?.VendorGuid;
+    }) ?? await optionalVendorId(() => vendor.Guid)
+      ?? await optionalVendorId(() => vendor.VendorGuid);
+  }
+
+  async function optionalVendorId(read) {
+    try {
+      return readId(await read());
+    } catch {
+      // External definitions may lack a local entry or reject proxy property reads.
+      return null;
+    }
+  }
 
   function readCanvasProvenance() {
     const graphPrefix = prefix + ';Graph;';
