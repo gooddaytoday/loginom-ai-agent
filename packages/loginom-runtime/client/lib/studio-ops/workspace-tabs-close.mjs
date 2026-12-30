@@ -61,11 +61,12 @@ export async function closeWorkspaceTab(ctx) {
     return {closed: present.length === 0, home};
   };
   const roots = state.maskRoots(target);
+  const activeRoots = next => next.active ? state.maskRoots(target, next.active) : roots;
   const homeReady = home => !home || home.output.icon === 'maptree-icon-homepage'
     && home.output.form_tid === home.output.card_tid + ';HomePage';
   const message = dialog => ui.text(ui.inside(dialog, 'msgbox;cnt;cnt;cmp') ?? ui.inside(dialog, 'msgbox;cnt;cnt'));
   const dialogCode = 'WORKSPACE_CLOSE_DIALOG_UNVERIFIED';
-  const quiet = (next, prompt, previous, allowedRoots = roots) => {
+  const quiet = (next, prompt, previous, allowedRoots) => {
     const {dialogs, errorDialogs, menus, blockingMasks} = next.overlays;
     const [dialog] = dialogs;
     need(dialogs.length <= 1 && !errorDialogs.length && !menus.length, dialogCode);
@@ -111,9 +112,7 @@ export async function closeWorkspaceTab(ctx) {
     const after = await wait(next => {
       const unloaded = !next.packages.includes(pkg);
       const {home} = inspectAfter(next, unloaded, true);
-      const transitionRoots = unloaded && !next.packages.length && home && home === next.active
-        ? state.maskRoots(home) : roots;
-      return state.quiet(next, transitionRoots, scope) && unloaded && homeReady(home);
+      return state.quiet(next, activeRoots(next), scope) && unloaded && homeReady(home);
     }, 'WORKSPACE_PACKAGE_CLOSE_UNCONFIRMED');
     return {after, closeResult: 'package_unloaded'};
   }
@@ -122,15 +121,14 @@ export async function closeWorkspaceTab(ctx) {
   const first = last ? {pattern: firstQuestion} : null;
   const removed = await wait(next => {
     const {closed} = inspectAfter(next, false, true);
-    const transitionRoots = !last && closed && next.active ? state.maskRoots(target, next.active) : roots;
-    return quiet(next, first, null, transitionRoots) && closed && (!last || !!first.dialog);
+    return quiet(next, first, null, closed ? activeRoots(next) : roots) && closed && (!last || !!first.dialog);
   }, 'WORKSPACE_TAB_CLOSE_UNCONFIRMED');
   if (!last) return {after: removed, closeResult: 'tab_closed'};
 
   const answer = async (prompt, button, label, timeout, previous) => {
     await wait(next => {
       inspectAfter(next);
-      if (!quiet(next, prompt, previous) || !prompt.dialog) return false;
+      if (!quiet(next, prompt, previous, activeRoots(next)) || !prompt.dialog) return false;
       ui.control(prompt.dialog, 'msgbox;' + button, label).click();
       return true;
     }, timeout);
@@ -151,9 +149,7 @@ export async function closeWorkspaceTab(ctx) {
   const after = await wait(next => {
     const unloaded = unload && !next.packages.includes(pkg);
     const {home} = inspectAfter(next, unloaded);
-    const transitionRoots = unloaded && !next.packages.length && home && home === next.active
-      ? state.maskRoots(home) : roots;
-    return quiet(next, null, answered, transitionRoots) && (!unload || unloaded) && homeReady(home);
+    return quiet(next, null, answered, activeRoots(next)) && (!unload || unloaded) && homeReady(home);
   }, 'WORKSPACE_PACKAGE_CLOSE_UNCONFIRMED');
   return {after, closeResult: unload ? 'package_unloaded' : 'package_retained'};
 }

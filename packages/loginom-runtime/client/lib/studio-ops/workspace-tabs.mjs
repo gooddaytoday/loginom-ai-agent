@@ -91,8 +91,10 @@ export const workspaceTabsOp = {
     name: 'dock_workspace_tabs',
     description: 'Inspect the full Studio tab strip and package owners, or select or close an observed tab. Close keeps the package by default. See references/studio/workspace-tabs.md.',
     inputSchema: studioObjectSchema({operation_id: STUDIO_ID_SCHEMA, ...identity,
-      observation_id: STUDIO_ID_SCHEMA, tab_tid: tabId,
-      close_mode: {enum: closeModes}, confirm_discard: {const: true},
+      observation_id: {...STUDIO_ID_SCHEMA, description: 'Required for every command except inspect; omit for inspect.'},
+      tab_tid: {...tabId, description: 'Required only for select, close, and close_package; omit for all other commands including return_parent.'},
+      close_mode: {enum: closeModes, description: 'Optional for close only (default keep_package); omit for close_package and all other commands.'},
+      confirm_discard: {const: true, description: 'Required (true) only when close_mode is discard_package; omit otherwise.'},
       direction: {enum: ['left', 'right', 'back', 'forward', 'up']},
       crumb_tid: {type: 'string', maxLength: 2048},
       dialog: {enum: ['create', 'open']},
@@ -122,9 +124,19 @@ export const workspaceTabsOp = {
     }, [...Object.keys(identity), ...Object.keys(snapshot), 'package_saved']),
   },
   prepare(request, context) {
+    const inspect = request.command === 'inspect';
+    if (inspect && Object.hasOwn(request, 'observation_id')) {
+      throw Error('Omit observation_id for inspect.');
+    }
+    if (!inspect && !request.observation_id) {
+      throw Error('Supply a current observation_id from inspect or the previous dock_workspace_tabs response.');
+    }
     const needsTarget = ['select', 'close', 'close_package'].includes(request.command);
-    if ((request.command !== 'inspect') !== Boolean(request.observation_id) || needsTarget !== Boolean(request.tab_tid)) {
-      throw Error('Commands require a current observation_id. Select and close also require tab_tid.');
+    if (needsTarget && !request.tab_tid) {
+      throw Error('Supply tab_tid for select, close, and close_package.');
+    }
+    if (!needsTarget && Object.hasOwn(request, 'tab_tid')) {
+      throw Error('Omit tab_tid for commands other than select, close, and close_package.');
     }
     const directions = ['scroll', 'tab_key'].includes(request.command) ? ['left', 'right']
       : request.command === 'history' ? ['back', 'forward', 'up'] : [];
@@ -153,9 +165,14 @@ export const workspaceTabsOp = {
     if (activatesPackage !== packageGestures.includes(request.gesture)) {
       throw Error('Package list activation requires a row gesture');
     }
-    if (Object.hasOwn(request, 'close_mode') && (request.command !== 'close' || !closeModes.includes(request.close_mode))
-      || (request.close_mode === 'discard_package') !== (request.confirm_discard === true)) {
-      throw Error('An explicit close mode is required for package unload; discard requires confirm_discard:true');
+    if (Object.hasOwn(request, 'close_mode')) {
+      if (request.command !== 'close') {
+        throw Error('Omit close_mode for close_package and other commands; close_mode is valid only for close.');
+      }
+      if (!closeModes.includes(request.close_mode)) throw Error('Invalid close_mode for close.');
+    }
+    if (request.close_mode === 'discard_package' ? request.confirm_discard !== true : Object.hasOwn(request, 'confirm_discard')) {
+      throw Error('discard_package requires confirm_discard: true; omit confirm_discard otherwise.');
     }
     const {metadata, loginomUrl} = context.studioWorkspace;
     const preparation = metadata.workspacePreparation;

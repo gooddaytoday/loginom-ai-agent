@@ -110,6 +110,32 @@ test('workspace tabs lists a fully clipped header and resolves the active packag
     [tab_tid, card_tid, package_path, visibility, active]), [[scenarioTid, 'MF;TF-1', '/analyst/demo.lgp', 'clipped', true]]);
 });
 
+test('workspace tabs tells callers which close and observation parameters to supply or omit', async t => {
+  const op = findStudioOp('dock_workspace_tabs');
+  const {workspaceContext} = workspaceFixture();
+  const observed = {observation_id: 'obs-1'};
+  const target = {...observed, tab_tid: scenarioTid};
+  const cases = [
+    [{command: 'inspect', ...observed}, 'Omit observation_id for inspect.'],
+    [{command: 'home'}, 'Supply a current observation_id from inspect or the previous dock_workspace_tabs response.'],
+    [{command: 'select', ...observed}, 'Supply tab_tid for select, close, and close_package.'],
+    [{command: 'return_parent', ...target}, 'Omit tab_tid for commands other than select, close, and close_package.'],
+    [{command: 'close_package', ...target, close_mode: 'keep_package'},
+      'Omit close_mode for close_package and other commands; close_mode is valid only for close.'],
+    [{command: 'close', ...target, close_mode: 'invalid'}, 'Invalid close_mode for close.'],
+    [{command: 'close', ...target, close_mode: 'discard_package'},
+      'discard_package requires confirm_discard: true; omit confirm_discard otherwise.'],
+    [{command: 'close', ...target, confirm_discard: true},
+      'discard_package requires confirm_discard: true; omit confirm_discard otherwise.'],
+  ];
+  for (const [parameters, message] of cases) {
+    await t.test(JSON.stringify(parameters), () => {
+      const request = {operation_id: 'request', document_id: 'doc-1', workflow_id: 'wf-1', ...parameters};
+      assert.throws(() => op.prepare(request, workspaceContext), {message});
+    });
+  }
+});
+
 test('a long title is read in full together with its actual tooltip and close label', async () => {
   const f = workspaceFixture();
   const title = 'Длинное имя пакета '.repeat(8).trim();
@@ -187,6 +213,67 @@ test('closing the last package tab answers No only in the owned first question',
         assert.equal(result.output.tabs.length, 0);
         assert.equal(result.output.packages[0].path, '/analyst/demo.lgp');
         assert.equal(result.output.package_saved, false);
+      }
+    });
+  }
+});
+
+test('closing a clean package waits only for the active neighbor mask beside the close question', async t => {
+  for (const mask of ['one frame', 'stuck', 'inactive tab']) {
+    await t.test(mask, async () => {
+      const f = workspaceFixture();
+      const other = Object.assign(new f.globals.bg.app.PackageTreeNode(), {
+        PackageName: 'other', PackageFileName: 'other/demo.lgp', ReadOnly: false,
+      });
+      f.main.FMapTree.PackageNodes = {Count: 2, Items: index => [f.pkg, other][index]};
+      const neighbor = f.addTab('-3', 'Сценарий', 'workflow', {ParentNode: other});
+      const inactive = f.addTab('-4', 'Подмодель', 'workflow', {ParentNode: other});
+      f.pkg.Package = {};
+      f.pkg.HasRunningNodes = () => false;
+      f.prepReceipt.stepSession.nativeSession.IsPackageModified = () => false;
+      const close = f.addElement(f.tab, 'span', {className: 'x-tab-close-btn'});
+      const maskedForm = cardForm(mask === 'inactive tab' ? inactive : neighbor);
+      let answers = 0;
+      let polls = 0;
+      let time = Date.now();
+      f.globals.Date = class extends Date { static now() { return time; } };
+      close.click = () => {
+        removeWorkspaceTab(f, f.card);
+        f.activate(neighbor);
+        if (mask === 'inactive tab') inactive.el.dom.style.display = '';
+        const prompt = f.showCloseConfirm(null, {message: 'Закрыть также пакет «demo»?'});
+        maskedForm.classList.add('bg-mask-message');
+        prompt.yesButton.click = () => {
+          assert.equal(maskedForm.classList.contains('bg-mask-message'), false);
+          answers++;
+          prompt.dialog.remove();
+          prompt.mask.remove();
+          f.main.FMapTree.PackageNodes = {Count: 1, Items: () => other};
+        };
+        f.globals.setTimeout = resume => {
+          polls++;
+          time += 25;
+          if (mask !== 'stuck') maskedForm.classList.remove('bg-mask-message');
+          queueMicrotask(resume);
+        };
+      };
+      const result = await workspaceTransition(f, 'close', {tab_tid: scenarioTid, close_mode: 'close_clean_package'});
+      if (mask === 'one frame') {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+        assert.equal(result.output.close_result, 'package_unloaded');
+        assert.equal(result.output.package_saved, false);
+        assert.equal(result.output.active_tab_tid, barTid + ';tb-3');
+        assert.deepEqual(result.output.packages.map(pkg => pkg.name), ['other']);
+        assert.equal(polls, 1);
+        assert.equal(answers, 1);
+      } else {
+        assert.equal(result.status, 'AMBIGUOUS');
+        assert.equal(result.error.code, mask === 'stuck'
+          ? 'WORKSPACE_TAB_CLOSE_UNCONFIRMED' : 'WORKSPACE_CLOSE_DIALOG_UNVERIFIED');
+        if (mask === 'stuck') assert.ok(polls > 1);
+        else assert.equal(polls, 0);
+        assert.equal(answers, 0);
+        assert.equal(f.main.FMapTree.PackageNodes.Count, 2);
       }
     });
   }
