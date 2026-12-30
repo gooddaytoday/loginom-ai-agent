@@ -50,7 +50,7 @@ const ped = name => 'ped' + name + ';ValueControl';
 function fixture({ status = 0, mode = 'success', policy = false, stuck = false, busyDisabled = false,
   race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [],
   deletable = true, quickUntested = false, consumers = [], submodels = [],
-  visibility = 0, delayedSummary = false, delayedLockTimeout = undefined, fieldAccess = {}, recordExecution } = {}) {
+  visibility = 0, delayedSummary = false, delayedLockTimeout = undefined, fieldAccess = {}, propertyRows, recordExecution } = {}) {
   const f = createStudioFixture(), { document, globals, pkg, workflow, controller, components } = f;
   const { workflow_ref: ref } = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
@@ -332,7 +332,7 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
       toggle.classList.remove('x-btn-pressed');
       return;
     }
-    const rows = [
+    const rows = propertyRows ?? [
       { data: { text: 'Настройка кавычек', DisplayValue: 'Обратные апострофы' }, getDepth: () => 1 },
       { data: { text: 'Системные таблицы', DisplayValue: false }, getDepth: () => 1 },
       { data: { text: 'Пароль', DisplayValue: 'stored-' + 'fixture' }, getDepth: () => 1 },
@@ -387,6 +387,70 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
     },
   };
 }
+
+test('reads the exact MySQL quote setting reported by the Studio inspector', async () => {
+  const quotes = 'Апострофы ``';
+  const f = fixture({ propertyRows: [
+    { data: { text: 'Настройка кавычек', DisplayValue: quotes, TuneValue: quotes }, getDepth: () => 3 },
+  ] });
+  const read = await f.run('read', { connection_id: sampleId(1), include_properties: true });
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+  assert.deepEqual(read.output.properties, [{ name: 'Настройка кавычек', depth: 2, value: quotes }]);
+});
+
+test('reads the five typed MySQL inspector flags through their display strings', async () => {
+  const expected = [
+    { name: 'Показывать системные таблицы', depth: 2, value: false },
+    { name: 'Обрамлять имена кавычками', depth: 2, value: true },
+    { name: 'Не использовать клиент СУБД', depth: 2, value: false },
+    { name: 'Работать в одной сессии', depth: 2, value: false },
+    { name: 'Очищать пул при деактивации', depth: 3, value: false },
+  ];
+  const f = fixture({ propertyRows: expected.map(({ name, depth, value }) => ({
+    data: { text: name, DisplayValue: String(value), TuneValue: value },
+    getDepth: () => depth + 1,
+  })) });
+  const read = await f.run('read', { connection_id: sampleId(1), include_properties: true });
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+  assert.deepEqual(read.output.properties, expected);
+});
+
+test('redacts other MySQL inspector values and omits the entire inspector from the journal', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'mysql-properties-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const redacted = [
+    { text: 'Настройка кавычек', DisplayValue: 'Апострофы `` ' },
+    { text: 'Настройка кавычек', DisplayValue: 'fixture-quote-text', TuneValue: 'fixture-quote-text' },
+    { text: 'Обрамлять имена кавычками', DisplayValue: 'true', TuneValue: 'true' },
+    { text: 'Работать в одной сессии', DisplayValue: 'false' },
+    { text: 'работать в одной сессии', TuneValue: false },
+    { text: 'Посторонний флаг', DisplayValue: true },
+    { text: 'Адрес', TuneValue: 'inspector.example.test:4306:demo' },
+    { text: 'Логин', DisplayValue: 'inspector-fixture-user' },
+    { text: 'Пароль', DisplayValue: 'inspector-fixture-password' },
+    { text: 'Путь к библиотеке', DisplayValue: 'fixture/lib/client.so' },
+    { text: 'Сертификат SSL', TuneValue: 'fixture/ssl/ca.pem' },
+    { text: 'Использовать SSL', DisplayValue: 'true', TuneValue: true },
+  ];
+  const quotes = 'Апострофы ``';
+  const f = fixture({
+    propertyRows: [...redacted,
+      { text: 'Настройка кавычек', DisplayValue: quotes, TuneValue: quotes },
+      { text: 'Показывать системные таблицы', DisplayValue: 'false', TuneValue: false },
+    ].map(data => ({ data, getDepth: () => 3 })),
+    recordExecution: createExecutionJournal({ directory, metadata: {} }),
+  });
+  const read = await f.run('read', { connection_id: sampleId(1), include_properties: true });
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+  assert.deepEqual(read.output.properties, [
+    ...redacted.map(({ text }) => ({ name: text, depth: 2, value_redacted: true })),
+    { name: 'Настройка кавычек', depth: 2, value: quotes },
+    { name: 'Показывать системные таблицы', depth: 2, value: false },
+  ]);
+  const log = readFileSync(join(directory, 'execution-events.jsonl'), 'utf8');
+  assert.match(log, /"status":"SUCCEEDED"/);
+  assert.doesNotMatch(log, /"properties"|Настройка кавычек|Показывать системные таблицы|Апострофы/);
+});
 
 test('verified connect tests first and refuses deferred activation on a closed port', async () => {
   const failed = fixture({ mode: 'Connection refused' });

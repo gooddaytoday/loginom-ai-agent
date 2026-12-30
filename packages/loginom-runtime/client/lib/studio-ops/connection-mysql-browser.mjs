@@ -811,14 +811,21 @@ export function bindMySql(task, runtime, guid, spec) {
         if (!collapsed.isLoading?.()) collapsed.expand(false);
         return null;
       }
+      const booleanNames = [
+        'Системные таблицы', 'Показывать системные таблицы', 'Использовать кавычки',
+        'Обрамлять имена объектов', 'Обрамлять имена кавычками', 'Без клиента',
+        'Не использовать клиент СУБД', 'Очищать пул при деактивации', 'Работать в одной сессии',
+      ];
       const properties = [];
       propertyRoot.cascadeBy(node => {
         if (node === propertyRoot) return;
         const name = node.data.text ?? node.data.Name;
         if (typeof name !== 'string') return;
-        const raw = node.data.DisplayValue ?? node.data.TuneValue ?? node.data.value;
-        const safe = (name === 'Настройка кавычек' && raw === 'Обратные апострофы') ||
-          (/^(?:Системные таблицы|Использовать кавычки|Обрамлять имена объектов|Без клиента|Не использовать клиент СУБД|Очищать пул при деактивации|Работать в одной сессии)$/iu.test(name) && typeof raw === 'boolean');
+        const isBooleanProperty = booleanNames.includes(name);
+        const { DisplayValue, TuneValue, value } = node.data;
+        const raw = isBooleanProperty && typeof TuneValue === 'boolean' ? TuneValue : DisplayValue ?? TuneValue ?? value;
+        const safe = (name === 'Настройка кавычек' && (raw === 'Обратные апострофы' || raw === 'Апострофы ``')) ||
+          (isBooleanProperty && typeof raw === 'boolean');
         properties.push({ name, depth: Math.max(0, node.getDepth() - 1), ...(safe ? { value: raw } : { value_redacted: true }) });
       });
       return properties.length && properties.length <= 400 ? properties : null;
