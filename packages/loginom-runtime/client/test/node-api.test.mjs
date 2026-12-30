@@ -21,8 +21,9 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-8203 adds Firebird warehouse import modes and its closed parameter schema.
  // LAB-8254 requires a connection GUID and ASCII output names (+4 full, 0 compact).
  // LAB-9842 registers neural network regression and the manual mode (+74 full, +28 compact).
+ // LAB-9842 scopes input_field to neural regression manual mode (+694 full, 0 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,215150,'cb1c91dfd14d4e94de39b4f7518914c59f19dc992c31ea8acfd8945faa0b4c1f'],
+  [nodeApiTools,215844,'4c795ffdcac09b52f0b63388645b4d2e48bd737680ab71aacad3cdb710e2ed89'],
   [nodeApiTools.map(userNodeTool),14887,'8ec7aaab4267b85e8450fb8a7053342d428440362fae9f6181925fe9a6f46085'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));

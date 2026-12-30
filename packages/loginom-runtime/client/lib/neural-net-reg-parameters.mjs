@@ -2,8 +2,10 @@ export const neuralNetRegType = 'datamining.neural_net_reg';
 
 const fieldName = value => typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[\x00-\x1f]/.test(value);
 
+export class NeuralNetRegRefusal extends Error {}
+
 export function requireNeuralNetReg(condition, message) {
-  if (!condition) throw Error('NeuralnetReg: ' + message);
+  if (!condition) throw new NeuralNetRegRefusal('NeuralnetReg: ' + message);
 }
 
 export function validateNeuralNetRegParameters(parameters, mode, request) {

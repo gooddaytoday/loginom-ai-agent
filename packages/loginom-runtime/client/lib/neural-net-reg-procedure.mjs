@@ -1,6 +1,6 @@
 import {configureLinRegressionRoles, configureLinRegressionPartition} from './linregression-procedure.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
-import {requireNeuralNetReg} from './neural-net-reg-parameters.mjs';
+import {NeuralNetRegRefusal,requireNeuralNetReg} from './neural-net-reg-parameters.mjs';
 
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
@@ -155,8 +155,21 @@ export async function configureNeuralNetReg(channel, parameters, {request, input
     await next(channel, 'input_mapping', 'normalization');
     await normalize(channel, used, applying);
     await next(channel, 'normalization', 'learn_partition');
-    await configureLinRegressionPartition(channel, undefined, {preserve:applying});
-    const partition = await check('learn_partition', applying ? {} : {seed:parameters.seed});
+    let savedPartition;
+    if (applying) {
+      savedPartition = await channel.observe({
+        condition:'complete saved neural regression partition', readLinRegression:true, readNeuralNetReg:true,
+        ready:state => state.wizard?.stage === 'learn_partition' && state.node_linregression?.verified === true
+          && state.node_linregression.kind === 'partition' && state.node_neural_net_reg?.verified === true,
+      });
+      const {sizes,values} = savedPartition.node_linregression;
+      requireNeuralNetReg(values.validation === 0, 'saved model must use no validation');
+      requireNeuralNetReg(sizes.every(size => size.unit === 'percent') && values.train === 100 && values.test === 0,
+        'saved model must use a 100/0 training partition');
+    } else {
+      await configureLinRegressionPartition(channel, undefined);
+    }
+    const partition = await check('learn_partition', applying ? {} : {seed:parameters.seed}, savedPartition);
     requireNeuralNetReg(Number.isInteger(partition.seed) && partition.seed > 0, 'positive seed required');
     await next(channel, 'learn_partition', 'neuralnetreg_parameters');
     const network = await check('neuralnetreg_parameters',{
@@ -179,7 +192,7 @@ export async function configureNeuralNetReg(channel, parameters, {request, input
     };
   } catch (error) {
     // Only read-only inspection refusals can be resolved by cancelling here.
-    if (!applying || !error.message.startsWith('NeuralnetReg:')) throw error;
+    if (!applying || !(error instanceof NeuralNetRegRefusal)) throw error;
     const closed = await closePreparedWizard(channel);
     error.nodePhaseRefusal = {
       phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,
