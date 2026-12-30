@@ -10,26 +10,26 @@ const train = {
   operation_id:'sonn-train', contract_revision:'1.0.0', document_id:'doc',
   workflow_ref:{workflow_id:'wf', prefix:'MF;TF-1', tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
     navigation_path:[{tid:'root', label:'Scenario'}]},
-  target:{kind:'new', type:'datamining.sonn'},
-  inputs:[{input:0, output:0, source:{...node, node_id:'source'}}],
+  target:{kind:'existing', type:'datamining.sonn', ref:node},
+  inputs:[],
   mode:'kohonen', parameters:{features:['X','Y'].map(name=>({kind:'input_field', name})), size_x:3, seed:42},
   mappings:[], finish:'execute', read:{ports:[0,1], sample_rows:100, require_exact_numbers:true},
   budgets:{configure_ms:600000, execute_ms:120000, total_ms:600000},
 };
 
-test('SONN accepts public Kohonen and saved-model Apply requests, refusing settings outside r01', async () => {
+test('SONN validates public requests for existing nodes and refuses creation and settings outside r01', async () => {
   const support = createCandidateNodeSupport({targetOrigin:'https://example.test', targetBuild:'7.4.2'});
   const runtime = {tools:nodeApiTools, startNodeApply(args) {
     validateNodeApplyRequest(args, support.nodeApplyHandlers);
     return args.target.type;
   }};
-  const apply = {...train, target:{kind:'existing', type:'datamining.sonn', ref:node},
-    mode:'apply', inputs:[], parameters:{}};
+  const apply = {...train, mode:'apply', parameters:{}};
   for (const request of [train, apply]) {
     const reply = await dispatchNodeApi(runtime, 'dock_node_apply', request);
     assert.equal(reply, 'datamining.sonn');
   }
   for (const request of [
+    {...train, target:{kind:'new', type:'datamining.sonn'}},
     {...train, parameters:{...train.parameters, size_x:101}},
     {...train, parameters:{...train.parameters, normalization:'standardize'}},
     {...train, mode:'g_means'},

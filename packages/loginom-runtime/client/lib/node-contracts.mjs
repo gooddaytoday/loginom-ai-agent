@@ -73,6 +73,7 @@ export const NODE_TYPES = freeze(Object.fromEntries(definitions.map(([type, titl
   ...(type==='variables.to_table'?{variable_inputs:1,input_kinds:['variables'],output_kinds:['table']}:{}),
   ...(type==='variables.user'?{target_modes:['existing'],variable_outputs:5}:['variables.replace','variables.calculator'].includes(type)?{variable_inputs:1,variable_outputs:1}:{}),
   ...(type==='control.supernode_output'?{target_modes:['existing']}:{}),
+  ...(type==='datamining.sonn'?{target_modes:['existing']}:{}),
   ...(type.startsWith('control.supernode')?{palette_group:'Управление'}:{}),
   ...(type==='variables.from_table'?{palette_group:'Переменные',variable_outputs:1}:{}),
   ...(type==='control.condition'?{variable_inputs:1,variable_outputs:2}:{}),
