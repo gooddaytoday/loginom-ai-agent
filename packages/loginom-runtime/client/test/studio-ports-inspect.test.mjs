@@ -81,7 +81,8 @@ function fixture({loseReply = false} = {}) {
 }
 
 function portMenu(ui, target, items, {
-  tooltip, hoverIcon, splitHover = false, moveMarked = false, owner = target.port, opensOnLeft = false,
+  tooltip, hoverIcon, splitHover = false, moveMarked = false, markedHoverOnClick = false,
+  owner = target.port, opensOnLeft = false,
 } = {}) {
   const {port, drawing} = target;
   let {image} = target;
@@ -135,6 +136,9 @@ function portMenu(ui, target, items, {
       const el = ui.addElement(menu, 'div', {tid: 'mn;' + name, className: 'x-menu-item ' + className});
       el.click = () => assert.fail('menu commands must never run');
       if (hidden) el.style.display = 'none';
+    }
+    if (button === 'right' && markedHoverOnClick) {
+      image.setAttribute('href', '/app/bg/app/css/images/ports/' + hoverIcon);
     }
   };
   return () => menu;
@@ -237,25 +241,28 @@ test('PORTS-03 reads optionality on a variable input tooltip independently of it
   assert.deepEqual(ui.gestures, ['hover', 'right', 'hide-owned-menu']);
 });
 
-for (const [suffix, subtype, iconKind, status, splitHover, moveMarked] of [
+for (const [suffix, subtype, iconKind, status, splitHover, moveMarked, markedHoverOnClick] of [
   ['Output_Data-0', 1, 'table', 'warning', true],
   ['Output_Data-0', 1, 'table', 'warning', true, true],
+  ['Output_Data-0', 1, 'table', 'warning', true, false, true],
   ['Output_Var-0', 3, 'variable', 'inactive', true],
   ['Output_DataTree-0', 2, 'datatree', 'warning', false],
 ]) {
-  const label = suffix + (moveMarked ? ' after moving its tagged group' : '');
+  const label = suffix + (moveMarked ? ' after moving its tagged group' : '')
+    + (markedHoverOnClick ? ' when its tagged icon switches to hover after right click' : '');
   test('PORTS-14 observes enabled main Quick Preview on ' + label, async () => {
     const ui = fixture();
     const target = ui.addPort(suffix, subtype, `output_${iconKind}_${status}.svg`, 160, 1);
     if (splitHover) target.image.rect = target.drawing.rect = {x: 160, y: 110, width: 15, height: 24};
     const menu = portMenu(ui, target, [['mniShowDataPreview', 'bg-menuitem-main']], {
-      hoverIcon: `output_${iconKind}_hover.svg`, splitHover, moveMarked,
+      hoverIcon: `output_${iconKind}_hover.svg`, splitHover, moveMarked, markedHoverOnClick,
     });
     const result = await ui.run({port_suffix: suffix});
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.deepEqual(result.output.menu.items, [{id: 'mniShowDataPreview', enabled: true, main: true}]);
     assert.equal(result.output.menu.tooltip_optionality, null);
     assert.equal(result.output.ports[0].status, status);
+    assert.equal(result.output.package_saved, false);
     assert.deepEqual(ui.gestures, ['hover', 'right', 'hide-owned-menu']);
     assert.equal(menu().checkVisibility(), false);
   });
@@ -352,6 +359,9 @@ for (const [label, change, reason] of [
   ['the tagged icon disagrees with the native highlight', ({hit}) => {
     hit.setAttribute('href', '/app/bg/app/css/images/ports/output_variable_warning.svg');
   }, /original visible port changed/],
+  ['the tagged icon switches to hover', ({hit}) => {
+    hit.setAttribute('href', '/app/bg/app/css/images/ports/output_table_hover.svg');
+  }, /Align the tagged output/],
   ['the highlight is offset from the tagged group', ({highlight}) => {
     highlight.rect = {...highlight.rect, x: highlight.rect.x + 1};
   }, /Align the tagged output/],
@@ -431,24 +441,35 @@ test('dismisses the owned menu and stops if a single left click unexpectedly ope
   assert.deepEqual(ui.gestures, ['hover', 'left', 'hide-owned-menu']);
 });
 
-test('dismisses only the owned menu when the tagged output icon changes after right click', async () => {
-  const ui = fixture();
-  const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
-  const menu = portMenu(ui, target, [['mniShowDataPreview']], {
-    hoverIcon: 'output_table_hover.svg', splitHover: true,
+for (const [label, change, reason] of [
+  ['its icon becomes unknown', hit => {
+    hit.setAttribute('href', '/app/bg/app/css/images/ports/unknown.svg');
+  }, /original visible port changed/],
+  ['its icon switches to hover but the group shifts', hit => {
+    hit.setAttribute('href', '/app/bg/app/css/images/ports/output_table_hover.svg');
+    const marked = hit.parentElement;
+    marked.rect = {...marked.rect, x: marked.rect.x + 1};
+  }, /Align the tagged output/],
+]) {
+  test('PORTS-14 dismisses the owned menu and refuses readback after right click when ' + label, async () => {
+    const ui = fixture();
+    const target = ui.addPort('Output_Data-0', 1, 'output_table_warning.svg', 160, 1);
+    const menu = portMenu(ui, target, [['mniShowDataPreview']], {
+      hoverIcon: 'output_table_hover.svg', splitHover: true,
+    });
+    const click = ui.page.mouse.click;
+    ui.page.mouse.click = async (x, y, options) => {
+      await click(x, y, options);
+      change(ui.document.elementFromPoint(x, y));
+    };
+    const result = await ui.run({port_suffix: 'Output_Data-0'});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.match(result.error.message, reason);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(menu().checkVisibility(), false);
+    assert.deepEqual(ui.gestures, ['hover', 'right', 'hide-owned-menu']);
   });
-  const click = ui.page.mouse.click;
-  ui.page.mouse.click = async (x, y, options) => {
-    await click(x, y, options);
-    ui.document.elementFromPoint(x, y).setAttribute('href', '/app/bg/app/css/images/ports/unknown.svg');
-  };
-  const result = await ui.run({port_suffix: 'Output_Data-0'});
-  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
-  assert.match(result.error.message, /original visible port changed/);
-  assert.equal(result.cleanup_complete, true);
-  assert.equal(menu().checkVisibility(), false);
-  assert.deepEqual(ui.gestures, ['hover', 'right', 'hide-owned-menu']);
-});
+}
 
 test('stops after hover when the prepared native workflow changes', async () => {
   const ui = fixture();

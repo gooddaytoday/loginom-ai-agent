@@ -170,7 +170,7 @@ export function portsInspectSurface(rt, {step, point, node_id, port_suffix, oper
     const target = readPort(bound.port, marked, undefined, true);
     const aligned = (a, b) => a && b && a.width > 0 && a.height > 0
       && ['x', 'y', 'width', 'height'].every(key => Math.abs(a[key] - b[key]) <= 1 / 64);
-    need(target?.ordinary && aligned(target.box, current.box)
+    need((target?.ordinary || (step === 'menu' && target?.hovered)) && aligned(target.box, current.box)
       && aligned(marked.getBoundingClientRect(), current.shape.getBoundingClientRect()),
     'The original visible port changed. Align the tagged output with its native highlight before retrying');
     return {...target, split: true};
