@@ -40,8 +40,9 @@ export function bindOdbc(task, runtime, bindWizard, bindDialogs, guid, spec) {
   }
 
   async function state() {
-    const active = card.Controller?.Node?.data?.node;
-    const view = card.Controller?.FController;
+    const controller = card.Controller;
+    const active = controller?.Node?.data?.node;
+    const view = controller?.FController;
     const ownerNode = active?.ParentNode;
     const where = active === workflow ? 'scenario' : active === module ? 'module'
       : active === connections && view?.constructor?.name === 'ConnectionsViewWizard' ? 'list'
@@ -62,7 +63,9 @@ export function bindOdbc(task, runtime, bindWizard, bindDialogs, guid, spec) {
       main.FReconnecting !== true && main.FMapTree.FServerConnection === conn &&
       conn.Connected === true && conn.UserName === task.account && conn.Session === owner.nativeSession &&
       conn.FRemoteSession === owner.remote && conn.FSession === owner.local, 'ODBC_WORKSPACE_UNAVAILABLE');
-    ui.need(card.Controller?.Node?.data?.node === active && card.Controller?.FController === view, 'ODBC_WORKSPACE_UNAVAILABLE');
+    // The view can change while the wizard GUID resolves. A bound session can wait for a fresh snapshot.
+    if (card.Controller !== controller || controller?.Node?.data?.node !== active ||
+        controller?.FController !== view) return { where: null };
     return { where, view, root: view?.FView?.el?.dom };
   }
 

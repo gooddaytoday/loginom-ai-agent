@@ -54,7 +54,7 @@ function fixture(options = {}) {
   makeQuery(moduleRoot);
   makeQuery(root);
   list.Store.getRange = () => [record];
-  const gestures = new Map(), journal = [], inputs = new Map(), presses = new Map();
+  const gestures = new Map(), journal = [], inputs = new Map(), presses = new Map(), dispatched = [];
   const obscured = new Set();
   globals.bg.ext = { GetSelectedGridRecords: () => list.selected, GetStoreSource: store => store };
   let tick = Date.now(), opId = 0;
@@ -86,7 +86,10 @@ function fixture(options = {}) {
       const click = async ({ trial }) => {
         assert.ok(gestures.has(id), 'unexpected gesture selector');
         if (obscured.has(id)) throw Error('checkbox display intercepts the pointer');
-        if (!trial) gestures.get(id)();
+        if (!trial) {
+          dispatched.push(id);
+          gestures.get(id)();
+        }
       };
       return { click, dblclick: click, fill: async value => inputs.get(id)(value), press: async key => presses.get(id)?.(key) };
     },
@@ -96,7 +99,7 @@ function fixture(options = {}) {
     execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: entry => journal.push(entry),
   });
   return { ...f, scenario, list, root, record, gestures, control, setView, connections, journal,
-    inputs, presses, obscured, tick: () => tick, run(action, args = {}, tool = 'dock_connection_odbc_read') {
+    inputs, presses, obscured, dispatched, tick: () => tick, run(action, args = {}, tool = 'dock_connection_odbc_read') {
       const op = findStudioOp(tool);
       assert.ok(op, 'ODBC tool is registered');
       return runtime.runStudioOp(op, {
@@ -121,7 +124,7 @@ test('lists ODBC by native identity without disclosing automatic labels, address
 });
 
 function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false, lockLoginPrompt = false,
-  quoteDisplay, onDiscard } = {}) {
+  quoteDisplay, onDiscard, afterDone } = {}) {
   const { document, control, list, record, setView, connections, root, components } = f;
   const wizardTid = prefix + ';WizardModelConnectionForm', fieldTid = wizardTid + ';DBConnectionWizard;';
   const counts = { done: 0, closed: 0, readsBeforeLoad: 0, opened: 0, checkboxClicks: [] };
@@ -137,7 +140,8 @@ function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false, lockLo
     const draft = { ...saved };
     const wizard = f.addElement(document.body, 'div', { tid: wizardTid });
     const data = record.data.Data;
-    setView({ ParentNode: { ParentNode: connections, FConnectionNode: data, Guid: data.Guid } },
+    const owner = { ParentNode: connections, FConnectionNode: data, Guid: data.Guid };
+    setView({ ParentNode: owner },
       { FModelNode: data, FView: { el: { dom: wizard } } });
     const ready = f.tick() + 160;
     const field = (name, value, edit) => {
@@ -239,7 +243,8 @@ function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false, lockLo
         record.data.Title = draft.auto ? draft.address : draft.title;
       }
       wizard.remove();
-      setView(connections, list);
+      if (afterDone) afterDone(owner, () => setView(connections, list));
+      else setView(connections, list);
     });
     control(wizard, wizardTid + ';btnClose', 'Закрыть', () => {
       const { dialog, yesButton, mask } = f.showCloseConfirm(wizard);
@@ -301,32 +306,105 @@ test('cancels a sensitive edit and checks the original settings after reopening'
   assert.doesNotMatch(JSON.stringify([outcome, f.journal]), /Fixture-Cancelled-Sample|synthetic-address-marker/);
 });
 
-test('creates an ODBC card, applies both checkboxes once and returns after readback', async () => {
-  const f = fixture();
-  const counts = mountWizard(f);
+function mountAsyncDone(f, onTransition) {
+  return mountWizard(f, {
+    afterDone(owner, showList) {
+      const started = f.tick();
+      const mask = f.addElement(f.document.body, 'div', { className: 'x-mask' });
+      let revealed;
+      Object.defineProperty(mask.style, 'visibility', {
+        get: () => revealed !== undefined && f.tick() > revealed ? 'hidden' : 'visible',
+      });
+      Object.defineProperty(owner, 'Guid', {
+        get() {
+          if (f.tick() === started) return connectionId;
+          // The first poll sees a masked transition. The list takes over while the next GUID read is pending.
+          return Promise.resolve().then(() => {
+            showList();
+            revealed = f.tick();
+            onTransition?.();
+            return connectionId;
+          });
+        },
+      });
+    },
+  });
+}
+
+function mountInsert(f) {
   f.list.Store = f.makeStore([]);
   const vendorTid = prefix + ';ConnectionsViewWizard;pnlConnectionsTree;headercontainer;text_Источники_данных>Базы_данных>ODBC;TreeText';
   let inserted = 0;
   const vendor = f.control(f.root, vendorTid, 'ODBC', () => { ++inserted; f.list.Store = f.makeStore([f.record]); });
   vendor.classList.add(icon);
+  return () => inserted;
+}
+
+test('creates an ODBC card across a masked Done transition and returns after readback', async () => {
+  const f = fixture();
+  const counts = mountAsyncDone(f);
+  const insertCount = mountInsert(f);
+  let saves = 0;
+  for (const name of ['btnSavePackage', 'btnSaveAsPackage']) {
+    f.control(f.document.body, 'MF;cntMain;tlbMainToolbar;' + name, '', () => { ++saves; });
+  }
+  const initial = await f.run('list');
+  assert.equal(initial.status, 'SUCCEEDED');
+  assert.deepEqual(initial.output.connections, []);
+  assert.equal(f.controller.Node.data.node, f.workflow);
   const outcome = await f.run('create', {
     settings: { connection_string: 'Fixture-DSN', connection_timeout: 7, system_tables: true, quote_names: false },
   }, 'dock_connection_odbc');
-  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.code);
   assert.equal(outcome.output.card.connection_id, connectionId);
+  assert.equal(outcome.output.settings.connection_timeout, 7);
   assert.equal(outcome.output.settings.system_tables, true);
   assert.equal(outcome.output.settings.quote_names, false);
   assert.equal(f.record.data.ConnectionPath, 'Fixture-DSN');
-  assert.equal(inserted, 1);
+  assert.equal(insertCount(), 1);
   assert.equal(counts.done, 1);
   assert.equal(counts.opened, 2);
   assert.equal(counts.closed, 1);
+  assert.equal(saves, 0);
   assert.deepEqual(counts.checkboxClicks, ['systemTables', 'quoteNames']);
   assert.equal(f.controller.Node.data.node, f.workflow);
   assert.equal(f.controller.FController, f.scenario);
   assert.equal(outcome.cleanup_complete, true);
   assert.doesNotMatch(JSON.stringify([outcome, f.journal]), /Fixture-DSN|synthetic-(login|comment|password)-marker/);
 });
+
+for (const [binding, loseBinding] of [
+  ['active tab', f => { f.main.Items.Workspace.getActiveTab = () => null; }],
+  ['native session', f => { f.main.FMapTree.FServerConnection.Session = {}; }],
+]) {
+  test('stops without another gesture when the Done transition loses the ' + binding, async () => {
+    const f = fixture();
+    const insertCount = mountInsert(f);
+    let transitionTick, gesturesAtTransition;
+    const counts = mountAsyncDone(f, () => {
+      transitionTick = f.tick();
+      gesturesAtTransition = f.dispatched.length;
+      loseBinding(f);
+    });
+
+    const outcome = await f.run('create', {
+      settings: { connection_timeout: 7 },
+    }, 'dock_connection_odbc');
+
+    assert.equal(outcome.status, 'AMBIGUOUS');
+    assert.equal(outcome.error.code, 'ODBC_UNCONFIRMED');
+    assert.equal(outcome.effect_possible, true);
+    assert.equal(outcome.cleanup_complete, false);
+    assert.equal(outcome.output?.card, undefined);
+    assert.equal(f.tick(), transitionTick);
+    assert.equal(f.dispatched.length, gesturesAtTransition);
+    assert.equal(insertCount(), 1);
+    assert.equal(counts.done, 1);
+    assert.equal(counts.opened, 1);
+    assert.equal(counts.closed, 0);
+    assert.equal(f.controller.Node.data.node, f.connections);
+  });
+}
 
 for (const quoteDisplay of ['disabled', 'hidden', 'foreign']) {
   test('discards the partial ODBC draft when the next checkbox display is ' + quoteDisplay, async () => {
