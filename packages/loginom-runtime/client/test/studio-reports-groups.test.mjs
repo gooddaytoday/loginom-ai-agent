@@ -19,6 +19,29 @@ test('reads an empty Reports root without node visualizers and returns to the or
   assert.equal(ui.controller.Node.data.node, ui.workflow);
 });
 
+test('reads the Reports root with the Navigator closed', async () => {
+  const ui = reportsFixture({navigatorClosed: true, readOnly: true});
+  ui.addReport(ui.reports, 'Revenue');
+  const result = await ui.run('dock_reports_list', {group_path: []});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.cards, [{kind: 'report', name: 'Revenue'}]);
+  assert.deepEqual(ui.visits, [ui.reports, ui.workflow]);
+  assert.equal(ui.controller.Node.data.node, ui.workflow);
+  assert.equal(ui.navigator.checkVisibility(), false);
+});
+
+test('creates an empty group at the Reports root with the Navigator closed', async () => {
+  const ui = reportsFixture({navigatorClosed: true});
+  const result = await ui.run('dock_reports_groups', {action: 'create', group_path: [], name: 'Monthly'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.package_saved, false);
+  assert.equal(ui.commits(), 1);
+  assert.deepEqual(ui.reports.children.map(row => row.FDisplayName), ['Monthly']);
+  assert.deepEqual(ui.reports.children[0].children, []);
+  assert.equal(ui.controller.Node.data.node, ui.workflow);
+  assert.equal(ui.navigator.checkVisibility(), false);
+});
+
 test('reads exact paths across four levels and neighboring groups', async () => {
   const ui = reportsFixture();
   const fourth = ui.addGroup(ui.addGroup(ui.addGroup(ui.addGroup(ui.reports, 'A'), 'B'), 'C'), 'D');
@@ -151,7 +174,7 @@ test('a Studio name-conflict toast is a refusal when the parent confirms no chan
 
 function reportsFixture(options) {
   const ui = createStudioFixture(options);
-  const {card, controller, pkg, workflow, globals, document, addElement} = ui;
+  const {card, controller, pkg, workflow, main, globals, document, addElement} = ui;
   const prefix = 'MF;TF-1';
   const formTid = prefix + ';ReportsForm';
   const scenario = controller.FController;
@@ -169,10 +192,12 @@ function reportsFixture(options) {
   const record = node => ({data: {node}});
   const reportRecord = record(reports);
   const packageRecord = {...record(pkg), childNodes: [reportRecord]};
-  addElement(document.body, 'div', {
+  const navigator = addElement(document.body, 'div', {
     tid: 'MF;MapTreeForm;tree',
     ext: {getStore: () => ({getRoot: () => ({cascadeBy: visit => visit(packageRecord)})})},
   });
+  if (options?.navigatorClosed) navigator.style.display = 'none';
+  main.FMapStore = {GetNodeByRef: node => node === pkg ? packageRecord : null};
   const visits = [];
   let form;
   let commits = 0;
@@ -308,5 +333,5 @@ function reportsFixture(options) {
   const run = (tool, args) => runtime.runStudioOp(findStudioOp(tool), {
     operation_id: 'reports-' + ++calls, document_id: 'doc-1', workflow_id: 'wf-1', ...args,
   });
-  return {...ui, reports, visits, run, addGroup, addReport, commits: () => commits, prompts: () => prompts};
+  return {...ui, navigator, reports, visits, run, addGroup, addReport, commits: () => commits, prompts: () => prompts};
 }

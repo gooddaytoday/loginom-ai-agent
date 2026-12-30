@@ -73,12 +73,9 @@ export async function reportsSurface(rt, {task, step, path, name, before}) {
       && Boolean(one(exact(prefix + ';ModelForm;cmpDiagram')));
   if (step === 'open_root') {
     if (active !== workflow || !clear()) return null;
-    const tree = one(exact('MF;MapTreeForm;tree'));
-    const store = native(tree)?.getStore?.();
-    const matches = [];
-    store?.getRoot?.()?.cascadeBy(record => { if (record.data?.node === pkg) matches.push(record); });
-    const parent = one(matches, 'prepared package in the global tree');
+    const parent = main.FMapStore?.GetNodeByRef?.(pkg);
     if (!parent) return null;
+    need(parent.data?.node === pkg, 'The Studio map store returned a different package. Prepare the scenario again.');
     const reportsRecord = () => one((parent.childNodes ?? []).filter(({data}) =>
       nodeClass(data?.node) === 'ReportsTreeNode' && data.node.ParentNode === pkg), 'package Reports root');
     let record = reportsRecord();
@@ -86,7 +83,8 @@ export async function reportsSurface(rt, {task, step, path, name, before}) {
       binding.expanded = true;
       await parent.expandAsync();
       const current = requireSession({writable: task.writable});
-      need(current.controller === controller && current.card === card, 'The Reports navigation owner changed.');
+      need(current.controller === controller && current.card === card && current.pkg === pkg,
+        'The Reports navigation owner changed.');
       if (!clear()) return null;
       record = reportsRecord();
     }
@@ -236,7 +234,7 @@ export async function runReports(page, task, runtime, poll, evaluate, surface, r
   try {
     await wait('bind', {}, 'the prepared scenario');
     attemptedNavigation = true;
-    await wait('open_root', {}, 'the prepared package’s Reports root in the global tree');
+    await wait('open_root', {}, 'the prepared package’s Reports root in the Studio map store');
     const path = [];
     for (const name of group_path) {
       const point = await wait('enter_group', {path, name}, 'a visible, direct group');
