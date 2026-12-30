@@ -9,6 +9,8 @@ const request = {
   operation_id: 'bigquery-operation', document_id: 'doc-1', workflow_id: 'wf-1',
   connection_id: '00000000-0000-4000-8000-000000000001', action: 'update',
 };
+const derivedId = '00000000-0000-4000-8000-000000000003';
+const consumerId = '00000000-0000-4000-8000-000000000004';
 
 test('Dock refuses a CA reset combined with enabling system trust before a browser gesture', async () => {
   const { workspaceContext } = createStudioFixture();
@@ -24,11 +26,14 @@ test('Dock refuses a CA reset combined with enabling system trust before a brows
   }), { code: 'BIGQUERY_CA_SYSTEM_TRUST' });
 });
 
-function bigQueryFixture({ systemTrust = false, reject = false, active = false, delayed = false, boundProject = false } = {}) {
+function bigQueryFixture({ systemTrust = false, reject = false, active = false, delayed = false, boundProject = false,
+  derived = false, consumer = false, unlinked = false, empty = false, replaceable = false, deleteReference = false,
+  orphaned = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const prefix = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
-  const F = prefix + ';WizardModelConnectionForm';
+  const graphWizard = derived || consumer;
+  const F = prefix + (graphWizard ? ';WizrdMCF' : ';WizardModelConnectionForm');
   const W = F + ';BigQueryODBCUniDACDBConnectionWizard';
   const C = prefix + ';ConnectionsViewWizard';
   const model = controller.FController;
@@ -66,17 +71,28 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
     email: '', key_path: 'Личные файлы/demo.json', ca_path: 'Личные файлы/original.pem', system_trust: systemTrust,
     google_drive: true, quote_names: true, clear_pool: false, single_session: false, busy_timeout: 0,
   };
+  if (empty) Object.assign(saved, { project: '', key_path: '', label: 'BigQuery' });
+  let projectVariable = boundProject ? 'VarPath ( synthetic-project )' : null;
   const data = {
     Data: { Guid: request.connection_id }, Title: saved.label, ConnectionPath: saved.project,
     Group: 'BigQuery', IconCls: 'bg-vendor-icon-bigqueryodbcunidacdbconnection', ConnectionStatus: active ? 1 : 0,
     GeneratedTitle: true,
   };
+  const nodeData = { Vendor: { Guid: request.connection_id } };
+  class ConnectionReference {}
+  const derivedNode = Object.assign(deleteReference ? new ConnectionReference() : {},
+    { FGuid: derivedId, FCell: {}, data: nodeData, FIconCls: data.IconCls, GetData: () => nodeData });
+  const consumerNode = { FGuid: consumerId, FCell: {}, data: {},
+    FIconCls: consumer === 'export' ? 'bg-vendor-icon-dbexport' : 'bg-vendor-icon-dbimport' };
   const record = { data };
+  const neighbor = { data: { ...data, Data: { Guid: '00000000-0000-4000-8000-000000000002' }, ConnectionStatus: 0 } };
   let selection = [], openings = 0, tick = Date.now(), index = 0, loadUntil = 0, mask;
   const row = add(listRoot, C + ';row', '', () => { selection = [record]; });
-  view.Store = { getCount: () => 1, getRange: () => [record], isFiltered: () => false, isLoading: () => false };
+  const neighborRow = add(listRoot, C + ';neighbor', '', () => { selection = [neighbor]; });
+  view.Store = { getCount: () => 2, getRange: () => [record, neighbor], isFiltered: () => false, isLoading: () => false };
   view.ListView = {
-    el: { dom: listRoot }, getNode: () => row, getRecord: node => node === row ? record : null,
+    el: { dom: listRoot }, getNode: item => item === record ? row : neighborRow,
+    getRecord: node => node === row ? record : node === neighborRow ? neighbor : null,
     getSelectionModel: () => ({ deselectAll: () => { selection = []; }, select: rows => { selection = rows; } }),
   };
   globals.bg.ext = { GetStoreSource: () => view.Store, GetSelectedGridRecords: () => selection };
@@ -89,6 +105,8 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
     for (const [name, caption, fn] of buttons)
       add(dialog, 'msgbox-1;tlb;' + name, caption, () => { dialog.remove(); fn(); });
   };
+  const simba = 'ODBC-драйвер "Simba ODBC Driver for Google BigQuery 64-bit" для подключения к BigQuery не установлен. '
+    + 'Диагностика: test-diagnostic.json';
   const names = {
     project: 'pedDatabasePath', label_mode: 'cbxConnectionTitleMode', label: 'fldLabel', comment: 'fldDescription',
     email: 'pedEmail', key_path: 'pedKeyFilePath', ca_path: 'pedSSLCA', system_trust: 'pedUseSystemTrustStore',
@@ -96,9 +114,10 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
     single_session: 'pedSingleConnectionMode', busy_timeout: 'pedBusyTimeout',
   };
   function open() {
-    assert.deepEqual(selection, [record]);
+    if (!graphWizard) assert.deepEqual(selection, [record]);
     openings++;
     const draft = { ...saved };
+    let variableCaption = projectVariable;
     const shell = f.addWizard(F);
     shell.className = 'bg-mask-message';
     if (delayed) {
@@ -107,20 +126,161 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
     }
     const panel = add(shell, W);
     add(shell, F + ';cardWizardPanel;p.h;p.t', 'BigQuery (параметры подключения)');
-    const parent = { ParentNode: connections, FConnectionNode: data.Data, Guid: data.Data.Guid };
-    navigate({ ParentNode: parent }, { FView: { el: { dom: shell } }, FModelNode: data.Data });
-    const close = () => { shell.remove(); selection = []; toList(); };
+    const node = consumer ? consumerNode : derivedNode;
+    const parent = graphWizard ? { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data }
+      : { ParentNode: connections, FConnectionNode: data.Data, Guid: data.Data.Guid };
+    const wizard = Object.assign(new globals.bg.app.WizardTreeNode(), { ParentNode: parent });
+    navigate(wizard, { FView: { el: { dom: shell } }, FModelNode: graphWizard ? node.data : data.Data });
+    const close = () => {
+      shell.remove();
+      selection = [];
+      if (graphWizard) navigate(workflow, model);
+      else toList();
+    };
+    add(panel, W + ';btnTestConnection', 'Тестировать', () => {
+      writes.push('test-wizard:' + draft.comment);
+      msg('Loginom 7.4.2', 'Ошибка проверки подключения ' + simba, [['ok', 'OK', () => {}]]);
+    });
+    add(shell, F + ';btnExecute', 'Подключить', () => { writes.push('connect-wizard'); close(); });
     add(shell, F + ';btnClose', 'Закрыть', () => msg('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', [
       ['no', 'Нет', () => {}], ['yes', 'Да', close],
     ]));
+    if (consumer) {
+      const base = F + ({ export: ';DBExportParamsWizard', sql_script: ';SQLScriptQueryWizard' }[consumer] ?? ';DBImportWizard');
+      const importer = add(shell, base);
+      const connection = add(importer, base + ';edtConnection');
+      const missing = !links.length || orphaned;
+      Object.assign(native(connection), { disabled: true, readOnly: true, getValue: () => missing ? '' : saved.project });
+      const activate = add(importer, base + ';btnConnect', 'Подключить', () => assert.fail('Unexpected connection'));
+      if (missing && consumer !== 'export') {
+        native(activate).disabled = true;
+        add(importer, base + ';lblNoDBConnection', 'Нет подключения к базе данных');
+      }
+      panel.remove();
+      if (consumer === 'sql_script') {
+        const args = add(importer, base + ';pnlArguments');
+        let current = { title: 'Поля входного набора' };
+        native(args).getActiveTab = () => current;
+        add(args, base + ';tabFields', current.title, () => {}, { className: 'x-tab' });
+        add(args, base + ';tabVariables', 'Переменные', () => {
+          current = { title: 'Переменные' };
+          writes.push('script-variables');
+        }, { className: 'x-tab' });
+        for (const [field, initial] of Object.entries({
+          pedRun4EachRow: true, pedSplitQuery: true, pedTimeout: -1, pedSilentActivation: false, pedTransactionBlockSize: 0,
+        })) {
+          const entry = add(importer, base + ';' + field);
+          const control = add(entry, base + ';' + field + ';ValueControl');
+          let value = initial;
+          native(control).getValue = () => value;
+          if (typeof value === 'boolean') add(control, base + ';' + field + ';ValueControl;DisplayEl', '', () => {
+            writes.push(field);
+            value = !value;
+          });
+        }
+        return;
+      }
+      if (consumer === 'export') {
+        const first = add(shell, F + ';FixtureInputFields');
+        importer.style.display = 'none';
+        let current = native(first);
+        const view = controller.FController;
+        class DBExportParamsWizard {}
+        view.FWizardItems = [{ FWizard: new DBExportParamsWizard() }];
+        view.FCardLayout = { getActiveItem: () => current };
+        let variableMode = false, bound = '';
+        const next = add(shell, F + ';btnNext', 'Далее', () => {
+          if (current === native(importer)) {
+            assert.equal(bound, 'ExportTypeVar ( 5 )');
+            writes.push('export-validate');
+            const error = add(shell, F + ';btnError', '', () =>
+              msg('Loginom 7.4.2', 'Операция обновления записей по ключу не поддерживается текущей базой данных',
+                [['ok', 'OK', () => { error.remove(); }]]));
+            return;
+          }
+          writes.push('export-next');
+          importer.style.display = '';
+          first.remove();
+          current = native(importer);
+        });
+        let mode = 5;
+        const group = add(importer, base + ';rbgExportType');
+        for (let i = 0; i < 6; i++) {
+          const tid = base + ';rbgExportType;radiofield' + (i ? '-' + i : '');
+          const button = add(group, tid);
+          native(button).getValue = () => !variableMode && mode === i;
+          Object.defineProperty(native(button), 'disabled', { get: () => variableMode || i === 5 });
+          add(button, tid + ';DisplayEl', '', () => {
+            assert.notEqual(i, 5);
+            writes.push('export-draft-' + i);
+            mode = i;
+          });
+        }
+        for (const name of ['btnCreateTable', 'pedMaxParamSets', 'pedRecordCountForCommit']) {
+          native(add(importer, base + ';' + name)).disabled = true;
+        }
+        const varBase = base + ';pedExportType';
+        const local = add(importer, varBase + ';VariableControl');
+        local.style.display = 'none';
+        const sw = add(importer, varBase + ';SwitchButton', '', () => {
+          variableMode = !variableMode;
+          native(sw).pressed = variableMode;
+          local.style.display = variableMode ? '' : 'none';
+          if (!variableMode) mode = 0;
+        });
+        native(sw).pressed = false;
+        const combo = native(local);
+        combo.getRawValue = () => bound;
+        combo.getValue = () => assert.fail('Variable thenable must not be read');
+        add(local, varBase + ';VariableControl;trg_picker', '', () => {
+          const menu = add(document.body, varBase + ';VariableControl;boundlist', '', undefined, { className: 'x-menu' });
+          const choice = { data: { field2: 'ExportTypeVar ( 5 )' } };
+          const item = add(menu, varBase + ';VariableControl;boundlist;ExportTypeVar', '', () => {
+            bound = choice.data.field2;
+            combo.isExpanded = false;
+            menu.remove();
+          });
+          Object.assign(combo, { isExpanded: true, getPicker: () => native(menu), getStore: () => ({
+            isLoading: () => false, getCount: () => 1, getRange: () => [choice],
+          }) });
+          Object.assign(native(menu), { getNode: () => item, getRecord: () => choice });
+        });
+        return;
+      }
+      const table = add(importer, base + ';rbTable');
+      const sql = add(importer, base + ';rbSQL');
+      let sqlMode = false;
+      let ignoreErrors = false;
+      const ignore = add(importer, base + ';pedSilentActivation;ValueControl');
+      native(ignore).getValue = () => ignoreErrors;
+      add(ignore, base + ';pedSilentActivation;ValueControl;DisplayEl', '', () => {
+        ignoreErrors = !ignoreErrors;
+        writes.push('ignore-draft');
+      });
+      native(table).getValue = () => !sqlMode;
+      native(sql).getValue = () => sqlMode;
+      add(sql, base + ';rbSQL;DisplayEl', '', () => {
+        writes.push('sql-draft');
+        sqlMode = true;
+        add(importer, base + ';cmpQueryCM');
+      });
+      return;
+    }
     add(shell, F + ';btnDone', 'Готово', () => {
       writes.push('done');
+      if (empty && !draft.project && !draft.key_path) {
+        const detail = add(shell, F + ';btnError', '', () => msg('Loginom 7.4.2',
+          'Не указана строка подключения. Не указан путь к файлу секретного ключа',
+          [['ok', 'OK', () => { detail.remove(); }]]));
+        return;
+      }
       if (reject) {
         add(shell, F + ';btnError', '', () => msg('Loginom 7.4.2',
           'В процессе обработки возникли исключения. Файл сертификата bq-private-placeholder.pem не найден', [['ok', 'OK', () => {}]]));
         return;
       }
       Object.assign(saved, draft, { ca_path: draft.system_trust ? saved.ca_path : draft.ca_path });
+      projectVariable = variableCaption;
       Object.assign(data, { Title: saved.label, ConnectionPath: saved.project, GeneratedTitle: saved.label_mode });
       close();
     });
@@ -128,13 +288,37 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
       const fieldTid = W + ';' + editor + (editor.startsWith('ped') ? ';ValueControl' : '');
       const field = add(panel, fieldTid);
       const cmp = native(field);
-      if (name === 'project' && boundProject) {
-        field.className = 'x-hidden-offsets';
-        cmp.getValue = () => assert.fail('Hidden literal value read while project is bound');
-        const variable = add(panel, W + ';' + editor + ';VariableControl');
-        native(variable).getRawValue = () => 'ProjectMock';
-        native(variable).getValue = () => assert.fail('Variable thenable must not be read');
-        continue;
+      if (name === 'project' && (derived || boundProject)) {
+        const base = W + ';' + editor;
+        const variable = add(panel, base + ';VariableControl');
+        const combo = native(variable);
+        combo.getRawValue = () => variableCaption ?? '';
+        combo.getValue = () => assert.fail('Variable thenable must not be read');
+        const refresh = pressed => {
+          native(switcher).pressed = pressed;
+          field.className = pressed ? 'x-hidden-offsets' : '';
+          variable.className = pressed ? '' : 'x-hidden-offsets';
+        };
+        const switcher = add(panel, base + ';SwitchButton', '', () => {
+          const pressed = !native(switcher).pressed;
+          if (!pressed && variableCaption) draft.project = 'synthetic-project';
+          if (!pressed) variableCaption = null;
+          refresh(pressed);
+        });
+        refresh(Boolean(variableCaption));
+        add(variable, base + ';VariableControl;trg_picker', '', () => {
+          const picker = add(document.body, base + ';VariableControl;boundlist', '', undefined, { className: 'x-menu' });
+          const choice = { data: { field2: 'VarPath ( synthetic-project )' } };
+          const item = add(picker, base + ';VariableControl;boundlist;VarPath', '', () => {
+            variableCaption = choice.data.field2;
+            combo.isExpanded = false;
+            picker.remove();
+          });
+          Object.assign(combo, { isExpanded: true, getPicker: () => native(picker), getStore: () => ({
+            isLoading: () => false, getCount: () => 1, getRange: () => [choice],
+          }) });
+          Object.assign(native(picker), { getNode: () => item, getRecord: () => choice });
+        });
       }
       cmp.getValue = () => {
         assert.ok(tick >= loadUntil && !mask?.isConnected, 'Wizard fields are still loading');
@@ -195,12 +379,102 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
     }
   }
   add(listRoot, C + ';tbrActions;btnConfigConnection', 'Настроить', open);
+  add(listRoot, C + ';tbrActions;btnTestConnection', 'Тестировать', () => {
+    assert.deepEqual(selection, [record]);
+    writes.push('test-list');
+    data.ConnectionStatus = 3;
+    msg('Loginom 7.4.2', 'Ошибка проверки подключения ' + simba, [['ok', 'OK', () => {}]]);
+  });
   add(listRoot, C + ';btnTable');
+  let linkMouse, links;
+  if (graphWizard) {
+    const base = prefix + ';ModelForm';
+    const canvas = add(document.body, base + ';cmpDiagram');
+    native(add(document.body, base + ';btnWorkFlow')).pressed = true;
+    add(document.body, base + ';btnSetup', 'Настроить', open);
+    const graph = { container: canvas, getSelectionCells: () => deleteReference && !links.length ? []
+      : [deleteReference || !consumer ? derivedNode.FCell : consumerNode.FCell] };
+    const from = { parent: derivedNode, FType: 1, FSubType: 6, FGuid: 'port-from', FCell: { parent: derivedNode.FCell, id: 'from' } };
+    if (orphaned) {
+      from.FSubType = 0;
+      delete nodeData.Vendor;
+    }
+    const to = { parent: consumerNode, FType: 0, FSubType: 6, FGuid: 'port-to', FCell: { parent: consumerNode.FCell, id: 'to' } };
+    derivedNode.FPorts = [{ FCollection: [from] }];
+    consumerNode.FPorts = [{ FCollection: [to] }];
+    const link = { FGuid: 'link-1', FSourcePort: from, FTargetPort: to, FCell: { source: from.FCell, target: to.FCell } };
+    links = consumer && !unlinked ? [link] : [];
+    const nodes = consumer ? [derivedNode, consumerNode] : [derivedNode];
+    if (replaceable) {
+      const old = { FGuid: '00000000-0000-4000-8000-000000000005', FCell: {}, FIconCls: 'bg-vendor-icon-sqliteunidacdbconnection' };
+      const port = { parent: old, FGuid: 'old-port', FType: 1, FSubType: 6, FCell: { parent: old.FCell } };
+      nodes.push(old);
+      links = [{ FGuid: 'old-link', FSourcePort: port, FTargetPort: to, FCell: { source: port.FCell, target: to.FCell } }];
+    }
+    Object.assign(model.FDiagram, { FmxGraph: graph, FNodes: { FCollection: nodes },
+      FLinks: { FCollection: links } });
+    if (deleteReference) {
+      delete nodeData.Vendor;
+      nodeData.SourceNode = data.Data;
+      add(document.body, base + ';btnRemoveSelected', '', () =>
+        msg('Подтвердить', 'Удалить выделенный узел?', [['yes', 'Удалить', () => {
+          nodes.splice(nodes.indexOf(derivedNode), 1);
+          links.splice(0, links.length);
+          writes.push('delete-reference');
+        }]]));
+    }
+    if (consumer) {
+      const output = add(canvas, prefix + ';Graph;fixture-derived;' + (orphaned ? 'Output_Undefined-0' : 'Output_Connection-0'));
+      const input = add(canvas, prefix + ';Graph;fixture-import;Input_Connection-0');
+      canvas.rect = { x: 0, y: 0, width: 800, height: 600 };
+      output.rect = { x: 250, y: 220, width: 12, height: 12 };
+      input.rect = { x: 500, y: 220, width: 12, height: 12 };
+      graph.view = { getState: cell => ({ shape: { node: cell === from.FCell ? output : input } }) };
+      const handler = { reset: () => { handler.first = null; } };
+      graph.connectionHandler = handler;
+      model.FDiagram.FValidatedConnectionsCache = { FCache: { from: { to: true } } };
+      let pointer;
+      linkMouse = {
+        async move(x, y) {
+          pointer = document.elementFromPoint(x, y);
+          if (graph.isMouseDown) handler.marker = { validState: { cell: pointer === input ? to.FCell : null } };
+        },
+        async down() {
+          assert.equal(pointer, output);
+          graph.isMouseDown = true;
+          handler.previous = { cell: from.FCell };
+          handler.first = {};
+        },
+        async up() {
+          if (handler.first && pointer === input) {
+            writes.push('link-consumer');
+            links.splice(0, links.length, link);
+          }
+          handler.reset();
+          graph.isMouseDown = false;
+        },
+      };
+    }
+    globals.bg.IBGVendorInfo = {};
+    globals.safeCast = value => value;
+    if (derived) {
+      globals.bg.app.ModelForm.prototype.OnResetConfiguration = async function () {
+        assert.equal(this, model);
+        writes.push('reset-derived');
+        saved.project = 'base-project';
+        saved.label = 'base-project';
+      };
+      model.FNodeContextMenu = { getComponent: name => name === 'mniResetConfiguration' && {
+        handler: model.OnResetConfiguration, scope: model, disabled: false,
+      } };
+    }
+  }
   navigate(workflow, model);
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   globals.Ext.Ajax = { isLoading: () => tick < loadUntil };
   const page = {
+    mouse: linkMouse,
     async evaluateHandle(code) {
       const dispatch = runInNewContext(code, globals);
       return { evaluate: async (fn, arg) => structuredClone(await fn(dispatch, arg)), dispose: async () => {} };
@@ -227,7 +501,7 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
   const journal = [];
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
-  return { saved, writes, journal, openings: () => openings, async run(args) {
+  return { saved, writes, journal, data, neighbor: neighbor.data, openings: () => openings, async run(args) {
     const result = await runtime.runStudioOp(findStudioOp('dock_connection_bigquery'),
       { ...request, operation_id: 'bq-' + ++index, ...args });
     assert.equal(result.cleanup_complete, true, JSON.stringify(result));
@@ -235,6 +509,196 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
     return result;
   } };
 }
+
+test('explicit list test reports the selected BigQuery row’s Simba error without exposing details', async () => {
+  const f = bigQueryFixture();
+  const outcome = await f.run({ action: 'test', scope: 'list', allow_network: true });
+  assert.equal(outcome.status, 'SUCCEEDED');
+  assert.equal(outcome.effect_possible, true);
+  assert.equal(outcome.output.network_result, 'simba_driver_missing');
+  assert.equal(outcome.output.status, 'error');
+  assert.deepEqual(f.writes, ['test-list']);
+  assert.equal(f.neighbor.ConnectionStatus, 0);
+  assert.doesNotMatch(JSON.stringify([outcome, f.journal]), /test-diagnostic/);
+});
+
+test('wizard test observes Simba while discarding and reopening the edited draft', async () => {
+  const f = bigQueryFixture();
+  const result = await f.run({ action: 'test', scope: 'wizard', allow_network: true, settings: { comment: 'draft' } });
+  assert.equal(result.output.network_result, 'simba_driver_missing');
+  assert.equal(result.output.status, 'untested');
+  assert.equal(result.output.settings.comment, 'demo');
+  assert.deepEqual(f.writes, ['comment', 'test-wizard:draft']);
+  assert.equal(f.openings(), 2);
+});
+
+test('wizard test applies an explicit comment after the native error without claiming activation', async () => {
+  const f = bigQueryFixture();
+  const outcome = await f.run({ action: 'test', scope: 'wizard', allow_network: true, after_test_comment: 'after test' });
+  assert.equal(outcome.output.network_result, 'simba_driver_missing');
+  assert.equal(outcome.output.settings_applied, true);
+  assert.equal(outcome.output.status, 'untested');
+  assert.equal(outcome.output.settings.comment, 'after test');
+  assert.deepEqual(f.writes, ['test-wizard:demo', 'comment', 'done']);
+});
+
+test('wizard Connect returns unverified after native closure and rereads the inactive card', async () => {
+  const f = bigQueryFixture();
+  const result = await f.run({ action: 'connect', scope: 'wizard', allow_network: true });
+  assert.equal(result.output.network_result, 'closed_unverified');
+  assert.equal(result.output.status, 'untested');
+  assert.equal(result.output.settings.comment, 'demo');
+  assert.equal(f.openings(), 2);
+  assert.deepEqual(f.writes, ['connect-wizard']);
+});
+
+test('wizard Connect can observe the two validation errors first and distinguish later unverified closure', async () => {
+  const f = bigQueryFixture({ empty: true });
+  const result = await f.run({ action: 'connect', scope: 'wizard', allow_network: true, validate_before_connect: true });
+  assert.equal(result.output.validation_code, 'BIGQUERY_STUDIO_PROJECT_AND_KEY_REQUIRED');
+  assert.equal(result.output.network_result, 'closed_unverified');
+  assert.equal(result.output.status, 'untested');
+  assert.deepEqual(f.writes, ['done', 'connect-wizard']);
+});
+
+test('derived BigQuery settings are applied through the selected node wizard and read back', async () => {
+  const f = bigQueryFixture({ derived: true });
+  const result = await f.run({ node_id: derivedId, settings: { project: 'derived-project', quote_names: false } });
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.node_id, derivedId);
+  assert.equal(result.output.settings.project, 'derived-project');
+  assert.equal(result.output.settings.quote_names, false);
+  assert.deepEqual(f.writes, ['project', 'quote_names', 'done']);
+  assert.equal(f.openings(), 2);
+});
+
+test('derived BigQuery binds a named project variable and restores its literal through the native switch', async () => {
+  const f = bigQueryFixture({ derived: true });
+  const bound = await f.run({ node_id: derivedId, project_variable: 'VarPath' });
+  assert.deepEqual(bound.output.settings.bound_fields, ['project']);
+  assert.equal(bound.output.settings.project, undefined);
+  assert.doesNotMatch(JSON.stringify(bound), /synthetic-project/);
+  const unbound = await f.run({ node_id: derivedId, project_variable: null });
+  assert.deepEqual(unbound.output.settings.bound_fields, []);
+  assert.equal(unbound.output.settings.project, 'synthetic-project');
+});
+
+test('derived BigQuery invokes the native reset and verifies the expected inherited project', async () => {
+  const f = bigQueryFixture({ derived: true });
+  const result = await f.run({ action: 'reset_derived', node_id: derivedId, expected_project: 'base-project' });
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.output.settings.project, 'base-project');
+  assert.deepEqual(f.writes, ['reset-derived']);
+  assert.equal(f.openings(), 2);
+});
+
+test('import previews SQL mode on its linked BigQuery input and discards the wizard without activating it', async () => {
+  const f = bigQueryFixture({ consumer: true });
+  const args = { action: 'inspect_consumer', node_id: consumerId, consumer: 'import', expected_project: f.saved.project };
+  const sql = await f.run({ ...args, import_mode: 'sql', import_ignore_errors: true });
+  assert.equal(sql.status, 'SUCCEEDED');
+  assert.equal(sql.output.consumer_state.import_mode, 'sql');
+  assert.equal(sql.output.consumer_state.query_editor_visible, true);
+  assert.equal(sql.output.consumer_state.matches_expected_project, true);
+  assert.equal(sql.output.consumer_state.source_node_id, derivedId);
+  assert.equal(sql.output.consumer_state.ignore_errors.value, true);
+  assert.doesNotMatch(JSON.stringify(sql), /demo-project/);
+  assert.deepEqual(f.writes, ['sql-draft', 'ignore-draft']);
+  const original = await f.run(args);
+  assert.equal(original.output.consumer_state.import_mode, 'table');
+  assert.equal(original.output.consumer_state.ignore_errors.value, false);
+});
+
+test('export reports the retained disabled mode independently of selection and previews an available mode', async () => {
+  const f = bigQueryFixture({ consumer: 'export' });
+  const args = { action: 'inspect_consumer', node_id: consumerId, consumer: 'export' };
+  const original = (await f.run(args)).output.consumer_state;
+  assert.deepEqual(original.export_modes[5], { mode: 5, selected: true, available: false });
+  assert.deepEqual(original.export_modes[2], { mode: 2, selected: false, available: true });
+  assert.equal(original.create_table, 'disabled');
+  assert.equal(original.fast_loader, 'hidden');
+  const preview = (await f.run({ ...args, export_mode: 2 })).output.consumer_state;
+  assert.deepEqual(preview.export_modes[2], { mode: 2, selected: true, available: true });
+  assert.deepEqual(f.writes, ['export-next', 'export-next', 'export-draft-2']);
+});
+
+test('export previews a named variable, observes the blocked Next and restores manual mode', async () => {
+  const f = bigQueryFixture({ consumer: 'export' });
+  const result = await f.run({ action: 'inspect_consumer', node_id: consumerId, consumer: 'export',
+    export_variable: 'ExportTypeVar', check_export_next: true, return_to_manual: true });
+  assert.equal(result.output.consumer_state.export_next, 'update_not_supported');
+  assert.equal(result.output.consumer_state.modes_locked_with_variable, true);
+  assert.deepEqual(result.output.consumer_state.export_modes[0], { mode: 0, selected: true, available: true });
+  assert.deepEqual(f.writes, ['export-next', 'export-validate']);
+  assert.doesNotMatch(JSON.stringify(result), /ExportTypeVar|Операция обновления/);
+});
+
+test('SQL script previews the variables tab and run modes without executing SQL', async () => {
+  const f = bigQueryFixture({ consumer: 'sql_script' });
+  const result = await f.run({ action: 'inspect_consumer', node_id: consumerId, consumer: 'sql_script',
+    script_tab: 'variables', script_modes: { run_each_row: false } });
+  const state = result.output.consumer_state;
+  assert.equal(state.argument_fields, true);
+  assert.equal(state.argument_variables, true);
+  assert.equal(state.argument_tab, 'variables');
+  assert.deepEqual(state.run_each_row, { availability: 'available', value: false });
+  assert.deepEqual(state.split_query, { availability: 'available', value: true });
+  assert.deepEqual(state.transaction_block_size, { availability: 'available', value: 0 });
+  assert.deepEqual(f.writes, ['pedRun4EachRow', 'script-variables']);
+});
+
+test('links the explicitly named BigQuery output to a free native consumer connection input', async () => {
+  const f = bigQueryFixture({ consumer: 'import', unlinked: true });
+  const result = await f.run({ action: 'link_consumer', node_id: consumerId, source_node_id: derivedId });
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.link_id, 'link-1');
+  assert.equal(result.output.source_node_id, derivedId);
+  assert.deepEqual(f.writes, ['link-consumer']);
+  const occupied = await f.run({ action: 'link_consumer', node_id: consumerId, source_node_id: derivedId });
+  assert.equal(occupied.status, 'NOT_APPLIED');
+  assert.equal(occupied.error.code, 'BIGQUERY_CONSUMER_INPUT_OCCUPIED');
+  assert.deepEqual(f.writes, ['link-consumer']);
+});
+
+test('requires the current native link ID before replacing an occupied consumer input', async () => {
+  const f = bigQueryFixture({ consumer: 'export', replaceable: true });
+  const args = { action: 'link_consumer', node_id: consumerId, source_node_id: derivedId };
+  const stale = await f.run({ ...args, replace_link_id: 'stale-link' });
+  assert.equal(stale.error.code, 'BIGQUERY_LINK_REPLACEMENT_MISMATCH');
+  assert.deepEqual(f.writes, []);
+  const replaced = await f.run({ ...args, replace_link_id: 'old-link' });
+  assert.equal(replaced.output.replaced_link_id, 'old-link');
+  assert.equal(replaced.output.link_id, 'link-1');
+  assert.deepEqual(f.writes, ['link-consumer']);
+});
+
+test('checks a disconnected consumer and its activation control without activating it', async () => {
+  const f = bigQueryFixture({ consumer: 'import', unlinked: true });
+  const result = await f.run({ action: 'inspect_consumer', node_id: consumerId, consumer: 'import', missing_source: true });
+  assert.equal(result.output.consumer_state.missing_source, true);
+  assert.equal(result.output.consumer_state.activation_available, false);
+  assert.equal(result.output.consumer_state.source_node_id, undefined);
+  assert.deepEqual(f.writes, []);
+});
+
+test('reports the missing source even when the broken line remains on the consumer input', async () => {
+  const f = bigQueryFixture({ consumer: 'export', orphaned: true });
+  const result = await f.run({ action: 'inspect_consumer', node_id: consumerId, consumer: 'export', missing_source: true });
+  assert.equal(result.output.consumer_state.missing_source, true);
+  assert.equal(result.output.consumer_state.source_node_id, derivedId);
+  assert.equal(result.output.consumer_state.activation_available, true);
+  assert.deepEqual(f.writes, ['export-next']);
+});
+
+test('deletes only the selected BigQuery reference and reports its removed connection link', async () => {
+  const f = bigQueryFixture({ consumer: 'import', deleteReference: true });
+  const result = await f.run({ action: 'delete_reference', node_id: derivedId, confirm_delete: true });
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.deepEqual(result.output.removed_link_ids, ['link-1']);
+  assert.deepEqual(f.writes, ['delete-reference']);
+  assert.equal(f.data.ConnectionStatus, 0);
+});
 
 test('existing system trust rejects a CA clear and all accompanying edits before changing the draft', async () => {
   const f = bigQueryFixture({ systemTrust: true });
