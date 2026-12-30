@@ -5,6 +5,8 @@ import {clopeRoleObservation,configureClope,preflightClopeSettings} from './clop
 import {clopeConfigurationReadback} from './clope-readback.mjs';
 import {clopeOutputColumns,readClopeOutputs} from './clope-output.mjs';
 import {trainConfiguredNode} from './node-execution-procedure.mjs';
+import {createNodeProcedure} from './node-procedure.mjs';
+import {withBrowserReceipt} from './executor.mjs';
 
 async function observeMainInput(options,ctx){
  const graph=await options.operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline,ctx.signal);
@@ -27,10 +29,7 @@ export function createClopeNodeSupport(config){
     ports:clopeOutputColumns(configuration).map((schema,port)=>({port,schema}))};
   },
   readOutputs:readClopeOutputs,
-  async beforeInput(options,ctx,{channel}){
-   await observeMainInput(options,ctx);
-   if(options.operation.nodeApply.request.target.kind==='existing')await preflightClopeSettings(channel);
-  },
+  beforeInput:observeMainInput,
   async beforeGraphExecute(options,ctx,configuration,channel){
    if(options.operation.nodeApply.request.mode==='apply')return {};
    const source=await observeMainInput(options,ctx);
@@ -42,7 +41,24 @@ export function createClopeNodeSupport(config){
  });
  return {...support,nodeApplyDriverFactory(options){
   const drivers=support.nodeApplyDriverFactory(options);
-  if(options.operation.parameters.mode!=='apply')return drivers;
+  const {operation,execute,onRecord,now,receiptOptions}=options;
+  const {target,mode}=operation.parameters;
+  if(target.kind==='existing'&&(mode==='clope'||target.position!==undefined)){
+   drivers.beforeTarget=async ctx=>{
+    const graph=await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline,ctx.signal);
+    const matches=graph.nodes.filter(candidate=>candidate.ref.node_id===target.ref.node_id);
+    if(graph.complete!==true||graph.document_id!==ctx.document_id||JSON.stringify(graph.workflow_ref)!==JSON.stringify(ctx.workflow_ref)
+     ||matches.length!==1||matches[0].type!==target.type||matches[0].ref.document_id!==target.ref.document_id
+     ||matches[0].ref.workflow_id!==target.ref.workflow_id)throw Error('CLOPE existing graph target owner changed');
+    if(graph.links.some(link=>link.target===target.ref.node_id&&link.input!==0))
+     throw Error('CLOPE: auxiliary input must remain empty');
+    const channel=createNodeProcedure({...config,operation,execute,record:onRecord,now,signal:ctx.signal,
+     preparedNodeContext:{document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:target.ref},
+     wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
+    return preflightClopeSettings(channel);
+   };
+  }
+  if(mode!=='apply')return drivers;
   return {...drivers,
    async mapPorts(mappings,ctx){
     if(ctx.receipt_id!==options.operation.id+':input_mapping')return drivers.mapPorts(mappings,ctx);

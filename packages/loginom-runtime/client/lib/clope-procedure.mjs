@@ -54,10 +54,11 @@ export async function preflightClopeSettings(channel){
  const closed=await closePreparedWizard(channel,{initialObservation:inspected});
  if(hasAuxiliary||limitsEnabled(inspected.node_clope)){
   const error=Error('CLOPE: '+(hasAuxiliary?'auxiliary input must remain empty':limitMessage));
-  error.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
+  error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
    verification:'clope_input_preflight_refused',proof:{closed}};
   throw error;
  }
+ return {verified:true,cleanup_complete:true,effect_possible:true,settings_changed:false};
 }
 
 async function editRole(channel,field,label,fieldCount){
