@@ -176,7 +176,24 @@ export async function localLocaleCheckInStudio(api) {
       refuse('ACCESS_LOCAL_PROBE_READ_ONLY');
     const {field, picker, catalog} = await openCatalog(editor.ownedForm);
     if (input.action === 'catalog') {
-      result.catalog = catalog.map(({key, label}) => ({key, label}));
+      const offset = input.catalog_offset ?? 0;
+      if (offset >= catalog.length) refuse('ACCESS_LOCAL_CATALOG_OFFSET');
+      const encoder = new TextEncoder();
+      // MCP sends each item as structured JSON and again inside a JSON string.
+      const wireBytes = json => encoder.encode(json).length + encoder.encode(JSON.stringify(json)).length;
+      let remaining = task.catalogWireBudget - wireBytes(JSON.stringify(result));
+      const items = [];
+      for (let index = offset; index < catalog.length; index++) {
+        const {key, label} = catalog[index];
+        const item = {key, label};
+        remaining -= wireBytes(JSON.stringify(item)) + 2;
+        if (remaining < 0) break;
+        items.push(item);
+      }
+      if (!items.length) refuse('ACCESS_LOCAL_CATALOG_ENTRY_TOO_LARGE');
+      const end = offset + items.length;
+      result.catalog = items;
+      result.catalog_page = {offset, total: catalog.length, next_offset: end < catalog.length ? end : null};
       field.collapse();
       await wait(() => !ui.visible(picker), 'ACCESS_LOCAL_CANCEL_UNCONFIRMED');
     } else if (input.unknown_label !== undefined) {

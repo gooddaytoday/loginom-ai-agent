@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {actionReply} from '../lib/bridge.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {boundedUserToolReply} from '../lib/user-response-budget.mjs';
+import {compactActionResult} from '../lib/user-results.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
 const request = {
@@ -17,10 +20,10 @@ const savedPath = '/examples/receiver.lgp';
 
 function fixture({
   key = 'ru_RU', pending = false, packagePath = savedPath, readOnly = false, disabled = false,
-  rows, totalCount = labels.size, revertInput = true, onCancel,
+  rows, localeLabels = labels, totalCount = localeLabels.size, revertInput = true, onCancel,
 } = {}) {
   const f = createStudioFixture({packagePath, readOnly});
-  const scope = runInNewContext('globalThis', {...f.globals, setTimeout, Event});
+  const scope = runInNewContext('globalThis', {...f.globals, setTimeout, Event, TextEncoder});
   f.page.evaluate = async code => structuredClone(await scope.eval(code));
   const {prefix} = f.workspaceContext.studioWorkspace.metadata.workflowRef;
   const {body} = f.document;
@@ -79,7 +82,7 @@ function fixture({
       getValue: () => selected[0].data.Name,
     }});
     let value = key;
-    const choices = [...labels].map(([Name, text]) => ({data: {Name, text}}));
+    const choices = [...localeLabels].map(([Name, text]) => ({data: {Name, text}}));
     const nodes = new Map();
     const inputEl = {};
     const field = f.addElement(form, 'div', {tid: 'PackageForm;cbxLocale', ext: {
@@ -90,13 +93,13 @@ function fixture({
       collapse: () => { picker.style.display = 'none'; },
     }});
     const editor = inputEl.dom = f.addElement(field, 'input');
-    editor.value = labels.get(value) ?? '';
+    editor.value = localeLabels.get(value) ?? '';
     editor.focus = () => { f.document.activeElement = editor; };
     editor.dispatchEvent = event => events.push([event.type, editor.value]);
     editor.blur = () => {
       events.push('blur');
       f.document.activeElement = body;
-      if (revertInput) editor.value = labels.get(value) ?? '';
+      if (revertInput) editor.value = localeLabels.get(value) ?? '';
     };
     const picker = f.addElement(body, 'div', {tid: 'PackageForm;cbxLocale;boundlist', ext: {getNode: record => nodes.get(record)}});
     picker.style.display = 'none';
@@ -150,6 +153,56 @@ test('LOC-07 reads the complete native key and label catalog', async () => {
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.catalog, [...labels].map(([key, label]) => ({key, label})));
   assert.deepEqual(f.events, [['select package', 'Receiver'], 'open', 'cancel']);
+});
+
+test('LOC-07 delivers all 625 native choices through the user MCP response budget', async t => {
+  const displayNames = new Intl.DisplayNames('ru', {type: 'language'});
+  const languages = 'af am az be bg bn bs ca cs cy da de el es et eu fa fi fr ga gl gu he hi hr hu'.split(' ');
+  const regions = 'AT AU BE BR CA CH CL CN CZ DE EG ES FR GB IN JP MX NZ PT RS SG US VN ZA'.split(' ');
+  const regionalLabels = languages.flatMap(language => regions.map(region => [
+    language + '_' + region, displayNames.of(language + '-' + region),
+  ]));
+  const localeLabels = new Map([
+    ...[...labels].slice(0, -1), ...regionalLabels.slice(0, 619), ['zu_ZA', labels.get('zu_ZA')],
+  ]);
+  assert.equal(localeLabels.size, 625);
+  const f = fixture({localeLabels});
+  const deliveredCatalog = [];
+  let maxWireBytes = 0;
+  let pages = 0;
+
+  for (let offset = 0; offset !== null;) {
+    const operation_id = 'catalog-' + offset;
+    const result = await f.run({
+      ...request, action: 'catalog', operation_id, ...(offset ? {catalog_offset: offset} : {}),
+    });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(result.effect_possible, false);
+
+    const receipt = compactActionResult(result);
+    const reply = {...actionReply(receipt, {userProfile: true}), structuredContent: receipt};
+    const wireBytes = Buffer.byteLength(JSON.stringify(reply), 'utf8');
+    const delivered = boundedUserToolReply(reply, {tool: 'dock_local_locale_check', operationId: operation_id});
+    assert.notEqual(delivered.isError, true, wireBytes + ' bytes: ' + delivered.content[0].text);
+    assert.deepEqual(JSON.parse(delivered.content[0].text), delivered.structuredContent);
+    const {catalog, catalog_page} = delivered.structuredContent.output;
+    assert.equal(catalog_page.total, localeLabels.size);
+    assert.equal(catalog_page.offset, offset);
+    assert.ok(catalog.length > 0);
+    deliveredCatalog.push(...catalog);
+    assert.ok(deliveredCatalog.length <= localeLabels.size);
+    assert.equal(catalog_page.next_offset, deliveredCatalog.length < localeLabels.size ? deliveredCatalog.length : null);
+    offset = catalog_page.next_offset;
+    maxWireBytes = Math.max(maxWireBytes, wireBytes);
+    pages++;
+  }
+
+  assert.ok(pages > 1);
+  assert.deepEqual(deliveredCatalog, [...localeLabels].map(([key, label]) => ({key, label})));
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.deepEqual(f.events, [['select package', 'Receiver'], ...Array.from({length: pages}, () => ['open', 'cancel']).flat()]);
+  t.diagnostic(pages + ' pages, largest MCP reply ' + maxWireBytes + ' bytes');
 });
 
 test('LOC-28 probes the exact locale and preserves a previously deferred choice', async () => {
@@ -212,12 +265,26 @@ test('LOC-05 and LOC-55 read by exact path and distinguish disabled from read-on
 
 test('LOC-07 refuses a partial native catalog and closes its Properties form', async () => {
   const f = fixture({totalCount: labels.size + 1});
-  const result = await f.run({...request, action: 'catalog'});
+  const result = await f.run({...request, action: 'catalog', catalog_offset: 1});
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
   assert.equal(result.error.code, 'ACCESS_LOCAL_CATALOG_INCOMPLETE');
   assert.equal(result.cleanup_complete, true);
   assert.deepEqual(f.events, [['select package', 'Receiver'], 'open', 'cancel']);
   assert.equal(f.document.querySelectorAll('.x-window').length, 0);
+});
+
+test('LOC-07 rejects invalid catalog offsets and closes Properties after an out-of-range request', async () => {
+  const f = fixture();
+  await assert.rejects(() => f.run({...request, catalog_offset: 0}), /only with action catalog/);
+  await assert.rejects(() => f.run({...request, action: 'catalog', catalog_offset: -1}), /catalog_offset/);
+  assert.deepEqual(f.events, []);
+  const result = await f.run({...request, action: 'catalog', catalog_offset: labels.size});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ACCESS_LOCAL_CATALOG_OFFSET');
+  assert.match(result.error.message, /offset 0.*catalog_page\.next_offset/);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.events, [['select package', 'Receiver'], 'open', 'cancel']);
+  assert.equal(f.controller.Node.data.node, f.workflow);
 });
 
 test('LOC-07 and LOC-10–12 keep empty key, root, explicit ru_RU and null distinct', async () => {
