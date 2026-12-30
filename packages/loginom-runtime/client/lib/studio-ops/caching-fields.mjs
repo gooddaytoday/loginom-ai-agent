@@ -51,6 +51,12 @@ const step = {
 };
 const inspectInstruction = 'Inspect the original operation and Studio wizard before issuing another command.';
 
+function requireDistinctFields(fields, path) {
+  if (Array.isArray(fields) && new Set(fields).size !== fields.length) {
+    throw Error(`${path} contains duplicate technical names. List each field name only once.`);
+  }
+}
+
 function cachingOperation(name, description, inputs, required, output, writable) {
   const key = 'scenario.caching_fields.' + name;
   return {
@@ -67,6 +73,8 @@ function cachingOperation(name, description, inputs, required, output, writable)
     enabled:({userProfile}) => Boolean(userProfile),
     connectionGuard:'in-receipt',
     prepare(request, context) {
+      requireDistinctFields(request.fields, 'fields');
+      request.steps?.forEach((step, index) => requireDistinctFields(step.fields, `steps[${index}].fields`));
       return prepareStudioScenario(request, context, {extraTask:{key}});
     },
     browserCode: task => makeStudioBrowserCode(

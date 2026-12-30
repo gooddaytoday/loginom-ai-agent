@@ -222,9 +222,13 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
     });
     cancel.textContent = 'Нет';
   });
+  let browserCalls = 0;
   const runtime = createActionRuntime({
     pinned:{actions:new Map(), selectors:new Map()}, ...workspaceContext,
-    execute:async code => structuredClone(await runInNewContext(code, {Date:BrowserDate})(page)),
+    execute:async code => {
+      browserCalls++;
+      return structuredClone(await runInNewContext(code, {Date:BrowserDate})(page));
+    },
   });
   const run = (tool, params = {}) => {
     elapsed = 0;
@@ -235,8 +239,38 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
       operation_id:'cache-' + ++operation, node_id:node.FGuid, ...params,
     });
   };
-  return {...studio, run, counters, clicks, node};
+  return {...studio, run, runtime, counters, clicks, node, get browserCalls() { return browserCalls; }};
 }
+
+test('rejects duplicate names in read fields before executing browser code', async () => {
+  const f = fixture();
+  const result = await f.run('read', {fields:['idx', 'idx']}).catch(error => f.runtime.requestFailure(error));
+  assert.equal(f.browserCalls, 0, 'Invalid read entered the browser');
+  assert.equal(f.runtime.hasActiveWork(), false);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.error.code, 'REQUEST_REJECTED');
+  assert.match(result.error.message, /^fields .*each field name only once/);
+});
+
+test('rejects duplicate names in a later edit step before executing browser code', async () => {
+  const f = fixture();
+  const result = await f.run('edit', {
+    steps:[{fields:['group'], method:2, editor:'apply'}, {fields:['idx', 'idx'], method:0, editor:'apply'}],
+    finish:'apply',
+  }).catch(error => f.runtime.requestFailure(error));
+  assert.equal(f.browserCalls, 0, 'Invalid edit entered the browser');
+  assert.equal(f.runtime.hasActiveWork(), false);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.error.code, 'REQUEST_REJECTED');
+  assert.match(result.error.message, /^steps\[1\]\.fields .*each field name only once/);
+});
+
+test('matches technical names exactly when checking read fields for duplicates', async () => {
+  const {run} = fixture({fieldNames:['idx', 'IDX', 'amount']});
+  const result = await run('read', {fields:['idx', 'IDX']});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.editor, {value:null, text:'', disabled:false});
+});
 
 test('reads owned field methods and locked cells in a general mode, then cancels its own wizard', async () => {
   const {run, counters, clicks} = fixture({mode:1});
