@@ -618,6 +618,25 @@ function referenceLaunches(entries){
   });
 }
 
+function mayActivateScenario(entries){
+ const scenario=entries.filter(e=>e.action_key==='scenario.execution');
+ if(!scenario.some(e=>['activate_node','activate_from','activate_all'].includes(e.parameters?.mode)))return false;
+ const [admitted,...settlements]=scenario;
+ const completed=settlements.at(-1);
+ const direct=completed?.phase==='studio_op_completed'&&settlements.length===1;
+ const recovered=completed?.phase==='receipt_recovered'
+  &&settlements.slice(0,-1).every(e=>e.phase==='studio_op_unconfirmed');
+ const outcome=completed?.outcome;
+ if(admitted.phase!=='studio_op_admitted'||!(direct||recovered)
+  ||!settlements.every(e=>isDeepStrictEqual(admitted.parameters,e.parameters))
+  ||outcome?.operation_id!==admitted.operation_id||outcome.action_key!==admitted.action_key
+  ||outcome.action_revision!==admitted.action_revision||outcome.effect_possible!==false||outcome.cleanup_complete!==true)return true;
+ if(outcome.status==='NOT_APPLIED')return false;
+ // Studio can verify that the requested nodes were already active without dispatching Execute.
+ return !(outcome.status==='SUCCEEDED'&&outcome.output?.result==='unchanged'
+  &&['document_id','workflow_id','mode','node_id'].every(key=>outcome.output[key]===admitted.parameters[key]));
+}
+
 function verifyReferenceComments(events,replies,launch,owners,sources,name){
  const {document_id,workflow_id}=owners.reference;
  const sameWorkflow=value=>value?.document_id===document_id&&value.workflow_id===workflow_id;
@@ -706,6 +725,7 @@ export function auditReferenceHistory(events,expected,replies,files){
  need(imports.length===2&&executing.length===2,'REFERENCE_PHASES_MISSING');
  const [initial,replacement]=imports,[first,second]=executing;
  const standaloneLaunch=[...operations].some(([id,entries])=>{
+  if(mayActivateScenario(entries))return true;
   if(launches.some(step=>step.internal_operation_id===id))return false;
   const ui=entries.filter(e=>e.action_key==='ui.act');
   if(ui.some(e=>referenceGestures(e.outcome).length))return true;
@@ -747,22 +767,32 @@ export function auditReferenceHistory(events,expected,replies,files){
   return read;
  };
  const configured=refs.filter(c=>c.result.configuration?.status==='applied');
- need(configured.length===1&&configured[0].completed<=first.completed,'REFERENCE_RECONFIGURED');
- const binding=readback(configured[0]),primary=binding.source_ref;
- need(binding.kind==='reference_node'&&binding.mode==='local_table'
-  &&binding.input_port_count===checks.input_port_count&&binding.output_mapping_editable===checks.output_mapping_editable
-  &&sameReferenceOwner(configured[0].request.parameters?.source_ref,primary)
-  &&refs.every(c=>c.request.parameters?.source_ref===undefined||sameReferenceOwner(c.request.parameters.source_ref,primary)),
+ need(configured.length===1&&configured[0].completed<=first.completed
+  &&second.result.configuration?.status==='not_requested','REFERENCE_RECONFIGURED');
+ const [configuredReference]=configured;
+ const binding=readback(configuredReference),primary=binding.source_node;
+ const selected=phase(configuredReference,'configure').configuration;
+ const mapping=phase(configuredReference,'output_mapping');
+ const sameBinding=observed=>sameReferenceOwner(observed?.source_node,primary)
+  &&['source_port_guid','reference_port_guid','input_port_count'].every(key=>observed[key]===binding[key]);
+ need(binding.kind==='control_reference_node'&&binding.mode==='local_table'
+  &&binding.input_port_count===checks.input_port_count&&mapping.not_applicable===true&&sameBinding(mapping.reference)
+  &&evidenceId(binding.source_port_guid)&&evidenceId(binding.reference_port_guid)
+  &&sameReferenceOwner(selected?.source_node,primary)&&selected.source_port_guid===binding.source_port_guid
+  &&sameReferenceOwner(configuredReference.request.parameters?.source_node,primary)
+  &&refs.every(c=>c===configuredReference||c.request.parameters?.source_node===undefined),
  'REFERENCE_SOURCE_BINDING');
  const calculators=calls.filter(c=>c.request.target?.type===calculatorType&&c.result.configuration?.status==='applied');
  const sources=calculators.filter(c=>sameReferenceOwner(c.result.node,primary));
  const controls=calculators.filter(c=>!sameReferenceOwner(c.result.node,primary));
  need(sources.length===1&&controls.length===1,'REFERENCE_CALCULATOR_CONFIGURATION');
- const authorizedConfig=new Set([configured[0].id,...calculators.map(call=>call.id)]);
+ const authorizedConfig=new Set([configuredReference.id,...calculators.map(call=>call.id)]);
  need([...operations.values()].every(entries=>{
   const prepared=entries.find(e=>e.phase==='node_apply_prepared');
-  if(![referenceType,calculatorType].includes(prepared?.request.target?.type)||authorizedConfig.has(prepared.operation_id))return true;
-  return !entries.some(e=>e.phase==='node_phase_completed'&&e.receipt?.phase==='configure');
+  const type=prepared?.request.target?.type;
+  if(![referenceType,calculatorType].includes(type)||authorizedConfig.has(prepared.operation_id))return true;
+  return !entries.some(e=>e.receipt?.phase==='configure'&&(e.phase==='node_phase_completed'
+   ||type===referenceType&&e.phase==='node_phase_prepared'&&e.receipt.effect_possible===true));
  }),'REFERENCE_RECONFIGURED');
  const control=controls[0].result.node;
  const owners={reference:node,primary,control,import:importNode};
@@ -862,6 +892,7 @@ export function auditReferenceHistory(events,expected,replies,files){
   const executed=phaseReceipt(refCall,'execute'),finished=phaseReceipt(refCall,'finish');
   const execution=executed.receipt.value,finish=finished.receipt.value;
   const completion=refCall.entries.find(e=>e.phase==='node_step_completed'&&e.internal_operation_id===launch.internal_operation_id);
+  if(refCall!==configuredReference)need(finish.settings_applied===false,'REFERENCE_RECONFIGURED');
   need(completion.index<finished.index&&finished.index<executed.index
    &&finish.execution_started===true&&finish.execution_id===execution.execution_id&&execution.status==='completed'
    &&execution.owner_verified===true&&refCall.result.execution?.status==='completed'
@@ -885,8 +916,10 @@ export function auditReferenceHistory(events,expected,replies,files){
     &&output.evidence_ref===call.id+':read','REFERENCE_READ_RECEIPT');
    need(['execution_id','group_id','process_id','process_record_id'].every(key=>receipt[key]===execution[key]),
     'REFERENCE_PORT_EXECUTION');
+   need(sameBinding(read.reference_source)&&isDeepStrictEqual(read.reference_source,output.reference_source),
+    'REFERENCE_SOURCE_BINDING');
    if(call===refCall&&output.status==='partial'){
-    executePort=verifiedReferencePort(observed,receipt,node);
+    executePort=verifiedReferencePort(observed,receipt,node,binding.reference_port_guid);
     need(call.request.read?.sample_rows===0&&executePort.sample_complete===false&&executePort.sample_rows===0
      &&isDeepStrictEqual(executePort.sample,[])&&executePort.row_count===want.reference_rows.length
      &&Array.isArray(executePort.schema)&&executePort.schema.length===table.columns.length&&columnIndices(executePort,table),
@@ -906,7 +939,7 @@ export function auditReferenceHistory(events,expected,replies,files){
      &&done.receipt.value.execution_id===execution.execution_id,'REFERENCE_READ_RECEIPT');
    }
    need(output.status==='complete','REFERENCE_READ_RECEIPT');
-   const port=verifyReferenceTable(observed,receipt,node,{...table,rows:want.reference_rows},executePort?.port_guid);
+   const port=verifyReferenceTable(observed,receipt,node,{...table,rows:want.reference_rows},binding.reference_port_guid);
    if(call===refCall)executePort=port;
    else need(isDeepStrictEqual(port.schema,executePort.schema),'REFERENCE_PORT_CONTENT');
    matched={operation_id:call.id,port_guid:port.port_guid,execution_id:receipt.execution_id,

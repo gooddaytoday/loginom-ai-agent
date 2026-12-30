@@ -100,11 +100,14 @@ function history({enrich=false,savedSchema=false,summary=false,swappedPhase,note
   let retainedReferenceSchema;
   const operation=(id,type,role,{readback,parameters={},inputs=[],rows,group,existing=false,sourceId}={})=>{
     const node=owner(role),context={...node,verified:true};
+    const refSource={source_node:owner('primary'),source_port_guid:'primary-port',
+      reference_port_guid:'reference-port',input_port_count:0};
     const event=(phase,fields)=>events.push({phase,operation_id:id,...fields});
     const request={
       target:{kind:existing?'existing':'new',type,...(existing?{ref:node}:{})},
       finish:group?'execute':'done',inputs,mappings:[],parameters,
     };
+    if(type==='control.reference_node')request.mode='local_table';
     if(savedSchema&&id==='reference-r02'){
       request.mode=NODE_READ_MODE;
       request.parameters={source_operation_id:'reference-r01',execution_policy:'execute',
@@ -157,6 +160,12 @@ function history({enrich=false,savedSchema=false,summary=false,swappedPhase,note
       complete('output_mapping',{native_mapping:mapping('output',savedFields),source_identity_verified:true});
       complete('finish',done);
       readback=calculatorConfigurationReadback({node,phases,operation_id:id});
+    }else if(readback?.kind==='control_reference_node'){
+      const {source_node,source_port_guid}=refSource;
+      const configure=complete('configure',{configuration:{source_node,source_port_guid}});
+      const done=complete('node_finish',{mode:'done',settings_applied:true,execution_started:false,execution_id:null});
+      const mapping=complete('output_mapping',{not_applicable:true,reference:refSource});
+      readback={...readback,...refSource,node,receipt_ids:[configure,done,mapping]};
     }else if(readback)readback={...readback,node,receipt_ids:[complete('configure',{})]};
     const result={operation_id:id,status:'SUCCEEDED',cleanup_complete:true,node,execution:{status:'not_requested',execution_id:null},
       configuration:readback?{status:'applied',readback}:{status:'not_requested'}};
@@ -168,7 +177,9 @@ function history({enrich=false,savedSchema=false,summary=false,swappedPhase,note
         event('node_step_completed',{internal_operation_id,outcome:{operation_id:internal_operation_id,status:'SUCCEEDED',cleanup_complete:true,
           trace:[{event:'ui_gesture_applied',verb:'execute_graph_node'}]}});
       }
-      complete('finish',{execution_id,execution_started:!sourceId,...(sourceId?{mode:'done',settings_applied:false}:{})});
+      const finish=complete('finish',{mode:request.finish,execution_id,execution_started:!sourceId,
+        settings_applied:readback?.kind==='control_reference_node'});
+      if(readback?.kind==='control_reference_node')readback.receipt_ids.push(finish);
       complete('execute',{status:'completed',owner_verified:true,execution_id,group_id:String(group),
         process_id,process_record_id:'process-'+process_id});
       const sample=rows.slice(0,request.read.sample_rows);
@@ -184,8 +195,9 @@ function history({enrich=false,savedSchema=false,summary=false,swappedPhase,note
       const returnedPort=enrich?{...port,schema:alignReadSchema(port.schema,saved)}:port;
       if(id==='reference-r01')retainedReferenceSchema=returnedPort.schema;
       const status=port.sample_complete?'complete':'partial';
-      result.output={status,execution_id,
-        evidence_ref:complete('read',{status,execution_id,ports:[returnedPort]}),ports:[returnedPort]};
+      const output={status,execution_id,ports:[returnedPort],
+        reference_source:{...refSource,source_became_active:!sourceId}};
+      result.output={...output,evidence_ref:complete('read',output)};
     }
     result.phases=phases.map(({phase,receipt_id,status})=>({phase,receipt_id,status}));
     event('node_checkpoint',{result});
@@ -202,8 +214,8 @@ function history({enrich=false,savedSchema=false,summary=false,swappedPhase,note
     }
     if(index===0||swappedPhase===name)setComments(name,swappedPhase===name);
     operation('reference-'+name,'control.reference_node','reference',{group:index+1,existing:index>0,
-      ...(index===0?{parameters:{source_ref:owner('primary')},readback:{kind:'reference_node',mode:'local_table',
-        source_ref:owner('primary'),input_port_count:0,output_mapping_editable:false}}:{}),
+      ...(index===0?{parameters:{source_node:owner('primary')},readback:{kind:'control_reference_node',mode:'local_table',
+        scope:'observed_before_verified_finish',values_are:'observed_ui_values'}}:{}),
       rows:phase.reference_rows});
     if(summary)operation('read-'+name,'control.reference_node','reference',{
       group:index+1,existing:true,sourceId:'reference-'+name,rows:phase.reference_rows,
@@ -217,7 +229,7 @@ function history({enrich=false,savedSchema=false,summary=false,swappedPhase,note
   return structuredClone({events,replies});
 }
 
-test('both phases accept complete native reads from the only executed node, the reference',()=>{
+test('both phases accept native evidence including the unchanged local_table Execute after replacing the CSV',()=>{
   const {events,replies}=history();
   const proof=auditReferenceHistory(events,expected,replies,files);
   assert.equal(proof.status,'PASS');
@@ -341,6 +353,99 @@ test('a second Execute gesture cannot hide behind one completed reference phase'
   assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_LAUNCH_COUNT/);
 });
 
+function addScenarioExecution(events,phase,mode,node_id){
+  const operation_id='scenario-'+phase+'-'+mode;
+  const {document_id,workflow_id}=owner('reference');
+  const parameters={document_id,workflow_id,mode,...(node_id?{node_id}:{})};
+  const journal={operation_id,action_key:'scenario.execution',action_revision:'1',parameters,
+    checkpoint:{sourceOperation:'prepare',workflowRef:{workflow_id}},deadline_at:1000};
+  const records=[{...journal,phase:'studio_op_admitted'},{...journal,phase:'studio_op_completed',outcome:{
+    operation_id,action_key:journal.action_key,action_revision:journal.action_revision,status:'SUCCEEDED',
+    phase:'verified',effect_possible:true,cleanup_complete:true,trace:[],error:null,
+    output:{...parameters,result:'completed',nodes:node_id?[{node_id,status:4,running:false}]:[]},
+  }}];
+  const index=events.findIndex(e=>e.operation_id==='reference-'+phase&&e.phase==='node_checkpoint');
+  events.splice(index+1,0,...records);
+  return records;
+}
+
+test('warm audit refuses a repeat Execute of the same reference through scenario.execution',()=>{
+  for(const phase of ['r01','r02']){
+    const {events,replies}=history();
+    addScenarioExecution(events,phase,'activate_node','reference');
+    assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_LAUNCH_COUNT/,phase);
+  }
+});
+
+test('warm audit refuses scenario activation of a different node, branch or whole scenario',()=>{
+  for(const phase of ['r01','r02']){
+    for(const [mode,node] of [['activate_node','control'],['activate_from','import'],['activate_all']]){
+      const {events,replies}=history();
+      addScenarioExecution(events,phase,mode,node);
+      assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_LAUNCH_COUNT/,phase+' '+mode);
+    }
+  }
+});
+
+test('warm audit refuses scenario activation without a confirmed no-effect receipt',()=>{
+  for(const phase of ['r01','r02']){
+    for(const state of ['admitted','unconfirmed','ambiguous','cleanup-incomplete','foreign-receipt']){
+      const {events,replies}=history();
+      const [,receipt]=addScenarioExecution(events,phase,'activate_node','primary');
+      if(state==='admitted')events.splice(events.indexOf(receipt),1);
+      else if(state==='unconfirmed'||state==='ambiguous'){
+        if(state==='unconfirmed')receipt.phase='studio_op_unconfirmed';
+        Object.assign(receipt.outcome,{status:'AMBIGUOUS',phase:'unverified',cleanup_complete:false,
+          output:{},error:{code:'SCENARIO_EXECUTION_UNCONFIRMED',message:'Execution outcome uncertain'}});
+      }else{
+        Object.assign(receipt.outcome,{status:'NOT_APPLIED',phase:'preconditions',output:{},
+          effect_possible:false,cleanup_complete:state!=='cleanup-incomplete',
+          error:{code:'SCENARIO_EXECUTION_PREFLIGHT',message:'Execution preconditions not met'}});
+        if(state==='foreign-receipt')receipt.outcome.operation_id='another-activation';
+      }
+      assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_LAUNCH_COUNT/,phase+' '+state);
+    }
+  }
+});
+
+test('warm audit permits error reads, deactivation and proved preflight refusals',()=>{
+  for(const phase of ['r01','r02']){
+    const {events,replies}=history();
+    const [,read]=addScenarioExecution(events,phase,'read_error','primary');
+    read.outcome.effect_possible=false;
+    read.outcome.output.result='error_read';
+    const [,deactivate]=addScenarioExecution(events,phase,'deactivate_node','control');
+    deactivate.outcome.output.nodes[0].status=2;
+    const [,refusal]=addScenarioExecution(events,phase,'activate_from','primary');
+    Object.assign(refusal.outcome,{status:'NOT_APPLIED',phase:'preconditions',effect_possible:false,output:{},
+      error:{code:'SCENARIO_EXECUTION_PREFLIGHT',message:'Execution preconditions not met'}});
+    assert.equal(auditReferenceHistory(events,expected,replies,files).status,'PASS');
+  }
+});
+
+test('warm audit permits an already active node when Studio verifies no dispatch',()=>{
+  for(const phase of ['r01','r02']){
+    const {events,replies}=history();
+    const [,receipt]=addScenarioExecution(events,phase,'activate_node','reference');
+    receipt.outcome.effect_possible=false;
+    receipt.outcome.output.result='unchanged';
+    assert.equal(auditReferenceHistory(events,expected,replies,files).status,'PASS');
+  }
+});
+
+test('warm audit accepts a recovered original receipt proving the activation was refused',()=>{
+  const {events,replies}=history();
+  const [,receipt]=addScenarioExecution(events,'r02','activate_all');
+  receipt.phase='studio_op_unconfirmed';
+  Object.assign(receipt.outcome,{status:'AMBIGUOUS',phase:'unverified',cleanup_complete:false,
+    output:{},error:{code:'SCENARIO_EXECUTION_UNCONFIRMED',message:'Execution outcome uncertain'}});
+  events.splice(events.indexOf(receipt)+1,0,{...receipt,phase:'receipt_recovered',outcome:{
+    ...receipt.outcome,status:'NOT_APPLIED',phase:'preconditions',effect_possible:false,cleanup_complete:true,
+    error:{code:'SCENARIO_EXECUTION_PREFLIGHT',message:'Execution preconditions not met'},
+  }});
+  assert.equal(auditReferenceHistory(events,expected,replies,files).status,'PASS');
+});
+
 test('a standalone Execute under an operation without a node checkpoint is refused',()=>{
   const {events,replies}=history();
   const repeated=structuredClone(events.find(e=>e.operation_id==='reference-r02'&&e.phase==='node_step_completed').outcome);
@@ -380,17 +485,53 @@ test('warm audit rejects a graph with one calculator relinked after the CSV chan
   assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_IMPORT_LINK/);
 });
 
-test('warm audit rejects changing the target to control or enabling reference output mapping',()=>{
-  for(const update of [
-    binding=>{binding.source_ref=owner('control');},
-    binding=>{binding.output_mapping_editable=true;},
-    binding=>{binding.input_port_count=1;},
+test('warm audit refuses substitutes for the native source, reference ports and inherited mapping',()=>{
+  for(const [fault,update] of [
+    ['source',({binding})=>{binding.source_node=owner('control');}],
+    ['mapping',({mapping})=>{mapping.not_applicable=false;}],
+    ['input port',({binding})=>{binding.input_port_count=1;}],
+    ['source port',({mapping})=>{mapping.reference.source_port_guid='other-source-port';}],
+    ['second-phase source',({read})=>{read.reference_source.source_node=owner('control');}],
   ]){
     const {events,replies}=history();
-    const configured=events.find(e=>e.operation_id==='reference-r01'&&e.phase==='node_checkpoint');
-    update(configured.result.configuration.readback);
-    assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_SOURCE_BINDING/);
+    const binding=events.find(e=>e.operation_id==='reference-r01'&&e.phase==='node_checkpoint').result.configuration.readback;
+    const mapping=events.find(e=>e.operation_id==='reference-r01'&&e.receipt?.phase==='output_mapping').receipt.value;
+    const read=events.find(e=>e.operation_id==='reference-r02'&&e.receipt?.phase==='read').receipt.value;
+    update({binding,mapping,read});
+    assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_SOURCE_BINDING/,fault);
   }
+});
+
+test('warm audit refuses reconfiguring the saved reference during its second Execute',()=>{
+  for(const fault of ['applied configuration','configure receipt','finish applied settings']){
+    const {events,replies}=history();
+    const second=events.filter(e=>e.operation_id==='reference-r02');
+    const checkpoint=second.find(e=>e.phase==='node_checkpoint');
+    const finish=second.find(e=>e.receipt?.phase==='finish');
+    if(fault==='applied configuration')checkpoint.result.configuration.status='applied';
+    else if(fault==='finish applied settings')finish.receipt.value.settings_applied=true;
+    else{
+      const configure=events.find(e=>e.operation_id==='reference-r01'&&e.receipt?.phase==='configure');
+      events.splice(events.indexOf(finish),0,{...configure,operation_id:'reference-r02',receipt:{
+        ...configure.receipt,receipt_id:'reference-r02:configure',
+      }});
+    }
+    assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_RECONFIGURED/,fault);
+  }
+});
+
+test('warm audit refuses a later reference configuration with an uncertain effect',()=>{
+  const {events,replies}=history();
+  const operation_id='reconfigure-reference',node=owner('reference');
+  const request=structuredClone(events.find(e=>e.operation_id==='reference-r02'&&e.phase==='node_apply_prepared').request);
+  request.finish='done';
+  request.parameters={source_node:owner('control')};
+  events.splice(events.length-1,0,
+    {operation_id,phase:'node_apply_prepared',request},
+    {operation_id,phase:'node_phase_prepared',receipt:{
+      phase:'configure',receipt_id:operation_id+':configure',before_node:node,effect_possible:true,deadline:1000,
+    }});
+  assert.throws(()=>auditReferenceHistory(events,expected,replies,files),/REFERENCE_RECONFIGURED/);
 });
 
 test('the replacement filename cannot stand in for the frozen input bytes',()=>{
