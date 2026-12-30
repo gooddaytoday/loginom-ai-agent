@@ -49,6 +49,10 @@ const readStatus = Schema.decodeUnknownSync(
   }),
 )
 
+const readAvailable = Schema.decodeUnknownSync(
+  Schema.Struct({ output: Schema.Struct({ available: Schema.Boolean }) }),
+)
+
 const promptAdmission = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))
 
 export async function withLoginomGate(
@@ -193,6 +197,19 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   return {
     directory: ready.directory,
     editor,
+    /** Whether the conversation may keep a skill of its own, as the page asks before it offers a repeat. */
+    async ownSkillsAvailable() {
+      const at = new URLSearchParams({ "location[directory]": ready.directory })
+
+      const response = await page.request.post(
+        `${ready.origin}/api/rpc/loginom.conversation-skill/available?${at}`,
+        { data: { input: {} } },
+      )
+
+      await expect(response).toBeOK()
+
+      return readAvailable(await response.json()).output.available
+    },
     model,
     submit,
     async status() {

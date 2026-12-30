@@ -54,6 +54,7 @@ test("7б · Сохранить навык из разговора", async ({ pa
     await gate.editor.fill(gatePrompts.skillContext)
     await gate.submit.click()
     await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    expect(await gate.ownSkillsAvailable()).toBe(true)
     await gate.editor.fill(gatePrompts.skillDraft)
     await gate.submit.click()
     await page.getByRole("button", { name: "Проверить черновик", exact: true }).click()
@@ -138,7 +139,7 @@ test("7б · Сохранить навык из разговора", async ({ pa
   })
 })
 
-test("7б · В разговоре дашборда нет действия повтора с новым файлом", async ({ page, baseURL }, info) => {
+test("7б · Разговору дашборда свои навыки недоступны", async ({ page, baseURL }, info) => {
   if (!baseURL) throw new Error("Missing Playwright app URL")
   await withLoginomGate({ page, baseURL, scenario: "7b", info, dashboard: true }, async (gate) => {
     await gate.editor.fill(gatePrompts.skillContext)
@@ -147,7 +148,7 @@ test("7б · В разговоре дашборда нет действия по
     await expect(gate.submit).toBeDisabled()
     await page.reload()
     await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Повторять с новым файлом", exact: true })).toHaveCount(0)
+    expect(await gate.ownSkillsAvailable()).toBe(false)
     await gateScreenshot(page, info, "07b-dashboard")
   })
 })

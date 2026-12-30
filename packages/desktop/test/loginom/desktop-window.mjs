@@ -567,6 +567,12 @@ async function checkLegacyMigrationRecovery(t, copy) {
     await expectWindow(recent.getByText(title, { exact: true })).toBeVisible()
   }
 
+  // Search reaches every conversation, also when the profile lists no opened projects.
+  await recovered.locator(desktopSidebar).getByRole("button", { name: /^(Search|Поиск)$/ }).click()
+  for (const { title } of conversations) {
+    await expectWindow(recovered.getByRole("dialog").getByRole("option", { name: title })).toBeVisible()
+  }
+
   const migrated = new DatabaseSync(source, { readOnly: true })
   try {
     expect(migrated.prepare("SELECT id, title FROM session_v2 ORDER BY id").all()).toEqual(conversations)
