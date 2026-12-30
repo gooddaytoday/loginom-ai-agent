@@ -1179,6 +1179,11 @@ def scenario(name, case_root=None, *, cases=None):
         src = REPO / 'docs/node-development/nodes/control-condition/acceptance'
         return dict(source=src, prompt=src / 'task.md', data=src.parent / 'fixtures', base=None,
                     input_files=['orders.csv'], export_count=2, condition_initial='expected-initial.json')
+    if name == 'control-referencenode' and not cases and not case_root:
+        src = REPO / 'docs/node-development/nodes/control-referencenode/acceptance/stage1'
+        return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
+                    input_files=['source.csv', 'replace.csv'], no_csv=True, oracle=src / 'oracle.py',
+                    reference_stage1=True)
     if name == 'logreg-enter':
         src = REPO / 'docs/node-development/nodes/datamining-logregression/acceptance'
         return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None)
@@ -3900,7 +3905,7 @@ class Runner:
         source_dir = self.source_dir(spec, login)
         if spec.get('text_folder_masks'): prompt = prompt.replace('{{SOURCE_DIR}}', source_dir)
         expected = bind_source_dir(expected_for(spec, package), source_dir)
-        if spec.get('tree_stage1') or spec.get('excel_auto') or (case in DW_SCENARIOS and spec.get('oracle')):
+        if spec.get('tree_stage1') or spec.get('excel_auto') or spec.get('reference_stage1') or (case in DW_SCENARIOS and spec.get('oracle')):
             self.phase('fixture-oracle', [sys.executable, '-B', spec['oracle'], '--check'], folder, timeout=60)
         if spec.get('lgd_empty_variant') or spec.get('lgd_export_compression'):
             for fmt in expected['lgd']['formats']:
@@ -3977,7 +3982,8 @@ class Runner:
         if not spec.get('upload_only') and not spec.get('tree_stage1'):
             if spec.get('logreg_normalization'):
                 prompt += '\n' + logreg_normalization_exports(destinations)
-            prompt += f'\nСохрани пакет как {package}.'
+            if not spec.get('reference_stage1'):
+                prompt += f'\nСохрани пакет как {package}.'
             if not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('text_export_cases') and not spec.get('text_file_variable') and not rejection and not refusal and not execution_error and not lgd_corrupt and not skip_csv: prompt += ' Выгрузи и скачай полную итоговую книгу XLSX.' if spec.get('xlsx') else ' Доставь все итоговые книги Excel.' if spec.get('excel_mode') else ' Выгрузи и скачай полный итоговый CSV.'
         if dw_password is not None:
             check_text_secrets(prompt, [dw_password])
@@ -4567,7 +4573,20 @@ class Runner:
             assert any(save_confirmed(spec, o, package) for _, o in replies), 'SAVE_NOT_CONFIRMED'
             if case == 'control-execnode':
                 self.current['execnode_warm'] = check_execnode_warm(expected, profile, build / 'resources/loginom/bin/node')
-            self.current.update(save='PASS', csv='— (external)')
+            if spec.get('reference_stage1'):
+                write(folder / 'reference-events.json', load_execution_events(profile, 'REFERENCE'))
+                write(folder / 'reference-replies.json', [
+                    dict(line=line, operation_id=reply.get('operation_id'),
+                         save_requested=reply.get('action_key') in ('package.save_checkpoint', 'package.save_as'),
+                         save_confirmed=save_confirmed(spec, reply, package))
+                    for line, reply in replies
+                ])
+                self.phase('reference-oracle', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/expected-outputs.mjs',
+                    case, folder / 'expected.json', folder / 'reference-events.json', folder / 'reference-replies.json',
+                    src.parents[1] / 'fixtures/manifest.json'], folder, timeout=60)
+                self.current.update(save='PASS', csv='— (native ports)', **{'reference-checks': 'PASS'})
+            else:
+                self.current.update(save='PASS', csv='— (external)')
             return session, expected, None, None
         if spec.get('linreg_summary'):
             evidence = [event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)]
@@ -5145,6 +5164,9 @@ class Runner:
                         if spec.get('condition_initial'):
                             cold_expected = stage / 'expected-cold.json'
                             write(cold_expected, condition_cold_expected(expected, read(stage / 'condition-branches-oracle.stdout')))
+                        if spec.get('reference_stage1'):
+                            cold_expected = stage / 'expected-cold.json'
+                            write(cold_expected, {**expected, 'reference_audit': read(stage / 'reference-oracle.stdout')})
                         if spec.get('variable_audit') == 'variables-union-inputs':
                             proof = read(stage / 'variable-oracle.stdout')
                             cold_expected = stage / 'expected-cold.json'
@@ -5342,6 +5364,7 @@ def main():
         require_dw_connection(login)
     for name in names:
         spec = scenario(name, args.case_root, cases=args.cases)
+        assert args.prepare_only or not spec.get('reference_stage1') or args.cold, 'REFERENCE_COLD_REQUIRED'
         if spec.get('generated'): continue
         assert spec['prompt'].is_file(), 'Scenario prompt missing'
         assert args.case_root or spec.get('oracle', spec['source'] / 'oracle.py').is_file(), 'Scenario oracle missing'
