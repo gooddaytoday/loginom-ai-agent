@@ -106,18 +106,21 @@ export async function runMsSqlConsumer(page, task, runtime, poll, _evaluate, bin
       }
       if (kind === 'export') {
         const requested = task.parameters.export_mode;
-        const before = await wait('export');
-        if (requested !== undefined && requested !== before.mode) {
-          await click('exportMode');
-          await until(async () => (await read('export'))?.mode === requested);
-        }
-        if (task.parameters.export_variable !== undefined && !before.variable_matches) {
-          if (before.mode !== null) await click('exportSwitch');
+        if (requested !== undefined) {
+          if (await wait('exportSource') === 'variable') await click('exportSwitch');
+          const manual = await wait('exportManual');
+          if (manual.mode !== requested) await click('exportMode');
+          result.export = await until(async () => {
+            const current = await read('exportManual');
+            return current?.mode === requested && current;
+          });
+        } else if (task.parameters.export_variable !== undefined && !(await wait('export')).variable_matches) {
+          if (await wait('exportSource') === 'manual') await click('exportSwitch');
           await click('exportPicker');
           await click('exportChoice');
           await until(async () => (await read('export'))?.variable_matches === true);
         }
-        result.export = await wait('export');
+        result.export ??= await wait('export');
       }
       if (kind === 'script') {
         const requested = task.parameters.run_for_each_row;
@@ -293,18 +296,23 @@ export function bindMsSqlConsumer(task, runtime) {
       if (components.some((cmp, i) => String(cmp?.inputValue) !== String(i))) return null;
       const variable = task.parameters.export_variable;
       const switcher = suffix(modeEditor, 'SwitchButton');
-      const variableOn = switcher?.classList.contains('x-btn-pressed') === true;
+      const source = ui.visible(switcher) ? (switcher.classList.contains('x-btn-pressed') ? 'variable' : 'manual') : null;
+      const variableOn = source === 'variable';
       const varField = suffix(modeEditor, 'VariableControl');
-      if (command === 'exportSwitch') return !variableOn && selector(switcher);
+      if (command === 'exportSource') return source;
+      if (command === 'exportSwitch') return source && variableOn !== (variable !== undefined) && selector(switcher);
       if (command === 'exportPicker') return variableOn && varField && selector(suffix(varField, 'trg_picker'));
       if (command === 'exportChoice') {
         const picker = ui.native(varField)?.getPicker?.()?.el?.dom;
         if (!variableOn || !ui.visible(picker)) return null;
         return selector(ui.one(ui.all('.x-boundlist-item', picker).filter(item => ui.text(item) === variable)));
       }
-      if (command === 'exportMode') {
-        const target = radios[task.parameters.export_mode];
-        return target && !disabled(target) ? selector(suffix(target, 'DisplayEl') ?? target) : null;
+      if (command === 'exportManual' || command === 'exportMode') {
+        if (source !== 'manual' || radios.some(disabled)) return null;
+        if (command === 'exportMode') {
+          const target = radios[task.parameters.export_mode];
+          return target ? selector(suffix(target, 'DisplayEl') ?? target) : null;
+        }
       }
       const checked = components.map((cmp, i) => cmp.getValue?.() === true ? i : null).filter(i => i !== null);
       const max = ui.native(suffix(pane, 'pedMaxParamSets;ValueControl'))?.getValue?.();

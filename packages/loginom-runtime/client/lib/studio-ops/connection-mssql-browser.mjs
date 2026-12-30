@@ -311,8 +311,7 @@ export async function runMsSql(page, task, runtime, poll, _evaluate, bind, wizar
         }
         if (warning) await gesture('wizardControl', 'acceptWarning', undefined);
         await ready('list');
-        if (!await until('appliedRow', [draft.connection_string, draft.title, draft.label_mode]))
-          fail('MSSQL_APPLY_UNCONFIRMED');
+        await until('appliedRow');
         await open();
         settings = await snapshot();
         await until('matchesRemembered', 'apply');

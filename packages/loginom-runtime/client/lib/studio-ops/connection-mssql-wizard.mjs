@@ -14,7 +14,12 @@ export function bindMsSqlWizard(ui, task, spec, W, F, exact, control, safeText, 
     const native = ui.native(el)?.getTooltip?.();
     return attr || (typeof native === 'string' ? native : native?.text) || '';
   };
-  return (command, value, { root, pane, quiet, submission, errorBox, prep, backdrop }) => {
+  return (command, value, { root, pane, quiet, submission, errorBox, prep, backdrop } = {}) => {
+    if (command === 'appliedRow' && !root) {
+      const expected = remembered.get('apply');
+      return Boolean(expected && value.ConnectionPath === expected.connection_string &&
+        value.Title === expected.title && value.GeneratedTitle === (expected.label_mode === 'auto'));
+    }
     if (command === 'modalControl' || command === 'testResult') {
       const dialog = ui.one(ui.classifyOverlays().dialogs, 'MS SQL dialog');
       if (!dialog || !submission) return null;

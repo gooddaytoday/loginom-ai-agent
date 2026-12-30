@@ -33,7 +33,10 @@ test('reads the bound MS SQL wizard and returns to the prepared scenario without
   assert.ok(!ui.clicks.some(tid => tid.endsWith(';btnDone')));
 });
 
-function wizardFixture({ odbcWarning = false, testMessage, prompt = false, empty = false, encrypted = false } = {}) {
+function wizardFixture({
+  odbcWarning = false, testMessage, prompt = false, empty = false, encrypted = false,
+  title = 'Example MS SQL', connectionPath = 'db.example.test:1433:demo', rowAfterDone = {},
+} = {}) {
   const f = createStudioFixture(), { document, globals, pkg, workflow, controller } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
   ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
@@ -42,6 +45,7 @@ function wizardFixture({ odbcWarning = false, testMessage, prompt = false, empty
   const module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: {} }, connections = module.FConnectionsNode;
   workflow.ParentNode = module;
   const actions = new Map(), edits = new Map(), clicks = [];
+  const browserReadbacks = [];
   const scenarioView = controller.FController;
   scenarioView.FDiagram = {};
   const td = el => el.getAttribute('data-tid');
@@ -59,7 +63,7 @@ function wizardFixture({ odbcWarning = false, testMessage, prompt = false, empty
   const wizardNode = { ParentNode: parent };
   const record = { data: {
     Data: parent, IconCls: 'bg-vendor-icon-mssqloledbunidacdbconnection', Group: 'MS SQL',
-    Title: 'Example MS SQL', ConnectionPath: 'db.example.test:1433:demo', ConnectionStatus: 0, GeneratedTitle: false,
+    Title: title, ConnectionPath: connectionPath, ConnectionStatus: 0, GeneratedTitle: false,
   } };
   let selection = [];
   const rows = empty ? [] : [record];
@@ -182,6 +186,7 @@ function wizardFixture({ odbcWarning = false, testMessage, prompt = false, empty
       Object.assign(saved, draft);
       record.data.ConnectionPath = saved.DatabasePath;
       record.data.Title = saved.fldLabel;
+      Object.assign(record.data, rowAfterDone);
       close();
     }, 'Готово');
     button(wizard, 'btnExecute', () => assert.fail('Unexpected activation'), 'Подключить');
@@ -259,7 +264,14 @@ function wizardFixture({ odbcWarning = false, testMessage, prompt = false, empty
     },
     async evaluateHandle(code) {
       const dispatch = runInNewContext(code, globals);
-      return { evaluate: async (fn, arg) => structuredClone(await fn(dispatch, arg)), dispose: async () => {} };
+      return {
+        async evaluate(fn, arg) {
+          const result = structuredClone(await fn(dispatch, arg));
+          browserReadbacks.push(result);
+          return result;
+        },
+        dispose: async () => {},
+      };
     },
     async waitForTimeout(ms) { tick += ms; },
     locator(selector) {
@@ -286,7 +298,7 @@ function wizardFixture({ odbcWarning = false, testMessage, prompt = false, empty
     ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() }, now: () => tick,
     execute, redactor: value => value,
   });
-  return { clicks, saved, async run(action, args = {}) {
+  return { clicks, saved, browserReadbacks, async run(action, args = {}) {
     const { connectionMsSqlOp } = await import('../lib/studio-ops/connection-mssql.mjs');
     const operationId = 'mssql-' + ++sequence;
     const input = {
@@ -314,6 +326,51 @@ test('applies a complete address after Tab and rereads the same card with the ne
   assert.equal(outcome.output.settings.connection_timeout, 0);
   assert.equal(outcome.output.connection_id, id);
   assert.equal(ui.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
+});
+
+test('confirms a timeout update by GUID with a masked existing path and title', async () => {
+  const connectionPath = 'db.example.test;demo';
+  const title = 'Example ' + connectionPath;
+  const ui = wizardFixture({ title, connectionPath });
+  const outcome = await ui.run('update', { connection_id: id, settings: { connection_timeout: 35 } });
+
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.connection_id, id);
+  assert.equal(outcome.output.applied, true);
+  assert.equal(outcome.output.settings.connection_timeout, 35);
+  assert.equal(outcome.output.settings.connection_string, '[redacted]');
+  assert.equal(outcome.output.settings.title, '[redacted]');
+  assert.ok(!JSON.stringify(outcome).includes(connectionPath));
+  assert.ok(!JSON.stringify(ui.browserReadbacks).includes(connectionPath));
+  assert.equal(ui.saved.DatabasePath, connectionPath);
+  assert.equal(ui.saved.fldLabel, title);
+  assert.equal(ui.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 2);
+  assert.equal(ui.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
+  assert.equal(outcome.output.package_saved, false);
+});
+
+test('withholds apply confirmation when the row differs from the original wizard values', async t => {
+  const connectionPath = 'db.example.test;demo';
+  const title = 'Example ' + connectionPath;
+  const differences = {
+    path: { ConnectionPath: 'db.example.test;other' },
+    title: { Title: 'Other ' + connectionPath },
+    label_mode: { GeneratedTitle: true },
+    status: { ConnectionStatus: 1 },
+    identity: { Data: { Guid: 'e0000000-0000-4000-8000-000000000002' } },
+  };
+  for (const [field, rowAfterDone] of Object.entries(differences)) {
+    await t.test(field, async () => {
+      const ui = wizardFixture({ title, connectionPath, rowAfterDone });
+      const outcome = await ui.run('update', { settings: { connection_timeout: 35 } });
+
+      assert.equal(outcome.status, 'AMBIGUOUS', JSON.stringify(outcome));
+      assert.equal(outcome.error.code, 'MSSQL_UNCONFIRMED');
+      assert.equal(outcome.cleanup_complete, true);
+      assert.equal(ui.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 1);
+      assert.equal(ui.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
+    });
+  }
 });
 
 test('requires explicit consent before repeating Done after the missing ODBC driver warning', async () => {

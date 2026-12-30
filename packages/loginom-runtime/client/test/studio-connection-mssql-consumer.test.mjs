@@ -12,7 +12,10 @@ const request = {
 const sourceId = 'reference-1';
 const address = 'db.example.test:1433:demo';
 
-function fixture({ path = address, linked = false, kind = 'import', activationFails = false } = {}) {
+function fixture({
+  path = address, linked = false, kind = 'import', activationFails = false,
+  exportFromVariable = false, exportMode = 0,
+} = {}) {
   const f = createStudioFixture();
   const { document, controller, globals, workflow } = f;
   const { prefix } = f.workspaceContext.studioWorkspace.metadata.workflowRef;
@@ -103,8 +106,10 @@ function fixture({ path = address, linked = false, kind = 'import', activationFa
           tid: base + 'pedTransactionBlockSize;ValueControl', ext: { getRawValue: () => 'Управляется скриптом' },
         });
       }
+      let exportDirty = false;
       if (kind === 'export') {
-        let manual = 0, variable = false, picked = '', picker;
+        let manual = exportMode, variable = exportFromVariable, picked = variable ? 'mode2' : '', picker;
+        let manualReadyAt = 0;
         const exportType = f.addElement(pane, 'div', { tid: base + 'pedExportType' });
         const radio = f.addElement(exportType, 'div', { tid: base + 'pedExportType;rbgExportType' });
         for (let i = 0; i < 6; i++) {
@@ -112,26 +117,36 @@ function fixture({ path = address, linked = false, kind = 'import', activationFa
             tid: radio.getAttribute('data-tid') + ';radiofield' + (i ? '-' + i : ''),
             ext: { inputValue: String(i), getValue: () => !variable && manual === i },
           });
+          const component = f.components.get(field.id);
+          Object.defineProperty(component, 'disabled', { get: () => variable || tick < manualReadyAt });
           const toggle = f.addElement(field, 'button', { tid: field.getAttribute('data-tid') + ';DisplayEl' });
-          actions.set(toggle, () => { manual = i; });
+          actions.set(toggle, () => {
+            assert.equal(component.disabled, false);
+            manual = i;
+            exportDirty = true;
+          });
         }
         const switcher = f.addElement(exportType, 'button', { tid: base + 'pedExportType;SwitchButton' });
         const variableField = f.addElement(exportType, 'div', {
           tid: base + 'pedExportType;VariableContainer;VariableControl',
           ext: { getPicker: () => ({ el: { dom: picker } }), getRawValue: () => picked },
         });
-        variableField.style.display = 'none';
+        const showSource = () => {
+          switcher.className = variable ? 'x-btn-pressed' : '';
+          variableField.style.display = variable ? '' : 'none';
+        };
+        showSource();
         const trigger = f.addElement(variableField, 'button', { tid: variableField.getAttribute('data-tid') + ';trg_picker' });
         actions.set(switcher, () => {
-          variable = true;
-          switcher.classList.add('x-btn-pressed');
-          variableField.style.display = '';
-          for (const field of radio.children) f.components.get(field.id).disabled = true;
+          variable = !variable;
+          if (!variable) manualReadyAt = tick + 160;
+          showSource();
+          exportDirty = true;
         });
         actions.set(trigger, () => {
           picker = f.addElement(wizard, 'div', { tid: variableField.getAttribute('data-tid') + ';boundlist' });
           const item = f.addElement(picker, 'div', { tid: picker.getAttribute('data-tid') + ';mode2', className: 'x-boundlist-item', text: 'mode2' });
-          actions.set(item, () => { picked = 'mode2'; picker.remove(); });
+          actions.set(item, () => { picked = 'mode2'; picker.remove(); exportDirty = true; });
         });
         f.addElement(pane, 'div', { tid: base + 'pedMaxParamSets;ValueControl', ext: { getValue: () => 1000 } });
         f.addElement(pane, 'div', { tid: base + 'pedRecordCountForCommit;ValueControl', ext: { getValue: () => 0 } });
@@ -143,10 +158,19 @@ function fixture({ path = address, linked = false, kind = 'import', activationFa
       const ignore = f.addElement(silent, 'button', { tid: base + 'pedSilentActivation;ValueControl;DisplayEl' });
       actions.set(ignore, () => { ignored = !ignored; });
       const close = f.addElement(wizard, 'button', { tid: prefix + ';WizrdMCF;btnClose' });
-      actions.set(close, () => {
+      const returnToCanvas = () => {
         wizard.remove();
         controller.Node.data.node = workflow;
         controller.FController = model;
+      };
+      actions.set(close, () => {
+        if (!exportDirty) return returnToCanvas();
+        const { mask, dialog, yesButton } = f.showCloseConfirm(wizard);
+        actions.set(yesButton, () => {
+          mask.remove();
+          dialog.remove();
+          returnToCanvas();
+        });
       });
       const owner = { FGuid: request.node_id, ParentNode: workflow, FModelNode: node };
       controller.Node.data.node = Object.assign(new globals.bg.app.WizardTreeNode(), { ParentNode: owner });
@@ -273,7 +297,31 @@ test('selects an export variable and verifies all manual export modes are disabl
   assert.equal(result.output.export.mode, null);
   assert.equal(result.output.export.variable_matches, true);
   assert.equal(result.output.export.create_table_enabled, false);
+  assert.equal(ui.steps.filter(tid => tid.endsWith(';SwitchButton')).length, 1);
 });
+
+for (const restoredMode of [2, 0]) {
+  test('inspects manual export code 0 from variable mode with restored code ' + restoredMode, async () => {
+    const ui = fixture({ kind: 'export', exportFromVariable: true, exportMode: restoredMode });
+    const args = { kind: 'export', action: 'inspect' };
+    const result = await ui.run({ ...args, export_mode: 0 });
+
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.export.mode, 0);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(result.effect_possible, false);
+    assert.deepEqual(ui.steps.filter(tid => /;SwitchButton$|;radiofield;DisplayEl$|;btnClose$|^msgbox;tlb;yes$/.test(tid))
+      .map(tid => tid.split(';').at(-1)),
+    restoredMode === 0 ? ['SwitchButton', 'btnClose', 'yes'] : ['SwitchButton', 'DisplayEl', 'btnClose', 'yes']);
+
+    const reopened = await ui.run({ ...args, export_variable: 'mode2' });
+    assert.equal(reopened.status, 'SUCCEEDED', JSON.stringify(reopened));
+    assert.equal(reopened.output.export.mode, null);
+    assert.equal(reopened.output.export.variable_matches, true);
+    assert.equal(ui.steps.filter(tid => tid.endsWith(';SwitchButton')).length, 1);
+    assert.ok(ui.steps.every(tid => !/;btnConnect$|;btnCreateTable$|;btnDone$|;btnExecute$|;btnSave(?:As)?$/.test(tid)));
+  });
+}
 
 test('switches the import mode in the draft and discards it without running SQL', async () => {
   const ui = fixture();

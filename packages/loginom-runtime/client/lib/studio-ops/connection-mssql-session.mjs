@@ -103,11 +103,7 @@ export function bindMsSql(task, runtime, bindWizard, bindList, guid, safeText, s
         connection_id: wanted, status: statuses[code], active: code === 1,
         address_matches: record.data.ConnectionPath === task.parameters.expected_address,
       };
-      if (command === 'appliedRow') {
-        const [path, title, mode] = value;
-        return record.data.ConnectionPath === path && record.data.Title === title &&
-          record.data.GeneratedTitle === (mode === 'auto') && code !== 1;
-      }
+      if (command === 'appliedRow') return code !== 1 && wizard(command, record.data);
       if (['btnTestConnection', 'btnConnect'].includes(value) &&
         (code === 1 || record.data.ConnectionPath !== task.parameters.expected_address)) return null;
       const selection = ext.GetSelectedGridRecords(view.ListView);
