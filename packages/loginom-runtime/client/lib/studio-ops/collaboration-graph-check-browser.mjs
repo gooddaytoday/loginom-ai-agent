@@ -29,8 +29,14 @@ export async function graphCheckInStudio(rt, task, poll) {
   const session = () => {
     try {
       return rt.requireSession({writable: false});
-    } catch {
-      refuse('TARGET_CHANGED', 'The prepared Studio target is no longer active. Select and prepare the intended scenario again.');
+    } catch (error) {
+      if (error.message === 'The active Studio workflow changed') {
+        refuse('TARGET_CHANGED', 'The active Studio workflow changed. Select and prepare the intended workflow again.');
+      }
+      if (error.message === 'The original Studio session is unavailable') {
+        refuse('TARGET_CHANGED', 'The original Studio session is unavailable. Check the Studio connection and active tab, then prepare the intended scenario again.');
+      }
+      throw error;
     }
   };
   const menuBackdrop = component => {
@@ -169,7 +175,7 @@ export async function graphCheckInStudio(rt, task, poll) {
       }
       const observed = rt.all('[data-tid]', canvas)
         .filter(el => shown(el) && tid(el).endsWith(';Label;Label'))
-        .map(el => el.textContent.trim());
+        .map(el => (el.innerText ?? el.textContent).trim());
       const sample = JSON.stringify(observed);
       if (sample === previousSample) return observed;
       previousSample = sample;
@@ -195,7 +201,7 @@ export async function graphCheckInStudio(rt, task, poll) {
     return {status: 'NOT_APPLIED', cleanupComplete,
       code: error.graphCheckCode ?? 'COLLABORATION_GRAPH_UNAVAILABLE',
       message: error.graphCheckCode ? error.message
-        : 'Studio could not provide an unambiguous graph observation. Check the active scenario and Packages menu before retrying.'};
+        : 'Studio could not verify the graph or its Packages menu. Close any open Packages menu, then reopen and prepare the intended scenario before retrying.'};
   }
 
   function visibleReadOnlyWarning(path) {

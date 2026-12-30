@@ -48,11 +48,13 @@ function graphFixture(options = {}) {
     events.push('open menu');
     return openMenu();
   };
-  const addLabel = (label, {hidden = false, delayed = false} = {}) => {
+  const addLabel = (label, {hidden = false, delayed = false, renderedText} = {}) => {
     const cell = {};
     nodes.push({FLabel: {FRawValue: label, FCell: cell}});
     const render = () => {
-      const drawing = f.addElement(canvas, 'g', {tid: 'MF;TF-1;Graph;' + label + ';Label;Label', text: label});
+      const tag = renderedText === undefined ? 'g' : 'div';
+      const drawing = f.addElement(canvas, tag, {tid: 'MF;TF-1;Graph;' + label + ';Label;Label', text: label});
+      if (renderedText !== undefined) drawing.innerText = renderedText;
       if (hidden) drawing.style.visibility = 'hidden';
       labels.set(cell, {text: {node: drawing}});
     };
@@ -111,6 +113,26 @@ test('compares labels by multiplicity in any order and returns missing and extra
   const empty = await f.run({operation_id: 'graph-check-3', expected_labels: []});
   assert.equal(empty.status, 'SUCCEEDED', empty.error?.message);
   assert.deepEqual(empty.output.comparison, {matches: false, missing_labels: [], extra_labels: ['A', 'B', 'B']});
+});
+
+test('distinguishes rendered line breaks from a single line and preserves repeated labels', async () => {
+  const f = graphFixture();
+  // Studio renders HTML labels in a div inside foreignObject. A<br>B has innerText A\nB and textContent AB.
+  f.addLabel('AB', {renderedText: 'A\nB'});
+  f.addLabel('AB');
+  f.addLabel('AB', {renderedText: 'A\nB'});
+  f.addLabel('Mixed  case');
+
+  const same = await f.run({expected_labels: ['A\nB', 'A\nB', 'Mixed  case', 'AB']});
+  assert.equal(same.status, 'SUCCEEDED', same.error?.message);
+  assert.deepEqual(same.output.labels, ['A\nB', 'AB', 'A\nB', 'Mixed  case']);
+  assert.deepEqual(same.output.comparison, {matches: true, missing_labels: [], extra_labels: []});
+
+  const different = await f.run({operation_id: 'graph-single-line', expected_labels: ['AB', 'AB', 'A\nB', 'mixed case']});
+  assert.equal(different.status, 'SUCCEEDED', different.error?.message);
+  assert.deepEqual(different.output.comparison, {
+    matches: false, missing_labels: ['AB', 'mixed case'], extra_labels: ['A\nB', 'Mixed  case'],
+  });
 });
 
 test('waits for native labels to render after its menu closes and accepts a ready empty draft', async () => {
@@ -189,14 +211,43 @@ test('refuses a tab change observed while the Packages menu opens and closes its
   assert.deepEqual(f.events, ['open menu', 'close menu']);
 });
 
-test('rejects invalid input and a different prepared workflow before touching Studio', async () => {
+test('distinguishes invalid input, a different prepared workflow and missing preparation before touching Studio', async () => {
   const f = graphFixture();
   const invalid = await f.run({expected_labels: ['A', 1]});
   assert.equal(invalid.error.code, 'REQUEST_REJECTED');
   assert.match(invalid.error.message, /expected_labels/);
   const wrongWorkflow = await f.run({workflow_id: 'wf-other'});
   assert.equal(wrongWorkflow.error.code, 'REQUEST_REJECTED');
-  assert.match(wrongWorkflow.error.message, /Prepare the intended Studio 7\.4\.2 scenario/);
+  assert.match(wrongWorkflow.error.message, /IDs do not match the prepared Studio scenario/);
+  assert.match(wrongWorkflow.error.message, /Use both IDs from the preparation/);
+
+  const metadata = f.workspaceContext.studioWorkspace.metadata;
+  metadata.workspaceReady = false;
+  metadata.workspacePreparation = null;
+  const unprepared = await f.run();
+  assert.equal(unprepared.error.code, 'REQUEST_REJECTED');
+  assert.match(unprepared.error.message, /No Studio scenario is prepared/);
+  assert.match(unprepared.error.message, /prepare the intended Studio 7\.4\.2 scenario/);
+  assert.deepEqual(f.events, []);
+});
+
+test('distinguishes a changed workflow from a lost Studio session before opening the menu', async () => {
+  const f = graphFixture();
+  const original = f.controller.Node.data.node;
+  f.controller.Node.data.node = {};
+  const changed = await f.run();
+  assert.equal(changed.status, 'NOT_APPLIED');
+  assert.equal(changed.error.code, 'COLLABORATION_GRAPH_TARGET_CHANGED');
+  assert.match(changed.error.message, /The active Studio workflow changed/);
+  assert.match(changed.error.message, /Select and prepare the intended workflow/);
+
+  f.controller.Node.data.node = original;
+  f.main.FMapTree.FServerConnection.Connected = false;
+  const unavailable = await f.run({operation_id: 'session-lost'});
+  assert.equal(unavailable.status, 'NOT_APPLIED');
+  assert.equal(unavailable.error.code, 'COLLABORATION_GRAPH_TARGET_CHANGED');
+  assert.match(unavailable.error.message, /The original Studio session is unavailable/);
+  assert.match(unavailable.error.message, /Check the Studio connection and active tab/);
   assert.deepEqual(f.events, []);
 });
 

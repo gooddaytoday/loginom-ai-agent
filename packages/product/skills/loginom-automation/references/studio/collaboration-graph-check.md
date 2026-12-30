@@ -2,7 +2,7 @@
 
 Use `dock_collaboration_graph_check` on a prepared, active scenario canvas in Studio 7.4.2. It works for drafts and for saved packages in writable and read-only mode. Open the intended scenario, then pass the exact `document_id` and `workflow_id` from preparation. Use a fresh `operation_id` for each new observation.
 
-Pass `expected_labels` as an array of the exact displayed captions, including each repeated caption. Comparison ignores order and preserves case and internal whitespace. Pass `[]` to expect zero visible labels or omit the field to skip comparison.
+Pass `expected_labels` as an array of the exact displayed captions, including each repeated caption. Comparison ignores order and preserves case, internal whitespace and line breaks. Use a JSON newline escape for a multi-line caption, for example `["A\nB"]`. Pass `[]` to expect zero visible labels or omit the field to skip comparison.
 
 The result includes the active tab and canvas IDs, `package_ref.path` (`null` for a draft), `package_ref.read_only`, `save_enabled`, `save_as_enabled`, `labels` and `label_count`. A read-only package can still have Save As enabled. The check opens and closes its own Packages menu and reports `package_saved: false`.
 
