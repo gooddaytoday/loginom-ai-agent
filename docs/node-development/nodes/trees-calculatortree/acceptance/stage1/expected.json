@@ -1,0 +1,157 @@
+{
+  "source": {
+    "logical_node": "OrderSource",
+    "port_kind": "tree",
+    "schema": [
+      {
+        "path": "/Order",
+        "name": "Order",
+        "label": "Order",
+        "type": "object"
+      },
+      {
+        "path": "/Order/Items",
+        "name": "Items",
+        "label": "Items",
+        "type": "object_array"
+      },
+      {
+        "path": "/Order/Items/RowID",
+        "name": "RowID",
+        "label": "RowID",
+        "type": "integer"
+      },
+      {
+        "path": "/Order/Items/Price",
+        "name": "Price",
+        "label": "Price",
+        "type": "integer"
+      },
+      {
+        "path": "/Order/Items/Qty",
+        "name": "Qty",
+        "label": "Qty",
+        "type": "integer"
+      },
+      {
+        "path": "/Order/Discount",
+        "name": "Discount",
+        "label": "Discount",
+        "type": "integer"
+      }
+    ],
+    "document": {
+      "Order": {
+        "Items": [
+          {
+            "RowID": 1,
+            "Price": 2,
+            "Qty": 3
+          },
+          {
+            "RowID": 2,
+            "Price": 5,
+            "Qty": 0
+          }
+        ],
+        "Discount": 1
+      }
+    }
+  },
+  "result": {
+    "port_kind": "tree",
+    "schema": [
+      {
+        "path": "/Order",
+        "name": "Order",
+        "label": "Order",
+        "type": "object"
+      },
+      {
+        "path": "/Order/Items",
+        "name": "Items",
+        "label": "Items",
+        "type": "object_array"
+      },
+      {
+        "path": "/Order/Items/RowID",
+        "name": "RowID",
+        "label": "RowID",
+        "type": "integer"
+      },
+      {
+        "path": "/Order/Items/Price",
+        "name": "Price",
+        "label": "Price",
+        "type": "integer"
+      },
+      {
+        "path": "/Order/Items/Qty",
+        "name": "Qty",
+        "label": "Qty",
+        "type": "integer"
+      },
+      {
+        "path": "/Order/Items/Total",
+        "name": "Total",
+        "label": "Стоимость",
+        "type": "integer"
+      },
+      {
+        "path": "/Order/Discount",
+        "name": "Discount",
+        "label": "Discount",
+        "type": "integer"
+      },
+      {
+        "path": "/Order/GrandTotal",
+        "name": "GrandTotal",
+        "label": "Итого",
+        "type": "integer"
+      }
+    ],
+    "documents": {
+      "initial": {
+        "Order": {
+          "Items": [
+            {
+              "RowID": 1,
+              "Price": 2,
+              "Qty": 3,
+              "Total": 6
+            },
+            {
+              "RowID": 2,
+              "Price": 5,
+              "Qty": 0,
+              "Total": 0
+            }
+          ],
+          "Discount": 1,
+          "GrandTotal": 6
+        }
+      },
+      "replacement": {
+        "Order": {
+          "Items": [
+            {
+              "RowID": 1,
+              "Price": 2,
+              "Qty": 4,
+              "Total": 8
+            },
+            {
+              "RowID": 2,
+              "Price": 5,
+              "Qty": 0,
+              "Total": 0
+            }
+          ],
+          "Discount": 1,
+          "GrandTotal": 8
+        }
+      }
+    }
+  },
+  "external_effects": null
+}

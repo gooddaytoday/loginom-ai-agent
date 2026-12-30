@@ -1,0 +1,39 @@
+{
+  "stage": 1,
+  "encoding": "UTF-8",
+  "line_ending": "LF",
+  "inputs": {
+    "acceptance/stage1/data/items.csv": {
+      "bytes": 28,
+      "sha256": "ed61006ea38e8160c858655d1470248580ca29fcc0ba981f4a06f41b2a24801b",
+      "delimiter": ",",
+      "decimal_separator": ".",
+      "header": true,
+      "null_marker": "?",
+      "columns": [
+        {"name": "RowID", "type": "integer"},
+        {"name": "Price", "type": "integer"},
+        {"name": "Qty", "type": "integer"}
+      ],
+      "row_order": "file",
+      "row_identity": "RowID"
+    },
+    "acceptance/stage1/data/order.json": {
+      "bytes": 73,
+      "sha256": "92b31886b5789a24dd1105200669ed270ac7f35b47de0ce6b17f92e2625bdfd9",
+      "types": {
+        "Discount": "integer",
+        "replacement.RowID": "integer",
+        "replacement.Qty": "integer"
+      }
+    }
+  },
+  "source": {
+    "logical_node": "OrderSource",
+    "port_kind": "tree",
+    "root": "Order",
+    "array": "Items",
+    "root_field_order": ["Items", "Discount"],
+    "studio_identity_status": "not_checked"
+  }
+}
