@@ -129,6 +129,29 @@ test('reads commands and live DOM tooltips for current selection in a read-only 
   }
 });
 
+test('preserves the three dots in the disabled batch mode tooltip with no selection', async () => {
+  const f = fixture();
+  const tooltip = 'Настроить режим активации узла...';
+  const mode = f.button('btnBatchMode', tooltip, {disabled:true});
+  f.button('btnActivateAll', tooltip);
+
+  const result = await f.run();
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(result.output.selection, {cell_count:0, node_ids:[]});
+  assert.equal(result.output.target, null);
+  assert.deepEqual(result.output.commands.btnBatchMode,
+    {visible:true, availability:'disabled', tooltip});
+  assert.equal(result.output.commands.btnActivateAll.tooltip, 'unknown');
+
+  mode.setAttribute('data-qtip', 'Настроить режим активации узла');
+  assert.equal((await f.run()).output.commands.btnBatchMode.tooltip, 'Настроить режим активации узла');
+
+  mode.setAttribute('data-qtip', tooltip + ' (F9)');
+  assert.equal((await f.run()).output.commands.btnBatchMode.tooltip, 'unknown');
+});
+
 test('observes an exact target independently of the selected node', async () => {
   const f = fixture();
   const selected = f.addNode('node-a', 'SameLabel', 100, '#71b1e4');

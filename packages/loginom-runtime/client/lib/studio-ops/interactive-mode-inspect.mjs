@@ -121,7 +121,8 @@ function inspectSurface(rt, task, surface, commandState, readNode, tooltips) {
     const tips = visible
       ? [element, ...rt.all('[data-qtip]', element)]
         .map(el => el.getAttribute('data-qtip')?.replace(/\s+/gu, ' ').trim())
-        .filter(tip => labels.some(label => tip === label || tip === label + ' (F9)'))
+        .filter(tip => (name === 'btnBatchMode' && tip === 'Настроить режим активации узла...')
+          || labels.some(label => tip === label || tip === label + ' (F9)'))
       : [];
     const distinctTips = new Set(tips);
     return [name, {visible, availability:commandState(visible ? element : null, cmp),
