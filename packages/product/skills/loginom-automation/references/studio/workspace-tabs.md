@@ -1,6 +1,6 @@
 # Workspace tabs
 
-Use `dock_workspace_tabs` in a prepared Studio 7.4.2 document. Pass its `document_id` and its current prepared `workflow_id` when one exists. A package page prepared through a Share URL may have no workflow reference. Use a fresh `operation_id` for each step. After a successful action, its `observation_id` can authorize the next step. Read again after an external action or a stale observation.
+Use `dock_workspace_tabs` in a prepared Studio 7.4.2 document. Pass `document_id` and the current `workflow_id` if available. Share URL package pages may lack a workflow. Use a fresh `operation_id` each step. A successful action's `observation_id` can authorize the next step. Read again after an external action or stale observation.
 
 ## Read and navigate
 
@@ -15,7 +15,8 @@ Only `inspect` runs without `observation_id`. Movement and close operations stop
 
 ## Home and Packages
 
-- On active Home, use `home_create_draft`, `home_open_file` with an assigned `package_path`, or `home_dialog_cancel` with `dialog: "create" | "open"`. Pass `modifier: "plain" | "ctrl"`. Ctrl retains Home behind the scenario on success. Use `dock_prepare` for a managed draft intended for editing and saving.
+- On active Home, use `home_create_draft`, `home_open_file` with an assigned `package_path`, or `home_dialog_cancel` with `dialog: "create" | "open"`. Use `modifier: "plain" | "ctrl"`. Ctrl keeps Home behind the scenario. Use `dock_prepare` to edit and save a managed draft.
+- In Studio 7.4.2, closing Home with other tabs open can leave a new draft inactive. Dock stops with `WORKSPACE_HOME_OPEN_SCOPE_CHANGED`. Run `inspect`, then `select` it.
 - `inspect` returns `recent` for the assigned packages directory on Home. Use its exact `row_id` (the row's `id`) and `package_path` with `recent_open`. Use `plain`, `ctrl`, `middle` or `context` as `modifier`. Ctrl and middle retain Home. A failed Ctrl opening can affect the next ordinary opening (E020). For a verified file refusal, Dock chooses «Нет» and returns `FAILED` with `cleanup_complete: true`. Inspect again to continue.
 - `recent_remove` takes the same row ID and path. It verifies all other history rows and compares the existing file's bytes and metadata up to 8 MiB.
 - `packages` opens the Packages list in the navigator with `modifier: "plain" | "ctrl"`. An active list returns `package_list` with owners, selected IDs and command availability. `package_list_activate` takes an observed `row_id` and `gesture: "double_click" | "enter" | "ctrl_enter" | "alt_enter" | "shift_enter"`. A modified Enter keeps the list active.

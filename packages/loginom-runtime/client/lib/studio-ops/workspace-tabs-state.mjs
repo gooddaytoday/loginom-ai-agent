@@ -151,7 +151,7 @@ export function workspaceTabsState(ui, task) {
         && active === el.classList.contains('x-tab-active'),
       'WORKSPACE_TAB_CARD_UNVERIFIED');
       const cardItems = allTid(cardEl);
-      const observedForms = ['HomePage', 'About', 'PackagesListForm', 'FileStorageForm'];
+      const observedForms = ['HomePage', 'About', 'PackagesListForm', 'PackageListForm', 'ListViewForm', 'FileStorageForm'];
       const form = model?.FView?.el?.dom ?? model?.View?.el?.dom
         ?? one(cardItems.filter(e => observedForms.some(name => tid(e) === cardTid + ';' + name)));
       const formTid = form && cardEl.contains(form) && tid(form)?.startsWith(cardTid + ';') ? tid(form) : null;

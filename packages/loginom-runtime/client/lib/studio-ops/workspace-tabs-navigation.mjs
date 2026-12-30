@@ -207,15 +207,17 @@ export async function navigateWorkspaceTabs(ctx) {
     dispatch(() => button.click());
     return wait(next => {
       const code = 'WORKSPACE_HISTORY_SCOPE_CHANGED';
-      need(next.root === before.root && state.sameCard(active, next.active) && next.active.pkg === active.pkg
+      need(next.root === before.root && state.sameCard(active, next.active)
+        && (!next.active.pkg || !active.pkg || next.active.pkg === active.pkg)
         && samePackages(before, next) && (next.hash === before.hash || !next.hash)
         && sameList(before.entries, next.entries, (a, b) => a === active ? b === next.active : sameEntry(a, b)), code);
       const formTid = next.active.output.form_tid;
+      const validForm = !!formTid && formTid.startsWith(prefix + ';') && !formTid.includes(';WizrdMCF');
       const quiet = state.quiet(next, state.maskRoots(active, next.active), code);
-      need(formTid === active.output.form_tid || formTid === null && !quiet, code);
+      need(validForm || formTid === null && !quiet, code);
       const reached = expectedPath ? JSON.stringify(next.active.output.navigation_path) === JSON.stringify(expectedPath)
         : !sameEntry(active, {...next.active, form: active.form});
-      return quiet && formTid === active.output.form_tid && reached;
+      return quiet && validForm && reached;
     }, 'WORKSPACE_HISTORY_UNCONFIRMED');
   }
   if (input.command === 'scroll') {

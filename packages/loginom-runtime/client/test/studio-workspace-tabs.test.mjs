@@ -1002,7 +1002,89 @@ test('Studio Back follows the active card history without switching tabs', async
   assert.equal(result.output.tabs[0].navigation_path.at(-1).label, 'demo');
 });
 
-test('a breadcrumb click follows the observed ancestor in the same card', async () => {
+test('Studio Up follows the scenario, module, package and Packages list in one card', async () => {
+  const f = workspaceFixture();
+  f.addTab('', 'Начало', 'homepage');
+  const card = f.card.el.dom;
+  const prefix = 'MF;TF-1';
+  const nav = f.addElement(card, 'div', {tid: prefix + ';NavigationBar', ext: {}});
+  const up = f.addElement(nav, 'button', {tid: prefix + ';up', ext: {}});
+  const labels = ['Сервер', 'Пакеты', 'demo', 'Модуль1', 'Сценарий'];
+  const scenario = card.querySelectorAll('[data-tid="MF;TF-1;cnrNaviMode;b.s_Сценарий"]')[0];
+  scenario.remove();
+  const crumbs = labels.slice(0, -1).map(label =>
+    f.addElement(card, 'span', {tid: prefix + ';cnrNaviMode;b.s_' + label, text: label}));
+  card.appendChild(scenario);
+  crumbs.push(scenario);
+  const module = {ParentNode: f.pkg};
+  f.workflow.ParentNode = module;
+  const icon = f.tab.querySelectorAll('.maptree-icon-workflow')[0];
+  let form = cardForm(f.card);
+  let observed = await invoke(f, 'inspect');
+  assert.equal(observed.status, 'SUCCEEDED', JSON.stringify(observed.error));
+  assert.deepEqual(observed.output.tabs[0].navigation_path.map(crumb => crumb.label), labels);
+
+  for (const [formName, iconName, node] of [
+    ['ListViewForm', 'modelunit', module],
+    ['PackageListForm', 'package', f.pkg],
+    ['PackagesListForm', 'packages', null],
+  ]) {
+    up.click = () => {
+      form.remove();
+      form = f.addElement(card, 'div', {tid: prefix + ';' + formName});
+      delete f.controller.FController.FView;
+      f.controller.Node.data.node = node;
+      icon.setAttribute('class', 'maptree-icon-' + iconName);
+      crumbs.pop().remove();
+    };
+    observed = await invoke(f, 'history', {
+      operation_id: 'up-' + formName, observation_id: observed.output.observation_id, direction: 'up',
+    });
+    assert.equal(observed.status, 'SUCCEEDED', JSON.stringify(observed.error));
+    assert.equal(observed.output.active_tab_tid, scenarioTid);
+    const active = observed.output.tabs.find(tab => tab.active);
+    assert.equal(active.form_tid, prefix + ';' + formName);
+    assert.equal(active.package_index, node ? 0 : null);
+    assert.deepEqual(active.navigation_path.map(crumb => crumb.label), labels.slice(0, crumbs.length));
+  }
+});
+
+test('Studio Up stops on an out-of-scope package or form', async t => {
+  for (const change of ['wizard', 'different package', 'missing form after mask']) {
+    await t.test(change, async () => {
+      const f = workspaceFixture();
+      const card = f.card.el.dom;
+      const nav = f.addElement(card, 'div', {tid: 'MF;TF-1;NavigationBar', ext: {}});
+      const up = f.addElement(nav, 'button', {tid: 'MF;TF-1;up', ext: {}});
+      const other = new f.globals.bg.app.PackageTreeNode();
+      f.main.FMapTree.PackageNodes = {Count: 2, Items: index => [f.pkg, other][index]};
+      let polls = 0;
+      f.globals.setTimeout = resume => {
+        polls++;
+        card.classList.remove('bg-mask-message');
+        queueMicrotask(resume);
+      };
+      up.click = () => {
+        if (change === 'different package') {
+          f.controller.Node.data.node = other;
+          return;
+        }
+        cardForm(f.card).remove();
+        if (change === 'wizard') {
+          f.controller.FController.FView.el.dom = f.addElement(card, 'div', {tid: 'MF;TF-1;WizrdMCF'});
+        } else {
+          card.classList.add('bg-mask-message');
+        }
+      };
+      const result = await workspaceTransition(f, 'history', {direction: 'up'});
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result.error));
+      assert.equal(result.error.code, 'WORKSPACE_HISTORY_SCOPE_CHANGED');
+      assert.equal(polls, change === 'missing form after mask' ? 1 : 0);
+    });
+  }
+});
+
+test('a breadcrumb click follows the observed ancestor into its form in the same card', async () => {
   const f = workspaceFixture();
   const card = f.card.el.dom;
   const scenario = card.querySelectorAll('[data-tid="MF;TF-1;cnrNaviMode;b.s_Сценарий"]')[0];
@@ -1012,12 +1094,15 @@ test('a breadcrumb click follows the observed ancestor in the same card', async 
   card.appendChild(scenario);
   crumb.click = () => {
     f.controller.Node.data.node = f.pkg;
+    cardForm(f.card).remove();
+    f.controller.FController.FView.el.dom = f.addElement(card, 'div', {tid: 'MF;TF-1;PackageListForm'});
     scenario.remove();
   };
   const first = await invoke(f, 'inspect');
   const result = await invoke(f, 'breadcrumb', {observation_id: first.output.observation_id, crumb_tid: crumbTid});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.active_tab_tid, scenarioTid);
+  assert.equal(result.output.tabs[0].form_tid, 'MF;TF-1;PackageListForm');
   assert.deepEqual(result.output.tabs[0].navigation_path, [{tid: crumbTid, label: 'demo'}]);
 });
 
