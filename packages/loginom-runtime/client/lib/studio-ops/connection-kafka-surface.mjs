@@ -1,0 +1,307 @@
+export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedPropertyFn, safePath, guard, binding, secrets) {
+  const ui = runtime(task);
+  const original = ui.requireSession();
+  const { workflow, card, prefix, pkg, prep, app, conn, main, owner, tab } = original;
+  const module = workflow?.ParentNode, connections = module?.FConnectionsNode, packageFile = pkg.PackageFileName;
+  ui.need(connections && module.FWorkflowNode === workflow && module.ParentNode === pkg &&
+    original.model?.FDiagram?.FIsSubmodel !== true, 'KAFKA_ROOT_REQUIRED');
+  const ext = globalThis.bg.ext;
+  const listTid = prefix + ';ConnectionsViewWizard';
+  const wizardTid = prefix + ';WizardModelConnectionForm';
+  const innerTid = wizardTid + ';KafkaConnectionWizard';
+  const vendor = listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы';
+  const icon = 'bg-vendor-icon-kafkaconnection';
+  const exact = (tid, root = document) => ui.inside(root, tid);
+  const suffix = (root, end) => root && ui.one(ui.all('[data-tid]', root)
+    .filter(el => el.getAttribute('data-tid')?.endsWith(end)));
+  const select = (el, cmp = ui.native(el)) => {
+    if (!ui.visible(el) || el.disabled || el.readOnly || cmp?.readOnly || cmp?.disabled ||
+        el.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]')) return null;
+    const tid = el.getAttribute('data-tid');
+    return el.id ? '#' + CSS.escape(el.id) + ':visible'
+      : tid && exact(tid) === el ? '[data-tid=' + JSON.stringify(tid) + ']:visible' : null;
+  };
+  const nav = binding(task, runtime, guid, () => true, { label: 'Title', path: 'ConnectionPath', group: 'Group' }, () => null);
+  const bindForm = formFor(ui, spec, select, (name, value) => allowedPropertyFn(name, value, safePath));
+  const id = async model => guid(await model?.Guid) ?? guid(await model?.FConnectionNode?.Guid);
+  const samePairs = (a, b) => a && b && a.length === b.length &&
+    a.every((pair, i) => pair[0] === b[i][0] && pair[1] === b[i][1]);
+  const sameForm = (a, b) => a && b && samePairs(a.params, b.params) &&
+    Object.keys(a.values).every(name => a.values[name] === b.values[name]);
+  let target, dragBaseline, submission, gridMenuArmed, fileField, previousFilePath, otherFile, savedDraft, listDraft, initialForm, gridBefore, gridRecords, enteredPassword;
+
+  function checkSession() {
+    ui.need(Date.now() < task.deadline && location.origin === task.origin && location.pathname === task.pathname &&
+      globalThis.bg.app === app && app.Version === task.build && globalThis.__loginomDockPreparationV1 === prep &&
+      prep.document === document && prep.receipts.get(task.sourceOperation) === original.prepare &&
+      original.prepare.packageNode === pkg && !prep.stepActivation && !prep.connectionGuard?.get(task.sessionId)?.pending &&
+      ![...prep.receipts.values()].some(entry => entry.restore?.pending || entry.restore?.replaced) &&
+      main.Items.Workspace.getActiveTab() === card && ui.visible(tab) && card.tab?.el?.dom === tab &&
+      tab.classList.contains('x-tab-active') && pkg.ReadOnly === false && pkg.PackageFileName === packageFile &&
+      main.FReconnecting !== true && main.FMapTree.FServerConnection === conn &&
+      conn.Connected === true && conn.UserName === task.account && conn.Session === owner.nativeSession &&
+      conn.FRemoteSession === owner.remote && conn.FSession === owner.local, 'KAFKA_SESSION_CHANGED');
+  }
+
+  return async (command, value) => {
+    checkSession();
+    const controller = card.Controller, active = controller?.Node?.data?.node, view = controller?.FController;
+    const parent = active?.ParentNode;
+    const sameView = () => controller === card.Controller && controller.Node?.data?.node === active &&
+      controller.FController === view;
+    const wizardId = parent?.ParentNode === connections && view?.FModelNode === parent.FConnectionNode
+      ? await id(parent) : null;
+    if (!sameView()) return null;
+    if (!target && dragBaseline && wizardId && !dragBaseline.includes(wizardId) &&
+        exact(innerTid, exact(wizardTid))) target = wizardId;
+    const wizard = target && wizardId === target ? exact(wizardTid) : null;
+    const inner = wizard && exact(innerTid, wizard);
+    const root = view?.FView?.el?.dom;
+    const where = active === workflow ? 'scenario' : active === module ? 'module'
+      : active === connections && view?.constructor?.name === 'ConnectionsViewWizard' ? 'list'
+      : inner ? 'wizard' : null;
+    const overlay = ui.classifyOverlays({ ownedWizard: wizard });
+    const blocks = el => ![document.body, wizard, inner, root].includes(el) ||
+      !el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
+    const quiet = !overlay.foreignDialogs.length && !overlay.menus.length && !overlay.blockingMasks.some(blocks);
+    const form = inner && bindForm(inner, innerTid, wizard, blocks);
+    if (command === 'where') return where;
+    if (command === 'quiet') return quiet;
+    if (command === 'dragCard' && form && quiet && dragBaseline) return target;
+    if (command === 'busy') return overlay.blockingMasks.some(el => el.matches('.x-mask-msg'));
+    if (command === 'target' && where === 'list' && quiet) {
+      target = value;
+      return true;
+    }
+
+    const normal = globalThis.Ext.Msg, error = ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
+    const [dialog] = overlay.dialogs;
+    const box = ui.native(dialog);
+    const front = globalThis.Ext.WindowManager?.getActive?.()?.el?.dom;
+    const modalOverlay = dialog && ui.classifyOverlays({ ownedWizard: wizard, expectedModal: dialog });
+    const modalReady = overlay.dialogs.length === 1 && (!front || front === dialog) &&
+      !modalOverlay.foreignDialogs.length && !modalOverlay.menus.length &&
+      modalOverlay.blockingMasks.every(el => !blocks(el) || el.matches('.x-mask-msg'));
+    const freshNormal = modalReady && box && box === normal && submission && box.cfg !== submission.normal;
+    const freshError = modalReady && box && box === error && submission && box.cfg !== submission.error;
+    const pending = submission?.command;
+    const message = () => ui.text(box?.msg?.el?.dom ?? suffix(dialog, ';cnt;cnt;cmp') ?? suffix(dialog, ';cnt;cnt') ?? dialog);
+    const testPassed = freshNormal && pending === 'test' &&
+      ['Тестирование соединения', 'Loginom ' + task.build].includes(box.cfg?.title ?? box.title) &&
+      message() === 'Тестирование соединения прошло успешно';
+    const response = testPassed ? { test_passed: true }
+      : freshError && ['test', 'connect', 'disconnect', 'apply'].includes(pending) ? {
+        diagnostic: (message() + ' ' + ui.text(dialog)).includes('Не удалось подключится к кластеру Kafka')
+          ? 'KAFKA_TRANSPORT_ERROR' : 'KAFKA_STUDIO_REJECTED',
+      } : null;
+    const button = (name, caption) => {
+      const el = suffix(dialog, ';tlb;' + name);
+      return /^msgbox(?:-\d+)?;tlb;/.test(el?.getAttribute('data-tid') ?? '') &&
+        ui.text(el) === caption && select(el);
+    };
+
+    if (pending === 'configure' && where === 'list' && freshNormal &&
+        message().includes('Настройка узла приведет к его деактивации.')) {
+      if (command === 'deactivateYes' && task.parameters.allow_deactivate) return button('yes', 'Да');
+      if (command === 'deactivateNo') return button('cancel', 'Нет') || button('no', 'Нет');
+    }
+    if (command === 'result') return response;
+    if (command === 'resultOK') return response && button('ok', 'OK');
+    if ((command === 'closeYes' || command === 'closeNo') && freshNormal && pending === 'close' && wizard) {
+      const close = ui.findCloseConfirmDialog({ prep, ownedWizard: wizard });
+      if (close?.dialog !== dialog && message() !== 'Вы действительно хотите закрыть мастер настройки?') return null;
+      if (command === 'closeYes') return close ? select(close.yesButton) : button('yes', 'Да');
+      return button('no', 'Нет');
+    }
+
+    if (pending === 'gridClear' && freshNormal && form &&
+        (box.cfg?.title ?? box.title) === 'Удаление' &&
+        message() === 'Вы действительно хотите удалить все параметры?') {
+      if (command === 'gridClearYes') return button('yes', 'Да');
+      if (command === 'gridClearNo') return button('no', 'Нет');
+    }
+    const gridMenu = overlay.menus[0];
+    const menuReady = gridMenuArmed && form && overlay.menus.length === 1 &&
+      !overlay.foreignDialogs.length && !overlay.blockingMasks.some(blocks);
+    const menuClear = menuReady && select(suffix(gridMenu, ';btnDeleteAll'));
+    if (command === 'gridMenuClear') return menuClear;
+    if (command === 'gridMenuDelete') {
+      return menuReady && form.selectedIndexes(value) && select(suffix(gridMenu, ';btnDelete'));
+    }
+    if (command === 'arm' && value === 'gridClear' && menuClear) {
+      gridMenuArmed = false;
+      submission = { command: value, normal: normal?.cfg, error: error?.cfg };
+      return true;
+    }
+
+    const file = fileField && modalReady && dialog === exact('OpenDialogForm') &&
+      box?.$className === 'bg.filedialog.view.OpenDialogForm' && box.modal === true ? dialog : null;
+    if (file && command === 'fileName') return select(ui.native(exact('OpenDialogForm;edtFileName', file))?.inputEl?.dom);
+    if (file && ['fileOpen', 'fileCancel'].includes(command)) {
+      return select(exact('OpenDialogForm;' + (command === 'fileOpen' ? 'btnOpen' : 'btnCancel'), file));
+    }
+    if (command === 'option' && form) return form.control(['option', ...value]);
+    const editorElement = ui.one(ui.all('.x-grid-editor'));
+    if (form && quiet && editorElement && command === 'gridEditor') {
+      return select(ui.one(ui.all('input[type="text"]', editorElement)));
+    }
+    if (!quiet || (form && editorElement)) return null;
+
+    if (command === 'arm') {
+      if (value === 'gridMenu') gridMenuArmed = true;
+      if (value === 'configure') enteredPassword = undefined;
+      if (['test', 'connect', 'apply'].includes(value)) {
+        const problem = form ? form.submitError(guard, enteredPassword, value)
+          : listDraft && listDraft.id === target && listDraft.passwordUnneeded && !listDraft.state.blockedProperties &&
+              listDraft.state.values.brokers.trim() && (value !== 'apply') ? null : 'KAFKA_FORM_UNAVAILABLE';
+        if (problem) throw Error(problem);
+      }
+      submission = { command: value, normal: normal?.cfg, error: error?.cfg };
+      return true;
+    }
+    if (form) {
+      if (command === 'input' || command === 'picker') return form.control([command, value]);
+      if (['resetTitle', 'test'].includes(command)) return form.control([command]);
+      if (['apply', 'connect', 'close'].includes(command)) {
+        const name = { apply: 'btnDone', connect: 'btnExecute', close: 'btnClose' }[command];
+        return select(exact(wizardTid + ';' + name, wizard));
+      }
+      if (command === 'matches') return form.read(value[0]) === value[1];
+      if (command === 'authoredSecret') {
+        const input = form.secretInput(value);
+        const wanted = secrets[value] ?? '';
+        if (!input || input.value !== wanted) return false;
+        if (value === 'password') enteredPassword = wanted || undefined;
+        return true;
+      }
+      if (command === 'fileField') {
+        fileField = value;
+        previousFilePath = form.read(value);
+        const other = value === 'cert_path' ? 'key_path' : 'cert_path';
+        otherFile = [other, form.read(other)];
+        return typeof previousFilePath === 'string' && typeof otherFile[1] === 'string';
+      }
+      if (command === 'fileApplied') {
+        if (fileField !== value[0] || form.read(value[0]) !== (value[1] ?? previousFilePath) ||
+            form.read(otherFile?.[0]) !== otherFile?.[1]) return false;
+        fileField = null;
+        return true;
+      }
+      const state = form.snapshot();
+      if (command === 'snapshot' && state) {
+        const { protocol, mechanism, label_mode, brokers, username, cert_path, key_path, comment } = state.values;
+        if (value === 'initial') initialForm = state;
+        if (value === 'draft') savedDraft = state;
+        if (value === 'list') {
+          if (protocol.startsWith('SASL')) throw Error('KAFKA_SASL_INCOMPLETE');
+          listDraft = { id: target, state, passwordUnneeded: true };
+        }
+        if (value === 'applied' && !sameForm(savedDraft, state)) return null;
+        if (value === 'discarded' && !sameForm(initialForm, state)) return null;
+        return {
+          protocol, mechanism, label_mode, brokers_set: Boolean(brokers.trim()), username_set: Boolean(username.trim()),
+          cert_configured: Boolean(cert_path), key_configured: Boolean(key_path), comment_set: Boolean(comment),
+          property_count: state.params.length, blocked_properties: state.blockedProperties,
+        };
+      }
+      if (command === 'autoTitle') {
+        const brokers = form.read('brokers');
+        return form.read('label_mode') !== 'auto' ||
+          (typeof brokers === 'string' && (brokers ? form.read('title')?.includes(brokers) : form.read('title') === 'Kafka'));
+      }
+      if (command === 'gridCount') return form.params?.length;
+      if (command === 'gridBefore') {
+        gridBefore = form.params;
+        gridRecords = form.records;
+        return Array.isArray(gridBefore);
+      }
+      if (command === 'gridCheck' && gridBefore && form.params) {
+        if (value.action === 'clear') return form.params.length === 0;
+        const expected = gridBefore.slice();
+        if (value.action === 'add') {
+          if (form.params.length !== gridBefore.length + 1) return false;
+          if (!value.written) return samePairs(expected, form.params.slice(0, -1)) &&
+            /^param\d+$/.test(form.params.at(-1)?.[0]);
+          expected.push([value.name, value.value]);
+        }
+        if (value.action === 'edit' && !value.discard) expected[value.index] = [value.name, value.value];
+        if (value.action === 'delete') expected.splice(value.index, 1);
+        if (value.action === 'delete_selected') {
+          return samePairs(expected.filter((_, i) => !value.indices.includes(i)), form.params);
+        }
+        if (value.action === 'move') {
+          const destination = value.index + (value.direction === 'up' ? -1 : 1);
+          if (form.records[destination] !== gridRecords[value.index]) return false;
+          const [row] = expected.splice(value.index, 1);
+          expected.splice(destination, 0, row);
+        }
+        return samePairs(expected, form.params);
+      }
+      if (command === 'findCA') {
+        const indexes = form.params?.flatMap(([name], i) => name === 'ssl.ca.location' ? [i] : []);
+        if (indexes?.length > 1) throw Error('KAFKA_PROPERTY_BLOCKED');
+        return indexes ? { index: indexes[0] ?? null } : null;
+      }
+      if (command.startsWith('grid')) return form.control([command, ...(value ?? [])]);
+      return null;
+    }
+
+    if (['crumb', 'navigator', 'navigatorRow', 'tile'].includes(command) && where) return nav(command, value);
+    if (where !== 'list' || !ui.visible(root)) return null;
+    const store = ext.GetStoreSource?.(view.Store) ?? view.Store;
+    const inspected = ui.readCompleteStoreRows(store);
+    const range = store?.getRange?.();
+    const records = inspected.complete ? inspected.items : inspected.reason === 'store_not_loaded' &&
+      store?.isLoaded === undefined && store?.loadCount === undefined && store?.complete === undefined &&
+      Array.isArray(range) && range.length === store?.getCount?.() && range.length <= 200 &&
+      !(store.getTotalCount?.() > range.length) && !store.isFiltered?.() ? range : null;
+    if (!records) return null;
+    const kafka = records.filter(record => record.data?.IconCls === icon && record.data.Group === 'Kafka');
+    const ids = await Promise.all(kafka.map(record => id(record.data.Data)));
+    checkSession();
+    const refreshed = store?.getRange?.();
+    const fresh = ui.classifyOverlays();
+    if (!sameView() || fresh.foreignDialogs.length || fresh.menus.length || fresh.blockingMasks.some(blocks) || !ids.every(Boolean) ||
+        new Set(ids).size !== ids.length || refreshed?.length !== records.length ||
+        !records.every((record, i) => refreshed[i] === record)) return null;
+    const rows = kafka.map(({ data }, i) => ({
+      connection_id: ids[i], status: spec.statuses[data.ConnectionStatus],
+      blank: data.Title === 'Kafka' && data.ConnectionPath === '' && data.GeneratedTitle === true && data.ConnectionStatus === 0,
+    }));
+    if (rows.some(row => !row.status)) return null;
+    if (command === 'rows') return { total: records.length, rows };
+    if (command === 'dragArm' && task.parameters.create_via === 'drag' && records.length < 200) {
+      dragBaseline = ids;
+      return true;
+    }
+    if (command === 'vendorDrop') return select(exact(listTid + ';cntTile;ListView', root));
+    if (command === 'vendor' && records.length < 200) {
+      const el = exact(vendor + '>Kafka;TreeText', root);
+      return ui.text(el) === 'Kafka' && select(el);
+    }
+    if (command === 'vendorExpand') return select(exact(vendor + ';TreeExpander', root));
+    if (command === 'showVendors' && !exact(listTid + ';pnlConnectionsTree', root)) {
+      return select(exact(listTid + ';tbrActions;btnShowVendors', root));
+    }
+    const index = ids.indexOf(target);
+    const record = kafka[index];
+    if (!record) return null;
+    const data = record.data;
+    const expected = value === 'list' ? listDraft?.state : savedDraft;
+    if (command === 'rowMatches') {
+      return expected && data.ConnectionPath === expected.values.brokers && data.Title === expected.values.title &&
+        data.GeneratedTitle === (expected.values.label_mode === 'auto') && (data.LongDesc ?? '') === expected.values.comment;
+    }
+    const list = view.ListView, render = list?.getView?.() ?? list, element = render?.getNode?.(record);
+    if (command === 'row') return root.contains(element) && render.getRecord?.(element) === record && select(element);
+    const name = { open: 'btnConfigConnection', listTest: 'btnTestConnection', listConnect: 'btnConnect' }[command];
+    if (!name) return null;
+    const selected = ext.GetSelectedGridRecords?.(list);
+    const activeStatus = rows[index].status === 'on';
+    if (selected?.length !== 1 || selected[0] !== record ||
+        (command !== 'listConnect' && activeStatus &&
+          !(command === 'open' && task.parameters.allow_deactivate)) ||
+        (command === 'listConnect' && activeStatus !== (task.parameters.action === 'disconnect'))) return null;
+    return select(exact(listTid + ';tbrActions;' + name, root));
+  };
+}

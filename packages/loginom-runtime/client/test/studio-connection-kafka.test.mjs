@@ -1,0 +1,545 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { createActionRuntime } from '../lib/executor.mjs';
+import { createRedactor } from '../lib/redact.mjs';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+const request = {
+  operation_id: 'kafka', document_id: 'doc-1', workflow_id: 'wf-1', action: 'update',
+  connection_id: '{11111111-1111-4111-8111-111111111111}',
+};
+const kafka = () => findStudioOp('dock_connection_kafka');
+
+test('Kafka rejects literal credentials and security overrides before browser admission', () => {
+  const { workspaceContext } = createStudioFixture();
+  const op = kafka();
+  assert.ok(op, 'Kafka must be registered in the connections-services domain');
+  const settings = { protocol: 'SASL_SSL', username: 'test-user', password_ref: { env: 'LOGINOM_KAFKA_SECRET_TEST' } };
+  const admitted = op.prepare({ ...request, settings }, workspaceContext);
+  assert.deepEqual(admitted.parameters, {
+    document_id: request.document_id, workflow_id: request.workflow_id, action: request.action,
+  });
+  assert.deepEqual(admitted.browserTask.parameters.settings, settings);
+  assert.throws(() => op.prepare({ ...request, settings: { ...settings, password: 'synthetic-only' } }, workspaceContext),
+    /KAFKA_INVALID_ARGUMENTS/);
+  for (const name of ['security.protocol', 'SASL.PASSWORD', ' bootstrap.servers ', 'ssl.key.location']) {
+    assert.throws(() => op.prepare({
+      ...request, properties: [{ action: 'add', name, value: 'sample' }],
+    }, workspaceContext), /KAFKA_PROPERTY_BLOCKED/);
+  }
+});
+
+test('both SASL modes require an independently entered password and a nonblank username', async () => {
+  const { kafkaSubmissionError } = await import('../lib/studio-ops/connection-kafka-form.mjs');
+  for (const protocol of ['SASL_PLAINTEXT', 'SASL_SSL']) {
+    const draft = { protocol, username: 'test-user', password: 'synthetic-only', brokers: 'kafka.example.invalid:9092', blockedProperties: false };
+    for (const command of ['apply', 'test', 'connect']) {
+      assert.equal(kafkaSubmissionError({ ...draft, username: ' ' }, 'synthetic-only', command), 'KAFKA_SASL_INCOMPLETE');
+      for (const placeholder of ['', '********', String.fromCharCode(27).repeat(8), 'synthetic-only']) {
+        assert.equal(kafkaSubmissionError({ ...draft, password: placeholder }, undefined, command), 'KAFKA_SASL_INCOMPLETE');
+      }
+      assert.equal(kafkaSubmissionError(draft, 'synthetic-only', command), null);
+      assert.equal(kafkaSubmissionError({ ...draft, blockedProperties: true }, 'synthetic-only', command), 'KAFKA_PROPERTY_BLOCKED');
+    }
+  }
+});
+
+test('double-click creates a blank card and drag opens the newly added card', async () => {
+  for (const create_via of ['double_click', 'drag']) {
+    const fixture = kafkaFixture();
+    const receipt = await fixture.run('create', { create_via, settings: {
+      brokers: 'new-broker.example.invalid:9092', comment: 'new draft', label_mode: 'manual', title: 'New Kafka',
+    } });
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+    assert.notEqual(receipt.output.connection_id, request.connection_id.replace(/[{}]/g, ''));
+    assert.equal(fixture.cards.length, 2);
+    assert.equal(fixture.cards[0].stored.comment, '');
+    assert.equal(fixture.cards[1].stored.comment, 'new draft');
+  }
+});
+
+test('editing an active Kafka card requires explicit deactivation permission', async () => {
+  const fixture = kafkaFixture({}, { active: true });
+  const denied = await fixture.run('update', { settings: { comment: 'proposed' } });
+  assert.equal(denied.error.code, 'KAFKA_ACTIVE_CARD');
+  assert.equal(fixture.cards[0].data.ConnectionStatus, 1);
+  const updated = await fixture.run('update', { allow_deactivate: true, settings: { comment: 'accepted' } });
+  assert.equal(updated.status, 'SUCCEEDED', JSON.stringify(updated));
+  assert.equal(updated.output.deactivated_for_edit, true);
+  assert.equal(updated.output.connected, false);
+  assert.equal(fixture.cards[0].stored.comment, 'accepted');
+});
+
+test('existing SASL card with masked credentials cannot be applied, tested or connected', async () => {
+  const fixture = kafkaFixture({ protocol: 3, username: 'test-user' });
+  for (const action of ['update', 'test', 'connect']) {
+    const receipt = await fixture.run(action, { settings: { comment: 'trial' } });
+    assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt));
+    assert.equal(receipt.error.code, 'KAFKA_SASL_INCOMPLETE');
+    assert.equal(receipt.cleanup_complete, true);
+    assert.deepEqual(fixture.submissions, []);
+    assert.equal(fixture.stored().comment, '');
+  }
+});
+
+test('clearing only the SASL password can apply after switching to SSL', async () => {
+  const fixture = kafkaFixture({ protocol: 3, username: 'test-user', password: 'stored-sasl-fixture',
+    key_password: 'stored-key-fixture' });
+  const result = await fixture.run('update', { settings: { protocol: 'SSL', clear_password: true } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(fixture.stored().protocol, 2);
+  assert.equal(fixture.stored().password, '');
+  assert.equal(fixture.stored().key_password, 'stored-key-fixture');
+  assert.doesNotMatch(JSON.stringify(result), /stored-(?:sasl|key)-fixture/);
+});
+
+test('each indirect password reaches its own enabled editor and stays out of receipts', async t => {
+  const saslRef = 'LOGINOM_KAFKA_SECRET_SASL_FIXTURE';
+  const keyRef = 'LOGINOM_KAFKA_SECRET_KEY_FIXTURE';
+  const previous = [process.env[saslRef], process.env[keyRef]];
+  process.env[saslRef] = 'synthetic-sasl-fixture';
+  process.env[keyRef] = 'synthetic-key-fixture';
+  t.after(() => {
+    for (const [index, name] of [saslRef, keyRef].entries()) {
+      if (previous[index] === undefined) delete process.env[name];
+      else process.env[name] = previous[index];
+    }
+  });
+  const fixture = kafkaFixture({ protocol: 3, username: 'test-user' });
+  const receipt = await fixture.run('update', { settings: {
+    password_ref: { env: saslRef }, key_password_ref: { env: keyRef },
+  } });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.equal(fixture.stored().password, 'synthetic-sasl-fixture');
+  assert.equal(fixture.stored().key_password, 'synthetic-key-fixture');
+  assert.doesNotMatch(JSON.stringify([receipt, fixture.journal]), /synthetic-(?:sasl|key)-fixture|LOGINOM_KAFKA_SECRET_/);
+});
+
+test('applies property edits, moves and deletes by current row identity and hides the values', async () => {
+  const fixture = kafkaFixture({ properties: [{ Name: 'client.id', Value: 'old-fixture-id' },
+    { Name: 'socket.timeout.ms', Value: '2000' }] });
+  const result = await fixture.run('update', { properties: [
+    { action: 'move', index: 1, direction: 'up' },
+    { action: 'edit', index: 0, name: 'request.timeout.ms', value: '8000' },
+    { action: 'delete', index: 1 },
+    { action: 'add', name: 'client.id', value: 'new-fixture-id' },
+  ] });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.settings.property_count, 2);
+  assert.deepEqual(fixture.stored().properties, [
+    { Name: 'request.timeout.ms', Value: '8000' }, { Name: 'client.id', Value: 'new-fixture-id' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(result), /old-fixture-id|new-fixture-id|8000/);
+});
+
+test('Escape discards the edited property cell and the confirmed clear removes all rows', async () => {
+  const fixture = kafkaFixture({ properties: [{ Name: 'client.id', Value: 'old-fixture-id' }] });
+  const cancelled = await fixture.run('cancel', { properties: [
+    { action: 'edit', index: 0, name: 'client.id', value: 'trial-fixture-id', discard: true },
+  ] });
+  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+  assert.deepEqual(fixture.stored().properties, [{ Name: 'client.id', Value: 'old-fixture-id' }]);
+  const cleared = await fixture.run('update', { properties: [{ action: 'clear', confirm: true }] });
+  assert.equal(cleared.status, 'SUCCEEDED', JSON.stringify(cleared));
+  assert.equal(cleared.output.settings.property_count, 0);
+});
+
+test('table deletion applies to the selected rows through both toolbar and context menu', async () => {
+  const fixture = kafkaFixture({ properties: [1, 2, 3, 4].map(number => ({ Name: 'client.id', Value: String(number) })) });
+  const result = await fixture.run('update', { properties: [
+    { action: 'delete_selected', selection: 'control', indices: [1, 3], via: 'toolbar' },
+    { action: 'delete', index: 0, via: 'menu' },
+  ] });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(fixture.stored().properties, [{ Name: 'client.id', Value: '3' }]);
+});
+
+test('each SSL picker commits its own file and supports trial cancellation', async () => {
+  const fixture = kafkaFixture({ protocol: 2, key_path: '/test-fixtures/previous.key' });
+  const result = await fixture.run('update', { settings: {
+    select_files: true, cert_path: '/test-fixtures/new.pem', key_path: '/test-fixtures/new.key',
+  } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(fixture.stored().cert_path, '/test-fixtures/new.pem');
+  assert.equal(fixture.stored().key_path, '/test-fixtures/new.key');
+  assert.doesNotMatch(JSON.stringify(result), /test-fixtures/);
+  const cancelled = await fixture.run('cancel', { settings: {
+    select_files: true, cancel_file_selection: true, cert_path: '/test-fixtures/trial.pem',
+  } });
+  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+  assert.equal(fixture.stored().cert_path, '/test-fixtures/new.pem');
+  assert.equal(fixture.stored().key_path, '/test-fixtures/new.key');
+});
+
+test('existing conflicting properties prevent test even with PLAINTEXT in the editor', async () => {
+  const fixture = kafkaFixture({ properties: [{ Name: 'security.protocol', Value: 'SASL_PLAINTEXT' },
+    { Name: 'sasl.password', Value: 'private-surface-fixture' }] });
+  const read = await fixture.run('read');
+  assert.equal(read.status, 'SUCCEEDED');
+  assert.equal(read.output.settings.blocked_properties, true);
+  assert.doesNotMatch(JSON.stringify(read), /private-surface-fixture|SASL_PLAINTEXT/);
+  const tested = await fixture.run('test');
+  assert.equal(tested.status, 'NOT_APPLIED', JSON.stringify(tested));
+  assert.equal(tested.error.code, 'KAFKA_PROPERTY_BLOCKED');
+  assert.deepEqual(fixture.submissions, []);
+});
+
+test('connection attempt reports applied fields and a current transport failure separately', async () => {
+  const fixture = kafkaFixture();
+  const receipt = await fixture.run('connect', { settings: { comment: 'Kafka trial' } });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.partialDeepStrictEqual(receipt.output, {
+    status: 'error', settings_applied: true, connected: false, diagnostic: 'KAFKA_TRANSPORT_ERROR',
+    package_saved: false,
+  });
+  assert.equal(fixture.stored().comment, 'Kafka trial');
+  assert.deepEqual(fixture.submissions, ['connect']);
+});
+
+test('declining close keeps the settings draft before an explicit discard', async () => {
+  const fixture = kafkaFixture({}, { closeConfirm: true });
+  const result = await fixture.run('cancel', { close_decision: 'keep_then_discard', settings: { comment: 'trial' } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.kept_open, true);
+  assert.equal(result.output.settings.comment_set, false);
+  assert.equal(fixture.stored().comment, '');
+});
+
+test('wizard test waits for its own reply and discards the temporary edit', async () => {
+  const fixture = kafkaFixture();
+  const receipt = await fixture.run('test', { settings: { comment: 'temporary edit' } });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.partialDeepStrictEqual(receipt.output, {
+    status: 'untested', settings_applied: false, connected: false, test_passed: false,
+    diagnostic: 'KAFKA_TRANSPORT_ERROR', package_saved: false,
+    settings: { comment_set: false }, tested_settings: { comment_set: true },
+  });
+  assert.equal(fixture.stored().comment, '');
+  assert.deepEqual(fixture.submissions, ['test']);
+});
+
+function kafkaFixture(initial = {}, { active = false, closeConfirm = false } = {}) {
+  const f = createStudioFixture();
+  const { controller, workflow, pkg, document, globals, components, WindowManager } = f;
+  const workflowRef = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
+  workflowRef.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
+  const prefix = workflowRef.prefix;
+  const listTid = prefix + ';ConnectionsViewWizard';
+  const wizardTid = prefix + ';WizardModelConnectionForm';
+  const innerTid = wizardTid + ';KafkaConnectionWizard';
+  const connections = {};
+  const module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: connections };
+  workflow.ParentNode = module;
+
+  const handlers = new Map(), inputs = new Map(), keyHandlers = new Map(), submissions = [], journal = [];
+  const add = (root, tid, options = {}) => f.addElement(root, 'div', { tid, ...options });
+  const control = (root, tid, text, click, ext = {}) => {
+    const el = add(root, tid, { text, ext });
+    handlers.set(el, click);
+    return el;
+  };
+  const cmp = el => components.get(el.id);
+  const view = dom => ({ FView: { el: { dom } } });
+  const moduleRoot = add(document.body, 'module');
+  const listRoot = add(document.body, listTid);
+  const scenario = controller.FController;
+  scenario.FDiagram = {};
+  class ConnectionsViewWizard {}
+  let tick = Date.now(), opId = 0, selected, wizard, draft, pending;
+  const cards = [];
+  function newCard(guid, settings = {}, status = 0) {
+    const stored = {
+      brokers: '', label_mode: true, title: 'Kafka', comment: '',
+      protocol: 0, mechanism: 0, username: '', cert_path: '', key_path: '', properties: [],
+      password: String.fromCharCode(27).repeat(8), key_password: String.fromCharCode(27).repeat(8),
+      ...settings,
+    };
+    const data = {
+      Data: { Guid: guid, ParentNode: connections, FConnectionNode: {} },
+      Group: 'Kafka', IconCls: 'bg-vendor-icon-kafkaconnection', ConnectionStatus: status,
+      Title: stored.title, ConnectionPath: stored.brokers, LongDesc: stored.comment, GeneratedTitle: stored.label_mode,
+      ConnectionConfig: { secret: 'private-surface-fixture' },
+    };
+    const record = { data, stored };
+    record.el = control(drop, listTid + ';tile;' + guid, data.Title, () => { selected = record; });
+    cards.push(record);
+    return record;
+  }
+  const drop = add(listRoot, listTid + ';cntTile;ListView');
+  const existing = newCard(request.connection_id, {
+    brokers: 'kafka.example.invalid:9092', label_mode: false, title: 'Kafka trial', ...initial,
+  }, active ? 1 : 0);
+  const vendor = control(listRoot,
+    listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>Kafka;TreeText',
+    'Kafka', () => { selected = newCard('22222222-2222-4222-8222-222222222222'); });
+  const list = Object.assign(new ConnectionsViewWizard(), view(listRoot), {
+    Store: { ...f.makeStore(cards), getCount: () => cards.length, getTotalCount: () => cards.length,
+      getRange: () => cards, getData: () => f.makeStore(cards).getData() },
+    ListView: { getNode: record => record.el, getRecord: el => cards.find(record => record.el === el) },
+  });
+  const error = {};
+  globals.Date = { now: () => tick };
+  globals.CSS = { escape: value => value };
+  globals.Ext.Msg = { cfg: {} };
+  globals.bg.ext = {
+    GetStoreSource: store => store,
+    GetSelectedGridRecords: () => selected ? [selected] : [],
+    errormessage: { ErrorMsg: { FInstance: error } },
+  };
+
+  function move(node, model) {
+    controller.Node.data.node = node;
+    controller.FController = model;
+    moduleRoot.style.display = node === module ? '' : 'none';
+    listRoot.style.display = node === connections ? '' : 'none';
+  }
+  control(document.body, prefix + ';cnrNaviMode;b.s_module', 'Module', () => move(module, view(moduleRoot)),
+    { _node: { data: { node: module } } });
+  control(moduleRoot, prefix + ';ListView;headercontainer;title_0', 'Подключения', () => move(connections, list));
+  control(moduleRoot, prefix + ';ListView;headercontainer;title_1', 'Scenario', () => move(workflow, scenario));
+  control(listRoot, listTid + ';tbrActions;btnConfigConnection', 'Настроить', () => {
+    if (selected.data.ConnectionStatus !== 1) return open();
+    const { dialog, mask, yesButton } = f.showCloseConfirm(null, { message: 'Настройка узла приведет к его деактивации.' });
+    const normal = cmp(dialog);
+    globals.Ext.Msg = normal;
+    normal.cfg = {};
+    WindowManager.front = normal;
+    handlers.set(yesButton, () => {
+      selected.data.ConnectionStatus = 2;
+      dialog.remove();
+      mask.remove();
+      WindowManager.front = null;
+      open();
+    });
+  });
+
+  function close() {
+    wizard.remove();
+    wizard = null;
+    move(connections, list);
+  }
+  function submit(action) {
+    submissions.push(action);
+    if (action !== 'test') {
+      selected.stored = structuredClone(draft);
+      Object.assign(selected.data, { Title: draft.title, ConnectionPath: draft.brokers, LongDesc: draft.comment,
+        GeneratedTitle: draft.label_mode });
+      close();
+    }
+    if (action === 'apply') return;
+    const mask = add(document.body, null, { className: 'x-mask-msg' });
+    pending = () => {
+      if (action === 'connect') selected.data.ConnectionStatus = 3;
+      const dialog = f.showErrorDialog('Не удалось подключится к кластеру Kafka. private-surface-fixture');
+      const box = cmp(dialog);
+      box.cfg = {};
+      error.FMessageBox = box;
+      WindowManager.front = box;
+      control(dialog, 'msgbox;tlb;ok', 'OK', () => {
+        dialog.remove();
+        mask.remove();
+        WindowManager.front = null;
+      });
+    };
+  }
+  function open() {
+    draft = structuredClone(selected.stored);
+    wizard = f.addWizard(wizardTid);
+    wizard.classList.add('bg-mask-message');
+    const inner = add(wizard, innerTid);
+    move({ ParentNode: selected.data.Data }, { ...view(wizard), FModelNode: selected.data.Data.FConnectionNode });
+    const fields = {
+      brokers: 'edtServer;ValueControl', label_mode: 'cbxConnectionTitleMode', title: 'fldLabel', comment: 'fldDescription',
+      protocol: 'AuthForm;pedSecurityProtocol;ValueControl', mechanism: 'AuthForm;pedSaslMechanism;ValueControl',
+      username: 'AuthForm;pedUsername;ValueControl', password: 'AuthForm;pedPassword;ValueControl',
+      cert_path: 'AuthForm;pedSSLCert;ValueControl', key_path: 'AuthForm;pedSSLKey;ValueControl',
+      key_password: 'AuthForm;pedSSLKeyPassword;ValueControl',
+    };
+    for (const [name, field] of Object.entries(fields)) {
+      const fieldTid = innerTid + ';' + field;
+      const fieldEl = add(inner, fieldTid, { ext: { getValue: () => draft[name] } });
+      if (name === 'password') Object.defineProperty(cmp(fieldEl), 'disabled', {
+        get: () => ![1, 3].includes(draft.protocol),
+      });
+      if (name === 'protocol' || name === 'label_mode') {
+        control(fieldEl, fieldTid + ';trg_picker', '', () => {
+          const picker = add(document.body, fieldTid + ';picker');
+          const choicesForField = name === 'protocol' ? [0, 1, 2, 3] : [true, false];
+          const records = choicesForField.map(value => ({ get: () => value }));
+          const choices = records.map((record, i) => control(picker, fieldTid + ';picker;' + i, String(i), () => {
+            draft[name] = record.get();
+            cmp(fieldEl).isExpanded = false;
+            picker.remove();
+          }));
+          Object.assign(cmp(fieldEl), {
+            isExpanded: true,
+            getPicker: () => ({ el: { dom: picker }, getNode: record => choices[records.indexOf(record)] }),
+            getStore: () => ({ getRange: () => records }),
+          });
+        });
+      }
+      if (['cert_path', 'key_path'].includes(name)) {
+        control(fieldEl, fieldTid + ';trg_picker', 'Выбрать', () => {
+          const file = add(document.body, 'OpenDialogForm', {
+            className: 'x-window', ext: { $className: 'bg.filedialog.view.OpenDialogForm', modal: true },
+          });
+          WindowManager.front = cmp(file);
+          const editor = add(file, 'OpenDialogForm;edtFileName', { ext: {} });
+          const input = f.addElement(editor, 'input', { tid: 'OpenDialogForm;edtFileName;input' });
+          cmp(editor).inputEl = { dom: input };
+          let candidate;
+          inputs.set(input, value => { candidate = value; });
+          function dismiss() {
+            file.remove();
+            WindowManager.front = null;
+          }
+          control(file, 'OpenDialogForm;btnOpen', 'Открыть', () => { draft[name] = candidate; dismiss(); });
+          control(file, 'OpenDialogForm;btnCancel', 'Отмена', dismiss);
+        });
+      }
+      const input = f.addElement(fieldEl, 'input', { tid: fieldTid + ';input',
+        attrs: { type: name.includes('password') ? 'password' : 'text' } });
+      Object.defineProperty(input, 'value', { get: () => draft[name] });
+      cmp(fieldEl).inputEl = { dom: input };
+      inputs.set(input, value => { draft[name] = value; });
+    }
+    const gridTid = innerTid + ';ParametersList';
+    const records = draft.properties.map(pair => ({ get: name => pair[name], pair }));
+    const nodes = new Map();
+    let selectedProperties = [];
+    const grid = add(inner, gridTid + ';grdParams', {
+      ext: {
+        getStore: () => f.makeStore(records),
+        getView: () => ({
+          getNode: record => nodes.get(record),
+          getRecord: el => records.find(record => nodes.get(record) === el),
+        }),
+        getSelectionModel: () => ({ getSelection: () => selectedProperties }),
+      },
+    });
+    function deleteSelected() {
+      records.splice(0, records.length, ...records.filter(record => !selectedProperties.includes(record)));
+      selectedProperties = [];
+      updateGrid();
+    }
+    function updateGrid() {
+      draft.properties = records.map(record => record.pair);
+      for (const element of nodes.values()) element.remove();
+      nodes.clear();
+      for (const [index, record] of records.entries()) {
+        const row = control(grid, gridTid + ';row_' + index, '', options => {
+          if (options?.button === 'right') {
+            assert.ok(selectedProperties.includes(record));
+            const menu = add(document.body, 'mn', { className: 'x-menu' });
+            control(menu, 'mn;btnDelete', 'Удалить', () => { menu.remove(); deleteSelected(); });
+          } else if (options?.modifiers?.includes('ControlOrMeta')) selectedProperties.push(record);
+          else selectedProperties = [record];
+        });
+        nodes.set(record, row);
+        for (const column of ['Name', 'Value']) {
+          control(row, gridTid + ';col' + column + '_' + index, '', () => {
+            const editor = add(inner, null, { className: 'x-grid-editor' });
+            const input = f.addElement(editor, 'input', { attrs: { type: 'text' }, ext: {} });
+            let value;
+            inputs.set(input, next => { value = next; });
+            keyHandlers.set(input, key => {
+              if (key === 'Enter') record.pair[column] = value;
+              editor.remove();
+            });
+          });
+        }
+        control(row, gridTid + ';colDelete_' + index, '', () => {
+          records.splice(index, 1);
+          updateGrid();
+        });
+      }
+    }
+    control(inner, gridTid + ';btnAdd', 'Добавить', () => {
+      const pair = { Name: 'param' + records.length, Value: '' };
+      records.push({ get: name => pair[name], pair });
+      updateGrid();
+    });
+    control(inner, gridTid + ';btnMoveUp', 'Выше', () => {
+      const index = records.indexOf(selectedProperties[0]);
+      records.splice(index - 1, 0, ...records.splice(index, 1));
+      updateGrid();
+    });
+    control(inner, gridTid + ';btnDelete', 'Удалить', deleteSelected);
+    control(inner, gridTid + ';btnDeleteAll', 'Удалить все...', () => {
+      const { dialog, mask, yesButton } = f.showCloseConfirm(wizard,
+        { message: 'Вы действительно хотите удалить все параметры?' });
+      const box = cmp(dialog);
+      box.cfg = { title: 'Удаление' };
+      globals.Ext.Msg = box;
+      handlers.set(yesButton, () => {
+        dialog.remove();
+        mask.remove();
+        WindowManager.front = null;
+        records.length = 0;
+        selectedProperties = [];
+        updateGrid();
+      });
+    });
+    updateGrid();
+    control(wizard, wizardTid + ';btnDone', 'Готово', () => submit('apply'));
+    control(wizard, wizardTid + ';btnExecute', 'Подключить', () => submit('connect'));
+    control(inner, innerTid + ';btnTestConnection', 'Тестировать', () => submit('test'));
+    control(wizard, wizardTid + ';btnError', 'Подробнее...', () => assert.fail('Unexpected historical error lookup'));
+    control(wizard, wizardTid + ';btnClose', 'Закрыть', () => {
+      if (!closeConfirm) return close();
+      const { dialog, mask, yesButton } = f.showCloseConfirm(wizard);
+      const box = cmp(dialog);
+      box.cfg = {};
+      globals.Ext.Msg = box;
+      function dismiss() {
+        dialog.remove();
+        mask.remove();
+        WindowManager.front = null;
+      }
+      handlers.set(yesButton, () => { dismiss(); close(); });
+      control(dialog, 'msgbox;tlb;no', 'Нет', dismiss);
+    });
+  }
+  move(workflow, scenario);
+
+  const page = {
+    async evaluateHandle(code) {
+      const dispatch = runInNewContext(code, globals);
+      return { async evaluate(fn, arg) { return structuredClone(await fn(dispatch, arg)); }, async dispose() {} };
+    },
+    async waitForTimeout(ms) {
+      tick += ms;
+      const run = pending;
+      pending = null;
+      run?.();
+    },
+    locator(selector) {
+      selector = selector.replace(/:visible$/, '');
+      const el = selector.startsWith('#') ? components.get(selector.slice(1))?.el.dom : document.querySelectorAll(selector)[0];
+      assert.ok(el?.checkVisibility(), selector);
+      const click = async options => { if (!options.trial) await handlers.get(el)(options); };
+      return { click, dblclick: click, fill: async value => inputs.get(el)(value), async press(key) { keyHandlers.get(el)?.(key); }, element: el,
+        async dragTo(destination) {
+          assert.equal(el, vendor);
+          assert.equal(destination.element, drop);
+          await handlers.get(el)();
+          open();
+        },
+      };
+    },
+  };
+  const runtime = createActionRuntime({
+    ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
+    now: () => tick, redactor: createRedactor(), onRecord: record => journal.push(record),
+    execute: code => runInNewContext(code, { Date: globals.Date })(page),
+  });
+  return { submissions, journal, cards, stored: () => existing.stored,
+    run(action, args = {}) {
+      const { connection_id, ...scope } = request;
+      return runtime.runStudioOp(kafka(), { ...scope, operation_id: 'kafka-' + ++opId, action,
+        ...(action === 'create' ? {} : { connection_id }), ...args });
+    },
+  };
+}

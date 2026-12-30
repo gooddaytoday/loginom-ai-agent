@@ -1,0 +1,337 @@
+export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind, receipt, spec, guid,
+  formFor, allowedProperty, safePath, guard, binding, secrets, editProperties) {
+  const request = task.parameters;
+  const { action, document_id, workflow_id } = request;
+  const patch = request.settings ?? {};
+  const applying = action === 'create' || action === 'update';
+  let browser, target, row, output, failure, restoring = false, clean = false, effect = false;
+  let closed = false, deactivated = false, filePending = false, resultAnswered = false, submitting = false;
+  const read = (command, value) => browser.evaluate((dispatch, args) => dispatch(...args), [command, value]);
+  const wait = (fn, long = false) => poll(page, Math.min(
+    Date.now() + (long ? 45_000 : 4500), task.deadline - (restoring ? 0 : 8000)), fn);
+  const until = (command, value) => wait(() => read(command, value));
+  const workspace = stage => wait(async () => await read('where') === stage && await read('quiet'));
+  const current = () => wait(async () => (await read('rows'))?.rows.find(row => row.connection_id === target.connection_id));
+
+  async function gesture(command, value, { method = 'click', fill, key = 'Tab', arm, mutation = false, button, modifiers } = {}) {
+    const selector = await until(command, value);
+    const locator = page.locator(selector);
+    const options = { timeout: Math.max(1, Math.min(3000, task.deadline - Date.now())) };
+    const clickOptions = { ...options, button, modifiers };
+    if (method === 'click' || method === 'dblclick') await locator[method]({ ...clickOptions, trial: true });
+    if (await read(command, value) !== selector) throw Error('KAFKA_CONTROL_CHANGED');
+    if (arm && !await read('arm', arm)) throw Error('KAFKA_CONTROL_CHANGED');
+    if (mutation) effect = true;
+    if (arm && ['apply', 'test', 'connect', 'disconnect'].includes(arm)) submitting = true;
+    if (method === 'fill') {
+      try {
+        await locator.fill(fill, options);
+        await locator.press(key, options);
+      } catch {
+        throw Error('KAFKA_EDIT_UNAVAILABLE');
+      }
+    } else await locator[method](method === 'click' || method === 'dblclick' ? clickOptions : options);
+  }
+
+  async function toModule() {
+    if (await read('crumb')) await gesture('crumb');
+    else {
+      if (await read('navigator')) await gesture('navigator');
+      await gesture('navigatorRow');
+    }
+    await workspace('module');
+  }
+
+  async function open() {
+    const active = (await current()).status === 'on';
+    if (active && !request.allow_deactivate) throw Error('KAFKA_ACTIVE_CARD');
+    closed = false;
+    await gesture('row');
+    await gesture('open', undefined, { arm: 'configure', mutation: active });
+    if (active) {
+      const stage = await wait(async () => await read('where') === 'wizard' ? 'wizard'
+        : await read('deactivateYes') ? 'confirm' : null);
+      if (stage === 'confirm') await gesture('deactivateYes');
+      deactivated = true;
+    }
+    await workspace('wizard');
+  }
+
+  async function close(keep = false) {
+    if (!closed) {
+      await gesture('close', undefined, { arm: 'close' });
+      closed = true;
+    }
+    const next = await wait(async () => await read('where') === 'list' ? 'list' :
+      await read('closeYes') ? 'confirm' : null);
+    if (next === 'confirm' && keep) {
+      await gesture('closeNo');
+      await workspace('wizard');
+      closed = false;
+      await until('snapshot', 'applied');
+      await close();
+      return true;
+    }
+    if (next === 'confirm') await gesture('closeYes');
+    await workspace('list');
+    return false;
+  }
+
+  async function edit(name, value) {
+    if (await read('matches', [name, value])) return;
+    if (['label_mode', 'protocol', 'mechanism'].includes(name)) {
+      await gesture('picker', name);
+      await gesture('option', [name, value]);
+    } else {
+      await gesture('input', name, { method: 'fill', fill: value });
+    }
+    await until('matches', [name, value]);
+  }
+
+  async function setFile(name, value) {
+    if (!patch.select_files || !value) return edit(name, value);
+    await until('fileField', name);
+    filePending = true;
+    await gesture('picker', name);
+    await gesture('fileName', undefined, { method: 'fill', fill: value });
+    await gesture(patch.cancel_file_selection ? 'fileCancel' : 'fileOpen');
+    await workspace('wizard');
+    await until('fileApplied', [name, patch.cancel_file_selection ? undefined : value]);
+    filePending = false;
+  }
+
+  async function configure(settings) {
+    if (patch.brokers !== undefined) await edit('brokers', patch.brokers);
+    if (patch.label_mode !== undefined || patch.title !== undefined || patch.reset_title) {
+      await edit('label_mode', patch.label_mode ?? 'manual');
+    }
+    for (const name of ['title', 'comment']) {
+      if (patch[name] !== undefined) await edit(name, patch[name]);
+    }
+    if (patch.reset_title) {
+      await gesture('input', 'title', { method: 'hover' });
+      await gesture('resetTitle');
+      await until('matches', ['title', 'Kafka']);
+      await until('matches', ['label_mode', 'manual']);
+    }
+    const protocol = patch.protocol ?? settings.protocol;
+    const sasl = ['mechanism', 'username', 'clear_password'].some(name => patch[name] !== undefined) ||
+      Object.hasOwn(secrets, 'password');
+    const ssl = ['cert_path', 'key_path', 'clear_key_password'].some(name => patch[name] !== undefined) ||
+      Object.hasOwn(secrets, 'key_password');
+    const useSasl = sasl || protocol.startsWith('SASL');
+    const useSsl = ssl || protocol.endsWith('SSL');
+    const editingProtocol = useSasl ? useSsl ? 'SASL_SSL' : 'SASL_PLAINTEXT' : useSsl ? 'SSL' : 'PLAINTEXT';
+    await edit('protocol', editingProtocol);
+    for (const name of ['mechanism', 'username']) {
+      if (patch[name] !== undefined) await edit(name, patch[name]);
+    }
+    for (const name of ['cert_path', 'key_path']) {
+      if (patch[name] !== undefined) await setFile(name, patch[name]);
+    }
+    for (const name of spec.secretFields) {
+      if (!Object.hasOwn(secrets, name) && !patch['clear_' + name]) continue;
+      await gesture('input', name, { method: 'fill', fill: secrets[name] ?? '' });
+      await until('authoredSecret', name);
+    }
+    if (editingProtocol !== protocol) await edit('protocol', protocol);
+    await editProperties(gesture, read, until, request.properties ?? [], patch.ca_path);
+    if (patch.brokers !== undefined || patch.label_mode === 'auto') {
+      await until('autoTitle');
+      await page.waitForTimeout(300);
+      await until('autoTitle');
+    }
+    for (const name of ['brokers', 'label_mode', 'title', 'comment', 'protocol', 'mechanism', 'username', 'cert_path', 'key_path']) {
+      const cancellingFile = patch.cancel_file_selection && ['cert_path', 'key_path'].includes(name);
+      if (patch[name] !== undefined && !cancellingFile) await until('matches', [name, patch[name]]);
+    }
+    return until('snapshot', 'draft');
+  }
+
+  async function acknowledgeResult() {
+    await gesture('resultOK');
+    resultAnswered = true;
+  }
+
+  async function network(control, expected) {
+    const before = (await currentIfList())?.status ?? (deactivated ? 'off' : target.status);
+    let busy = false;
+    resultAnswered = false;
+    await gesture(control, undefined, { arm: action, mutation: true });
+    const answer = await wait(async () => {
+      const response = await read('result');
+      if (response) return response;
+      if (!await read('quiet')) {
+        busy ||= await read('busy');
+        return null;
+      }
+      const row = await currentIfList();
+      return row && (row.status !== before || busy) && expected.includes(row.status) ? row : null;
+    }, true);
+    if (answer.diagnostic || answer.test_passed) await acknowledgeResult();
+    await workspace(control === 'test' ? 'wizard' : 'list');
+    submitting = false;
+    return answer.diagnostic;
+  }
+
+  async function currentIfList() {
+    if (await read('where') !== 'list') return null;
+    return (await read('rows'))?.rows.find(row => row.connection_id === target.connection_id);
+  }
+
+  async function execute() {
+    browser = await page.evaluateHandle(`(${bind})(${JSON.stringify(task)},${runtime},${JSON.stringify(spec)},${guid},
+      ${formFor},${allowedProperty},${safePath},${guard},${binding},${JSON.stringify(secrets)})`);
+    await workspace('scenario');
+    await toModule();
+    await gesture('tile', 'Подключения', { method: 'dblclick' });
+    await workspace('list');
+    const initial = await until('rows');
+    if (action === 'create') {
+      if (initial.total >= 200) throw Error('KAFKA_CAPACITY');
+      if (!await read('vendor') && !await read('vendorExpand') && await read('showVendors')) await gesture('showVendors');
+      const leaf = await wait(async () => await read('vendor') ? 'visible' : await read('vendorExpand') && 'collapsed');
+      if (leaf === 'collapsed') await gesture('vendorExpand');
+      if (request.create_via === 'drag') {
+        const source = await until('vendor'), destination = await until('vendorDrop');
+        const vendor = page.locator(source), drop = page.locator(destination);
+        if (!await read('dragArm') || await read('vendor') !== source || await read('vendorDrop') !== destination) {
+          throw Error('KAFKA_CONTROL_CHANGED');
+        }
+        effect = true;
+        await vendor.dragTo(drop, { timeout: 4500 });
+        const connection_id = await until('dragCard');
+        target = { connection_id, status: 'untested' };
+      } else {
+        await gesture('vendor', undefined, { method: 'dblclick', mutation: true });
+        target = await wait(async () => {
+          const after = await read('rows');
+          if (after?.total !== initial.total + 1 || after.rows.length !== initial.rows.length + 1) return null;
+          const added = after.rows.filter(row => !initial.rows.some(old => old.connection_id === row.connection_id));
+          return added.length === 1 && added[0].blank ? added[0] : null;
+        });
+      }
+    } else target = initial.rows.find(row => row.connection_id === guid(request.connection_id));
+    if (!target) throw Error('KAFKA_NOT_FOUND');
+    if (request.create_via !== 'drag') await until('target', target.connection_id);
+
+    if (action === 'disconnect') {
+      if (target.status === 'on') {
+        await gesture('row');
+        const diagnostic = await network('listConnect', ['off', 'untested']);
+        if (diagnostic || (await current()).status === 'on') throw Error('KAFKA_UNCONFIRMED');
+      }
+      output = { settings_applied: false };
+      return;
+    }
+    if (action === 'connect' && target.status === 'on' && !request.settings && !request.properties) {
+      output = { settings_applied: false };
+      return;
+    }
+    if (request.create_via === 'drag') await workspace('wizard');
+    else await open();
+    const settings = await until('snapshot', 'initial');
+    if (action === 'read') {
+      await close();
+      output = { settings, settings_applied: false };
+      return;
+    }
+    if (request.scope === 'list') {
+      await until('snapshot', 'list');
+      await close();
+      await until('rowMatches', 'list');
+      await gesture('row');
+      const diagnostic = await network(action === 'test' ? 'listTest' : 'listConnect',
+        action === 'test' ? ['off'] : ['on']);
+      await wait(async () => (await currentIfList())?.status === (diagnostic ? 'error' : action === 'test' ? 'off' : 'on'), true);
+      output = { settings_applied: false, ...(action === 'test' ? { test_passed: !diagnostic } : {}),
+        ...(diagnostic ? { diagnostic } : {}) };
+      return;
+    }
+
+    const draft = await configure(settings);
+    if (applying) {
+      await gesture('apply', undefined, { arm: 'apply', mutation: true });
+      const stage = await wait(async () => await read('where') === 'list' && await read('quiet') ? 'list'
+        : await read('result') ? 'rejected' : null);
+      if (stage === 'rejected') {
+        await acknowledgeResult();
+        submitting = false;
+        throw Error('KAFKA_STUDIO_REJECTED');
+      }
+      submitting = false;
+    }
+    if (action === 'connect') {
+      const diagnostic = await network('connect', ['on']);
+      const status = diagnostic ? 'error' : 'on';
+      await wait(async () => (await currentIfList())?.status === status, true);
+      await until('rowMatches');
+      if (status !== 'on') {
+        await open();
+        await until('snapshot', 'applied');
+        await close();
+      }
+      output = { settings_applied: true, ...(diagnostic ? { diagnostic } : {}) };
+      return;
+    }
+
+    const diagnostic = action === 'test' ? await network('test', []) : null;
+    const keptOpen = !applying && await close(request.close_decision === 'keep_then_discard');
+    if (request.close_decision && !keptOpen) throw Error('KAFKA_UNCONFIRMED');
+    if (applying) await until('rowMatches');
+    if (action === 'create') {
+      await wait(async () => {
+        const after = await read('rows');
+        if (after?.total !== initial.total + 1 || after.rows.length !== initial.rows.length + 1) return false;
+        return after.rows.some(row => row.connection_id === target.connection_id) &&
+          initial.rows.every(row => after.rows.some(current => current.connection_id === row.connection_id));
+      });
+    }
+    await open();
+    const verified = await until('snapshot', applying ? 'applied' : 'discarded');
+    await close();
+    if (!applying && !deactivated && (await current()).status !== target.status) throw Error('KAFKA_UNCONFIRMED');
+    output = { settings: verified, settings_applied: applying,
+      ...(action === 'test' ? { tested_settings: draft, test_passed: !diagnostic, ...(diagnostic ? { diagnostic } : {}) } : {}),
+      ...(request.close_decision ? { kept_open: keptOpen } : {}),
+    };
+  }
+
+  try {
+    await execute();
+    row = await current();
+    if (deactivated && action !== 'connect' && row.status === 'on') throw Error('KAFKA_UNCONFIRMED');
+  } catch (error) {
+    const codes = ['KAFKA_CAPACITY', 'KAFKA_NOT_FOUND', 'KAFKA_ACTIVE_CARD', 'KAFKA_SASL_INCOMPLETE',
+      'KAFKA_BROKERS_REQUIRED', 'KAFKA_PROPERTY_INDEX', 'KAFKA_PROPERTY_BLOCKED', 'KAFKA_STUDIO_REJECTED'];
+    failure = codes.includes(error.message) ? error.message : effect ? 'KAFKA_UNCONFIRMED' : 'KAFKA_EDIT_UNAVAILABLE';
+  } finally {
+    restoring = true;
+    try {
+      if (browser) {
+        if (!resultAnswered && await read('resultOK')) await acknowledgeResult();
+        if (submitting) throw Error('KAFKA_UNCONFIRMED');
+        if (await read('deactivateNo')) await gesture('deactivateNo');
+        if (await read('gridClearNo')) await gesture('gridClearNo');
+        if (filePending && await read('fileCancel')) await gesture('fileCancel');
+        if (await read('where') === 'wizard') await close();
+        if (await read('where') === 'list') await toModule();
+        if (await read('where') === 'module') {
+          await gesture('tile', task.workflowRef.navigation_path.at(-1).label, { method: 'dblclick' });
+        }
+        await workspace('scenario');
+        clean = true;
+      }
+    } catch {
+      failure ??= 'KAFKA_UNCONFIRMED';
+    }
+    try { await browser?.dispose(); } catch {}
+  }
+  return receipt(task, {
+    actionKey: 'connection.kafka',
+    status: !clean || (failure && effect) ? 'AMBIGUOUS' : failure ? 'NOT_APPLIED' : 'SUCCEEDED',
+    effectPossible: effect || !clean, cleanupComplete: clean, code: failure,
+    output: clean && !failure ? { ...output, document_id, workflow_id, action, connection_id: row.connection_id,
+      status: row.status, connected: row.status === 'on', ...(deactivated ? { deactivated_for_edit: true } : {}) } : {},
+  });
+}

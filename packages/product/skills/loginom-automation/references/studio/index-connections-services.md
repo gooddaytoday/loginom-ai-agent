@@ -4,6 +4,7 @@ Operations for REST, XSD, SOAP service cards, SOAP request nodes, Web Services p
 
 | Area | Reference |
 | --- | --- |
+| Kafka | [Configure and verify Kafka definitions and scenario bindings](connections-kafka.md) |
 | REST service | [Configure, verify, connect, or disconnect a REST card with indirect secrets](connections-rest.md) |
 | REST scenario | [Link an existing REST source to a free REST request input](connections-rest-scenario.md) |
 | XSD schema set | [Configure paths and manage XSD schema-set cards](connections-xsd.md) |
