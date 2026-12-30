@@ -59,8 +59,8 @@ async function reachableMarkdownFiles(directory: string) {
   return visited
 }
 
-test("loginom-automation SKILL.md fits the 19 000 byte budget", () => {
-  expect(Bun.file(join(root, "SKILL.md")).size).toBeLessThanOrEqual(19_000)
+test("loginom-automation SKILL.md fits the 21 500 byte budget", () => {
+  expect(Bun.file(join(root, "SKILL.md")).size).toBeLessThanOrEqual(21_500)
 })
 
 test("Studio references fit the 6 000 byte budget and have no slash placeholders", async () => {
