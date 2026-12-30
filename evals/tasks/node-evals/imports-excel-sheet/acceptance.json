@@ -1,0 +1,17 @@
+{
+  "required_type_fragments": [
+    "TBGImportExcelFile",
+    "TBGExportTextFile"
+  ],
+  "linked_nodes": true,
+  "path": {
+    "from": "TBGImportExcelFile",
+    "to": "TBGExportTextFile"
+  },
+  "inputs": {
+    "type_fragment": "TBGImportExcelFile",
+    "suffixes": [
+      "departments.xlsx"
+    ]
+  }
+}

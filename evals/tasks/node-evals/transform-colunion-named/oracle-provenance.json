@@ -1,0 +1,13 @@
+{
+  "task_id": "transform-colunion-named",
+  "source_base": "558fd370a236b65a6617f7e3978a37cc5994fe23",
+  "sha256": {
+    "task.json": "3cdc3727f011c7e52662629bbd03a6c5b2f815a0b3c70474226a4f1be1ed50df",
+    "prompt.md": "bc0a2d4ea87e4b7a4aa32087e3b128e0576536db96284692007bfe043b0563ad",
+    "acceptance.json": "a481a76d2389896009f31a85d540362d7087206004a1d8cce434258af3bf1a4b",
+    "oracle.py": "b344977b29c8a485ea38f9476b4784b8d705e0953725c9dec3ae188a028f7d9b",
+    "oracle.csv": "5e50c8015878b374c8ddbdbfcc05db8fdc8dfa5b75745aaf4a262fb6b6ecedaf",
+    "inputs/named-attached.csv": "a6f1a33322743d9238ef42b7d8fedf124c9dd2f0aec09a1a13065b624d56c36b",
+    "inputs/named-main.csv": "c85a03b6d9364aa66f261485463768b2d7e2c0975c6af7fc7303ba213a7c2502"
+  }
+}

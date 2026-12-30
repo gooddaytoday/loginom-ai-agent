@@ -1,0 +1,27 @@
+{
+  "id": "transform-sorting-multi",
+  "title": "Трёхуровневая числовая сортировка с NULL",
+  "prompt": "Импортируй sort-readings.csv в Loginom как UTF-8 CSV с запятой, заголовком, двойной кавычкой и маркером NULL ?. RowID, Batch и Priority — целые поля.\n\nВ одном нативном узле «Сортировка» задай три ключа в таком порядке: Batch по возрастанию с NULL перед числами, Priority по убыванию, RowID по возрастанию. Отключи сравнение с учётом локали. Сохрани все значения, типы и строки. Порядок полей: RowID,Batch,Priority.\n\nВыполни узел, прочитай весь результат и подключи к выходу 0 нативный текстовый экспорт. Скачай transform-sorting-multi.result.csv в UTF-8 с техническими заголовками, запятой, двойной кавычкой и маркером NULL ?. Сохрани пакет.",
+  "inputs": [
+    "inputs/sort-readings.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "transform-sorting-multi.result.csv содержит все одиннадцать исходных строк и поля RowID,Batch,Priority в заданном порядке. NULL в Batch предшествует числам.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Нативная «Сортировка» применяет ключи Batch ASC, Priority DESC и RowID ASC в заданном порядке с отключённой локалью и подаёт выход 0 на текстовый экспорт.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "transform-sorting-multi.result.csv содержит все одиннадцать исходных строк и поля RowID,Batch,Priority в заданном порядке. NULL в Batch предшествует числам.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0
+}

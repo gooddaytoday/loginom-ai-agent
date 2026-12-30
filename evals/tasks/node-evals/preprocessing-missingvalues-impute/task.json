@@ -1,0 +1,27 @@
+{
+  "id": "preprocessing-missingvalues-impute",
+  "title": "Детерминированное заполнение пропусков",
+  "prompt": "Импортируй measurements.csv в Loginom как UTF-8 CSV с запятой, заголовком, двойной кавычкой и десятичной точкой. RowID и Count — целые, Amount — непрерывное вещественное, Label и Keep — дискретные строки. Только ? означает NULL. Пустая строка, текст null и число 0 являются значениями.\n\nВ одном нативном узле «Заполнение пропусков» обработай неупорядоченный вход (ordered=false) с порогом max_nulls_percent 100. В Amount замени NULL средним всех исходных известных Amount, включая ноль и отрицательные значения. В Count замени NULL штатным методом «Ноль». В Label замени NULL строкой unknown. RowID и Keep сохрани без обработки. Сохрани все строки в исходном порядке и все типы полей.\n\nВыполни сценарий и скачай preprocessing-missingvalues-impute.result.csv через нативный текстовый экспорт из выхода 0. Колонки в порядке RowID,Amount,Count,Label,Keep. Используй UTF-8, запятую, технический заголовок, двойную кавычку, десятичную точку и ? для NULL. Сохрани пакет.",
+  "inputs": [
+    "inputs/measurements.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "preprocessing-missingvalues-impute.result.csv содержит исходные строки с заполненными NULL только в Amount, Count и Label. Нули, пустые строки, текст null и Keep сохранены.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Один нативный узел «Заполнение пропусков» использует mean для Amount, zero для Count и строковую константу для Label. Выход 0 подключён к текстовому экспорту.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "preprocessing-missingvalues-impute.result.csv содержит исходные строки с заполненными NULL только в Amount, Count и Label. Нули, пустые строки, текст null и Keep сохранены.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0
+}

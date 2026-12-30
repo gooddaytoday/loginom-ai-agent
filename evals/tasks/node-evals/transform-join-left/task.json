@@ -1,0 +1,28 @@
+{
+  "id": "transform-join-left",
+  "title": "Левое слияние с повторяющимися, несовпадающими и NULL-ключами",
+  "prompt": "Импортируй left.csv и right.csv отдельными узлами в Loginom как UTF-8 CSV с запятой, заголовком и явным маркером пропуска NULL. LeftId и RightId — целые. LKey, RKey, LeftValue и RightValue — строки.\n\nПодключи left.csv к основному входу 0 и right.csv к присоединяемому входу 1 нативного узла «Слияние». Выбери левое слияние по LKey = RKey с учётом регистра и исключи правое поле ключа RKey. Сохрани каждую левую строку, выведи все пары при повторе ключа, сопоставь NULL-ключ с NULL-ключом и оставь правые поля NULL для левой строки без пары.\n\nПодключи «Сортировку» к результату Слияния. Порядок числовой по LeftId, затем RightId, оба по возрастанию. Выполни сценарий и через нативный текстовый экспорт скачай transform-join-left.result.csv. Используй UTF-8, запятую, двойную кавычку, маркер пропуска NULL и технические заголовки LeftId,LKey,LeftValue,RightId,RightValue. Сохрани пакет.",
+  "inputs": [
+    "inputs/left.csv",
+    "inputs/right.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "transform-join-left.result.csv. Сохранены все левые строки и кратность совпадений, NULL-ключи сопоставлены, для строк без пары правые поля содержат NULL.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Оба импорта подключены к соответствующим входам нативного Слияния с режимом left и парой LKey = RKey, его результат через Сортировку подан на текстовый экспорт.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "transform-join-left.result.csv. Сохранены все левые строки и кратность совпадений, NULL-ключи сопоставлены, для строк без пары правые поля содержат NULL.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0
+}

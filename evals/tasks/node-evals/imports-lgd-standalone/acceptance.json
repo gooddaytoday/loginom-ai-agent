@@ -1,0 +1,18 @@
+{
+  "required_type_fragments": [
+    "TBGImportNative",
+    "TBGSortingEngine",
+    "TBGExportTextFile"
+  ],
+  "linked_nodes": true,
+  "path": {
+    "from": "TBGImportNative",
+    "to": "TBGExportTextFile"
+  },
+  "inputs": {
+    "type_fragment": "TBGImportNative",
+    "suffixes": [
+      "source.lgd"
+    ]
+  }
+}

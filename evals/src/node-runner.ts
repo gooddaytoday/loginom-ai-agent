@@ -2,9 +2,8 @@ import path from "node:path"
 import { main } from "./run"
 import { evalsRoot, loadConfig } from "./config"
 import { loadTasks } from "./task"
-import { validateNodeRun } from "./node-evals"
-import { nodeCaseIds } from "./node-cases"
-import { textImportIds, textImportChecks, assertTextImportModel } from "./text-import"
+import { requireNodeCaseChecks, validateNodeRun } from "./node-evals"
+import { textImportIds, assertTextImportModel } from "./text-import"
 
 export async function runNodeEvals(argv: string[], env: Record<string, string | undefined>) {
   const state = { runDir: null as string | null }
@@ -18,12 +17,12 @@ async function executeNodeEvals(argv: string[], env: Record<string, string | und
   const args = ["--tasks", path.join(evalsRoot, "tasks/node-evals"), ...argv, "--skip-judge", "--repeat", "1"]
   const config = loadConfig(args, env)
   const tasks = await loadTasks(config.tasksDir, config.only)
-  if (tasks.some(task => textImportIds.includes(task.id))) assertTextImportModel(config)
   for (const task of tasks) {
-    if (!(nodeCaseIds as readonly string[]).includes(task.id) && !textImportIds.includes(task.id)) throw Error(`unsupported node case: ${task.id}`)
-    for (const item of task.checklist) if (item.required && !(textImportIds.includes(task.id) ? textImportChecks : ["input", "crosstable", "graph", "export", "result", "sequence"]).includes(item.id))
+    const checks = requireNodeCaseChecks(task.id)
+    for (const item of task.checklist) if (item.required && !checks.includes(item.id))
       throw Error(`unknown required ID: ${item.id}`)
   }
+  if (tasks.some(task => textImportIds.includes(task.id))) assertTextImportModel(config)
   const run = await main(args, env, { nodeEvaluation: true })
   state.runDir = run.runDir
   const verdict = await validateNodeRun(run.runDir, tasks.map((task) => task.id), config.tasksDir)

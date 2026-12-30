@@ -1,0 +1,27 @@
+{
+  "id": "imports-warehouse-schema",
+  "title": "Офлайн-контракт импорта процесса Deductor Warehouse и схема выхода",
+  "prompt": "Подготовь офлайн-настройки нативного узла imports.warehouse для импорта процесса в режиме process. Используй технический object_id и идентификатор существующей карточки Firebird DW из warehouse.json. Файл представляет синтетический каталог и строки процесса. Не подключайся к Firebird или Studio.\n\nВыбери Item>SKU как поле измерения и один раз выбери факт Volume с агрегациями sum и count. Во всех выходных настройках используй точные пути полей. Задай полный список warehouse.output_columns в таком порядке.\n\n- RecordCount, метка «Записей», агрегация count факта Volume.\n- ItemSKU, метка «Код товара», строковое поле Item>SKU без агрегации.\n- VolumeSum, метка «Объём», агрегация sum факта Volume.\n\nОставь табличные входы и mappings пустыми. Укажи finish execute и чтение порта 0 в подготовленном запросе. Сохрани настройки вызова в warehouse-request.json для офлайн-проверки.\n\nПо строкам фикстуры рассчитай ожидаемый результат импорта и сохрани imports-warehouse-schema.result.csv в UTF-8, с запятой, двойной кавычкой и техническими заголовками. Одна строка на Item>SKU, с сортировкой по строковому ItemSKU по возрастанию. Сохрани ведущие нули и учитывай каждую запись, включая повторы и нулевой Volume. Для суммы используй десятичную точку и убери незначащие нули после неё.",
+  "inputs": [
+    "inputs/warehouse.json"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "imports-warehouse-schema.result.csv. Три колонки в заданном порядке, группы по Item>SKU, точные суммы и количества, сортировка по строковому SKU.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "warehouse-request.json задаёт imports.warehouse/process, карточку и объект из фикстуры, точные селекторы, агрегации и полный порядок выходных имён и меток. Входы и mappings пусты, read использует порт 0. Проверка не обращается к Firebird.",
+      "required": true
+    },
+    {
+      "id": "result",
+      "text": "imports-warehouse-schema.result.csv. Три колонки в заданном порядке, группы по Item>SKU, точные суммы и количества, сортировка по строковому SKU.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0,
+  "requires_save": false
+}

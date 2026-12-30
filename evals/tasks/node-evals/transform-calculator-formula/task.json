@@ -1,0 +1,27 @@
+{
+  "id": "transform-calculator-formula",
+  "title": "Формула суммы строки в Калькуляторе",
+  "prompt": "Импортируй lines.csv в Loginom как UTF-8 CSV с запятой, заголовком и десятичной точкой. LineId и Qty — целые числа, UnitPrice и Discount — вещественные.\n\nВ нативном узле «Калькулятор» в режиме выражений добавь вещественное поле NetAmount по формуле Qty * UnitPrice - Discount. Discount — скидка на всю строку. Сохрани исходные поля, все строки и их исходный порядок. Отрицательные и нулевые значения участвуют в расчёте без ограничений и округления.\n\nВыполни сценарий и через нативный текстовый экспорт из выхода Калькулятора выгрузи и скачай transform-calculator-formula.result.csv. Используй UTF-8, запятую, двойную кавычку, десятичную точку и технические заголовки LineId,Qty,UnitPrice,Discount,NetAmount. Сохрани пакет.",
+  "inputs": [
+    "inputs/lines.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "transform-calculator-formula.result.csv. Исходные поля и строки сохранены, а NetAmount вычислено по формуле без округления.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Нативный Калькулятор выполняет выражение Qty * UnitPrice - Discount на строках lines.csv и подаёт результат на текстовый экспорт.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "transform-calculator-formula.result.csv. Исходные поля и строки сохранены, а NetAmount вычислено по формуле без округления.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 1e-10
+}

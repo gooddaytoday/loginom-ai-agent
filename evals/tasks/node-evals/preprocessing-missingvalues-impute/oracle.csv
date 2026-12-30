@@ -1,0 +1,7 @@
+RowID,Amount,Count,Label,Keep
+30,2.5,4,unknown,?
+9,0,0,,alpha
+17,8.5,0,null,beta
+3,2.5,0,ok,?
+62,-1,2,zero,delta
+14,2.5,-2,unknown,zeta

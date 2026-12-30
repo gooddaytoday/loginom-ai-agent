@@ -79,3 +79,32 @@ test("oracle: несколько файлов результата не позв
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test("typed oracle enforces contract order and preserves string and Int64 values", () => {
+  const expected = 'Code,ID,Amount\n0007,9007199254740993,12.5\n"",?,?\n'
+  const contract = { columns: { Code: "string", ID: "integer", Amount: "real" }, ordered: true }
+  expect(compareCsv(expected, 'Code;ID;Amount\r\n"0007";9007199254740993;12,50\r\n;?;?\r\n', 0, contract).passed).toBe(true)
+  for (const actual of [
+    expected.replace("0007", "7"),
+    expected.replace("9007199254740993", "9007199254740992"),
+    expected.replace("9007199254740993", "9.007199254740993e15"),
+    expected.replace('"",?,?', "?,?,?"),
+    "ID,Code,Amount\n9007199254740993,0007,12.5\n?,,?\n",
+  ]) expect(compareCsv(expected, actual, 0.01, contract).passed).toBe(false)
+})
+
+test("typed oracle applies absolute tolerances only to the named real columns", () => {
+  const oracle = "Code,ID,X,Pirson,Exact\n0007,9007199254740993,2.7,-0.5,12.5\n"
+  const contract = {
+    columns: { Code: "string", ID: "integer", X: "real", Pirson: "real", Exact: "real" },
+    ordered: true,
+    realTolerances: { X: 1e-10, Pirson: 1e-8 },
+  }
+  expect(compareCsv(oracle, oracle.replace("2.7,-0.5", "2.70000000005,-0.499999995"), 0, contract).passed).toBe(true)
+  for (const [before, after] of [
+    ["2.7", "2.7000000002"], ["-0.5", "-0.49999998"], ["12.5", "12.50000000001"],
+    ["0007", "7"], ["9007199254740993", "9007199254740992"], ["2.7", "?"],
+  ]) expect(compareCsv(oracle, oracle.replace(before!, after!), 1, contract).passed).toBe(false)
+  expect(compareCsv(oracle, "ID,Code,X,Pirson,Exact\n9007199254740993,0007,2.7,-0.5,12.5\n", 0, contract).passed).toBe(false)
+  expect(() => compareCsv(oracle, oracle, 0, { ...contract, realTolerances: { Code: 1e-8 } })).toThrow()
+})

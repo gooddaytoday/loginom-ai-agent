@@ -1,0 +1,8 @@
+RowID,Code,Zone,RefName
+1,1,A,north
+2,1,B,south
+3,2,A,east
+4,3,A,?
+5,?,A,null-code
+6,1,?,null-zone
+7,1,,empty-zone

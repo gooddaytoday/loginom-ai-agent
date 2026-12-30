@@ -1,0 +1,13 @@
+{
+  "task_id": "transform-enrich-composite",
+  "source_base": "558fd370a236b65a6617f7e3978a37cc5994fe23",
+  "sha256": {
+    "task.json": "b6e8d70de798b22f95163deae7f2f2200b54828cc1e34cdd87858c80d5226035",
+    "prompt.md": "99457743c400a42a9b4a710063bbabea45b76992168db4ce86998c021d61f9b0",
+    "acceptance.json": "f1574104819152352761fc29b556ac9ab579978118dba3381410a06f8c44336f",
+    "oracle.py": "9f954e07ce8abee23f1d2ef42ee03c7fb866812cabc5e7a3de6d96638905f436",
+    "oracle.csv": "98d344c3c3041da75c1fcf70f7135ed2611e38b9ef7bfecc8a6366a0a3122b9c",
+    "inputs/composite-main.csv": "ff80bc844d0b1bccb4cfb82361dd6537a82a88d48c7392817d9ae65b15d8637e",
+    "inputs/composite-ref.csv": "6ef38568c0cde8276130627eb273d5b77272e11b2c38b293c4a0f32ac4533f6f"
+  }
+}

@@ -1,0 +1,2 @@
+JSON
+"{""batch"":9007199254741017,""approved"":true,""items"":[{""code"":""B-4"",""weight"":1.5,""ok"":false,""note"":""вес \""A\""\nлевая""},{""code"":""A-2"",""weight"":0.0,""ok"":true,""note"":""""},{""code"":""B-4"",""weight"":2.25,""ok"":false,""note"":null},{""code"":""C-3"",""weight"":0.5,""ok"":true,""note"":null}]}"
