@@ -1,0 +1,290 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+const request = {
+  operation_id: 'check-locale', document_id: 'doc-1', workflow_id: 'wf-1',
+  action: 'read', package_name: 'Receiver',
+};
+const labels = new Map([
+  ['', 'Не задана'], ['root', 'Инвариантная'], ['ar_SA', 'Arabic (Saudi Arabia)'],
+  ['en_US', 'English (United States)'], ['ru_RU', 'Russian (Russia)'], ['zu_ZA', 'Zulu (South Africa)'],
+]);
+const savedPath = '/examples/receiver.lgp';
+
+function fixture({
+  key = 'ru_RU', pending = false, packagePath = savedPath, readOnly = false, disabled = false,
+  rows, totalCount = labels.size, revertInput = true, onCancel,
+} = {}) {
+  const f = createStudioFixture({packagePath, readOnly});
+  const scope = runInNewContext('globalThis', {...f.globals, setTimeout, Event});
+  f.page.evaluate = async code => structuredClone(await scope.eval(code));
+  const {prefix} = f.workspaceContext.studioWorkspace.metadata.workflowRef;
+  const {body} = f.document;
+  const model = f.controller.FController;
+  const canvas = f.addElement(body, 'div', {tid: prefix + ';ModelForm;cmpDiagram'});
+  model.FDiagram = {FmxGraph: {container: canvas}};
+  const packages = f.pkg.ParentNode = {};
+  const root = f.addElement(body, 'div', {tid: prefix + ';PackagesListForm'});
+  root.style.display = 'none';
+  f.controller.FMapStore = {GetNodeByRef: node => ({data: {node}})};
+  f.controller.DoShowNode = async record => {
+    f.controller.Node = record;
+    const inList = record.data.node === packages;
+    f.controller.FController = inList ? {FView: {el: {dom: root}}} : model;
+    root.style.display = inList ? '' : 'none';
+    canvas.style.display = inList ? 'none' : '';
+  };
+
+  const events = [];
+  const original = {Name: 'Receiver', Path: packagePath, PackageNode: f.pkg};
+  const records = (rows?.(original) ?? [original]).map(data => ({data}));
+  const rowNodes = new Map();
+  let selected = [];
+  const grid = f.addElement(root, 'div', {tid: prefix + ';PackagesListForm;grdPackagesList', ext: {
+    getStore: () => f.makeStore(records, {loaded: false, totalCount: 0}),
+    getSelectionModel: () => ({getSelection: () => selected}),
+  }});
+  const table = f.addElement(grid, 'div', {tid: prefix + ';PackagesListForm;grdPackagesList;tbl', ext: {
+    getNode: record => rowNodes.get(record),
+  }});
+  const button = (parent, tid, click, ext = {}) => {
+    const el = f.addElement(parent, 'button', {tid, ext});
+    el.click = click;
+    return el;
+  };
+  records.forEach(record => {
+    const row = f.addElement(table, 'tr');
+    rowNodes.set(record, row);
+    button(row, 'PackagesListForm;colName_' + record.data.Name, () => {
+      events.push(['select package', record.data.Name]);
+      selected = [record];
+    });
+    const localeCell = f.addElement(row, 'td', {
+      tid: 'PackagesListForm;colLocale_' + record.data.Name,
+      className: key === '' ? 'bg-locale-none' : '',
+      attrs: pending ? {'data-qtip': 'Текущая локаль "English (United States)".<br>Новая локаль будет применена после закрытия пакета и всех зависимых от него открытых пакетов.'} : {},
+    });
+    f.addElement(localeCell, 'div', {
+      className: pending ? 'x-grid-cell-inner bg-grid-cell-invalid' : 'x-grid-cell-inner',
+    });
+  });
+  button(root, 'PackagesListForm;btnEdit', () => {
+    events.push('open');
+    const form = f.addElement(body, 'div', {tid: 'PackageForm', className: 'x-window'});
+    f.addElement(form, 'div', {tid: 'PackageForm;edtName', ext: {
+      getValue: () => selected[0].data.Name,
+    }});
+    let value = key;
+    const choices = [...labels].map(([Name, text]) => ({data: {Name, text}}));
+    const nodes = new Map();
+    const inputEl = {};
+    const field = f.addElement(form, 'div', {tid: 'PackageForm;cbxLocale', ext: {
+      inputEl, isDisabled: () => disabled, readOnly,
+      getValue: () => value, getRawValue: () => inputEl.dom.value,
+      getStore: () => f.makeStore(choices, {totalCount}),
+      getPicker: () => f.components.get(picker.id),
+      collapse: () => { picker.style.display = 'none'; },
+    }});
+    const editor = inputEl.dom = f.addElement(field, 'input');
+    editor.value = labels.get(value) ?? '';
+    editor.focus = () => { f.document.activeElement = editor; };
+    editor.dispatchEvent = event => events.push([event.type, editor.value]);
+    editor.blur = () => {
+      events.push('blur');
+      f.document.activeElement = body;
+      if (revertInput) editor.value = labels.get(value) ?? '';
+    };
+    const picker = f.addElement(body, 'div', {tid: 'PackageForm;cbxLocale;boundlist', ext: {getNode: record => nodes.get(record)}});
+    picker.style.display = 'none';
+    for (const record of choices) {
+      const {Name: candidate, text: label} = record.data;
+      const item = button(picker, 'PackageForm;cbxLocale;boundlist;' + label, () => {
+        events.push(['select locale', candidate]);
+        value = candidate;
+        editor.value = label;
+        picker.style.display = 'none';
+      });
+      item.textContent = label;
+      item.classList.add('x-boundlist-item');
+      nodes.set(record, item);
+    }
+    button(field, 'PackageForm;cbxLocale;trg_picker', () => { picker.style.display = ''; });
+    button(form, 'PackageForm;btnApply', () => events.push('apply'));
+    button(form, 'PackageForm;btnCancel', () => {
+      events.push('cancel');
+      picker.remove();
+      form.remove();
+      onCancel?.(newKey => { key = newKey; });
+    });
+  }, {isDisabled: () => selected.length !== 1});
+  for (const tid of ['btnSave', 'btnSaveAll', 'btnSaveAs']) button(root, tid, () => events.push(tid));
+
+  const execute = code => runInNewContext(code)(f.page);
+  const runtime = createActionRuntime({pinned: {actions: new Map(), selectors: new Map()}, execute, ...f.workspaceContext});
+  const run = (input = request) => {
+    const op = findStudioOp('dock_local_locale_check');
+    assert.ok(op, 'Dock locale check is registered');
+    return runtime.runStudioOp(op, input);
+  };
+  return {...f, run, events};
+}
+
+test('LOC-03–05 reads the selected package locale and Properties availability with Cancel only', async () => {
+  const f = fixture();
+  const result = await f.run();
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.selection, {key: 'ru_RU', label: labels.get('ru_RU'), disabled: false, read_only: false});
+  assert.deepEqual(result.output.properties_available, {before_selection: false, after_selection: true});
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(f.events, [['select package', 'Receiver'], 'open', 'cancel']);
+  assert.equal(f.controller.Node.data.node, f.workflow);
+});
+
+test('LOC-07 reads the complete native key and label catalog', async () => {
+  const f = fixture();
+  const result = await f.run({...request, action: 'catalog'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.catalog, [...labels].map(([key, label]) => ({key, label})));
+  assert.deepEqual(f.events, [['select package', 'Receiver'], 'open', 'cancel']);
+});
+
+test('LOC-28 probes the exact locale and preserves a previously deferred choice', async () => {
+  const f = fixture({key: 'root', pending: true});
+  const result = await f.run({...request, action: 'probe', locale_key: 'ar_SA'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.probe, {outcome: 'selected', key: 'ar_SA', label: labels.get('ar_SA')});
+  assert.equal(result.output.selection.key, 'root');
+  assert.deepEqual(result.output.after_cancel, {
+    selection: result.output.selection,
+    cell: {unset_style: false, deferred: true, current_locale_hint: labels.get('en_US')},
+  });
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(f.events, [
+    ['select package', 'Receiver'], 'open', ['select locale', 'ar_SA'], 'cancel', 'open', 'cancel',
+  ]);
+});
+
+test('LOC-08 enters an unknown label, observes Studio reverting it on blur and cancels', async () => {
+  const f = fixture();
+  const unknown_label = 'Unknown Locale (Test)';
+  const result = await f.run({...request, action: 'probe', unknown_label});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.probe, {outcome: 'unknown_label_reverted', key: 'ru_RU', label: labels.get('ru_RU')});
+  assert.deepEqual(result.output.after_cancel, {selection: result.output.selection, cell: result.output.cell});
+  assert.deepEqual(f.events, [
+    ['select package', 'Receiver'], 'open', ['input', unknown_label], 'blur', 'cancel', 'open', 'cancel',
+  ]);
+});
+
+test('LOC-03 refuses absent, ambiguous and foreign rows before selecting any package', async () => {
+  for (const [options, code] of [
+    [{rows: () => []}, 'ACCESS_LOCAL_TARGET_MISSING'],
+    [{rows: own => [own, {...own, Path: '/examples/other.lgp', PackageNode: {}}]}, 'ACCESS_LOCAL_TARGET_AMBIGUOUS'],
+    [{rows: own => [{...own, PackageNode: {}}]}, 'ACCESS_LOCAL_TARGET_FOREIGN'],
+  ]) {
+    const f = fixture(options);
+    const result = await f.run();
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, code);
+    assert.notEqual(result.error.message, code);
+    assert.deepEqual(f.events, []);
+    assert.equal(f.controller.Node.data.node, f.workflow);
+  }
+});
+
+test('LOC-05 and LOC-55 read by exact path and distinguish disabled from read-only', async () => {
+  for (const [disabled, readOnly] of [[false, false], [true, false], [false, true]]) {
+    const f = fixture({
+      key: 'en_US', disabled, readOnly,
+      rows: own => [{...own, Path: '/examples/other.lgp', PackageNode: {}}, own],
+    });
+    const {package_name, ...ids} = request;
+    const result = await f.run({...ids, package_path: savedPath});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(result.output.selection, {key: 'en_US', label: labels.get('en_US'), disabled, read_only: readOnly});
+    assert.deepEqual(f.events, [['select package', 'Receiver'], 'open', 'cancel']);
+  }
+});
+
+test('LOC-07 refuses a partial native catalog and closes its Properties form', async () => {
+  const f = fixture({totalCount: labels.size + 1});
+  const result = await f.run({...request, action: 'catalog'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ACCESS_LOCAL_CATALOG_INCOMPLETE');
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.events, [['select package', 'Receiver'], 'open', 'cancel']);
+  assert.equal(f.document.querySelectorAll('.x-window').length, 0);
+});
+
+test('LOC-07 and LOC-10–12 keep empty key, root, explicit ru_RU and null distinct', async () => {
+  for (const key of ['', 'root', 'ru_RU', null]) {
+    const f = fixture({key, packagePath: null});
+    const result = await f.run();
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.selection.key, key);
+    assert.deepEqual(result.output.cell, {unset_style: key === '', deferred: false, current_locale_hint: null});
+  }
+  for (const locale_key of ['', 'root', 'zu_ZA']) {
+    const f = fixture();
+    const result = await f.run({...request, action: 'probe', locale_key});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.probe.key, locale_key);
+    assert.equal(result.output.probe.label, labels.get(locale_key));
+    assert.equal(result.output.after_cancel.selection.key, 'ru_RU');
+    assert.deepEqual(f.events, [
+      ['select package', 'Receiver'], 'open', ['select locale', locale_key], 'cancel', 'open', 'cancel',
+    ]);
+  }
+});
+
+test('LOC-08 preserves the failed blur check and cancels its own editor', async () => {
+  const f = fixture({revertInput: false});
+  const unknown_label = 'Unknown Locale (Test)';
+  const result = await f.run({...request, action: 'probe', unknown_label});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ACCESS_LOCAL_REVERT_UNVERIFIED');
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.events, [
+    ['select package', 'Receiver'], 'open', ['input', unknown_label], 'blur', 'cancel',
+  ]);
+});
+
+test('LOC-28 reports failed readback if Cancel leaves a different selected key', async () => {
+  const f = fixture({onCancel: change => change('root')});
+  const result = await f.run({...request, action: 'probe', locale_key: 'ar_SA'});
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.error.code, 'ACCESS_LOCAL_READBACK_CHANGED');
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.events, [
+    ['select package', 'Receiver'], 'open', ['select locale', 'ar_SA'], 'cancel', 'open', 'cancel',
+  ]);
+});
+
+test('LOC-28 leaves an existing Properties form untouched', async () => {
+  const f = fixture();
+  const foreign = f.addElement(f.document.body, 'div', {tid: 'PackageForm', className: 'x-window'});
+  f.addElement(foreign, 'button', {tid: 'PackageForm;btnCancel'}).click = () => foreign.remove();
+  const result = await f.run({...request, action: 'probe', locale_key: 'root'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ACCESS_WORKSPACE_BUSY');
+  assert.equal(foreign.isConnected, true);
+  assert.deepEqual(f.events, []);
+});
+
+test('rejects invalid probe arguments before Studio actions and read-only probes before entry', async () => {
+  const f = fixture({readOnly: true});
+  await assert.rejects(() => f.run({...request, action: 'probe'}), /exactly one/);
+  await assert.rejects(() => f.run({...request, action: 'probe', locale_key: '', unknown_label: 'Unknown'}), /exactly one/);
+  await assert.rejects(() => f.run({...request, action: 'probe', unknown_label: ' '}), /pattern/);
+  await assert.rejects(() => f.run({...request, locale_key: ''}), /Omit both/);
+  await assert.rejects(() => f.run({...request, package_path: savedPath}), /exactly one/);
+  assert.deepEqual(f.events, []);
+  const result = await f.run({...request, action: 'probe', locale_key: 'root'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ACCESS_LOCAL_PROBE_READ_ONLY');
+  assert.deepEqual(f.events, [['select package', 'Receiver'], 'open', 'cancel']);
+});

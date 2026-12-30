@@ -12,6 +12,12 @@
     "action_key": "scenario.derived_component"
   },
   {
+    "module": "./local-locale-check.mjs",
+    "symbol": "localLocaleCheckOp",
+    "tool": "dock_local_locale_check",
+    "action_key": "package.locale.check"
+  },
+  {
     "module": "./module-scenario.mjs",
     "symbol": "moduleScenarioOp",
     "tool": "dock_module_scenario_open",
