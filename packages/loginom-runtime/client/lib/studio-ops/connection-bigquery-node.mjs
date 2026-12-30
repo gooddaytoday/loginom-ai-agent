@@ -17,7 +17,7 @@ export async function bigQueryBindingId(source, guid, expected, kind) {
 }
 
 export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindingId) {
-  const { node_id, connection_id, consumer, missing_source } = task.parameters;
+  const { action, node_id, connection_id, consumer, missing_source, sqlite_connection_id, origin_marker } = task.parameters;
   const original = ui.requireSession();
   const diagram = original.model.FDiagram;
   const rootTid = original.prefix + ';WizrdMCF';
@@ -27,18 +27,25 @@ export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindin
     const nodes = diagram.FNodes?.FCollection, links = diagram.FLinks?.FCollection;
     if (!Array.isArray(nodes) || !Array.isArray(links)) throw Error('BIGQUERY_GRAPH_UNAVAILABLE');
     return JSON.stringify([
-      nodes.map(node => node.FGuid).sort(),
+      nodes.map(node => action === 'open_origin' ? [node.FGuid, node.FLabel?.FRawValue] : node.FGuid).sort(),
       links.map(link => [link.FGuid, link.FSourcePort?.parent?.FGuid, link.FSourcePort?.FGuid,
         link.FTargetPort?.parent?.FGuid, link.FTargetPort?.FGuid]).sort(),
     ]);
   };
-  let target, baseline, consumerLink, reset;
+  let target, baseline, consumerLink, consumerEdge, reset;
   const portOn = (port, node, direction) => port?.parent === node && port.FCell?.parent === node.FCell &&
     port.FType === direction;
 
   return async (command, arg) => {
     const session = ui.requireSession({ allowNested: true });
     const { active, workflow, model, app } = session;
+    if (command === 'consumerGraphStable') {
+      const source = consumerEdge?.FSourcePort?.parent;
+      return Boolean(consumerEdge && baseline === graphStamp() && diagram.FLinks.FCollection.includes(consumerEdge) &&
+        diagram.FNodes.FCollection.includes(target) && consumerEdge.FTargetPort.parent === target &&
+        diagram.FNodes.FCollection.includes(source) && !source.FRunning && source.FStatus !== 1 &&
+        consumerEdge.FCell?.source === consumerEdge.FSourcePort.FCell && consumerEdge.FCell?.target === consumerEdge.FTargetPort.FCell);
+    }
     if (active !== workflow) {
       const owner = active?.ParentNode;
       const root = model?.FView?.el?.dom;
@@ -52,7 +59,7 @@ export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindin
         globalThis.Ext?.Ajax?.isLoading?.() !== false) return null;
     if (command === 'sourceNode') return consumerLink;
     if (command === 'resetStatus') return reset;
-    if (command === 'openNode' || command === 'resetNode') {
+    if (['openNode', 'resetNode', 'openOrigin'].includes(command)) {
       const nodes = diagram.FNodes?.FCollection;
       const node = Array.isArray(nodes) && ui.one(nodes.filter(item => guid(item.FGuid) === node_id), 'BigQuery node');
       const selected = state.graph.getSelectionCells();
@@ -69,19 +76,27 @@ export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindin
           edge.FCell?.source === edge.FSourcePort.FCell && edge.FCell?.target === edge.FTargetPort.FCell;
         if (edge && !ownedSource) throw Error('BIGQUERY_CONSUMER_SOURCE_MISMATCH');
         const connected = ownedSource && edge.FSourcePort.FSubType === 6;
-        if (connected && source.FIconCls !== icon) throw Error('BIGQUERY_WRONG_PROVIDER');
-        const id = connected && await bindingId(source, guid, connection_id);
+        const provider = sqlite_connection_id ? 'bg-vendor-icon-sqliteunidacdbconnection' : icon;
+        const expectedSource = sqlite_connection_id ?? connection_id;
+        if (connected && source.FIconCls !== provider) throw Error('BIGQUERY_WRONG_PROVIDER');
+        if (['apply_import', 'apply_export'].includes(action) && (source?.FRunning || source?.FStatus === 1))
+          throw Error('BIGQUERY_ACTIVE_CONNECTION');
+        const id = connected && await bindingId(source, guid, expectedSource);
         const drawing = ownedSource && state.graph.view.getState(edge.FSourcePort.FCell)?.shape?.node;
         const orphan = ownedSource && edge.FSourcePort.FSubType === 0 && state.canvas.contains(drawing) &&
           drawing.getAttribute('data-tid')?.endsWith(';Output_Undefined-0');
-        if (missing_source ? Boolean(id) || Boolean(edge && !orphan && !connected) : id !== connection_id)
+        if (missing_source ? Boolean(id) || Boolean(edge && !orphan && !connected) : id !== expectedSource)
           throw Error('BIGQUERY_CONSUMER_SOURCE_MISMATCH');
         const sourceId = ownedSource && guid(source.FGuid);
         if (edge && (!sourceId || typeof edge.FGuid !== 'string')) throw Error('BIGQUERY_CONSUMER_SOURCE_MISMATCH');
+        if (['apply_import', 'apply_export'].includes(action) && consumerEdge && consumerEdge !== edge)
+          throw Error('BIGQUERY_CONSUMER_SOURCE_MISMATCH');
+        consumerEdge = edge;
         consumerLink = edge ? { source_node_id: sourceId, link_id: edge.FGuid } : {};
       } else {
         if (node.FIconCls !== icon) throw Error('BIGQUERY_WRONG_PROVIDER');
-        if (await bindingId(node, guid, connection_id, 'derived') !== connection_id) throw Error('BIGQUERY_DERIVED_SOURCE_MISMATCH');
+        const kind = origin_marker === 'reference' ? 'reference' : 'derived';
+        if (await bindingId(node, guid, connection_id, kind) !== connection_id) throw Error('BIGQUERY_DERIVED_SOURCE_MISMATCH');
       }
       const after = ui.requireSession();
       if (after.model !== state.model || diagram.FNodes.FCollection !== nodes || !nodes.includes(node) || stamp !== graphStamp() ||
@@ -101,7 +116,16 @@ export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindin
         );
         return true;
       }
-      const control = selector(state.control('btnSetup'));
+      let control;
+      if (command === 'openOrigin') {
+        const drawing = state.graph.view?.getState(node.FCell)?.shape?.node;
+        const tid = drawing?.getAttribute('data-tid');
+        const graphPrefix = original.prefix + ';Graph;';
+        const label = tid?.startsWith(graphPrefix) && tid.slice(graphPrefix.length).match(/^([^;]+)(?:;Vertex)?$/)?.[1];
+        if (!label || !state.canvas.contains(drawing) || ui.inside(state.canvas, tid) !== drawing) return null;
+        const suffix = origin_marker === 'reference' ? 'ReferenceInfo' : 'InheritanceInfo';
+        control = selector(ui.inside(state.canvas, graphPrefix + label + ';' + suffix));
+      } else control = selector(state.control('btnSetup'));
       if (control) {
         target = node;
         baseline ??= graphStamp();

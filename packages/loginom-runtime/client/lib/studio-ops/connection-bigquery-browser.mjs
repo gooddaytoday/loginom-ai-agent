@@ -2,7 +2,10 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
   bindNode, canvasSurface, variableControl, consumerControl, bindingId) {
   const { action, scope, document_id, workflow_id, connection_id, node_id, settings = {}, keep_then_discard, file_picker,
     after_test_comment, project_variable, consumer, import_mode, export_mode, export_variable, check_export_next,
-    return_to_manual, script_tab, script_modes, expected_project, validate_before_connect, import_ignore_errors } = task.parameters;
+    return_to_manual, script_tab, script_modes, expected_project, validate_before_connect, import_ignore_errors,
+    import_query, origin_marker, open_via } = task.parameters;
+  const applyImport = action === 'apply_import';
+  const applyExport = action === 'apply_export';
   let handle, output, status, networkResult, validationCode, settingsApplied, consumerState, failure;
   let submitted = false, networkSent = false, clean = true, restoring = false;
   const read = (command, value) => handle.evaluate((dispatch, args) => dispatch(...args), [command, value]);
@@ -10,10 +13,10 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
   const wait = (step, label) => poll(page, deadline(), step, { label });
   const until = (command, value) => wait(() => read(command, value), command);
   const fail = code => { throw Error(code); };
-  const act = async (command, target, { method = 'click', value, before } = {}) => {
+  const act = async (command, target, { method = 'click', value, before, button } = {}) => {
     const selector = await until(command, target);
     const locator = page.locator(selector);
-    const options = { timeout: Math.max(1, Math.min(3000, deadline() - Date.now())) };
+    const options = { timeout: Math.max(1, Math.min(3000, deadline() - Date.now())), ...(button ? { button } : {}) };
     if (method === 'click' || method === 'dblclick') await locator[method]({ ...options, trial: true });
     if (await read(command, target) !== selector) fail('BIGQUERY_CONTROL_CHANGED');
     before?.();
@@ -31,12 +34,17 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
     }
     await until('at', 'module');
   };
-  const select = async () => {
+  const scenario = () =>
+    act('tile', task.workflowRef.navigation_path?.at(-1)?.label ?? 'Сценарий', { method: 'dblclick' });
+  const bindInactiveCard = async () => {
     await until('listQuiet');
     const card = await until('targetCard');
     if (card.provider !== 'BigQuery') fail('BIGQUERY_WRONG_PROVIDER');
     if (card.active) fail('BIGQUERY_ACTIVE_CONNECTION');
     await until('bindTarget', connection_id);
+  };
+  const select = async () => {
+    await bindInactiveCard();
     await act('cardRow');
     await until('selectedCard');
     if (await until('targetStatus') === 'on') fail('BIGQUERY_ACTIVE_CONNECTION');
@@ -44,8 +52,20 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
   const open = async () => {
     if (node_id) await act('openNode');
     else {
-      await select();
-      await act('configureInactive');
+      if (open_via === 'palette') {
+        await bindInactiveCard();
+        await module();
+        await scenario();
+        await until('openPalette');
+        await until('paletteTarget');
+        await act('paletteRow');
+        await until('armPalette');
+        await act('paletteRow', undefined, { button: 'right' });
+        await act('paletteSetup');
+      } else {
+        await select();
+        await act('configureInactive');
+      }
     }
     return until('snapshot');
   };
@@ -61,7 +81,8 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
       await close();
     }
     await act('closeAnswer', 'yes');
-    await until('listQuiet');
+    await wait(async () => await read('listQuiet') ||
+      (open_via === 'palette' && await read('at', 'scenario') && await read('quiet')), 'BigQuery wizard closed');
   };
   const pickFile = async (field, path) => {
     await until('remember', 'beforePicker');
@@ -110,18 +131,30 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
       await until('variableMatches', name);
     }
   };
-  const inspectConsumer = async () => {
+  const startConsumer = async () => {
     await act('openNode');
-    const page = await wait(async () => await read('consumerState') ?? (await read('consumerNext') && 'initial'),
+    const openingPage = await wait(async () => await read('consumerState') ?? (await read('consumerNext') && 'initial'),
       'BigQuery consumer page');
-    if (page === 'initial') await act('consumerNext');
-    const original = page === 'initial' ? await until('consumerState') : page;
-    if (import_mode && original.import_mode !== import_mode) {
-      await act('importMode', import_mode);
+    if (openingPage !== 'initial') return openingPage;
+    await act('consumerNext');
+    return until('consumerState');
+  };
+  const inspectConsumer = async () => {
+    const desiredImportMode = applyImport ? 'sql' : import_mode;
+    const original = await startConsumer();
+    if (desiredImportMode && original.import_mode !== desiredImportMode) {
+      await act('importMode', desiredImportMode);
       await wait(async () => {
         const state = await read('consumerState');
-        return state?.import_mode === import_mode && state.query_editor_visible === (import_mode === 'sql');
+        return state?.import_mode === desiredImportMode && state.query_editor_visible === (desiredImportMode === 'sql');
       }, 'BigQuery import mode');
+    }
+    if (applyImport && !(await until('consumerState')).query_verified) {
+      await act('importQuery');
+      if (!await read('importQueryFocused')) fail('BIGQUERY_CONTROL_CHANGED');
+      await page.keyboard.press('ControlOrMeta+a');
+      if (!await read('importQueryFocused')) fail('BIGQUERY_CONTROL_CHANGED');
+      await page.keyboard.insertText(import_query);
     }
     if (export_mode !== undefined) {
       const option = original.export_modes?.find(item => item.mode === export_mode && item.available);
@@ -130,6 +163,9 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
       await wait(async () => (await read('consumerState'))?.export_modes?.some(item =>
         item.mode === export_mode && item.selected && item.available), 'BigQuery export mode');
     }
+    if (applyExport && (!original.export_modes?.some(item => item.mode === 2 && item.available) ||
+        !original.export_modes.some(item => item.mode === 5 && !item.available &&
+          (export_mode === 0 || item.selected)))) fail('BIGQUERY_EXPORT_MODE_UNCONFIRMED');
     const proof = {};
     if (export_variable) {
       await setVariable(export_variable);
@@ -160,7 +196,36 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
       if ((await until('consumerState')).argument_tab !== script_tab) await act('scriptTab', script_tab);
       await wait(async () => (await read('consumerState'))?.argument_tab === script_tab, 'BigQuery script tab');
     }
-    consumerState = { ...await until('consumerState'), ...proof };
+    if (applyImport) {
+      const verified = async () => {
+        const state = await read('consumerState');
+        return state?.query_verified && state.ignore_errors?.value === import_ignore_errors && state;
+      };
+      await wait(verified, 'BigQuery SQL import settings');
+      await act('consumerAdvance', 'import');
+      await act('consumerAdvance', 'import_mapping');
+      await act('consumerAdvance', 'done', { before: () => { submitted = true; } });
+      await until('listQuiet');
+      await act('openNode');
+      consumerState = await wait(verified, 'BigQuery reopened SQL import settings');
+    } else if (applyExport) {
+      await act('consumerAdvance', 'export');
+      await act('consumerAdvance', 'export_mapping');
+      const step = await wait(async () => await read('exportMappingError') ? 'error'
+        : await read('consumerAdvance', 'done') ? 'done' : null, 'BigQuery export mapping');
+      if (step === 'error') {
+        await act('exportMappingError');
+        await act('exportMappingOK');
+        fail('BIGQUERY_EXPORT_MAPPING_REQUIRED');
+      }
+      await act('consumerAdvance', 'done', { before: () => { submitted = true; } });
+      await until('listQuiet');
+      const reopened = await startConsumer();
+      const expected = export_mode ?? 5;
+      if (!reopened.export_modes?.some(item => item.mode === expected && item.selected && item.available === (expected === 0)))
+        fail('BIGQUERY_EXPORT_MODE_UNCONFIRMED');
+      consumerState = { ...reopened, export_verified: true };
+    } else consumerState = { ...await until('consumerState'), ...proof };
     await discard();
     Object.assign(consumerState, await until('sourceNode'));
   };
@@ -265,6 +330,11 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
       if (action === 'test') settingsApplied = apply && !validationCode;
     } else output = draft;
     if (!node_id) {
+      if (open_via === 'palette' && await read('at', 'scenario')) {
+        await module();
+        await act('tile', 'Подключения', { method: 'dblclick' });
+        await until('listQuiet');
+      }
       status = await until('targetStatus');
       if (status === 'on') fail('BIGQUERY_ACTIVE_CONNECTION');
     }
@@ -286,6 +356,12 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
       await act('networkOK');
       status = await until('verifyList');
       if (networkResult === 'simba_driver_missing' && status !== 'error') fail('BIGQUERY_UNCONFIRMED');
+    } else if (origin_marker) {
+      await act('openOrigin');
+      await until('listQuiet');
+      if ((await until('targetCard')).provider !== 'BigQuery') fail('BIGQUERY_WRONG_PROVIDER');
+      await until('bindTarget', connection_id);
+      await until('selectedCard');
     } else if (consumer) {
       await inspectConsumer();
     } else if (action === 'reset_derived') {
@@ -299,10 +375,12 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
     restoring = true;
     if (handle) {
       try {
+        if (open_via === 'palette' && await read('transient')) await act('transient', undefined, { method: 'press', value: 'Escape' });
         if (await read('fileCancel')) await act('fileCancel');
         if ((project_variable || export_variable) && await read('variableEscape'))
           await act('variableEscape', undefined, { method: 'press', value: 'Escape' });
         if (await read('exportErrorOK')) await act('exportErrorOK');
+        if (await read('exportMappingOK')) await act('exportMappingOK');
         if (networkSent && await read('networkOK')) await act('networkOK');
         if (await read('validationOK')) await act('validationOK');
         if (await read('closeAnswer', 'yes')) await act('closeAnswer', 'yes');
@@ -311,10 +389,10 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
           await until('restoreSelection');
           await module();
         }
-        if (await read('at', 'module')) {
-          await act('tile', task.workflowRef.navigation_path?.at(-1)?.label ?? 'Сценарий', { method: 'dblclick' });
-        }
+        if (await read('at', 'module')) await scenario();
         await until('at', 'scenario');
+        if (open_via === 'palette') await until('restorePalette');
+        if (origin_marker) await until('originStable');
         await until('restoreFocus');
         await until('quiet');
       } catch {
@@ -333,6 +411,8 @@ export async function runBigQuery(page, task, runtime, poll, _evaluate, bind, re
       ...(output ? { settings: output } : {}), ...(networkResult ? { scope, network_result: networkResult } : {}),
       ...(settingsApplied !== undefined ? { settings_applied: settingsApplied } : {}),
       ...(consumerState ? { consumer, consumer_state: consumerState } : {}),
+      ...(origin_marker ? { origin_marker, origin_verified: true } : {}),
+      ...(open_via ? { open_via } : {}),
       ...(action === 'reset_derived' ? { reset_project_verified: true } : {}),
       ...(validationCode ? { validation_code: validationCode } : {}),
       ...(keep_then_discard ? { kept_open: true } : {}) },

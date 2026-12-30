@@ -1,5 +1,6 @@
 export async function runBigQueryLink(page, task, runtime, poll, _evaluate, bind, receipt, canvasSurface, guid, bindingId) {
-  const { action, document_id, workflow_id, connection_id, node_id, source_node_id, replace_link_id } = task.parameters;
+  const { action, document_id, workflow_id, connection_id, node_id, source_node_id, replace_link_id,
+    previous_source_node_id } = task.parameters;
   const handle = await page.evaluateHandle(`(${bind})(${JSON.stringify(task)},${runtime},${canvasSurface},${guid},${bindingId})`);
   const read = phase => handle.evaluate((dispatch, phase) => dispatch(phase), phase);
   const until = (phase, deadline = task.deadline - 7000) => poll(page, deadline, () => read(phase), { label: phase });
@@ -35,7 +36,8 @@ export async function runBigQueryLink(page, task, runtime, poll, _evaluate, bind
     }
     const link_id = await until('verifyLink');
     await until('restore', task.deadline);
-    return { source_node_id, link_id, ...(replace_link_id ? { replaced_link_id: replace_link_id } : {}) };
+    return { source_node_id, link_id, ...(replace_link_id ? { replaced_link_id: replace_link_id } : {}),
+      ...(previous_source_node_id ? { previous_source_node_id } : {}) };
   };
   try {
     if (action === 'delete_reference') {
@@ -64,7 +66,9 @@ export async function runBigQueryLink(page, task, runtime, poll, _evaluate, bind
 export function bindBigQueryLink(task, runtime, canvasSurface, guid, bindingId) {
   const ui = runtime(task);
   const original = ui.requireSession();
-  const { node_id, connection_id, source_node_id, replace_link_id } = task.parameters;
+  const { node_id, connection_id, source_node_id, replace_link_id, previous_source_node_id, sqlite_connection_id } = task.parameters;
+  const bigQueryIcon = 'bg-vendor-icon-bigqueryodbcunidacdbconnection';
+  const sqliteIcon = 'bg-vendor-icon-sqliteunidacdbconnection';
   const diagram = original.model.FDiagram;
   const graph = diagram?.FmxGraph;
   const canvas = graph?.container;
@@ -133,7 +137,7 @@ export function bindBigQueryLink(task, runtime, canvasSurface, guid, bindingId) 
       const target = nodes.find(node => guid(node.FGuid) === node_id);
       const selection = graph.getSelectionCells();
       const ports = (target?.FPorts ?? []).flatMap(group => group.FCollection ?? []);
-      need(target?.FIconCls === 'bg-vendor-icon-bigqueryodbcunidacdbconnection' && !target.FLocked && !target.FRunning &&
+      need(target?.FIconCls === bigQueryIcon && !target.FLocked && !target.FRunning &&
         selection.length === 1 && selection[0] === target.FCell && ports.length === 1 && port(target, 1) === ports[0],
       'BIGQUERY_REFERENCE_NOT_SELECTED');
       need(await bindingId(target, guid, connection_id, 'reference') === connection_id, 'BIGQUERY_LINK_SOURCE_MISMATCH');
@@ -166,12 +170,19 @@ export function bindBigQueryLink(task, runtime, canvasSurface, guid, bindingId) 
           link.FCell?.target !== plan.to.FCell) return null;
       need(same(plan.stamp.ids, stamp.ids) && same(plan.stamp.links.filter(([id]) => id !== replace_link_id),
         stamp.links.filter(([id]) => id !== link.FGuid)), 'BIGQUERY_UNEXPECTED_GRAPH_DELTA');
+      if (sqlite_connection_id) {
+        const source = plan.from.parent;
+        const id = source.FIconCls === sqliteIcon ? sqlite_connection_id : connection_id;
+        need(await bindingId(source, guid, id) === id && same(stamp, readGraph().stamp), 'BIGQUERY_LINK_SOURCE_MISMATCH');
+      }
       return link.FGuid;
     }
 
     const source = nodes.find(node => guid(node.FGuid) === source_node_id);
     const target = nodes.find(node => guid(node.FGuid) === node_id);
-    need(source?.FIconCls === 'bg-vendor-icon-bigqueryodbcunidacdbconnection' && target &&
+    const toSqlite = Boolean(sqlite_connection_id && source?.FIconCls === sqliteIcon);
+    need((toSqlite || source?.FIconCls === bigQueryIcon) && target &&
+      (!sqlite_connection_id || target.FIconCls === 'bg-vendor-icon-dbexport') &&
       ![source, target].some(node => node.FLocked || node.FRunning), 'BIGQUERY_LINK_ENDPOINT_UNAVAILABLE');
     const from = port(source, 1), to = port(target, 0);
     if (!from || !to) return null;
@@ -179,7 +190,17 @@ export function bindBigQueryLink(task, runtime, canvasSurface, guid, bindingId) 
     if (existing && !replace_link_id) throw Error('BIGQUERY_CONSUMER_INPUT_OCCUPIED');
     need(existing?.FGuid === replace_link_id && (!existing || existing.FSourcePort !== from),
       'BIGQUERY_LINK_REPLACEMENT_MISMATCH');
-    need(await bindingId(source, guid, connection_id) === connection_id, 'BIGQUERY_LINK_SOURCE_MISMATCH');
+    if (sqlite_connection_id) {
+      const previous = existing?.FSourcePort?.parent;
+      need(previous && nodes.includes(previous) && guid(previous.FGuid) === previous_source_node_id &&
+        previous.FIconCls === (toSqlite ? bigQueryIcon : sqliteIcon) &&
+        existing.FSourcePort === port(previous, 1) && existing.FCell?.source === existing.FSourcePort.FCell &&
+        existing.FCell?.target === to.FCell, 'BIGQUERY_LINK_REPLACEMENT_MISMATCH');
+      const previousConnectionId = toSqlite ? connection_id : sqlite_connection_id;
+      need(await bindingId(previous, guid, previousConnectionId) === previousConnectionId, 'BIGQUERY_LINK_SOURCE_MISMATCH');
+    }
+    const sourceConnectionId = toSqlite ? sqlite_connection_id : connection_id;
+    need(await bindingId(source, guid, sourceConnectionId) === sourceConnectionId, 'BIGQUERY_LINK_SOURCE_MISMATCH');
     if (!canvasSurface(ui, task) || !same(stamp, readGraph().stamp)) return null;
     const points = { from: center(from, 'Output_Connection-0'), to: center(to, 'Input_Connection-0') };
     if (!points.from || !points.to || (points.from.x === points.to.x && points.from.y === points.to.y)) return null;

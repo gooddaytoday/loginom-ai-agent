@@ -11,8 +11,12 @@ export function bindBigQuery(task, runtime, bindDialog, bindList, guid, spec, bi
   const selector = el => shown(el) && !el.disabled && !ui.native(el)?.disabled && !ui.native(el)?.readOnly
     && !el.closest('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]') && !el.readOnly && (el.id ? '#' + CSS.escape(el.id) + ':visible'
       : tid(el) && exact(tid(el)) === el ? '[data-tid=' + JSON.stringify(tid(el)) + ']:visible' : null);
-  const common = task.parameters.node_id ? bindNode(task, ui, canvasSurface, guid, selector, bindingId)
-    : bindDialog(task, runtime, bindList, task, guid, value => sensitive.test(value), [], () => false);
+  const node = task.parameters.node_id && bindNode(task, ui, canvasSurface, guid, selector, bindingId);
+  const fromOrigin = task.parameters.action === 'open_origin';
+  let list, paletteRow;
+  const captureList = (...args) => { list = bindList(...args); return list; };
+  const common = node && !fromOrigin ? node
+    : bindDialog(task, runtime, captureList, task, guid, value => sensitive.test(value), [], () => false);
   const saved = new Map();
   const inputNames = new Set(spec.text);
   const messageParts = (root, suffix) => ui.all('[data-tid]', root)
@@ -48,6 +52,33 @@ export function bindBigQuery(task, runtime, bindDialog, bindList, guid, spec, bi
     return byId.size === rows.length && byId;
   };
   return async (command, arg) => {
+    if (fromOrigin && command === 'openOrigin') return node(command);
+    if (fromOrigin && command === 'originStable') return node('quiet');
+    if (task.parameters.open_via === 'palette') {
+      if (['openPalette', 'paletteTarget', 'restorePalette', 'transient'].includes(command))
+        return list(command, arg);
+      if (command === 'paletteRow') {
+        paletteRow = await list(command, arg);
+        return paletteRow;
+      }
+      if (command === 'armPalette') return list('arm', { menuItem: 'mniSetupConnection' });
+      if (command === 'paletteSetup') {
+        const { model } = ui.requireSession();
+        const tree = model.Items?.pnlConnections;
+        const selected = tree?.getSelectionModel?.().getSelection?.();
+        if (selected?.length !== 1 || !paletteRow) return null;
+        const row = tree.getView?.().getNode?.(selected[0]);
+        const label = row && ui.one(ui.all('[data-tid]', row).filter(el => tid(el).endsWith(';TreeText')));
+        if (selector(label ?? row) !== paletteRow) return null;
+        const data = selected[0].data;
+        const source = await (data?.modelNode ?? data?.node ?? data?.Node ?? data?.Data);
+        const id = guid(await source?.Guid) ?? guid(await source?.FConnectionNode?.Guid) ??
+          guid(await (data?.guid ?? data?.Guid ?? data?.connectionGuid));
+        const current = tree.getSelectionModel().getSelection();
+        if (id !== task.parameters.connection_id || current.length !== 1 || current[0] !== selected[0]) return null;
+        return list('menuItem', 'mniSetupConnection');
+      }
+    }
     if (command === 'ownedWizard') return common(command);
     const owned = await common('ownedWizard');
     if (['networkResult', 'networkOK'].includes(command)) {
@@ -168,6 +199,25 @@ export function bindBigQuery(task, runtime, bindDialog, bindList, guid, spec, bi
       return variableControl(ui, selector, isolated, pane, W + ';pedDatabasePath', command, arg);
     }
     if (task.parameters.consumer && !['arm', 'wizardButton'].includes(command)) {
+      if (command === 'exportMappingOK' && armed !== 'export-mapping' ||
+          command === 'exportErrorOK' && armed !== 'export-next') return null;
+      if (['apply_import', 'apply_export'].includes(task.parameters.action) &&
+          command !== 'exportMappingOK' && !await common('consumerGraphStable'))
+        throw Error('BIGQUERY_CONSUMER_SOURCE_MISMATCH');
+      if (armed === 'export-mapping') {
+        const mapping = exact(F + ';DBExportMappingWizard', shell);
+        if (command === 'exportMappingError') {
+          return mapping && isolated() && !shell.matches('.bg-mask-message') &&
+            selector(exact(F + ';btnError', shell));
+        }
+        if (command === 'exportMappingOK') {
+          const dialog = ui.one(modalState.dialogs.filter(el =>
+            messageParts(el, 'p.h;p.t').some(part => ui.text(part) === 'Loginom ' + task.build) &&
+            message(el).includes('Не указано ни одного соответствия с источником данных')));
+          const ok = dialog && button(dialog, 'ok');
+          return mapping && ok && ui.text(ok) === 'OK' && isolated(dialog) && selector(ok);
+        }
+      }
       if (armed === 'export-next' && command === 'exportErrorDetails' && isolated())
         return selector(exact(F + ';btnError', shell));
       if (armed === 'export-next' && command === 'exportErrorOK') {
@@ -178,6 +228,7 @@ export function bindBigQuery(task, runtime, bindDialog, bindList, guid, spec, bi
       }
       const result = consumerControl(task, ui, selector, isolated, shell, F, command, arg, variableControl);
       if (command === 'exportValidate' && result) armed = 'export-next';
+      if (command === 'consumerAdvance' && arg === 'export_mapping' && result) armed = 'export-mapping';
       return result;
     }
     if (!isolated()) return null;
@@ -220,6 +271,23 @@ export function bindBigQuery(task, runtime, bindDialog, bindList, guid, spec, bi
       if (!fields) return null;
       const output = { bound_fields: [], ca_editable: Boolean(selector(field('ca_path'))),
         busy_timeout_editable: Boolean(selector(field('busy_timeout'))) };
+      if (task.parameters.node_id && task.parameters.action === 'read') {
+        const availability = name => {
+          const base = W + ';' + name;
+          const sw = exact(base + ';SwitchButton', pane);
+          if (!shown(sw)) return 'hidden';
+          // The inactive editor stays mounted off-screen while the literal value is selected.
+          const variable = ui.one([...pane.querySelectorAll('[data-tid=' + JSON.stringify(base + ';VariableControl') + ']')]);
+          const cmp = ui.native(variable);
+          return selector(sw) && cmp && !cmp.disabled && !cmp.readOnly &&
+            !variable.closest('.x-item-disabled,[aria-disabled="true"]') ? 'available' : 'disabled';
+        };
+        output.variable_controls = Object.fromEntries([
+          ...Object.entries(spec.variableEditors).map(([field, name]) => [field, availability(name)]),
+          ...Object.entries(spec.literalEditors).map(([field, name]) =>
+            [field, shown(exact(W + ';' + name, pane)) ? 'no_switch' : 'hidden']),
+        ]);
+      }
       const confidential = ['key_path', 'ca_path', 'email'].map(name => fields[name].value).filter(Boolean);
       for (const [name, item] of Object.entries(fields)) {
         if (Object.hasOwn(item, 'variable')) output.bound_fields.push(name);
