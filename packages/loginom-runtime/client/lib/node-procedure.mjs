@@ -1,3 +1,4 @@
+import {makeNeuralNetClassContextCode} from './neural-net-class-context.mjs';
 import {makeLoopConfigureCode,makeLoopInspectCode,makeLoopVendorCode} from './loop-procedure.mjs';
 import {makeVariablesReplaceConfigureCode} from './variables-replace-procedure.mjs';
 import {makeConditionConfigureCode} from './control-condition-procedure.mjs';
@@ -120,7 +121,8 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       launchConsoleControl={ref:buttons[0].ref,signature:structuredClone(buttons[0].signature)};
   };
   if(preparedNodeContext)validatePreparedNodeContext(preparedNodeContext);
-  const boundOptions=preparedNodeContext?{prepared_node_context:structuredClone(preparedNodeContext)}:{};
+  const boundOptions=preparedNodeContext?{prepared_node_context:structuredClone(preparedNodeContext),
+   ...(operation.parameters?.target?.type==='datamining.neural_net_class'?{neural_net_class_wizard:true}:{})}:{};
   let uiContext=preparedNodeContext?null:operation.checkpoint;
   const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
   const checkBudget = () => {
@@ -516,7 +518,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         throw new NodeProcedureStepError(result);
       return structuredClone(result);
     },
-    async observe({ condition, ready, confirmIdentity, timeoutMs = 15000, importColumnPage, outputColumnPage, readAssnRules = false, readLogRegression = false, readLinRegression = false, readAutoCorrelation = false, readCorrAnalysis = false, readPython = false, readFactorAnalysis = false, readClustering = false, readTraining = false, readProcesses = false, pollExecution = false, readProcessControls = false, readOutputs = false, readMappings = false, mappingEditor, readVariablesColumnUnion = false, readVariablesCalculator = false, readCalculator = false, readSupernode = false, readJavascript = false, readGrouping = false, readDataToVar = false, readCrossTable = false, readSampling = false, readTrees = false, readSlidingWindow = false, readDateTime = false, readElimOutlier = false, readCoarseClasses = false, readBinning = false, readSmoothing = false, readCollapse = false, readMissingValues = false, readVariablesToTable = false, readSorting = false, readReplacement = false, readDuplicates = false, readReform = false, readFilter = false, readUngroup = false, readJoin = false, readUnion = false, readEnrich = false, readColUnion = false, readPreview = false, readNavigation = false, tablePage, tableDialog, tableFormatPage, wizardConfirmation, settleOutputPort, settleProcessConsole, releaseWizard = false, settleWizard, quietGraph = false } = {}) {
+    async observe({ condition, ready, confirmIdentity, timeoutMs = 15000, importColumnPage, outputColumnPage, readAssnRules = false, readLogRegression = false, readNeuralNetClass = false, readLinRegression = false, readAutoCorrelation = false, readCorrAnalysis = false, readPython = false, readFactorAnalysis = false, readClustering = false, readTraining = false, readProcesses = false, pollExecution = false, readProcessControls = false, readOutputs = false, readMappings = false, mappingEditor, readVariablesColumnUnion = false, readVariablesCalculator = false, readCalculator = false, readSupernode = false, readJavascript = false, readGrouping = false, readDataToVar = false, readCrossTable = false, readSampling = false, readTrees = false, readSlidingWindow = false, readDateTime = false, readElimOutlier = false, readCoarseClasses = false, readBinning = false, readSmoothing = false, readCollapse = false, readMissingValues = false, readVariablesToTable = false, readSorting = false, readReplacement = false, readDuplicates = false, readReform = false, readFilter = false, readUngroup = false, readJoin = false, readUnion = false, readEnrich = false, readColUnion = false, readPreview = false, readNavigation = false, tablePage, tableDialog, tableFormatPage, wizardConfirmation, settleOutputPort, settleProcessConsole, releaseWizard = false, settleWizard, quietGraph = false } = {}) {
       checkBudget();
       if (typeof condition !== 'string' || !condition.trim() || typeof ready !== 'function'
         || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 15000) {
@@ -541,6 +543,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(tableDialog && (!['format','filter'].includes(tableDialog.kind)||!tableDialog.table))throw new Error('A typed Table dialog binding is required');
       if(tablePage)makeNodeTableContextCode(preparedNodeContext,tablePage.table,tablePage.page);
       if(tableDialog)makeNodeTableContextCode(preparedNodeContext,tableDialog.table,{row_offset:0,row_limit:0,column_offset:0,column_limit:1});
+      if(readNeuralNetClass&&!boundOptions.neural_net_class_wizard)throw Error('NeuralnetClass reads require their prepared node');
       if ((readAssnRules || readLogRegression || readLinRegression || readProcesses || readProcessControls || readOutputs || readMappings || readVariablesColumnUnion || readVariablesCalculator || readCalculator || readSupernode || readJavascript || readGrouping || readDataToVar || readCrossTable || readSampling || readTrees || readSlidingWindow || readDateTime || readElimOutlier || readCoarseClasses || readBinning || readSmoothing || readCollapse || readMissingValues || readVariablesToTable || readSorting || readReplacement || readDuplicates || readReform || readFilter || readUngroup || readJoin || readUnion || readEnrich || readColUnion || readPreview) && !preparedNodeContext) throw new Error('Native process/output reads require a prepared node');
       if(mappingEditor!==undefined){
         if(!readMappings||!preparedNodeContext)throw Error('Owned input editor requires a prepared full mapping read');
@@ -830,6 +833,11 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         if(readLogRegression){
           result.output.node_logregression=await read(makeLogRegressionContextCode(preparedNodeContext),{timeout:readTimeout()});
           if(result.output.node_logregression.node_context&&JSON.stringify(canonical(result.output.node_logregression.node_context))!==JSON.stringify(canonical(result.output.prepared_node_context)))throw Error('Logistic regression native owner changed during observation');
+        }
+        if(readNeuralNetClass){
+          result.output.node_neural_class=await read(makeNeuralNetClassContextCode(preparedNodeContext),{timeout:readTimeout()});
+          const native=result.output.node_neural_class;
+          if(native.node_context&&JSON.stringify(canonical(native.node_context))!==JSON.stringify(canonical(result.output.prepared_node_context)))throw Error('NeuralnetClass native owner changed during observation');
         }
         if(readLinRegression){
           result.output.node_linregression=await read(makeLinRegressionContextCode(preparedNodeContext),{timeout:readTimeout()});
@@ -1444,6 +1452,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           mappingEditor:initialObservation?.node_mapping_editor,
           readAssnRules:initialObservation?.node_assn_rules!==undefined,
           readLogRegression:initialObservation?.node_logregression!==undefined,
+          readNeuralNetClass:initialObservation?.node_neural_class!==undefined,
           readLinRegression:initialObservation?.node_linregression!==undefined,
           readFactorAnalysis:initialObservation?.node_factor_analysis!==undefined,
           readClustering:initialObservation?.node_clustering!==undefined,

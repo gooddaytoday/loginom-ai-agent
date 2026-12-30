@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readNeuralNetClassSummary} from '../lib/neural-net-class-readback.mjs';
+import {neuralNetClassConfigurationReadback,readNeuralNetClassSummary} from '../lib/neural-net-class-readback.mjs';
 import {readVariableRecords} from '../lib/node-output-context.mjs';
 import {decodePortCell} from '../lib/node-port-output.mjs';
 
@@ -63,4 +63,27 @@ test('rejects a Summary with missing, reordered or mistyped native variables',as
   const channel={async readVariablePort(){return nativeSummary(rows);}};
   await assert.rejects(readNeuralNetClassSummary(channel,{execution,predictorNames}),/Summary schema/);
  }
+});
+
+
+test('a configuration receipt cannot stand in for the native training execution',()=>{
+ const node={document_id:'doc',workflow_id:'wf',node_id:'nn'},source={...node,node_id:'source'};
+ const configuration={node_context:node,fields:[{name:'X',usage_type:3},{name:'Y',usage_type:3},{name:'Class',usage_type:4}],
+  normalization:[{name:'X',norm_type:0},{name:'Y',norm_type:0}],
+  partition:{seed:2026,train_percent:100,test_percent:0,validation:'none'},
+  training:{layers:0,restarts:1,regularization:0.001,max_epochs:500,continue_training:false,tune_structure:false,tune_regularization:false}};
+ const phase=(name,value={})=>({phase:name,receipt_id:'nn:'+name,status:'verified',
+  value:{verified:true,cleanup_complete:true,...value}});
+ const readback=training=>neuralNetClassConfigurationReadback({node,operation_id:'nn',phases:[
+  phase('input_mapping'),phase('configure',{configuration,validation:{status:'accepted_by_loginom_next'}}),
+  phase('node_finish',{settings_applied:true}),phase('output_mapping'),
+  phase('finish',{settings_applied:true,mode:'execute',execution_id:'prediction',training}),
+ ]});
+ const training={status:'trained',node,source:[{node:source,input:0,output:0}]};
+ assert.throws(()=>readback(training),/explicit training/);
+ assert.throws(()=>readback({...training,execution_id:'prediction'}),/explicit training/);
+ const current=readback({...training,execution_id:'fit'});
+ assert.equal(current.training.execution_id,'fit');
+ assert.equal(current.model_identity_verified,false);
+ assert.equal(current.package_persistence_verified,false);
 });
