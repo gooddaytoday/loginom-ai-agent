@@ -1,5 +1,5 @@
 import { useNavigate, useParams } from "@solidjs/router"
-import { createEffect, createMemo, For, Show, type Accessor, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Accessor, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createSortable } from "@thisbeyond/solid-dnd"
 import { createMediaQuery } from "@solid-primitives/media"
@@ -21,7 +21,18 @@ import { useLanguage } from "@/context/language"
 import { pathKey } from "@/utils/path-key"
 import { NewSessionItem, SessionItem, SessionSkeleton } from "./sidebar-items"
 import { sortedRootSessions } from "./helpers"
-import { useIsFetching } from "@tanstack/solid-query"
+import { type QueryClient } from "@tanstack/solid-query"
+
+function createIsFetching(filters: Accessor<{ queryKey: readonly unknown[] }>, client: Accessor<QueryClient>) {
+  const [count, setCount] = createSignal(0)
+  createEffect(() => {
+    const current = client()
+    const update = () => setCount(current.isFetching(filters()))
+    update()
+    onCleanup(current.getQueryCache().subscribe(update))
+  })
+  return count
+}
 
 type InlineEditorComponent = (props: {
   id: string
@@ -306,31 +317,37 @@ export const SortableWorkspace = (props: {
   const queryOptions = useQueryOptions()
   const language = useLanguage()
   const sortable = createSortable(props.directory)
-  const [workspaceStore, setWorkspaceStore] = serverSync().child(props.directory, { bootstrap: false })
+  const workspace = createMemo(() => {
+    const [store, setStore] = serverSync().child(props.directory, { bootstrap: false })
+    return { store, setStore }
+  })
   const [menu, setMenu] = createStore({
     open: false,
     pendingRename: false,
   })
   const slug = createMemo(() => base64Encode(props.directory))
-  const sessions = createMemo(() => sortedRootSessions(workspaceStore, props.sortNow()))
+  const sessions = createMemo(() => sortedRootSessions(workspace().store, props.sortNow()))
   const local = createMemo(() => props.directory === props.project.worktree)
   const active = createMemo(() => pathKey(props.ctx.currentDir()) === pathKey(props.directory))
   const workspaceValue = createMemo(() => {
-    const branch = workspaceStore.vcs?.branch
+    const branch = workspace().store.vcs?.branch
     const name = branch ?? getFilename(props.directory)
     return props.ctx.workspaceName(props.directory, props.project.id, branch) ?? name
   })
   const open = createMemo(() => props.ctx.workspaceExpanded(props.directory, local()))
   const boot = createMemo(() => open() || active())
   const count = createMemo(() => sessions()?.length ?? 0)
-  const hasMore = createMemo(() => workspaceStore.sessionTotal > count())
-  const fetching = useIsFetching(() => queryOptions().sessions(pathKey(props.directory)))
+  const hasMore = createMemo(() => workspace().store.sessionTotal > count())
+  const fetching = createIsFetching(
+    () => queryOptions().sessions(pathKey(props.directory)),
+    () => serverSync().queryClient,
+  )
   const busy = createMemo(() => props.ctx.isBusy(props.directory))
   const loading = () => fetching() > 0 && count() === 0
   const touch = createMediaQuery("(hover: none)")
   const showNew = createMemo(() => !loading() && (touch() || count() === 0 || (active() && !params.id)))
   const loadMore = async () => {
-    setWorkspaceStore("limit", (limit) => (limit ?? 0) + 5)
+    workspace().setStore("limit", (limit) => (limit ?? 0) + 5)
     await serverSync().project.loadSessions(props.directory)
   }
 
@@ -342,7 +359,7 @@ export const SortableWorkspace = (props: {
       open={open}
       directory={props.directory}
       language={language}
-      branch={() => workspaceStore.vcs?.branch}
+      branch={() => workspace().store.vcs?.branch}
       workspaceValue={workspaceValue}
       workspaceEditActive={workspaceEditActive}
       InlineEditor={props.ctx.InlineEditor}
@@ -459,7 +476,10 @@ export const LocalWorkspace = (props: {
   const slug = createMemo(() => base64Encode(props.project.worktree))
   const sessions = createMemo(() => sortedRootSessions(workspace().store, props.sortNow()))
   const count = createMemo(() => sessions()?.length ?? 0)
-  const fetching = useIsFetching(() => queryOptions().sessions(pathKey(props.project.worktree)))
+  const fetching = createIsFetching(
+    () => queryOptions().sessions(pathKey(props.project.worktree)),
+    () => serverSync().queryClient,
+  )
   const hasMore = createMemo(() => workspace().store.sessionTotal > count())
   const loading = () => fetching() > 0 && count() === 0
   const loadMore = async () => {

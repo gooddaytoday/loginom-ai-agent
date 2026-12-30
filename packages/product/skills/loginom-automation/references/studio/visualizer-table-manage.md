@@ -2,7 +2,7 @@
 
 Use `dock_visualizer_table_manage` in a writable Studio 7.4.2 workflow. Supply
 a new `operation_id`, prepared `document_id` and `workflow_id`, observed
-`node_id` and the exact tabular `output_port` (such as `Output_Data-0`).
+`node_id`, the exact tabular `output_port` (such as `Output_Data-0`), and `action`.
 The tool works in the open package with `package_saved:false`.
 `return_to_scenario` defaults to true.
 

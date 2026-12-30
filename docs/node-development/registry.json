@@ -4116,6 +4116,214 @@
       "issue_key": "LAB-8170",
       "scope": "PR #2208 (HEAD 9827a628edc40af8191ea192638aa2a1ae165ab7, MERGE_SHA db0556f27ca330238b9f7a0cfe3909b13147a047): двойная живая приёмка 60/60 PASS (worker 30/30 + reviewer 30/30 по 10 explicit_cases, включая imports-warehouse 6/6 PASS с cold, openai/gpt-6.1-terra/high) и Studio QA Контуры A/B + LGP_UNCHANGED PASS (LAB-8516).",
       "url": "https://github.com/gooddaytoday/loginom-ai-agent/pull/2208"
+    },
+    "lab-8861-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1cf-fa17-75d9-88c5-ec5dba7a49da",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas2 / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8861",
+      "issue_id": "01a2c1cf-fa17-75d9-88c5-ec5dba7a49da",
+      "scope": "variables-calculator, worker 6/6 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8862-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1d0-0255-7ab6-8226-a99b5d44e760",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas2 / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8862",
+      "issue_id": "01a2c1d0-0255-7ab6-8226-a99b5d44e760",
+      "scope": "variables-calculator, reviewer 6/6 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8884-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1e7-fd88-7ee0-908d-b0c0219be33f",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8884",
+      "issue_id": "01a2c1e7-fd88-7ee0-908d-b0c0219be33f",
+      "scope": "variables-replace, worker 6/6 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8885-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1e8-05ac-7241-b5a5-0594a6a989f2",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8885",
+      "issue_id": "01a2c1e8-05ac-7241-b5a5-0594a6a989f2",
+      "scope": "variables-replace, reviewer 6/6 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-9004-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c245-e61b-736e-b99d-e6f2a4ff73b2",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "22feca2d99a75c55d320cb894d1309668260a3d0",
+      "runtime": null,
+      "platform": "mas / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-9004",
+      "issue_id": "01a2c245-e61b-736e-b99d-e6f2a4ff73b2",
+      "scope": "variables-vartodata, worker 9/9 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-9005-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c245-e9ca-7825-a8ec-5d574cb63c44",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "22feca2d99a75c55d320cb894d1309668260a3d0",
+      "runtime": null,
+      "platform": "mas / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-9005",
+      "issue_id": "01a2c245-e9ca-7825-a8ec-5d574cb63c44",
+      "scope": "variables-vartodata, reviewer 9/9 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8900-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1f8-ce2a-75ce-b6ce-f2032ca5e311",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas2 / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8900",
+      "issue_id": "01a2c1f8-ce2a-75ce-b6ce-f2032ca5e311",
+      "scope": "variables-datatovar, worker 15/15 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8901-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1f8-d6aa-7143-9439-fe65fdf05691",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas2 / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8901",
+      "issue_id": "01a2c1f8-d6aa-7143-9439-fe65fdf05691",
+      "scope": "variables-datatovar, reviewer 15/15 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8970-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c22e-a289-70d3-8d7e-296910b6efb3",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1bae2cdbae571138b362f446cde3ad6be37d72b7",
+      "runtime": null,
+      "platform": "mas2 / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8970",
+      "issue_id": "01a2c22e-a289-70d3-8d7e-296910b6efb3",
+      "scope": "variables-coluniondatavar, worker 9/9 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8971-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c22e-a656-73b1-bf1d-5e61f7cfae0d",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1bae2cdbae571138b362f446cde3ad6be37d72b7",
+      "runtime": null,
+      "platform": "mas2 / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8971",
+      "issue_id": "01a2c22e-a656-73b1-bf1d-5e61f7cfae0d",
+      "scope": "variables-coluniondatavar, reviewer 8/9 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8859-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1cf-e859-7c9c-aebe-7dec7f5459d8",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8859",
+      "issue_id": "01a2c1cf-e859-7c9c-aebe-7dec7f5459d8",
+      "scope": "transform-slidingwindow, worker 3/3 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8860-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1cf-f1de-7891-8164-d52f1864f297",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8860",
+      "issue_id": "01a2c1cf-f1de-7891-8164-d52f1864f297",
+      "scope": "transform-slidingwindow, reviewer 3/3 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8888-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1e8-1e94-7e29-9ba1-7751bf091cc7",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas3 / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8888",
+      "issue_id": "01a2c1e8-1e94-7e29-9ba1-7751bf091cc7",
+      "scope": "transform-enrichdata, worker 12/12 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8889-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1e8-2a6c-73a9-b157-cef7a55a33bb",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas3 / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8889",
+      "issue_id": "01a2c1e8-2a6c-73a9-b157-cef7a55a33bb",
+      "scope": "transform-enrichdata, reviewer 12/12 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8906-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1ff-9901-7cf3-810f-15dbec6274fa",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8906",
+      "issue_id": "01a2c1ff-9901-7cf3-810f-15dbec6274fa",
+      "scope": "transform-coluniondata, worker 15/15 PASS. Модель openai/gpt-6.1-terra/high, cold."
+    },
+    "lab-8907-live-reverification": {
+      "path": null,
+      "url": "https://mas.kartamyshev.dev/lab/issues/01a2c1ff-a2d7-7086-bc19-d19828b17f48",
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+      "runtime": null,
+      "platform": "mas / Linux / Loginom 7.4.2",
+      "issue_key": "LAB-8907",
+      "issue_id": "01a2c1ff-a2d7-7086-bc19-d19828b17f48",
+      "scope": "transform-coluniondata, reviewer 15/15 PASS. Модель openai/gpt-6.1-terra/high, cold."
     }
   },
   "nodes": [
@@ -9691,14 +9899,22 @@
           "evidence": []
         },
         "client_technical_validation": {
-          "status": "not_validated",
-          "evidence": [],
-          "standalone_status": "not_revalidated"
+          "status": "standalone_cli_accepted",
+          "evidence": [
+            "lab-8906-live-reverification",
+            "lab-8907-live-reverification"
+          ],
+          "standalone_status": "independently_accepted_scoped",
+          "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **30/30 PASS** (`worker` 15/15, `reviewer` 15/15). Сценарии — colunion-third-determining, colunion-third-repeat, colunion-edit, colunion-repeat, union-auto-match."
         },
         "analytical_validation": {
-          "status": "not_revalidated_standalone",
-          "evidence": [],
-          "historical_scope_preserved": false
+          "status": "independent_oracle_pass",
+          "evidence": [
+            "lab-8906-live-reverification",
+            "lab-8907-live-reverification"
+          ],
+          "historical_scope_preserved": false,
+          "note": "Аналитическая приёмка ограничена сценариями и SHA из acceptance.scoped_results."
         },
         "integration": {
           "status": "not_integrated",
@@ -9709,13 +9925,34 @@
           "evidence": []
         }
       },
-      "next_action": "Адресная проверка текущего реализованного среза по назначению; наличие регистрации не подтверждает приёмку нового SHA.",
+      "next_action": "Расширение проверенного среза — отдельным назначением.",
       "plan": "nodes/transform-coluniondata/plan.md",
-      "plan_status": "reverification_required",
+      "plan_status": "accepted",
       "acceptance": {
-        "status": "not_revalidated_on_snapshot",
-        "evidence": [],
-        "note": "Регистрация и объём сверены статически; приёмка текущего SHA этим снимком не заявляется."
+        "status": "accepted_scoped",
+        "evidence": [
+          "lab-8906-live-reverification",
+          "lab-8907-live-reverification"
+        ],
+        "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **30/30 PASS** (`worker` 15/15, `reviewer` 15/15). Сценарии — colunion-third-determining, colunion-third-repeat, colunion-edit, colunion-repeat, union-auto-match.",
+        "scoped_results": [
+          {
+            "evidence": "lab-8906-live-reverification",
+            "issue": "LAB-8906",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "worker 15/15 PASS",
+            "limitations": "Только перечисленные сценарии."
+          },
+          {
+            "evidence": "lab-8907-live-reverification",
+            "issue": "LAB-8907",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "reviewer 15/15 PASS",
+            "limitations": "Только перечисленные сценарии."
+          }
+        ]
       }
     },
     {
@@ -9886,14 +10123,22 @@
           "evidence": []
         },
         "client_technical_validation": {
-          "status": "not_validated",
-          "evidence": [],
-          "standalone_status": "not_revalidated"
+          "status": "standalone_cli_accepted",
+          "evidence": [
+            "lab-8888-live-reverification",
+            "lab-8889-live-reverification"
+          ],
+          "standalone_status": "independently_accepted_scoped",
+          "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **24/24 PASS** (`worker` 12/12, `reviewer` 12/12). Сценарии — enrich-data-left, enrich-data-composite, enrich-three-lookups, enrich-four-lookups."
         },
         "analytical_validation": {
-          "status": "not_revalidated_standalone",
-          "evidence": [],
-          "historical_scope_preserved": false
+          "status": "independent_oracle_pass",
+          "evidence": [
+            "lab-8888-live-reverification",
+            "lab-8889-live-reverification"
+          ],
+          "historical_scope_preserved": false,
+          "note": "Аналитическая приёмка ограничена сценариями и SHA из acceptance.scoped_results."
         },
         "integration": {
           "status": "not_integrated",
@@ -9904,13 +10149,34 @@
           "evidence": []
         }
       },
-      "next_action": "Адресная проверка текущего реализованного среза по назначению; наличие регистрации не подтверждает приёмку нового SHA.",
+      "next_action": "Расширение проверенного среза — отдельным назначением.",
       "plan": "nodes/transform-enrichdata/plan.md",
-      "plan_status": "reverification_required",
+      "plan_status": "accepted",
       "acceptance": {
-        "status": "not_revalidated_on_snapshot",
-        "evidence": [],
-        "note": "Регистрация и объём сверены статически; приёмка текущего SHA этим снимком не заявляется."
+        "status": "accepted_scoped",
+        "evidence": [
+          "lab-8888-live-reverification",
+          "lab-8889-live-reverification"
+        ],
+        "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **24/24 PASS** (`worker` 12/12, `reviewer` 12/12). Сценарии — enrich-data-left, enrich-data-composite, enrich-three-lookups, enrich-four-lookups.",
+        "scoped_results": [
+          {
+            "evidence": "lab-8888-live-reverification",
+            "issue": "LAB-8888",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "worker 12/12 PASS",
+            "limitations": "Только перечисленные сценарии."
+          },
+          {
+            "evidence": "lab-8889-live-reverification",
+            "issue": "LAB-8889",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "reviewer 12/12 PASS",
+            "limitations": "Только перечисленные сценарии."
+          }
+        ]
       }
     },
     {
@@ -9970,20 +10236,24 @@
           "evidence": []
         },
         "client_technical_validation": {
-          "status": "независимая приёмка на интеграционной голове",
+          "status": "standalone_cli_accepted",
           "evidence": [
-            "lab-689-independent-acceptance"
+            "lab-689-independent-acceptance",
+            "lab-8859-live-reverification",
+            "lab-8860-live-reverification"
           ],
           "standalone_status": "independently_accepted_scoped",
-          "note": "LAB-689 (b97436638a8cf309aca45183c9d6e7ff3a0c3279): n21 / lag PASS; карточка 8/8 с cold. Повтор после исключённого общего бюджета пакета PASS.; новый статический снимок не является новым живым прогоном."
+          "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **6/6 PASS** (`worker` 3/3, `reviewer` 3/3). Сценарии — n21 (lag)."
         },
         "analytical_validation": {
           "status": "independent_oracle_pass",
           "evidence": [
-            "lab-689-independent-acceptance"
+            "lab-689-independent-acceptance",
+            "lab-8859-live-reverification",
+            "lab-8860-live-reverification"
           ],
           "historical_scope_preserved": false,
-          "note": "Только сценарии и SHA, перечисленные в acceptance.scoped_results; полная матрица типа не заявлена."
+          "note": "Аналитическая приёмка ограничена сценариями и SHA из acceptance.scoped_results."
         },
         "integration": {
           "status": "present_in_source",
@@ -10001,15 +10271,17 @@
           "note": "Публикация/установленная приёмка этого снимка не проверялись."
         }
       },
-      "next_action": "Независимая приёмка указанных сценариев подтверждена карточками Multica; расширения/непроверенные случаи — отдельным назначением.",
+      "next_action": "Расширение проверенного среза — отдельным назначением.",
       "plan": "nodes/transform-slidingwindow/plan.md",
-      "plan_status": "discovery_required",
+      "plan_status": "accepted",
       "acceptance": {
-        "status": "независимая приёмка на интеграционной голове",
+        "status": "accepted_scoped",
         "evidence": [
-          "lab-689-independent-acceptance"
+          "lab-689-independent-acceptance",
+          "lab-8859-live-reverification",
+          "lab-8860-live-reverification"
         ],
-        "note": "LAB-689 (b97436638a8cf309aca45183c9d6e7ff3a0c3279): n21 / lag PASS; карточка 8/8 с cold. Повтор после исключённого общего бюджета пакета PASS.",
+        "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **6/6 PASS** (`worker` 3/3, `reviewer` 3/3). Сценарии — n21 (lag).",
         "scoped_results": [
           {
             "evidence": "lab-689-independent-acceptance",
@@ -10018,6 +10290,22 @@
             "status": "независимая приёмка на интеграционной голове",
             "result": "n21 / lag PASS; карточка 8/8 с cold",
             "limitations": "Повтор после исключённого общего бюджета пакета PASS."
+          },
+          {
+            "evidence": "lab-8859-live-reverification",
+            "issue": "LAB-8859",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "worker 3/3 PASS",
+            "limitations": "Только перечисленные сценарии."
+          },
+          {
+            "evidence": "lab-8860-live-reverification",
+            "issue": "LAB-8860",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "reviewer 3/3 PASS",
+            "limitations": "Только перечисленные сценарии."
           }
         ]
       }
@@ -10725,14 +11013,22 @@
           "evidence": []
         },
         "client_technical_validation": {
-          "status": "not_validated",
-          "evidence": [],
-          "standalone_status": "not_revalidated"
+          "status": "standalone_cli_accepted",
+          "evidence": [
+            "lab-8861-live-reverification",
+            "lab-8862-live-reverification"
+          ],
+          "standalone_status": "independently_accepted_scoped",
+          "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **12/12 PASS** (`worker` 6/6, `reviewer` 6/6). Сценарии — variables-calculator, variables-calculator-modes."
         },
         "analytical_validation": {
-          "status": "not_revalidated_standalone",
-          "evidence": [],
-          "historical_scope_preserved": false
+          "status": "independent_oracle_pass",
+          "evidence": [
+            "lab-8861-live-reverification",
+            "lab-8862-live-reverification"
+          ],
+          "historical_scope_preserved": false,
+          "note": "Аналитическая приёмка ограничена сценариями и SHA из acceptance.scoped_results."
         },
         "integration": {
           "status": "not_integrated",
@@ -10743,13 +11039,34 @@
           "evidence": []
         }
       },
-      "next_action": "Адресная проверка текущего реализованного среза по назначению; наличие регистрации не подтверждает приёмку нового SHA.",
+      "next_action": "Расширение проверенного среза — отдельным назначением.",
       "plan": "nodes/variables-calculator/plan.md",
-      "plan_status": "reverification_required",
+      "plan_status": "accepted",
       "acceptance": {
-        "status": "not_revalidated_on_snapshot",
-        "evidence": [],
-        "note": "Регистрация и объём сверены статически; приёмка текущего SHA этим снимком не заявляется."
+        "status": "accepted_scoped",
+        "evidence": [
+          "lab-8861-live-reverification",
+          "lab-8862-live-reverification"
+        ],
+        "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **12/12 PASS** (`worker` 6/6, `reviewer` 6/6). Сценарии — variables-calculator, variables-calculator-modes.",
+        "scoped_results": [
+          {
+            "evidence": "lab-8861-live-reverification",
+            "issue": "LAB-8861",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "worker 6/6 PASS",
+            "limitations": "Только перечисленные сценарии."
+          },
+          {
+            "evidence": "lab-8862-live-reverification",
+            "issue": "LAB-8862",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "reviewer 6/6 PASS",
+            "limitations": "Только перечисленные сценарии."
+          }
+        ]
       }
     },
     {
@@ -10809,14 +11126,22 @@
           "evidence": []
         },
         "client_technical_validation": {
-          "status": "not_validated",
-          "evidence": [],
-          "standalone_status": "not_revalidated"
+          "status": "standalone_cli_accepted",
+          "evidence": [
+            "lab-8970-live-reverification",
+            "lab-8971-live-reverification"
+          ],
+          "standalone_status": "independently_accepted_scoped",
+          "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1bae2cdbae571138b362f446cde3ad6be37d72b7`. **17/18 PASS** (`worker` 9/9, `reviewer` 8/9). Сценарии — variables-column-union, variables-union-inputs, variables-union-manual. Исправление вошло в PR #2272 (`d600fe76801423e53a0012f9f51436dcf13b9dd5`). После деактивации успешны 80/80 запусков. В variables-column-union на третьем прогоне произошёл таймаут меню до первого Execute. Закрытие пакета и выход подтверждены, потерь данных нет. По каждому сценарию достигнут порог ≥2/3 PASS."
         },
         "analytical_validation": {
-          "status": "not_revalidated_standalone",
-          "evidence": [],
-          "historical_scope_preserved": false
+          "status": "independent_oracle_pass",
+          "evidence": [
+            "lab-8970-live-reverification",
+            "lab-8971-live-reverification"
+          ],
+          "historical_scope_preserved": false,
+          "note": "Аналитическая приёмка ограничена сценариями и SHA из acceptance.scoped_results."
         },
         "integration": {
           "status": "not_integrated",
@@ -10827,13 +11152,34 @@
           "evidence": []
         }
       },
-      "next_action": "Адресная проверка текущего реализованного среза по назначению; наличие регистрации не подтверждает приёмку нового SHA.",
+      "next_action": "Расширение проверенного среза — отдельным назначением.",
       "plan": "nodes/variables-coluniondatavar/plan.md",
-      "plan_status": "reverification_required",
+      "plan_status": "accepted",
       "acceptance": {
-        "status": "not_revalidated_on_snapshot",
-        "evidence": [],
-        "note": "Регистрация и объём сверены статически; приёмка текущего SHA этим снимком не заявляется."
+        "status": "accepted_scoped",
+        "evidence": [
+          "lab-8970-live-reverification",
+          "lab-8971-live-reverification"
+        ],
+        "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1bae2cdbae571138b362f446cde3ad6be37d72b7`. **17/18 PASS** (`worker` 9/9, `reviewer` 8/9). Сценарии — variables-column-union, variables-union-inputs, variables-union-manual. Исправление вошло в PR #2272 (`d600fe76801423e53a0012f9f51436dcf13b9dd5`). После деактивации успешны 80/80 запусков. В variables-column-union на третьем прогоне произошёл таймаут меню до первого Execute. Закрытие пакета и выход подтверждены, потерь данных нет. По каждому сценарию достигнут порог ≥2/3 PASS.",
+        "scoped_results": [
+          {
+            "evidence": "lab-8970-live-reverification",
+            "issue": "LAB-8970",
+            "source_commit": "1bae2cdbae571138b362f446cde3ad6be37d72b7",
+            "status": "accepted_scoped",
+            "result": "worker 9/9 PASS",
+            "limitations": "Только перечисленные сценарии."
+          },
+          {
+            "evidence": "lab-8971-live-reverification",
+            "issue": "LAB-8971",
+            "source_commit": "1bae2cdbae571138b362f446cde3ad6be37d72b7",
+            "status": "accepted_scoped",
+            "result": "reviewer 8/9 PASS",
+            "limitations": "В variables-column-union на третьем прогоне произошёл таймаут меню до первого Execute. Закрытие пакета и выход подтверждены, потерь данных нет. По каждому сценарию достигнут порог ≥2/3 PASS."
+          }
+        ]
       }
     },
     {
@@ -10893,14 +11239,22 @@
           "evidence": []
         },
         "client_technical_validation": {
-          "status": "not_validated",
-          "evidence": [],
-          "standalone_status": "not_revalidated"
+          "status": "standalone_cli_accepted",
+          "evidence": [
+            "lab-8900-live-reverification",
+            "lab-8901-live-reverification"
+          ],
+          "standalone_status": "independently_accepted_scoped",
+          "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **30/30 PASS** (`worker` 15/15, `reviewer` 15/15). Сценарии — variables-datatovar, variables-datatovar-null, variables-datatovar-empty, variables-from-table-aggregates, variables-from-table-scalars."
         },
         "analytical_validation": {
-          "status": "not_revalidated_standalone",
-          "evidence": [],
-          "historical_scope_preserved": false
+          "status": "independent_oracle_pass",
+          "evidence": [
+            "lab-8900-live-reverification",
+            "lab-8901-live-reverification"
+          ],
+          "historical_scope_preserved": false,
+          "note": "Аналитическая приёмка ограничена сценариями и SHA из acceptance.scoped_results."
         },
         "integration": {
           "status": "not_integrated",
@@ -10911,13 +11265,34 @@
           "evidence": []
         }
       },
-      "next_action": "Адресная проверка текущего реализованного среза по назначению; наличие регистрации не подтверждает приёмку нового SHA.",
+      "next_action": "Расширение проверенного среза — отдельным назначением.",
       "plan": "nodes/variables-datatovar/plan.md",
-      "plan_status": "reverification_required",
+      "plan_status": "accepted",
       "acceptance": {
-        "status": "not_revalidated_on_snapshot",
-        "evidence": [],
-        "note": "Регистрация и объём сверены статически; приёмка текущего SHA этим снимком не заявляется."
+        "status": "accepted_scoped",
+        "evidence": [
+          "lab-8900-live-reverification",
+          "lab-8901-live-reverification"
+        ],
+        "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **30/30 PASS** (`worker` 15/15, `reviewer` 15/15). Сценарии — variables-datatovar, variables-datatovar-null, variables-datatovar-empty, variables-from-table-aggregates, variables-from-table-scalars.",
+        "scoped_results": [
+          {
+            "evidence": "lab-8900-live-reverification",
+            "issue": "LAB-8900",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "worker 15/15 PASS",
+            "limitations": "Только перечисленные сценарии."
+          },
+          {
+            "evidence": "lab-8901-live-reverification",
+            "issue": "LAB-8901",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "reviewer 15/15 PASS",
+            "limitations": "Только перечисленные сценарии."
+          }
+        ]
       }
     },
     {
@@ -10978,14 +11353,22 @@
           "evidence": []
         },
         "client_technical_validation": {
-          "status": "not_validated",
-          "evidence": [],
-          "standalone_status": "not_revalidated"
+          "status": "standalone_cli_accepted",
+          "evidence": [
+            "lab-8884-live-reverification",
+            "lab-8885-live-reverification"
+          ],
+          "standalone_status": "independently_accepted_scoped",
+          "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **12/12 PASS** (`worker` 6/6, `reviewer` 6/6). Сценарии — variables-replace-exact, variables-replace-match."
         },
         "analytical_validation": {
-          "status": "not_revalidated_standalone",
-          "evidence": [],
-          "historical_scope_preserved": false
+          "status": "independent_oracle_pass",
+          "evidence": [
+            "lab-8884-live-reverification",
+            "lab-8885-live-reverification"
+          ],
+          "historical_scope_preserved": false,
+          "note": "Аналитическая приёмка ограничена сценариями и SHA из acceptance.scoped_results."
         },
         "integration": {
           "status": "not_integrated",
@@ -10996,13 +11379,34 @@
           "evidence": []
         }
       },
-      "next_action": "Адресная проверка текущего реализованного среза по назначению; наличие регистрации не подтверждает приёмку нового SHA.",
+      "next_action": "Расширение проверенного среза — отдельным назначением.",
       "plan": "nodes/variables-replace/plan.md",
-      "plan_status": "reverification_required",
+      "plan_status": "accepted",
       "acceptance": {
-        "status": "not_revalidated_on_snapshot",
-        "evidence": [],
-        "note": "Регистрация и объём сверены статически; приёмка текущего SHA этим снимком не заявляется."
+        "status": "accepted_scoped",
+        "evidence": [
+          "lab-8884-live-reverification",
+          "lab-8885-live-reverification"
+        ],
+        "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `1570ff7fcf0ee8b94c3ae791405cafb390145a0d`. **12/12 PASS** (`worker` 6/6, `reviewer` 6/6). Сценарии — variables-replace-exact, variables-replace-match.",
+        "scoped_results": [
+          {
+            "evidence": "lab-8884-live-reverification",
+            "issue": "LAB-8884",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "worker 6/6 PASS",
+            "limitations": "Только перечисленные сценарии."
+          },
+          {
+            "evidence": "lab-8885-live-reverification",
+            "issue": "LAB-8885",
+            "source_commit": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+            "status": "accepted_scoped",
+            "result": "reviewer 6/6 PASS",
+            "limitations": "Только перечисленные сценарии."
+          }
+        ]
       }
     },
     {
@@ -11063,14 +11467,22 @@
           "evidence": []
         },
         "client_technical_validation": {
-          "status": "not_validated",
-          "evidence": [],
-          "standalone_status": "not_revalidated"
+          "status": "standalone_cli_accepted",
+          "evidence": [
+            "lab-9004-live-reverification",
+            "lab-9005-live-reverification"
+          ],
+          "standalone_status": "independently_accepted_scoped",
+          "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `22feca2d99a75c55d320cb894d1309668260a3d0`. **18/18 PASS** (`worker` 9/9, `reviewer` 9/9). Сценарии — variables-columns, variables-rows, variables-totable-switch. Исправление вошло в PR #2275 (`a5d8e04d5f5b9c57ab7adbbabd3d1e8d3b2e0213`)."
         },
         "analytical_validation": {
-          "status": "not_revalidated_standalone",
-          "evidence": [],
-          "historical_scope_preserved": false
+          "status": "independent_oracle_pass",
+          "evidence": [
+            "lab-9004-live-reverification",
+            "lab-9005-live-reverification"
+          ],
+          "historical_scope_preserved": false,
+          "note": "Аналитическая приёмка ограничена сценариями и SHA из acceptance.scoped_results."
         },
         "integration": {
           "status": "not_integrated",
@@ -11081,13 +11493,34 @@
           "evidence": []
         }
       },
-      "next_action": "Адресная проверка текущего реализованного среза по назначению; наличие регистрации не подтверждает приёмку нового SHA.",
+      "next_action": "Расширение проверенного среза — отдельным назначением.",
       "plan": "nodes/variables-vartodata/plan.md",
-      "plan_status": "reverification_required",
+      "plan_status": "accepted",
       "acceptance": {
-        "status": "not_revalidated_on_snapshot",
-        "evidence": [],
-        "note": "Регистрация и объём сверены статически; приёмка текущего SHA этим снимком не заявляется."
+        "status": "accepted_scoped",
+        "evidence": [
+          "lab-9004-live-reverification",
+          "lab-9005-live-reverification"
+        ],
+        "note": "Живая доверификация на Loginom 7.4.2 с `openai/gpt-6.1-terra/high` и `--cold`, SHA `22feca2d99a75c55d320cb894d1309668260a3d0`. **18/18 PASS** (`worker` 9/9, `reviewer` 9/9). Сценарии — variables-columns, variables-rows, variables-totable-switch. Исправление вошло в PR #2275 (`a5d8e04d5f5b9c57ab7adbbabd3d1e8d3b2e0213`).",
+        "scoped_results": [
+          {
+            "evidence": "lab-9004-live-reverification",
+            "issue": "LAB-9004",
+            "source_commit": "22feca2d99a75c55d320cb894d1309668260a3d0",
+            "status": "accepted_scoped",
+            "result": "worker 9/9 PASS",
+            "limitations": "Только перечисленные сценарии."
+          },
+          {
+            "evidence": "lab-9005-live-reverification",
+            "issue": "LAB-9005",
+            "source_commit": "22feca2d99a75c55d320cb894d1309668260a3d0",
+            "status": "accepted_scoped",
+            "result": "reviewer 9/9 PASS",
+            "limitations": "Только перечисленные сценарии."
+          }
+        ]
       }
     }
   ],

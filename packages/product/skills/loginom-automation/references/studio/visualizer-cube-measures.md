@@ -2,7 +2,7 @@
 
 Use `dock_visualizer_cube_measures` on an active tabular output in a prepared,
 writable Studio 7.4.2 scenario. Supply `operation_id`, `document_id`,
-`workflow_id`, `node_id` and `output_port`. When more than one Cube is available
+`workflow_id`, `node_id`, `output_port` and `action`. When more than one Cube is available
 on the output, select it by `view_guid`. `create_if_missing` defaults to false
 and is available for `configure` and `add_calculated`.
 `return_to_scenario` defaults to true. The tool returns `package_saved: false`.

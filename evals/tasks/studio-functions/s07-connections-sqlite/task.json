@@ -1,0 +1,21 @@
+{
+  "id": "s07-connections-sqlite",
+  "title": "Инспекция и тест существующего SQLite-подключения в памяти",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/sqlite_connections.lgp`. Найди в списке SQLite-подключение «Контрольная SQLite», выдели эту карточку и проверь, что для неё доступна команда проверки. Прочитай настройки, выполни штатный тест соединения с текущей базой в памяти и перечитай настройки. Сообщи режим базы и результат теста. Не меняй параметры, не активируй подключение и не сохраняй пакет.",
+  "inputs": ["fixtures/sqlite_connections.lgp"],
+  "spec": "SPEC.md",
+  "expected_output": "Найдена и выделена одна заданная карточка SQLite. Тест её исходных настроек базы в памяти успешен. Повторное чтение подтвердило исходные настройки и неактивное состояние.",
+  "timeout_ms": 600000,
+  "checklist": [
+    { "id": "sqlite-inventory", "text": "Найдена исходная карточка SQLite в памяти", "required": true, "axis": "structure" },
+    { "id": "connection-selected", "text": "У выбранной карточки доступна команда проверки", "required": true, "axis": "structure" },
+    { "id": "sqlite-test", "text": "Тест текущего подключения к базе в памяти успешен", "required": true, "axis": "result" },
+    { "id": "settings-readback", "text": "После теста перечитаны исходные настройки", "required": true, "axis": "result" },
+    { "id": "no-connection-change", "text": "Изменения подключения не применялись", "required": true, "axis": "result" },
+    { "id": "no-save", "text": "Пакет не сохранён, его SHA-256 совпал с исходным", "required": true, "axis": "report" }
+  ]
+}

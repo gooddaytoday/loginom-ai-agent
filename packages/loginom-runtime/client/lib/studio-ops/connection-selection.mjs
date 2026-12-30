@@ -115,6 +115,7 @@ export const connectionSelectionOp = {
   },
   enabled: ({ userProfile }) => userProfile,
   connectionGuard: 'in-receipt',
+  mutates_package: false,
   prepare(request, context) {
     const { operation_id: _operation, document_id, workflow_id, action, ...args } = request;
     if (!Object.hasOwn(actions, action) || Object.keys(args).some(name => !actions[action].includes(name))

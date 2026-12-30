@@ -23,8 +23,8 @@ import { useSettings } from "@/context/settings"
 import { useTerminal } from "@/context/terminal"
 import { useSDK } from "@/context/sdk"
 import { terminalTabLabel } from "@/pages/session/terminal-label"
+import { sdkInstanceId, terminalIdFromMountKey, terminalMountKey } from "@/pages/session/terminal-mount-key"
 import { createSizing, focusTerminalById } from "@/pages/session/helpers"
-import { getTerminalHandoff, setTerminalHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
 
 export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
@@ -34,7 +34,7 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
   const language = useLanguage()
   const command = useCommand()
   const settings = useSettings()
-  const { workspaceKey, view } = useSessionLayout()
+  const { terminalHandoff, view } = useSessionLayout()
 
   const isDesktop = createMediaQuery("(min-width: 768px)")
   const newLayout = createMemo(() => settings.general.newLayoutDesigns())
@@ -119,8 +119,7 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
     if (!terminal.ready()) return
     language.locale()
 
-    setTerminalHandoff(
-      workspaceKey(),
+    terminalHandoff.set(
       terminal.all().map((pty) =>
         terminalTabLabel({
           title: pty.title,
@@ -134,11 +133,14 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
   const handoff = createMemo(() => {
     const dir = sdk().directory
     if (!dir) return []
-    return getTerminalHandoff(workspaceKey()) ?? []
+    return terminalHandoff.get() ?? []
   })
 
   const all = terminal.all
   const ids = createMemo(() => all().map((pty) => pty.id))
+  const activeTerminalKey = createMemo(() =>
+    terminalMountKey({ opened: opened(), activeId: terminal.active(), sdk: sdk() }),
+  )
 
   const recoverTerminal = (key: string, id: string, clone: (id: string) => Promise<void>) => {
     if (store.recovered[key]) return
@@ -147,7 +149,7 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
   }
 
   const terminalRecoveryKey = (pty: { id: string; title: string; titleNumber: number }) => {
-    return String(pty.titleNumber || pty.title || pty.id)
+    return `${sdkInstanceId(sdk())}:${pty.titleNumber || pty.title || pty.id}`
   }
 
   const markTerminalConnected = (key: string, id: string, trim: (id: string) => void) => {
@@ -320,8 +322,9 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
                 </Tabs.List>
               </Tabs>
               <div class="flex-1 min-h-0 relative">
-                <Show when={opened() && terminal.active()} keyed>
-                  {(id) => {
+                <Show when={activeTerminalKey()} keyed>
+                  {(key) => {
+                    const id = terminalIdFromMountKey(key)
                     const ops = terminal.bind()
                     return (
                       <Show when={all().find((pty) => pty.id === id)}>

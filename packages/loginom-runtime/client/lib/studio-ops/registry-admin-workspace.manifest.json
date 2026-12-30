@@ -4,5 +4,17 @@
     "symbol": "adminInspectOp",
     "tool": "dock_admin_inspect",
     "action_key": "admin.inspect"
+  },
+  {
+    "module": "./main-menu.mjs",
+    "symbol": "mainMenuLifecycleOp",
+    "tool": "dock_main_menu_lifecycle",
+    "action_key": "main_menu.lifecycle"
+  },
+  {
+    "module": "./main-menu.mjs",
+    "symbol": "mainMenuOp",
+    "tool": "dock_main_menu",
+    "action_key": "main_menu"
   }
 ]

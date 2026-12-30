@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createRoot, getOwner, onCleanup } from "solid-js"
+import { createEffect, createMemo, onCleanup } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import type { PermissionRequest } from "@opencode-ai/sdk/v2/client"
@@ -12,7 +12,7 @@ import { ServerConnection, useServer } from "./server"
 import { type DraftTab, useTabs } from "./tabs"
 import { useSettings } from "./settings"
 import { requireServerKey } from "@/utils/session-route"
-import type { ServerScope } from "@/utils/server-scope"
+import { createServerScopedStateCache } from "./server-scoped-state"
 import { normalizePermissionRequest } from "./global-sync/utils"
 import {
   acceptKey,
@@ -62,8 +62,6 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
     const server = useServer()
     const tabs = useTabs()
     const settings = useSettings()
-    const owner = getOwner()
-    const states = new Map<ServerScope, { key: ServerConnection.Key; dispose: () => void; state: PermissionState }>()
 
     const activeDraft = createMemo(() => {
       if (!search.draftId) return
@@ -75,49 +73,18 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       return activeDraft()?.server ?? server.key
     })
 
-    const ensure = (key: ServerConnection.Key) => {
-      const conn = global.servers.list().find((item) => ServerConnection.key(item) === key)
-      if (!conn) throw new Error(`Permission server not found: ${key}`)
-      const ctx = global.ensureServerCtx(conn)
-      const existing = states.get(ctx.sdk.scope)
-      if (existing && global.servers.list().some((item) => ServerConnection.key(item) === existing.key)) {
-        return existing.state
-      }
-      if (existing) {
-        existing.dispose()
-        states.delete(ctx.sdk.scope)
-      }
-      const root = createRoot(
-        (dispose) => ({
-          key,
-          dispose,
-          state: createServerPermissionState({ sdk: ctx.sdk, sync: ctx.sync }),
-        }),
-        owner ?? undefined,
-      )
-      states.set(ctx.sdk.scope, root)
-      return root.state
-    }
-
-    createEffect(() => {
-      global.servers.list().forEach((conn) => ensure(ServerConnection.key(conn)))
-    })
-
-    createEffect(() => {
-      const list = global.servers.list()
-      const keys = new Set(list.map(ServerConnection.key))
-      states.forEach((value, scope) => {
-        if (keys.has(value.key)) return
-        value.dispose()
-        states.delete(scope)
-        const replacement = list.find((conn) => server.scope(ServerConnection.key(conn)) === scope)
-        if (replacement) ensure(ServerConnection.key(replacement))
-      })
-    })
-
-    onCleanup(() => states.forEach((value) => value.dispose()))
-
     let lastSelected: PermissionState | undefined
+    const { ensure } = createServerScopedStateCache({
+      name: "Permission",
+      servers: () => global.servers.list(),
+      scope: (key) => server.scope(key),
+      ensureServerCtx: (conn) => global.ensureServerCtx(conn),
+      create: (ctx) => createServerPermissionState({ sdk: ctx.sdk, sync: ctx.sync }),
+      onDispose: (state) => {
+        if (lastSelected === state) lastSelected = undefined
+      },
+    })
+
     const selected = () => {
       const key = activeServer()
       if (global.servers.list().some((conn) => ServerConnection.key(conn) === key)) {

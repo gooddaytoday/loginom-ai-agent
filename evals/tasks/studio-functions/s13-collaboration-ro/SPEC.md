@@ -2,7 +2,7 @@
 
 Проверяет сценарии совместной работы и отсутствия ложного «грязного» пакета (`P1-2`, `P1-3`, `P2-2`):
 
-1. Открытие read-only `/Common/collab_ro.lgp`.
+1. Открытие read-only `/qa_designer/ro/collab_ro.lgp`.
 2. Чтение настроек автосохранения (`dock_collaboration_autosave`).
 3. Чтение состояния рабочей области (`dock_collaboration_workspace`, `inspect_state`).
 4. Чтение ссылки «Поделиться» (`dock_collaboration_share`, `read`).

@@ -38,7 +38,7 @@ import {
   normalizeProviderList,
 } from "./utils"
 import { formatServerError } from "@/utils/server-errors"
-import { QueryClient, queryOptions } from "@tanstack/solid-query"
+import { isCancelledError, QueryClient, queryOptions } from "@tanstack/solid-query"
 import { loadMcpQuery, loadMcpResourcesQuery } from "../server-sync"
 import { NormalizedProviderListResponse } from "@opencode-ai/session-ui/context"
 import { ScopedKey, type ServerScope } from "@/utils/server-scope"
@@ -357,7 +357,10 @@ export async function bootstrapDirectory(input: {
   queryClient: QueryClient
   session?: ServerSession
   protocol?: Promise<ServerProtocol>
+  isDisposed?: () => boolean
 }) {
+  const stale = () => input.isDisposed?.() === true
+  if (stale()) return
   const loading = input.store.status !== "complete"
   const seededProject = projectID(input.directory, input.global.project)
   const seededPath = input.global.path.directory === input.directory ? input.global.path : undefined
@@ -373,21 +376,35 @@ export async function bootstrapDirectory(input: {
   providerRev.set(revKey, rev)
   ;(async () => {
     const slow = [
-      () => Promise.resolve(input.loadSessions(input.directory)),
-      () =>
-        input.queryClient
+      () => {
+        if (stale()) return Promise.resolve()
+        return Promise.resolve(input.loadSessions(input.directory))
+      },
+      () => {
+        if (stale()) return Promise.resolve()
+        return input.queryClient
           .ensureQueryData(loadAgentsQuery(input.scope, input.directory, input.api.agent, input.sdk, input.protocol))
-          .then((data) => input.setStore("agent", data)),
+          .then((data) => {
+            if (stale()) return
+            input.setStore("agent", data)
+          })
+      },
       () =>
         retry(async () => {
-          if ((await input.protocol) !== "v1") return
-          return input.sdk.config.get().then((x) => input.setStore("config", reconcile(x.data!, { merge: false })))
+          if (stale()) return
+          if ((await input.protocol) !== "v1" || stale()) return
+          return input.sdk.config.get().then((x) => {
+            if (stale()) return
+            input.setStore("config", reconcile(x.data!, { merge: false }))
+          })
         }),
       () =>
         retry(() =>
           (async () => {
-            if ((await input.protocol) !== "v1") return
+            if (stale()) return
+            if ((await input.protocol) !== "v1" || stale()) return
             const x = await input.sdk.session.status()
+            if (stale()) return
             if (!input.session) {
               input.setStore("session_status", x.data!)
               return
@@ -412,43 +429,60 @@ export async function bootstrapDirectory(input: {
         ),
       !seededProject &&
         (() =>
-          retry(() => input.api.project.current({ location: { directory: input.directory } })).then((project) =>
-            input.setStore("project", project.id),
-          )),
+          retry(() => {
+            if (stale()) return Promise.resolve(undefined)
+            return input.api.project.current({ location: { directory: input.directory } }).then((project) => {
+              if (stale()) return
+              input.setStore("project", project.id)
+            })
+          })),
       !seededPath &&
-        (() =>
-          input.queryClient
+        (() => {
+          if (stale()) return Promise.resolve()
+          return input.queryClient
             .ensureQueryData(loadPathQuery(input.scope, input.directory, input.sdk, input.protocol))
             .then((data) => {
+              if (stale()) return
               const next = projectID(data.directory ?? input.directory, input.global.project)
               if (next) input.setStore("project", next)
-            })),
+            })
+        }),
       () =>
         retry(async () => {
-          if ((await input.protocol) !== "v1") return
+          if (stale()) return
+          if ((await input.protocol) !== "v1" || stale()) return
           return input.sdk.vcs.get().then((result) => {
+            if (stale()) return
             const next = { branch: result.data?.branch, default_branch: result.data?.default_branch }
             input.setStore("vcs", next)
             if (next) input.vcsCache.setStore("value", next)
           })
         }),
       input.mcp &&
-        (() =>
-          loadCommands(input.directory, input.api.command, input.sdk, input.protocol).then((commands) =>
-            input.setStore("command", commands),
-          )),
-      () =>
-        input.queryClient.fetchQuery(
+        (() => {
+          if (stale()) return Promise.resolve()
+          return loadCommands(input.directory, input.api.command, input.sdk, input.protocol).then((commands) => {
+            if (stale()) return
+            input.setStore("command", commands)
+          })
+        }),
+      () => {
+        if (stale()) return Promise.resolve()
+        return input.queryClient.fetchQuery(
           loadReferencesQuery(input.scope, input.directory, input.api.reference, input.sdk, input.protocol),
-        ),
+        )
+      },
       () =>
         retry(() =>
           (async () => {
+            if (stale()) return
             if ((await input.protocol) === "v1") return (await input.sdk.permission.list()).data ?? []
+            if (stale()) return
             return input.api.permission.request
               .list({ location: { directory: input.directory } })
               .then((result) => result.data.map(normalizePermissionRequest))
           })().then((permissions) => {
+            if (stale() || !permissions) return
             const ids = permissions.map((permission) => permission.sessionID)
             const grouped = groupBySession(
               permissions.filter((permission) => !!permission.id && !!permission.sessionID),
@@ -456,7 +490,8 @@ export async function bootstrapDirectory(input: {
             const warm = input.session
               ? Promise.all(ids.map((sessionID) => input.session!.resolve(sessionID))).then(() => undefined)
               : warmSessions({ ids, store: input.store, setStore: input.setStore, api: input.api.session })
-            return warm.then(() =>
+            return warm.then(() => {
+              if (stale()) return
               batch(() => {
                 const current = input.session?.data.permission ?? input.store.permission
                 for (const sessionID of Object.keys(current)) {
@@ -473,18 +508,21 @@ export async function bootstrapDirectory(input: {
                   if (input.session) input.session.set("permission", sessionID, value)
                   if (!input.session) input.setStore("permission", sessionID, value)
                 }
-              }),
-            )
+              })
+            })
           }),
         ),
       () =>
         retry(() =>
           (async () => {
+            if (stale()) return
             if ((await input.protocol) === "v1") return (await input.sdk.question.list()).data ?? []
+            if (stale()) return
             return input.api.question.request
               .list({ location: { directory: input.directory } })
               .then((result) => result.data)
           })().then((questions) => {
+            if (stale() || !questions) return
             const ids = questions.map((question) => question.sessionID)
             const grouped = groupBySession(
               questions.filter((question) => !!question.id && !!question.sessionID) as QuestionRequest[],
@@ -492,7 +530,8 @@ export async function bootstrapDirectory(input: {
             const warm = input.session
               ? Promise.all(ids.map((sessionID) => input.session!.resolve(sessionID))).then(() => undefined)
               : warmSessions({ ids, store: input.store, setStore: input.setStore, api: input.api.session })
-            return warm.then(() =>
+            return warm.then(() => {
+              if (stale()) return
               batch(() => {
                 const current = input.session?.data.question ?? input.store.question
                 for (const sessionID of Object.keys(current)) {
@@ -509,36 +548,49 @@ export async function bootstrapDirectory(input: {
                   if (input.session) input.session.set("question", sessionID, value)
                   if (!input.session) input.setStore("question", sessionID, value)
                 }
-              }),
-            )
+              })
+            })
           }),
         ),
-      () => Promise.resolve(input.loadSessions(input.directory)),
+      () => {
+        if (stale()) return Promise.resolve()
+        return Promise.resolve(input.loadSessions(input.directory))
+      },
       input.mcp &&
-        (() =>
-          input.queryClient.fetchQuery(
+        (() => {
+          if (stale()) return Promise.resolve()
+          return input.queryClient.fetchQuery(
             loadMcpQuery(input.scope, input.directory, input.api.mcp, input.sdk, input.protocol),
-          )),
+          )
+        }),
       input.mcp &&
-        (() =>
-          input.queryClient.fetchQuery(
+        (() => {
+          if (stale()) return Promise.resolve()
+          return input.queryClient.fetchQuery(
             loadMcpResourcesQuery(input.scope, input.directory, input.api.mcp, input.sdk, input.protocol),
-          )),
-      () =>
-        input.queryClient
+          )
+        }),
+      () => {
+        if (stale()) return Promise.resolve()
+        return input.queryClient
           .fetchQuery(loadProvidersQuery(input.scope, input.directory, input.api, input.sdk, input.protocol))
           .catch((err) => {
+            if (stale() || isCancelledError(err)) return
             const project = getFilename(input.directory)
             showToast({
               variant: "error",
               title: input.translate("toast.project.reloadFailed.title", { project }),
               description: formatServerError(err, input.translate),
             })
-          }),
+          })
+      },
     ].filter(Boolean) as (() => Promise<any>)[]
 
     await waitForPaint()
-    const slowErrs = errors(await runAll(slow))
+    if (stale()) return
+    const slowResults = await runAll(slow)
+    if (stale()) return
+    const slowErrs = errors(slowResults).filter((err) => !isCancelledError(err))
     if (slowErrs.length > 0) {
       console.error("Failed to finish bootstrap instance", slowErrs[0])
       const project = getFilename(input.directory)

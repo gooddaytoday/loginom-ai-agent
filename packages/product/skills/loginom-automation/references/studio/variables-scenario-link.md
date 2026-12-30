@@ -1,13 +1,13 @@
 # Connect and disconnect variable ports
 
 Use `dock_variables_scenario_link` with a fresh `operation_id`, the prepared
-`document_id` and `workflow_id`, and the exact port GUIDs from a fresh
+`document_id`, `workflow_id`, `change`, and the exact port GUIDs from a fresh
 `dock_workspace_observe` graph. Match the edge to its nodes and native port
 indexes, then take the GUIDs from their `variable_outputs` and
 `variable_inputs` entries. The target may be a regular variable input or the
 visible control input. Scenario outputs 0, 3 and 4 are supported.
 
-| Change | Requested orientation and guard |
+| `change` | Requested orientation and guard |
 | --- | --- |
 | `connect` | Pass the variable `source_port_guid` and a free `target_port_guid`. |
 | `replace` | Pass the new `source_port_guid`, the occupied `target_port_guid`, and the observed `previous_source_port_guid`. Studio replaces the edge in one drag and keeps the input GUID. |

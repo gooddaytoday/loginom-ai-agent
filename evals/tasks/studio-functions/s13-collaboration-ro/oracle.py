@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import oracle_common as oc
 
 TASK_ID = "s13-collaboration-ro"
-TARGET_PACKAGE = "/Common/collab_ro.lgp"
+TARGET_PACKAGE = "/qa_designer/ro/collab_ro.lgp"
 
 
 def evaluate(

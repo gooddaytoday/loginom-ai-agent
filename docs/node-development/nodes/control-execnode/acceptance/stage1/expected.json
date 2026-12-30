@@ -1,0 +1,80 @@
+{
+  "package_path": "{{PACKAGE_PATH}}",
+  "nodes": [
+    {
+      "type": "imports.text"
+    },
+    {
+      "type": "transform.calculator"
+    },
+    {
+      "type": "control.exec_node"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "control.exec_node",
+      "output_node_label": "Повторный расчёт",
+      "output_port": 0,
+      "ordered": true,
+      "column_order": "exact",
+      "columns": [
+        {
+          "name": "Y",
+          "label": "Результат",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "label": "X",
+          "type": "integer"
+        }
+      ],
+      "rows": [
+        {
+          "Y": 13,
+          "X": 12
+        }
+      ]
+    }
+  ],
+  "execnode_stage1": {
+    "base": {
+      "label": "Расчёт",
+      "description": "Основной источник",
+      "upstream_label": "Базовые данные",
+      "expression": "X+1"
+    },
+    "decoy": {
+      "label": "Расчёт",
+      "description": "Контрольный дубль",
+      "upstream_label": "Базовые данные",
+      "expression": "X+2"
+    },
+    "base_input_rows": [
+      {
+        "X": 1
+      }
+    ],
+    "exec_node": {
+      "label": "Повторный расчёт",
+      "save_own_configuration": false,
+      "input": {
+        "source_label": "Новые данные",
+        "source_port": 0,
+        "target_port": 0
+      },
+      "output_port": 0
+    },
+    "initial": {
+      "input": "new-input.csv",
+      "rows": [
+        {
+          "Y": 9,
+          "X": 8
+        }
+      ]
+    },
+    "replacement_input": "replace.csv"
+  }
+}

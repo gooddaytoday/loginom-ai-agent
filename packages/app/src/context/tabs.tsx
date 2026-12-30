@@ -10,6 +10,7 @@ import { uuid } from "@/utils/uuid"
 import { SessionTabsRemovedDetail } from "@/components/titlebar-session-events"
 import { sessionHref } from "@/utils/session-route"
 import { createTabMemory } from "./tab-memory"
+import { createTabInfoStore } from "./tab-info"
 import { nextTabAfterClose, pushClosedTab, removeClosedTabs, takeClosedTab, type ClosedTab } from "./closed-tabs"
 import { createDraftPromptSession, type PromptModel } from "./prompt-state"
 import { migrateTabs } from "./tab-migration"
@@ -67,13 +68,26 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       createStore<Tab[]>([]),
     )
     const [recent, setRecent, , recentReady] = persisted(Persist.window("tabs.recent"), createStore<RecentTab>({}))
-    const [info, setInfo] = persisted(Persist.window("tabs.info"), createStore<Record<string, TabInfo>>({}))
+    const [persistedInfo, setPersistedInfo, , infoReady] = persisted(
+      Persist.window("tabs.info"),
+      createStore<Record<string, TabInfo>>({}),
+    )
     const [closed, setClosed, , closedReady] = persisted(Persist.window("tabs.closed"), createStore<ClosedTab[]>([]))
 
     const params = useParams()
     const navigate = useNavigate()
     const location = useLocation()
     const memory = createTabMemory(getOwner())
+    const tabInfo = createTabInfoStore({
+      servers: () => server.list,
+      persistedInfo: [persistedInfo, setPersistedInfo, infoReady],
+      keyForTab: tabKey,
+      onServerAuthChanged: (serverKey) => {
+        for (const tab of store) {
+          if (tab.server === serverKey) memory.remove(tabKey(tab))
+        }
+      },
+    })
 
     const closing = new Set<string>()
     let recentWrite = 0
@@ -110,12 +124,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
     }
 
     const removeInfo = (key: string) => {
-      if (!info[key]) return
-      setInfo(
-        produce((draft) => {
-          delete draft[key]
-        }),
-      )
+      tabInfo.remove(key)
     }
 
     onCleanup(memory.dispose)
@@ -136,9 +145,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       }
       if (recent.key && !next.some((tab) => tabKey(tab) === recent.key)) setRecentKey(undefined)
       const keys = new Set(next.map(tabKey))
-      for (const key of Object.keys(info)) {
-        if (!keys.has(key)) removeInfo(key)
-      }
+      tabInfo.prune(keys)
     })
 
     createEffect(() => {
@@ -304,6 +311,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         setStore((tabs) => tabs.filter((tab) => tab.server !== key))
         for (const key of removed) memory.remove(key)
         for (const key of removed) removeInfo(key)
+        tabInfo.clearServer(key)
         if (recent.key && removed.includes(recent.key)) setRecentKey(undefined)
         for (const draftID of drafts) removeDraftPersisted(draftID)
         if (server.key === key) navigate("/")
@@ -361,11 +369,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         for (const key of removed) removeInfo(key)
       },
       rememberSessionInfo(tab: SessionTab, session: Session) {
-        const key = tabKey(tab)
-        const next = { title: session.title, directory: session.directory }
-        const current = info[key]
-        if (current?.title === next.title && current.directory === next.directory) return
-        setInfo(key, next)
+        tabInfo.remember(tab, session)
       },
       select: navigateTab,
       remember(tab: Tab) {
@@ -393,6 +397,6 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       },
     }
 
-    return { ...actions, store, info, ready, recentReady }
+    return { ...actions, store, info: tabInfo.info, ready, recentReady }
   },
 })

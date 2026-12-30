@@ -30,8 +30,10 @@ DEFAULT_HTTP_IMAGE = "loginom-release-http:7.4.2-6e72ef0f1824"
 EPHEMERAL_PREFIX = "loginom-studio-qa-ephemeral-"
 LABEL_MANAGED = "loginom.studio.ephemeral"
 LABEL_RUN_ID = "loginom.studio.run_id"
-SERVER_UID = 701
-SERVER_GID = 701
+# Match the image's configuration owner so root-owned shared fixtures stay read-only.
+SERVER_UID = 7001
+SERVER_GID = 7001
+PRESEEDED_SHARED_DIR = "Common"
 PORT_MIN = 18610
 PORT_MAX = 18649
 RUN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,32}$")
@@ -273,7 +275,7 @@ try {
   // enumerators in finally before invoking mutating setters on users.
   // On minified release Studio 7.4.2, GetEnumerator() omits MoveNext(), so
   // fresh-stand provisioning adds users directly and rotates CurrentUser.
-  const out = await page.evaluate(async ({ users, rotateAdminPassword, disableDefaults }) => {
+  const out = await page.evaluate(async ({ users, rotateAdminPassword, disableDefaults, sharedDirectory }) => {
     const session = await bg.app.Application.FInstance.FServerConnection.ServerContainer.Session;
     const curUser = await session.CurrentUser;
     if (!(await curUser.IsAdmin)) throw new Error('ADMIN_REQUIRED');
@@ -309,6 +311,7 @@ try {
     }
 
     const created = [];
+    const sharedUsers = [];
     for (const spec of users) {
       const existing = await findUser(spec.username);
       const userObj = await cast(
@@ -322,8 +325,28 @@ try {
       for (const [k, v] of Object.entries(roleFlags(spec.role))) {
         if ((await userObj[k]) !== v) await userObj['set_' + k](v);
       }
+      if (spec.role === 'designer' || spec.role === 'viewer') sharedUsers.push(userObj);
       created.push({ username: await userObj.Name, role: spec.role, isAdmin: await userObj.IsAdmin, isDesigner: await userObj.IsDesigner, isViewer: await userObj.IsViewer });
     }
+
+    const directories = await session.GetSharedDirectories();
+    const directoryEnumerator = await directories.GetEnumerator();
+    let existingDirectory;
+    try {
+      while (await directoryEnumerator.MoveNext()) {
+        const directory = await directoryEnumerator.Current;
+        if ((await directory.Name).toLowerCase() === sharedDirectory.toLowerCase()) {
+          existingDirectory = directory;
+          break;
+        }
+      }
+    } finally {
+      await ReleaseObject(directoryEnumerator, true);
+    }
+    // Loginom treats shared names case-insensitively. Replace the registration while retaining its files.
+    if (existingDirectory) await directories.Delete(existingDirectory, false);
+    const directory = await directories.Add(sharedDirectory);
+    await (await directory.Permissions).Add(sharedUsers);
 
     for (const name of disableDefaults) {
       const def = await findUser(name);
@@ -342,8 +365,13 @@ try {
       if (s && typeof s.Disconnect === 'function') await s.Disconnect();
       window.onpagehide = null;
     } catch {}
-    return { created };
-  }, { users: payload.users, rotateAdminPassword: payload.rotateAdminPassword, disableDefaults: payload.disableDefaults });
+    return { created, sharedDirectory };
+  }, {
+    users: payload.users,
+    rotateAdminPassword: payload.rotateAdminPassword,
+    disableDefaults: payload.disableDefaults,
+    sharedDirectory: payload.sharedDirectory,
+  });
   process.stdout.write(JSON.stringify(out) + '\n');
 } finally {
   await browser.close();
@@ -766,6 +794,10 @@ def _wait_ready(runner: SystemRunner, server_name: str, port: int, timeout_s: in
     deadline = time.monotonic() + timeout_s
     ws_listening = False
     while time.monotonic() < deadline:
+        state = runner.run(["docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", server_name])
+        status, _, exit_code = state.strip().partition(" ")
+        if status != "running":
+            raise StandError(f"ephemeral server {server_name} on port {port} is not running (status={status}, exit={exit_code})")
         if not ws_listening:
             tcp = runner.run(["docker", "exec", server_name, "cat", "/proc/net/tcp"], check=False)
             if ":1F90" in tcp:
@@ -906,6 +938,7 @@ def cmd_up(
         runner.run([
             "docker", "create",
             "--name", names["server"],
+            "--user", f"{SERVER_UID}:{SERVER_GID}",
             "--network", names["network"],
             "--network-alias", "server",
             "--network-alias", "loginom-server-7.4.2-test",
@@ -927,6 +960,8 @@ def cmd_up(
         if gn_bytes is not None:
             entries.append(("workdir/gnclient.ini", gn_bytes, 0o600))
         _docker_cp_tar(runner, names["server"], "/", build_tar_bytes(entries))
+        shared_root = [(f"workdir/UserStorage/{PRESEEDED_SHARED_DIR}", None, 0o555)]
+        _docker_cp_tar(runner, names["server"], "/", build_tar_bytes(shared_root, uid=0, gid=0))
         runner.run(["docker", "start", names["server"]])
 
         runner.run([
@@ -966,13 +1001,16 @@ def cmd_up(
             cred_files[username] = str(cpath)
 
         if provision_users:
-            _run_node_helper(runner, PROVISION_USERS_JS, {
+            provisioned = _run_node_helper(runner, PROVISION_USERS_JS, {
                 "url": url,
                 "bootstrap": {"username": BOOTSTRAP_ADMIN_USER, "password": BOOTSTRAP_ADMIN_INITIAL},
                 "users": users_payload,
                 "disableDefaults": ["user", "viewer"],
                 "rotateAdminPassword": secrets.token_urlsafe(24),
+                "sharedDirectory": PRESEEDED_SHARED_DIR,
             })
+            if provisioned.get("sharedDirectory") != PRESEEDED_SHARED_DIR:
+                raise StandError("Studio provisioning did not register the shared directory")
 
         meta = {
             "run_id": run_id,
@@ -991,6 +1029,8 @@ def cmd_up(
             "credentials_files": cred_files,
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
         }
+        if provision_users:
+            meta["preseeded_shared_dir"] = PRESEEDED_SHARED_DIR
         _write_private_json(state_dir / "stand.json", meta)
         pending.unlink()
         return {"action": "up", "status": "ready", **{k: v for k, v in meta.items() if k != "credentials_files"}}
@@ -1019,19 +1059,15 @@ def _collect_storage_hashes(runner: SystemRunner, server_name: str) -> dict[str,
     return files
 
 
-def _build_shared_dirs_xml(dir_name: str, allowed_users: list[str]) -> bytes:
-    perms = "".join(f'\t\t\t<Item User="{u}"/>\n' for u in allowed_users)
-    xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        "<SharedDirectories>\n"
-        f'\t<Item Name="{dir_name}">\n'
-        "\t\t<Permissions>\n"
-        f"{perms}"
-        "\t\t</Permissions>\n"
-        "\t</Item>\n"
-        "</SharedDirectories>\n"
-    )
-    return xml.encode("utf-8")
+def _build_shared_dirs_xml(shared_dirs: list[tuple[str, list[str]]]) -> bytes:
+    root = ET.Element("SharedDirectories")
+    for dir_name, allowed_users in shared_dirs:
+        directory = ET.SubElement(root, "Item", Name=dir_name)
+        permissions = ET.SubElement(directory, "Permissions")
+        for username in dict.fromkeys(allowed_users):
+            ET.SubElement(permissions, "Item", User=username)
+    ET.indent(root, space="\t")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
 def cmd_seed(
@@ -1049,39 +1085,58 @@ def cmd_seed(
         raise StandError(f"fixtures directory missing: {fixtures_dir}")
 
     task_id = task_dir.name
-    use_shared = shared_dir or ("Common" if task_id == "s13-collaboration-ro" else None)
+    use_shared = shared_dir or None
+    use_personal_ro = task_id == "s13-collaboration-ro" and use_shared is None
 
     tar_entries: list[tuple[str, bytes | None, int]] = []
     expected_records: list[dict] = []
 
-    if use_shared:
-        # Read-only shared package directory owned by root (0555 dir / 0444 file)
-        # so non-root loginomd (uid 701) opens the shared package strictly read-only.
-        tar_entries.append((f"UserStorage/{use_shared}", None, 0o555))
+    if use_shared or use_personal_ro:
+        preseeded_shared_dir = meta.get("preseeded_shared_dir")
+        needs_shared_config = use_shared is not None and (
+            not preseeded_shared_dir or use_shared.lower() != preseeded_shared_dir.lower()
+        )
+        if use_shared and not needs_shared_config:
+            use_shared = preseeded_shared_dir
+        storage_dir = use_shared or f"{user}/ro"
+        # The preseeded directory already has the required owner and mode.
+        if use_personal_ro or needs_shared_config:
+            tar_entries.append((f"UserStorage/{storage_dir}", None, 0o555))
         for item in sorted(fixtures_dir.iterdir()):
             if not item.is_file():
                 continue
             raw = item.read_bytes()
-            rel = f"UserStorage/{use_shared}/{item.name}"
-            mode = 0o444 if item.suffix.lower() == ".lgp" else 0o644
+            rel = f"UserStorage/{storage_dir}/{item.name}"
+            mode = 0o444 if not needs_shared_config or item.suffix.lower() == ".lgp" else 0o644
             tar_entries.append((rel, raw, mode))
             expected_records.append({
                 "container_path": f"/workdir/{rel}",
-                "studio_path": f"/{use_shared}/{item.name}",
+                "studio_path": f"/{storage_dir}/{item.name}",
                 "kind": "package" if item.suffix.lower() == ".lgp" else "input",
                 "name": item.name,
                 "sha256": hashlib.sha256(raw).hexdigest(),
                 "size_bytes": len(raw),
             })
+        if needs_shared_config:
+            # Stop loginomd before replacing the config it writes on shutdown.
+            runner.run(["docker", "stop", server_name])
         _docker_cp_tar(runner, server_name, "/workdir", build_tar_bytes(tar_entries, uid=0, gid=0))
-        _docker_cp_tar(
-            runner,
-            server_name,
-            "/workdir",
-            build_tar_bytes([("SharedDirectories.cfg", _build_shared_dirs_xml(use_shared, [user, "qa_viewer"]), 0o660)]),
-        )
-        runner.run(["docker", "restart", server_name])
-        _wait_ready(runner, server_name, meta["port"])
+        if needs_shared_config:
+            shared_dirs = [(storage_dir, [user, "qa_viewer"])]
+            if preseeded_shared_dir:
+                preseeded_users = [
+                    username for username, role in USERS_SPEC if role in ("designer", "viewer")
+                ]
+                shared_dirs.insert(0, (preseeded_shared_dir, preseeded_users))
+            shared_config = _build_shared_dirs_xml(shared_dirs)
+            _docker_cp_tar(
+                runner,
+                server_name,
+                "/workdir",
+                build_tar_bytes([("SharedDirectories.cfg", shared_config, 0o660)]),
+            )
+            runner.run(["docker", "start", server_name])
+            _wait_ready(runner, server_name, meta["port"])
     else:
         # S04's package opens inputs/sales_sample.csv relative to its own directory.
         inputs_dir = "packages/inputs" if task_id == "s04-table-layout" else "inputs"

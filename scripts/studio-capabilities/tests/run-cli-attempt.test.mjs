@@ -135,13 +135,15 @@ if "${fault}" == "children file missing":
 
 test("two slots admit at most two attempts and release a slot after SIGTERM", async (t) => {
   const root = fixture(t)
+  const env = { ...process.env }
+  delete env.STUDIO_ATTEMPT_SLOTS
   const attempts = [1, 2, 3, 4].map((n) => {
     const marker = join(root, `started-${n}`)
     const child = spawn(wrapper, [root, "10", "--", "bash", "-c", `
       sleep 30 &
       printf '%s\n' "$ATTEMPT_DIR" "$!" > "$1"
       wait
-    `, "fixture", marker], { stdio: "ignore" })
+    `, "fixture", marker], { stdio: "ignore", env })
     const done = once(child, "exit")
     t.after(() => child.kill())
     return { child, done, marker }
@@ -170,6 +172,59 @@ test("two slots admit at most two attempts and release a slot after SIGTERM", as
   for (const active of [started[0], waiting[1]]) {
     active.child.kill()
     assert.deepEqual(await active.done, [143, null])
+  }
+})
+
+test("STUDIO_ATTEMPT_SLOTS=3 admits three attempts and blocks a fourth until release", async (t) => {
+  const root = fixture(t)
+  const attempts = [1, 2, 3, 4].map((n) => {
+    const marker = join(root, `started-s3-${n}`)
+    const child = spawn(wrapper, [root, "10", "--", "bash", "-c", `
+      sleep 30 &
+      printf '%s\n' "$ATTEMPT_DIR" "$!" > "$1"
+      wait
+    `, "fixture", marker], { stdio: "ignore", env: { ...process.env, STUDIO_ATTEMPT_SLOTS: "3" } })
+    const done = once(child, "exit")
+    t.after(() => child.kill())
+    return { child, done, marker }
+  })
+  const running = async (count) => {
+    for (let n = 0; n < 100; n++) {
+      const started = attempts.filter((attempt) => existsSync(attempt.marker))
+      assert.ok(started.length <= count, "more than allowed attempts started before a slot was released")
+      if (started.length === count) return started
+      await delay(20)
+    }
+    assert.fail(`${count} attempts did not start`)
+  }
+  const started = await running(3)
+  await delay(120)
+  assert.deepEqual(await running(3), started)
+  assert.equal(existsSync(join(root, "locks", "slot-3.lock")), true)
+  const waiting = attempts.find((attempt) => !started.includes(attempt))
+  const [attempt, pid] = readFileSync(started[2].marker, "utf8").trim().split("\n")
+  started[2].child.kill()
+  assert.deepEqual(await started[2].done, [143, null])
+  assert.equal(alive(pid), false)
+  assert.equal(existsSync(attempt), false)
+  assert.ok((await running(4)).includes(waiting))
+  for (const active of [started[0], started[1], waiting]) {
+    active.child.kill()
+    assert.deepEqual(await active.done, [143, null])
+  }
+})
+
+test("invalid STUDIO_ATTEMPT_SLOTS fails closed without spawning the command", (t) => {
+  const root = fixture(t)
+  for (const bad of ["", "0", "-1", "abc", "9"]) {
+    const marker = join(root, `ran-${bad || "empty"}`)
+    const res = spawnSync(wrapper, [root, "5", "--", "bash", "-c", 'touch "$1"', "fixture", marker], {
+      encoding: "utf8",
+      timeout: 5000,
+      env: { ...process.env, STUDIO_ATTEMPT_SLOTS: bad },
+    })
+    assert.equal(res.status, 2, `expected exit 2 for STUDIO_ATTEMPT_SLOTS=${JSON.stringify(bad)}: ${res.stderr}`)
+    assert.equal(existsSync(marker), false, `child spawned for STUDIO_ATTEMPT_SLOTS=${JSON.stringify(bad)}`)
   }
 })
 

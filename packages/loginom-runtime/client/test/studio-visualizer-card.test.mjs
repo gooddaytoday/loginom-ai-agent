@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {actionReply} from '../lib/bridge.mjs';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {actionReply,createBridge} from '../lib/bridge.mjs';
 import {compactActionResult} from '../lib/user-results.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
 
 const op=findStudioOp('dock_visualizer_card');
 const request={operation_id:'open-card',document_id:'doc',workflow_id:'flow',node_id:'node',
@@ -587,8 +596,16 @@ for (const existing of [true,false]) test('VIEW-02 refuses a page beyond the nat
   (existing?'existing':'added')+' Table',async()=>{
   const f=fixture({pagedTable:true,existing});
   const result=await f.run({page:22,return_to_scenario:true});
-  assert.equal(result.status,existing?'NOT_APPLIED':'SUCCEEDED',JSON.stringify(result));
-  assert.equal((existing?result.error:result.output.table_error).code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+  assert.equal(result.status,existing?'NOT_APPLIED':'FAILED',JSON.stringify(result));
+  assert.equal(result.error?.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+  if (!existing) {
+    assert.equal(result.phase,'card_created');
+    assert.equal(result.cleanup_complete,true);
+    assert.equal(result.effect_possible,true);
+    assert.equal(result.output.created,true);
+    assert.equal(result.output.view_guid,cardGuid);
+    assert.equal(result.output.table_error.code,'VISUALIZER_PAGE_OUT_OF_RANGE');
+  }
   assert.deepEqual(f.gestures,['ViewsForm',...(existing?[]:['vendor','Add']),'open card','scenario']);
 });
 
@@ -598,7 +615,8 @@ test('VIEW-03 lets a corrected sort reuse the Table created for an unavailable c
   const sort={column:'Value',direction:'asc'};
   const result=await f.run({operation_id:'retry-sort',view_guid:cardGuid,sort});
 
-  assert.equal(unavailable.status,'SUCCEEDED');
+  assert.equal(unavailable.status,'FAILED');
+  assert.equal(unavailable.error?.code,'VISUALIZER_COLUMN_UNAVAILABLE');
   assert.equal(unavailable.phase,'card_created');
   assert.equal(unavailable.cleanup_complete,true);
   assert.equal(unavailable.effect_possible,true);
@@ -619,11 +637,15 @@ for (const existing of [false,true]) test('VIEW-02 reports a stale sort and perm
   (existing?'existing':'added')+' Table',async()=>{
   const f=fixture({existing,sortingStalls:true});
   const result=await f.run({sort:{column:'Value',direction:'asc'}});
-  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.status,'FAILED',JSON.stringify(result));
   assert.equal(result.phase,existing?'snapshot_unavailable':'card_created');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.effect_possible,true);
   assert.equal(result.output.created,!existing);
   assert.equal(result.output.table,undefined);
   assert.equal(result.output.sort,undefined);
+  assert.equal(result.error?.code,'VISUALIZER_TABLE_UNAVAILABLE');
+  assert.equal(result.error?.message,result.output.table_error.message);
   const {code,message}=result.output.table_error;
   assert.equal(code,'VISUALIZER_TABLE_UNAVAILABLE');
   assert.match(message,/stage=snapshot reason=sort_refresh/);
@@ -638,8 +660,11 @@ for (const existing of [false,true]) test('VIEW-02 reports a stale sort and perm
 test('VIEW-02 reports missing rows after opening a Table without sorting and permits shutdown',async()=>{
   const f=fixture({nestedTable:true,missingRows:true});
   const result=await f.run();
+  assert.equal(result.status,'FAILED',JSON.stringify(result));
+  assert.equal(result.error?.code,'VISUALIZER_TABLE_UNAVAILABLE');
   assert.equal(result.phase,'card_created',JSON.stringify(result));
   assert.equal(result.output.table,undefined);
+  assert.match(result.error.message,/stage=snapshot reason=rows_unavailable .*row_count=3 has_records=false/);
   assert.match(result.output.table_error.message,/stage=snapshot reason=rows_unavailable .*row_count=3 has_records=false/);
   await f.shutdown();
 });
@@ -692,17 +717,18 @@ test('VIEW-06 waits for all six late metrics to stabilize on the first calculati
 for (const existing of [true,false]) test('VIEW-06 allows teardown after stalled calculation on an '+(existing?'existing':'added')+' card',async()=>{
   const f=fixture({kind:'quality',existing,qualityStalls:true});
   const result=await f.run();
-  assert.equal(result.status,existing?'NOT_APPLIED':'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.status,existing?'NOT_APPLIED':'FAILED',JSON.stringify(result));
   assert.equal(result.cleanup_complete,true);
   assert.equal(result.effect_possible,!existing);
-  const {code,message}=existing?result.error:result.output.quality_error;
-  assert.equal(code,'VISUALIZER_QUALITY_UNAVAILABLE');
-  assert.match(message,/stage=snapshot reason=calculating has_btn=true has_store=true ready_flag=(false|unset) calculating=true metric_count=0/);
-  assert.doesNotMatch(message,/Не вычислено|100,00%/);
+  assert.equal(result.error?.code,'VISUALIZER_QUALITY_UNAVAILABLE');
+  assert.match(result.error.message,/stage=snapshot reason=calculating has_btn=true has_store=true ready_flag=(false|unset) calculating=true metric_count=0/);
+  assert.doesNotMatch(result.error.message,/Не вычислено|100,00%/);
   if (!existing) {
     assert.equal(result.phase,'card_created');
     assert.equal(result.output.created,true);
     assert.equal(result.output.view_guid,cardGuid);
+    assert.equal(result.output.quality_error.code,'VISUALIZER_QUALITY_UNAVAILABLE');
+    assert.equal(result.output.quality_error.message,result.error.message);
   }
   assert.deepEqual(Object.keys(f.views.FViewDescList),[cardGuid]);
   assert.deepEqual(f.gestures,[
@@ -711,6 +737,101 @@ for (const existing of [true,false]) test('VIEW-06 allows teardown after stalled
   assert.equal(f.views.FActiveViewGuid,null);
   assert.equal((await f.runtime.inspect({operationId:request.operation_id})).output.state,'resolved');
   await f.shutdown();
+});
+
+test('bridge confirms a verified FAILED visualizer card creation as an unsaved mutation without blocking shutdown',async t=>{
+  const origin='https://studio.example';
+  const packagePath='/fixtures/table.lgp';
+  const workflowRef={workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'scenario-tab',
+    navigation_path:[{tid:'scenario-crumb',label:'Сценарий'}]};
+  const metadata={
+    client:'test',clientRevision:'d'.repeat(64),sessionId:'session',workspaceReady:true,
+    skillRevision:'a'.repeat(64),workflowRef,targetIdentity:{loginom_build:'7.4.2'},
+    storageBinding:{document_id:'doc',loginom_account:'worker',
+      directories:{packages:'/fixtures',inputs:'/fixtures',exports:'/fixtures'}},
+    workspacePreparation:{operation_id:'open',attempted:true,state:{
+      status:'READY',document_id:'doc',session_id:'session',loginom_account:'worker',
+      package_ref:{path:packagePath,read_only:false},workflow_ref:workflowRef,
+      target:{loginom_build:'7.4.2'},
+    }},
+  };
+  const directory=await mkdtemp(join(tmpdir(),'studio-visualizer-card-bridge-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const resources=await createBundledSkillFixture(t);
+  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const browser=new Server({name:'visualizer-card-fixture',version:'1'},{capabilities:{tools:{}}});
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[
+    {name:'browser_run_code_unsafe',inputSchema:{type:'object'}},
+  ]}));
+  let discardPolicy;
+  browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    const {code}=params.arguments;
+    if (code.includes('function closeOwnedPackage')) {
+      const options=JSON.parse(code.match(/\)\(page,(\{[^\n]+\}),\d+\)$/)[1]);
+      discardPolicy=options.cliDiscard;
+      return {content:[{type:'text',text:JSON.stringify({
+        version:1,session_id:options.sessionId,document_id:options.documentId,
+        account:options.account,package_path:options.packagePath,status:'SUCCEEDED',reason:null,
+        package_closed:true,logged_out:true,unsaved_changes_discarded:true,
+        unsaved_mutations_discarded:options.cliDiscard==='unsaved_mutations',packages_before:1,packages_after:0,
+      })}]};
+    }
+    if (code.includes('"operation_id":"own-save"')) {
+      const preparing=code.includes('"mode":"prepare"');
+      return {content:[{type:'text',text:JSON.stringify({
+        action_key:'package.save_checkpoint',action_revision:'2',operation_id:'own-save',
+        status:preparing?'NOT_APPLIED':'SUCCEEDED',phase:preparing?'prepared':'verified',
+        effect_possible:!preparing,cleanup_complete:true,error:null,trace:[],
+        ...(preparing?{checkpoint:{workflow_ref:workflowRef},output:{}}:{output:{
+          package_ref:{kind:'package',path:packagePath,active_identity:packagePath},reopened:false,
+          workflow_preserved:true,save_completed:true,persisted_content_verified:false,
+        }}),
+      })}]};
+    }
+    const err={code:'VISUALIZER_QUALITY_UNAVAILABLE',message:'stage=snapshot reason=calculating'};
+    return {content:[{type:'text',text:JSON.stringify({
+      status:'FAILED',action_key:'visualizer.card',action_revision:'1',operation_id:'failed-quality',
+      phase:'card_created',effect_possible:true,cleanup_complete:true,error:err,trace:[],
+      output:{document_id:'doc',workflow_id:'flow',node_id:'node',output_port:'Output_Data-0',
+        kind:'quality',port_guid:portGuid,view_guid:cardGuid,created:true,quality_error:err},
+    })}]};
+  });
+  const [browserTransport,browserServer]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:'visualizer-agent',version:'1'});
+  let bridge;
+  try {
+    await browser.connect(browserServer);
+    bridge=await createBridge({
+      mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+      loginomUrl:origin+'/app/',stateDir:directory,resources:resources.resources,
+      closeSavedPackageOnShutdown:true,
+      actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256,
+    },{
+      directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),
+      save:async()=>{},
+    },{browserTransport});
+    const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(agentTransport),bridge.server.connect(bridgeTransport)]);
+    const save=await client.callTool({name:'dock_action_run',arguments:{
+      operation_id:'own-save',action_key:'package.save_checkpoint',
+      parameters:{path:packagePath,conflict_policy:'replace'},
+    }});
+    assert.equal(JSON.parse(save.content[0].text).status,'SUCCEEDED',JSON.stringify(save));
+    const reply=await client.callTool({name:'dock_visualizer_card',arguments:{
+      ...request,operation_id:'failed-quality',kind:'quality',
+    }});
+    assert.equal(reply.structuredContent?.status,'FAILED',JSON.stringify(reply));
+    assert.equal(reply.structuredContent?.error?.code,'VISUALIZER_QUALITY_UNAVAILABLE');
+    assert.equal(bridge.hasUnsettledWork(),false);
+    const {package_cleanup:cleanup}=await bridge.close();
+    assert.equal(cleanup.save_operation_id,'own-save');
+    assert.equal(cleanup.status,'SUCCEEDED',JSON.stringify(cleanup));
+    assert.equal(discardPolicy,'unsaved_mutations');
+  } finally {
+    await client.close();
+    await bridge?.close();
+    await browser.close();
+  }
 });
 
 for (const [options,code] of [
