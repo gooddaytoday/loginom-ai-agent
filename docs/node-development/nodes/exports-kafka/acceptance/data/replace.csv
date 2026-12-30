@@ -1,0 +1,3 @@
+Id,Key,Payload
+6,A,kafka-replace:6:Привет
+7,C,kafka-replace:7:Привет

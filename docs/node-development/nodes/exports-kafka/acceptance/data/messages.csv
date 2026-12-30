@@ -1,0 +1,6 @@
+Id,Key,Payload
+1,A,kafka-text:1:Привет
+2,B,kafka-text:2:Привет
+3,A,kafka-text:3:Привет
+4,\N,kafka-text:4:Привет
+5,,kafka-text:5:Привет

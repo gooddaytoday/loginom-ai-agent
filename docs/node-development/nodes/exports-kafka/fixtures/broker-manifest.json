@@ -1,0 +1,10 @@
+{
+  "provenance": "synthetic",
+  "partitions": [0],
+  "cases": [
+    {"input": "messages.csv", "topic": "fixture-kafka-text", "marker": "kafka-text", "before_end_offset": 0},
+    {"input": "messages-json.csv", "topic": "fixture-kafka-json", "marker": "kafka-json", "before_end_offset": 0},
+    {"input": "empty.csv", "topic": "fixture-kafka-empty", "marker": "kafka-empty", "before_end_offset": 0},
+    {"input": "replace.csv", "topic": "fixture-kafka-replace", "marker": "kafka-replace", "before_end_offset": 0}
+  ]
+}

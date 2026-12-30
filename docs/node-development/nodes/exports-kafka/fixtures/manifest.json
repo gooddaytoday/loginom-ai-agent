@@ -1,0 +1,50 @@
+{
+  "provenance": "synthetic",
+  "csv": {
+    "encoding": "utf-8",
+    "delimiter": ",",
+    "decimal_separator": ".",
+    "header": true,
+    "null_marker": "\\N",
+    "columns": [
+      {
+        "name": "Id",
+        "label": "Id",
+        "type": "integer"
+      },
+      {
+        "name": "Key",
+        "label": "Key",
+        "type": "string",
+        "nullable": true
+      },
+      {
+        "name": "Payload",
+        "label": "Payload",
+        "type": "string"
+      }
+    ]
+  },
+  "files": {
+    "acceptance/data/empty.csv": {
+      "bytes": 15,
+      "sha256": "085058d952c915b1ea99ff0ca0d20e7d15e691cb5b76eb5a58eee5a5c36f3238"
+    },
+    "acceptance/data/messages-json.csv": {
+      "bytes": 426,
+      "sha256": "c301c0928d41e36cd675d05faac03ed27ead43245b445fa14fe125bca69c1d2a"
+    },
+    "acceptance/data/messages.csv": {
+      "bytes": 165,
+      "sha256": "f05d5b3e86a7dd43bc0f70b6c583e6d3f787bc07f2110f23198c4fee5d1cefb5"
+    },
+    "acceptance/data/replace.csv": {
+      "bytes": 81,
+      "sha256": "a8fcef0f75b3d0bc825baed093c938e5c0b1ac18daa1fe56298989d752fd9e5c"
+    },
+    "fixtures/broker-manifest.json": {
+      "bytes": 519,
+      "sha256": "1625e948b09110435f21488c250606b8ed28c752dddb4e9b074453ed63ba96b5"
+    }
+  }
+}
