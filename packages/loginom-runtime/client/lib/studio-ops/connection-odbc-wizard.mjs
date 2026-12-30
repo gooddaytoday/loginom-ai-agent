@@ -139,7 +139,6 @@ export function bindOdbcWizard(task, ui, W, select) {
         return { code: 'ODBC_EMPTY_ADDRESS' };
       }
       const expected = { ...baseline, ...patch };
-      if (patch.title !== undefined) expected.label_mode = 'custom';
       if (expected.label_mode === 'auto') delete expected.title;
       // Switching out of auto mode lets Studio initialize the newly editable label.
       if (patch.label_mode === 'custom' && baseline.label_mode === 'auto' && patch.title === undefined) {

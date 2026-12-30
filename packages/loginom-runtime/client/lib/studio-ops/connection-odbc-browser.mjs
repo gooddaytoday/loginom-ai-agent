@@ -1,6 +1,7 @@
 export async function runOdbc(page, task, runtime, poll, _evaluate, bind, bindWizard, bindDialogs, receipt, guid, spec) {
   const { action, document_id, workflow_id, connection_id, node_id } = task.parameters;
   let closing = false, deactivated = false, dsnOpened = false, awaitingReadback = false;
+  let draftTarget;
   let handle, output, effect = false, pending = false, vendorOpened = false, branchOpened = false, failure = 'ODBC_WORKSPACE_UNAVAILABLE', restoring = false, clean = true;
   const send = (command, value) => handle.evaluate((dispatch, args) => dispatch(...args), [command, value]);
   const wait = (step, ms = 4500) => poll(page, Math.min(Date.now() + ms, task.deadline - (restoring ? 0 : 8000)), step);
@@ -126,7 +127,8 @@ export async function runOdbc(page, task, runtime, poll, _evaluate, bind, bindWi
     effect = list;
     if (!list) await closeWizard();
     const card = (await inventory()).find(row => row.connection_id === target.connection_id);
-    if (!await send('cardMatch') || !card || card.active || list && (result.category === null ? card.status !== 'off' : card.status !== 'error')) {
+    if (!await send('matchedCardStatus') || !card || card.active ||
+        list && (result.category === null ? card.status !== 'off' : card.status !== 'error')) {
       fail('ODBC_READBACK_UNVERIFIED');
     }
     const category = required ? 'prompt_required' : result.category;
@@ -161,7 +163,9 @@ export async function runOdbc(page, task, runtime, poll, _evaluate, bind, bindWi
       fail('ODBC_COMMON_ACTION_REFUSED');
     }
     const data = result.output;
-    if (data.package_saved !== false || data.document_id !== document_id || data.workflow_id !== workflow_id) {
+    const unsaved = data.package_saved === false ||
+      action === 'add_reference' && !Object.hasOwn(data, 'package_saved');
+    if (!unsaved || data.document_id !== document_id || data.workflow_id !== workflow_id) {
       fail('ODBC_READBACK_UNVERIFIED');
     }
     if (action === 'inspect_references') {
@@ -187,7 +191,13 @@ export async function runOdbc(page, task, runtime, poll, _evaluate, bind, bindWi
     }
     if (data.connection_id !== connection_id) fail('ODBC_READBACK_UNVERIFIED');
     if (action === 'delete') return { connection_id, deleted: data.deleted };
-    if (action === 'add_reference') return { connection_id, node_id: data.node_id };
+    if (action === 'add_reference') {
+      if (!clean || !effect || result.phase !== 'verified' || data.action !== action ||
+          !guid(data.node_id) || data.port !== 'Output_Connection-0') {
+        fail('ODBC_READBACK_UNVERIFIED');
+      }
+      return { connection_id, node_id: data.node_id };
+    }
     if (action === 'read_access' || action === 'set_access') return { connection_id, access_modifier: data.access_modifier };
     return { connection_id };
   };
@@ -232,6 +242,7 @@ export async function runOdbc(page, task, runtime, poll, _evaluate, bind, bindWi
         if (task.parameters.settings) {
           failure = 'ODBC_DRAFT_UNVERIFIED';
           await wait(() => send('baseline'));
+          draftTarget = target;
           const patch = task.parameters.settings;
           const sessionOrder = patch.single_session === false
             ? ['busy_timeout', 'single_session', 'clear_pool']
@@ -250,6 +261,7 @@ export async function runOdbc(page, task, runtime, poll, _evaluate, bind, bindWi
             effect = true;
             pending = false;
           }
+          draftTarget = null;
           awaitingReadback = true;
           failure = 'ODBC_READBACK_UNVERIFIED';
           settings = await open();
@@ -265,7 +277,8 @@ export async function runOdbc(page, task, runtime, poll, _evaluate, bind, bindWi
         await closeWizard();
         failure = 'ODBC_READBACK_UNVERIFIED';
         const card = (await inventory()).find(row => row.connection_id === target.connection_id);
-        if (!card || action === 'read' && (!await send('cardMatch') || JSON.stringify(card) !== JSON.stringify(target))) {
+        if (!card || action === 'read' &&
+            (!await send('matchedCardStatus') || JSON.stringify(card) !== JSON.stringify(target))) {
           fail(failure);
         }
         effect ||= action === 'cancel' && card.status !== target.status;
@@ -288,7 +301,16 @@ export async function runOdbc(page, task, runtime, poll, _evaluate, bind, bindWi
       try {
         if (pending) clean = await send('ready', 'scenario');
         else {
+          if (draftTarget) awaitingReadback = true;
           if (await send('where') === 'wizard') await closeWizard();
+          if (draftTarget) {
+            // Studio can reset the test status when it discards a changed address.
+            const status = await wait(() => send('matchedCardStatus')).catch(() => null);
+            if (status) {
+              effect ||= status !== draftTarget.status;
+              awaitingReadback = false;
+            }
+          }
           if (await send('where') === 'list') await restoreVendors();
           await scenario();
         }
@@ -300,9 +322,11 @@ export async function runOdbc(page, task, runtime, poll, _evaluate, bind, bindWi
   }
   const uncertain = !clean || pending || awaitingReadback;
   const code = uncertain ? 'ODBC_UNCONFIRMED' : failure;
+  const message = uncertain && draftTarget && failure === 'ODBC_FIELD_LOCKED'
+    ? 'A requested field was locked. ' + spec.corrections[code] : spec.corrections[code];
   return receipt(task, {
     actionKey: task.key, status: uncertain ? 'AMBIGUOUS' : code ? effect ? 'FAILED' : 'NOT_APPLIED' : 'SUCCEEDED',
-    effectPossible: effect || pending || awaitingReadback, cleanupComplete: clean, code, message: spec.corrections[code],
+    effectPossible: effect || pending || awaitingReadback, cleanupComplete: clean, code, message,
     output: code ? {} : { action, document_id, workflow_id, provider: 'odbc', ...output },
   });
 }

@@ -110,7 +110,7 @@ export function bindOdbc(task, runtime, bindWizard, bindDialogs, guid, spec) {
       if (value === 'vendorExpand') return select(exact(C + vendorPath + ';TreeExpander', root));
       if (value === 'vendorsToggle') return select(exact(C + ';tbrActions;btnShowVendors', root));
     }
-    if (where === 'list' && ui.visible(root) && (['inventory', 'allIds', 'deleteScope', 'cardMatch'].includes(command) ||
+    if (where === 'list' && ui.visible(root) && (['inventory', 'allIds', 'deleteScope', 'matchedCardStatus'].includes(command) ||
         command === 'control' && ['row', 'configure', 'listTest'].includes(value))) {
       const store = view.Store, source = ext.GetStoreSource?.(store) ?? store;
       const records = completeRows(store, source);
@@ -139,9 +139,10 @@ export function bindOdbc(task, runtime, bindWizard, bindDialogs, guid, spec) {
           entries.every(node => !node.FWorkflowNode || node === module) &&
           [0, 1, 2].includes(visibility) && record.data.Deletable === true && (await state()).view === view;
       }
-      if (command === 'cardMatch') {
+      if (command === 'matchedCardStatus') {
         return cardOpening && record.data.ConnectionPath === cardOpening.path &&
-          record.data.Title === cardOpening.title && record.data.GeneratedTitle === cardOpening.generated;
+          record.data.Title === cardOpening.title && record.data.GeneratedTitle === cardOpening.generated
+          ? rows[index].status : null;
       }
       if (value === 'row') {
         if (!ui.visible(render?.getNode?.(record))) list?.ensureVisible?.(record, { animate: false, select: false, focus: false });

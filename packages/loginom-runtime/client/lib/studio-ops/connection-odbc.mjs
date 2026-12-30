@@ -184,11 +184,14 @@ function odbcOperation({ suffix, name, description, actions, input, output, writ
       if (typeof readOnly !== 'boolean') throw Error('Verify the prepared package access in Studio.');
       const id = guid(request.connection_id);
       check(request, id);
+      const settings = request.settings;
       const prepared = prepareStudioScenario({
         ...request, ...(id ? { connection_id: id } : {}), ...(request.node_id ? { node_id: guid(request.node_id) } : {}),
+        ...(settings?.title !== undefined && settings.label_mode === undefined
+          ? { settings: { ...settings, label_mode: 'custom' } } : {}),
       },
         context, { writable, extraTask: { key, writable, readOnly } });
-      const { settings, new_label, ...parameters } = prepared.parameters;
+      const { settings: _settings, new_label, ...parameters } = prepared.parameters;
       return { ...prepared, parameters };
     },
     beforeExecute({ browserTask }, _workspace, redactor) {

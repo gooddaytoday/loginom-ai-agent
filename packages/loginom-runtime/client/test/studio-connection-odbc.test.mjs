@@ -23,11 +23,13 @@ function fixture(options = {}) {
   const makeQuery = node => {
     const query = node.querySelectorAll.bind(node);
     node.querySelectorAll = css => {
+      if (css.startsWith('#')) return query('[id]').filter(el => el.id === css.slice(1));
       const match = /^\[data-tid([*^$])="([^"]*)"\]$/.exec(css);
       if (!match) return query(css);
       const method = { '*': 'includes', '^': 'startsWith', '$': 'endsWith' }[match[1]];
       return query('[data-tid]').filter(el => el.getAttribute('data-tid')[method](match[2]));
     };
+    node.querySelector = css => node.querySelectorAll(css)[0] ?? null;
   };
   makeQuery(document);
 
@@ -47,7 +49,8 @@ function fixture(options = {}) {
   const list = Object.assign(new ConnectionsViewWizard(), {
     FView: { el: { dom: root } }, Store: f.makeStore([record]),
   });
-  const moduleView = { FView: { el: { dom: moduleRoot } } };
+  class ListViewForm { FView = { el: { dom: moduleRoot } }; }
+  const moduleView = new ListViewForm();
   makeQuery(moduleRoot);
   makeQuery(root);
   list.Store.getRange = () => [record];
@@ -69,10 +72,12 @@ function fixture(options = {}) {
   list.ListView = { getNode: () => row, getRecord: el => el === row ? record : null };
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
+  const invoke = runInNewContext('(fn, value, arg) => eval("(" + fn + ")")(value, arg)', globals);
   const page = {
+    async evaluate(code) { return runInNewContext(code, globals); },
     async evaluateHandle(code) {
-      const value = runInNewContext(code, globals);
-      return { evaluate: (fn, arg) => fn(value, arg), dispose: async () => {} };
+      const value = await runInNewContext(code, globals);
+      return { evaluate: (fn, arg) => invoke(fn.toString(), value, arg), dispose: async () => {} };
     },
     async waitForTimeout(ms) { tick += ms; },
     locator(selector) {
@@ -113,11 +118,14 @@ test('lists ODBC by native identity without disclosing automatic labels, address
   assert.doesNotMatch(JSON.stringify([outcome, f.journal]), /synthetic-(address|config)-marker/);
 });
 
-function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false } = {}) {
+function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false, lockLoginPrompt = false, onDiscard } = {}) {
   const { document, control, list, record, setView, connections, root, components } = f;
   const wizardTid = prefix + ';WizardModelConnectionForm', fieldTid = wizardTid + ';DBConnectionWizard;';
   const counts = { done: 0, closed: 0, readsBeforeLoad: 0, opened: 0 };
-  let saved = { busy: 0, connection: 20, address };
+  let saved = {
+    busy: 0, connection: 20, address: record.data.ConnectionPath,
+    auto: record.data.GeneratedTitle, title: record.data.Title,
+  };
 
   control(root, prefix + ';ConnectionsViewWizard;tbrActions;btnConfigConnection', 'Настроить', () => {
     ++counts.opened;
@@ -164,7 +172,8 @@ function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false } = {})
       });
     }
     ped('Login', 'synthetic-login-marker');
-    ped('LoginPrompt', true);
+    const loginPrompt = ped('LoginPrompt', true);
+    components.get(loginPrompt.id).disabled = lockLoginPrompt;
     ped('SystemTables', false);
     ped('QuotedObjectNames', true);
     ped('ClearPoolOnDeactivate', false);
@@ -173,8 +182,26 @@ function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false } = {})
     const password = ped('Password', 'synthetic-password-marker');
     components.get(password.id).getValue = () => { assert.fail('password was read'); };
     components.get(password.id).disabled = true;
-    field('cbxConnectionTitleMode', true);
-    field('fldLabel', () => draft.address);
+    const mode = field('cbxConnectionTitleMode', () => draft.auto);
+    const modeTid = fieldTid + 'cbxConnectionTitleMode';
+    let modePicker;
+    components.get(mode.id).getPicker = () => modePicker;
+    control(mode, modeTid + ';trg_picker', '', () => {
+      const bound = f.addElement(document.body, 'div', { tid: modeTid + ';boundlist' });
+      modePicker = { el: { dom: bound } };
+      for (const [auto, caption] of [[true, 'Автоматическая метка'], [false, 'Пользовательская метка']]) {
+        const choice = control(bound, null, caption, () => {
+          if (draft.auto && !auto) draft.title = draft.address;
+          draft.auto = auto;
+          bound.remove();
+        });
+        choice.classList.add('x-boundlist-item');
+      }
+    });
+    field('fldLabel', () => draft.auto ? draft.address : draft.title, value => {
+      draft.auto = false;
+      draft.title = value;
+    });
     field('fldDescription', 'synthetic-comment-marker');
     const done = control(wizard, wizardTid + ';btnDone', 'Готово', () => {
       ++counts.done;
@@ -187,7 +214,8 @@ function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false } = {})
       if (!ignoreApply) {
         saved = { ...draft };
         record.data.ConnectionPath = draft.address;
-        record.data.Title = draft.address;
+        record.data.GeneratedTitle = draft.auto;
+        record.data.Title = draft.auto ? draft.address : draft.title;
       }
       wizard.remove();
       setView(connections, list);
@@ -196,6 +224,7 @@ function mountWizard(f, { warnOnEmpty = false, dsns, ignoreApply = false } = {})
       const { dialog, yesButton, mask } = f.showCloseConfirm(wizard);
       f.gestures.set(yesButton.id, () => {
         ++counts.closed;
+        onDiscard?.(draft);
         dialog.remove();
         mask?.remove();
         wizard.remove();
@@ -270,8 +299,7 @@ test('creates only the ODBC vendor row and verifies its applied settings', async
   assert.equal(f.controller.Node.data.node, f.workflow);
 });
 
-test('returns a fixed driver failure category without leaking the diagnostic or changing the card configuration', async () => {
-  const f = fixture();
+function mountFailingListTest(f) {
   let launched = 0;
   f.control(f.root, prefix + ';ConnectionsViewWizard;tbrActions;btnTestConnection', 'Тестировать', () => {
     ++launched;
@@ -282,15 +310,59 @@ test('returns a fixed driver failure category without leaking the diagnostic or 
     f.control(dialog, 'msgbox;tlb;ok', 'OK', () => { dialog.remove(); });
     f.record.data.ConnectionStatus = 3;
   });
+  return () => launched;
+}
+
+test('returns a fixed driver failure category without leaking the diagnostic or changing the card configuration', async () => {
+  const f = fixture();
+  const launched = mountFailingListTest(f);
   const result = await f.run('test', { connection_id: connectionId, scope: 'list' }, 'dock_connection_odbc');
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.test_passed, false);
   assert.equal(result.output.test_category, 'driver_library_unavailable');
   assert.equal(result.output.card.status, 'error');
-  assert.equal(launched, 1);
+  assert.equal(launched(), 1);
   assert.equal(f.record.data.ConnectionPath, address);
   assert.doesNotMatch(JSON.stringify([result, f.journal]), /synthetic-(address|driver)-marker/);
 });
+
+for (const [discard, status, code] of [
+  ['resets the test status', 'FAILED', 'ODBC_FIELD_LOCKED'],
+  ['preserves the test status', 'NOT_APPLIED', 'ODBC_FIELD_LOCKED'],
+  ['leaves the list unverifiable', 'AMBIGUOUS', 'ODBC_UNCONFIRMED'],
+]) {
+  test('reports the effect of a locked ODBC edit when discard ' + discard, async () => {
+    const f = fixture();
+    mountFailingListTest(f);
+    const tested = await f.run('test', { connection_id: connectionId, scope: 'list' }, 'dock_connection_odbc');
+    assert.equal(tested.status, 'SUCCEEDED', JSON.stringify(tested));
+    assert.equal(tested.output.card.status, 'error');
+
+    const nextDsn = 'Fixture-Discarded-DSN';
+    const counts = mountWizard(f, {
+      lockLoginPrompt: true,
+      onDiscard(draft) {
+        assert.equal(draft.address, nextDsn);
+        if (status === 'FAILED') f.record.data.ConnectionStatus = 0;
+        if (status === 'AMBIGUOUS') f.list.Store = f.makeStore([f.record], { buffered: true });
+      },
+    });
+    const result = await f.run('update', {
+      connection_id: connectionId, settings: { connection_string: nextDsn, login_prompt: false },
+    }, 'dock_connection_odbc');
+    assert.equal(f.record.data.ConnectionStatus, status === 'FAILED' ? 0 : 3);
+    assert.equal(f.record.data.ConnectionPath, address);
+    assert.equal(counts.done, 0);
+    assert.equal(counts.closed, 1);
+    assert.equal(f.controller.Node.data.node, f.workflow);
+    assert.equal(result.status, status, JSON.stringify(result));
+    assert.equal(result.error.code, code);
+    if (status === 'AMBIGUOUS') assert.match(result.error.message, /field was locked.*Inspect the original operation_id/);
+    assert.equal(result.effect_possible, status !== 'NOT_APPLIED');
+    assert.equal(result.cleanup_complete, true);
+    assert.doesNotMatch(JSON.stringify([result, f.journal]), /synthetic-(address|driver)-marker|Fixture-Discarded-DSN/);
+  });
+}
 
 test('refuses to delete an active ODBC card before selection, even with a delete confirmation', async () => {
   const f = fixture();
@@ -348,6 +420,32 @@ test('rejects inline credentials before browser dispatch and redacts a browser e
   assert.equal(counts.done, 0);
   assert.equal(f.record.data.ConnectionPath, address);
   assert.doesNotMatch(JSON.stringify([result, f.journal]), /synthetic-(address|secret)-marker|Fixture-DSN/);
+});
+
+test('makes an unchanged automatic DSN label custom and keeps it after an address change', async () => {
+  const f = fixture();
+  const dsn = 'Fixture-Original-DSN';
+  f.record.data.Title = f.record.data.ConnectionPath = dsn;
+  const counts = mountWizard(f);
+  const update = settings => f.run('update', { connection_id: connectionId, settings }, 'dock_connection_odbc');
+
+  await assert.rejects(update({ title: dsn, label_mode: 'auto' }), /nonblank custom title/);
+  assert.equal(counts.opened, 0);
+
+  const labelled = await update({ title: dsn });
+  assert.equal(labelled.status, 'SUCCEEDED', JSON.stringify(labelled));
+  assert.equal(labelled.output.settings.label_mode, 'custom');
+  assert.equal(labelled.output.card.generated_title, false);
+  assert.equal(f.record.data.Title, dsn);
+
+  const moved = await update({ connection_string: 'Fixture-Next-DSN' });
+  assert.equal(moved.status, 'SUCCEEDED', JSON.stringify(moved));
+  assert.equal(moved.output.settings.label_mode, 'custom');
+  assert.equal(f.record.data.Title, dsn);
+  assert.equal(f.record.data.ConnectionPath, 'Fixture-Next-DSN');
+  assert.equal(counts.done, 2);
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.doesNotMatch(JSON.stringify([labelled, moved, f.journal]), /Fixture-(Original|Next)-DSN/);
 });
 
 test('updates an active card only after explicit consent to deactivate it', async () => {
@@ -416,6 +514,69 @@ test('inspects only ODBC references and omits labels copied from a protected sou
   assert.deepEqual(result.output.references, [{
     node_id: odbcNode, connection_id: connectionId, broken: false, consumer_count: 0,
   }]);
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.doesNotMatch(JSON.stringify([result, f.journal]), /synthetic-(address|config)-marker/);
+});
+
+test('adds one ODBC reference through the shared connection handler and confirms its node', async () => {
+  const f = fixture();
+  const node_id = '30303030-3030-3030-3030-303030303030';
+  const { document, scenario, record } = f;
+  const canvas = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
+  const tree = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;pnlConnections' });
+  tree.querySelector = css => tree.querySelectorAll(css)[0] ?? null;
+  const nodes = [], links = [];
+  let selected, expanded = false, drawing;
+  const group = {
+    data: { text: 'Текущий модуль' },
+    isExpanded: () => expanded,
+    expand: () => { expanded = true; },
+    collapse: () => { expanded = false; },
+  };
+  const leaf = { data: { node: record.data.Data }, parentNode: group };
+  const root = {
+    data: { loaded: true, expanded: true }, childNodes: [group],
+    cascadeBy: callback => [root, group, leaf].forEach(callback),
+  };
+  const row = f.control(tree, prefix + ';reference-row', '', () => { selected = leaf; });
+  const menu = f.control(document.body, 'mn;mniAddConnectionReferenceNode', 'Добавить ссылку', () => {
+    assert.equal(selected, leaf);
+    const cell = { geometry: { x: 64, y: 64, width: 80, height: 42 } };
+    const port = { FCell: { parent: cell }, FType: 1, FSubType: 6, FPortIndex: 0 };
+    drawing = f.addElement(canvas, 'div', { tid: prefix + ';Graph;reference;Output_Connection-0' });
+    nodes.push({
+      FGuid: node_id, FCell: cell, FPorts: [{ FCollection: [port] }],
+      data: { SourceNode: record.data.Data },
+    });
+    menu.remove();
+  });
+  scenario.Items = {
+    pnlConnections: {
+      el: { dom: tree }, getStore: () => ({ getRoot: () => root }),
+      getView: () => ({
+        getNode: entry => entry === leaf && expanded ? row : null,
+        getRecord: element => element === row ? leaf : null,
+        refresh() {},
+      }),
+      getSelectionModel: () => ({ getSelection: () => selected ? [selected] : [] }),
+    },
+    pnlVendorsAccordeon: { collapsed: false },
+    pnlConnectionsContainer: { collapsed: false },
+  };
+  scenario.FDiagram = {
+    FNodes: { FCollection: nodes }, FLinks: { FCollection: links },
+    FmxGraph: { container: canvas, view: { getState: () => ({ shape: { node: drawing } }) } },
+  };
+
+  const result = await f.run('add_reference', { connection_id: connectionId }, 'dock_connection_odbc');
+  assert.deepEqual(nodes.map(node => node.FGuid), [node_id], JSON.stringify(result));
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.node_id, node_id);
+  assert.equal(result.output.connection_id, connectionId);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(expanded, false);
   assert.equal(f.controller.Node.data.node, f.workflow);
   assert.doesNotMatch(JSON.stringify([result, f.journal]), /synthetic-(address|config)-marker/);
 });
