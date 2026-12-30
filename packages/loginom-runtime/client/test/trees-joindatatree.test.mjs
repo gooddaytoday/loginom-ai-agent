@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {dispatchNodeApi, nodeApiTools} from '../lib/node-api.mjs';
+import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {createNodeReadDrivers} from '../lib/node-read-driver.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 
@@ -162,4 +163,37 @@ test('the common reread accepts only the full tree join output with the retained
     current = {...complete, sample_complete: tree.complete, tree};
     await assert.rejects(() => reread.readOutput(apply.read, ctx), /Retained tree schema changed/);
   }
+});
+
+test('dock_node_read admits repeated tree join names at distinct retained paths', async () => {
+  const field = (path, name) => ({path, name, label: name, type: 'object'});
+  const schema = [field('', 'Root'), field('/Target', 'Target'),
+    field('/Backup', 'Backup'), field('/Backup/Target', 'Target')];
+  const finished = ref('saved');
+  const receipt = {
+    parameters: request(),
+    outcome: {status: 'SUCCEEDED', cleanup_complete: true, output: {
+      node: finished, cleanup_complete: true, execution: {status: 'completed'},
+      output: {ports: [{port: 0, port_kind: 'tree', tree: {schema}}]},
+    }},
+  };
+  const reread = await dispatchNodeApi({
+    tools: nodeApiTools,
+    startNodeRead(args) {
+      const read = buildNodeReadRequest(args, receipt);
+      validateNodeApplyRequest(read, support.nodeApplyHandlers, {fresh: true});
+      return read;
+    },
+  }, 'dock_node_read', {operation_id: 'reread', source_operation_id: 'tree-join'});
+  assert.deepEqual(reread.target.ref, finished);
+  assert.deepEqual(reread.parameters.schemas, [{port: 0, schema}]);
+  assert.equal(reread.finish, 'done');
+
+  for (const invalid of [field('/Target', 'AnotherTarget'), field(undefined, 'Target')]) {
+    const changed = structuredClone(reread);
+    changed.parameters.schemas[0].schema[3] = invalid;
+    assert.throws(() => validateNodeApplyRequest(changed, support.nodeApplyHandlers, {fresh: true}), /Complete named output schema required/);
+  }
+  const table = {...reread, target: {...reread.target, type: 'transform.join_data'}};
+  assert.throws(() => validateNodeApplyRequest(table, support.nodeApplyHandlers, {fresh: true}), /Complete named output schema required/);
 });
