@@ -1,0 +1,438 @@
+{
+  "package_path": "{{PACKAGE_PATH}}",
+  "component_id": "component.trees.JoindataTree",
+  "cases": {
+    "r01-keep-root": {
+      "inputs": {
+        "main": "main.csv",
+        "attached": "attached.csv"
+      },
+      "receiver": "/Root/Target",
+      "skip_root": false,
+      "output": {
+        "schema": [
+          {
+            "path": "/Root",
+            "label": "Основное",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Target",
+            "label": "Приёмник",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Target/id",
+            "label": "Номер",
+            "type": "integer"
+          },
+          {
+            "path": "/Root/Target/Details",
+            "label": "Сведения",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Target/Details/active",
+            "label": "Новый признак",
+            "type": "boolean"
+          },
+          {
+            "path": "/Root/Backup",
+            "label": "Резерв",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Backup/Target",
+            "label": "Приёмник",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Backup/Target/id",
+            "label": "Номер",
+            "type": "integer"
+          },
+          {
+            "path": "/Root/Backup/Target/active_1",
+            "label": "Резервный признак",
+            "type": "boolean"
+          },
+          {
+            "path": "/Root/Backup/Target/active",
+            "label": "Действующий признак",
+            "type": "boolean"
+          },
+          {
+            "path": "/Root/Note",
+            "label": "Примечание",
+            "type": "string"
+          },
+          {
+            "path": "/Root/Comment",
+            "label": "Комментарий",
+            "type": "string"
+          },
+          {
+            "path": "/Root/Missing",
+            "label": "Не заполнено",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Items",
+            "label": "Строки",
+            "type": "container[]"
+          },
+          {
+            "path": "/Root/Items/Target",
+            "label": "Приёмник",
+            "type": "container"
+          }
+        ],
+        "values": [
+          [
+            "/Root",
+            {}
+          ],
+          [
+            "/Root/Target",
+            {}
+          ],
+          [
+            "/Root/Target/id",
+            1
+          ],
+          [
+            "/Root/Target/Details",
+            {}
+          ],
+          [
+            "/Root/Target/Details/active",
+            true
+          ],
+          [
+            "/Root/Backup",
+            {}
+          ],
+          [
+            "/Root/Backup/Target",
+            {}
+          ],
+          [
+            "/Root/Backup/Target/id",
+            "9007199254740993"
+          ],
+          [
+            "/Root/Backup/Target/active_1",
+            true
+          ],
+          [
+            "/Root/Backup/Target/active",
+            false
+          ],
+          [
+            "/Root/Note",
+            ""
+          ],
+          [
+            "/Root/Comment",
+            null
+          ],
+          [
+            "/Root/Items",
+            []
+          ]
+        ]
+      }
+    },
+    "r01-skip-root": {
+      "inputs": {
+        "main": "main.csv",
+        "attached": "attached.csv"
+      },
+      "receiver": "/Root/Target",
+      "skip_root": true,
+      "output": {
+        "schema": [
+          {
+            "path": "/Root",
+            "label": "Основное",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Target",
+            "label": "Приёмник",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Target/id",
+            "label": "Номер",
+            "type": "integer"
+          },
+          {
+            "path": "/Root/Target/active",
+            "label": "Новый признак",
+            "type": "boolean"
+          },
+          {
+            "path": "/Root/Backup",
+            "label": "Резерв",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Backup/Target",
+            "label": "Приёмник",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Backup/Target/id",
+            "label": "Номер",
+            "type": "integer"
+          },
+          {
+            "path": "/Root/Backup/Target/active_1",
+            "label": "Резервный признак",
+            "type": "boolean"
+          },
+          {
+            "path": "/Root/Backup/Target/active",
+            "label": "Действующий признак",
+            "type": "boolean"
+          },
+          {
+            "path": "/Root/Note",
+            "label": "Примечание",
+            "type": "string"
+          },
+          {
+            "path": "/Root/Comment",
+            "label": "Комментарий",
+            "type": "string"
+          },
+          {
+            "path": "/Root/Missing",
+            "label": "Не заполнено",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Items",
+            "label": "Строки",
+            "type": "container[]"
+          },
+          {
+            "path": "/Root/Items/Target",
+            "label": "Приёмник",
+            "type": "container"
+          }
+        ],
+        "values": [
+          [
+            "/Root",
+            {}
+          ],
+          [
+            "/Root/Target",
+            {}
+          ],
+          [
+            "/Root/Target/id",
+            1
+          ],
+          [
+            "/Root/Target/active",
+            true
+          ],
+          [
+            "/Root/Backup",
+            {}
+          ],
+          [
+            "/Root/Backup/Target",
+            {}
+          ],
+          [
+            "/Root/Backup/Target/id",
+            "9007199254740993"
+          ],
+          [
+            "/Root/Backup/Target/active_1",
+            true
+          ],
+          [
+            "/Root/Backup/Target/active",
+            false
+          ],
+          [
+            "/Root/Note",
+            ""
+          ],
+          [
+            "/Root/Comment",
+            null
+          ],
+          [
+            "/Root/Items",
+            []
+          ]
+        ]
+      }
+    },
+    "r02-collision": {
+      "inputs": {
+        "main": "main.csv",
+        "attached": "attached.csv"
+      },
+      "receiver": "/Root/Backup/Target",
+      "skip_root": true,
+      "output": {
+        "schema": [
+          {
+            "path": "/Root",
+            "label": "Основное",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Target",
+            "label": "Приёмник",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Target/id",
+            "label": "Номер",
+            "type": "integer"
+          },
+          {
+            "path": "/Root/Backup",
+            "label": "Резерв",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Backup/Target",
+            "label": "Приёмник",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Backup/Target/id",
+            "label": "Номер",
+            "type": "integer"
+          },
+          {
+            "path": "/Root/Backup/Target/active_1",
+            "label": "Резервный признак",
+            "type": "boolean"
+          },
+          {
+            "path": "/Root/Backup/Target/active",
+            "label": "Действующий признак",
+            "type": "boolean"
+          },
+          {
+            "path": "/Root/Backup/Target/active_2",
+            "label": "Новый признак",
+            "type": "boolean"
+          },
+          {
+            "path": "/Root/Note",
+            "label": "Примечание",
+            "type": "string"
+          },
+          {
+            "path": "/Root/Comment",
+            "label": "Комментарий",
+            "type": "string"
+          },
+          {
+            "path": "/Root/Missing",
+            "label": "Не заполнено",
+            "type": "container"
+          },
+          {
+            "path": "/Root/Items",
+            "label": "Строки",
+            "type": "container[]"
+          },
+          {
+            "path": "/Root/Items/Target",
+            "label": "Приёмник",
+            "type": "container"
+          }
+        ],
+        "values": [
+          [
+            "/Root",
+            {}
+          ],
+          [
+            "/Root/Target",
+            {}
+          ],
+          [
+            "/Root/Target/id",
+            1
+          ],
+          [
+            "/Root/Backup",
+            {}
+          ],
+          [
+            "/Root/Backup/Target",
+            {}
+          ],
+          [
+            "/Root/Backup/Target/id",
+            "9007199254740993"
+          ],
+          [
+            "/Root/Backup/Target/active_1",
+            true
+          ],
+          [
+            "/Root/Backup/Target/active",
+            false
+          ],
+          [
+            "/Root/Backup/Target/active_2",
+            true
+          ],
+          [
+            "/Root/Note",
+            ""
+          ],
+          [
+            "/Root/Comment",
+            null
+          ],
+          [
+            "/Root/Items",
+            []
+          ]
+        ]
+      }
+    },
+    "r02-array-receiver": {
+      "inputs": {
+        "main": "main.csv",
+        "attached": "attached.csv"
+      },
+      "receiver": "/Root/Items",
+      "skip_root": false,
+      "rejection": "receiver-kind"
+    },
+    "r02-receiver-in-array": {
+      "inputs": {
+        "main": "main.csv",
+        "attached": "attached.csv"
+      },
+      "receiver": "/Root/Items/Target",
+      "skip_root": false,
+      "rejection": "receiver-in-array"
+    },
+    "r02-skip-array-root": {
+      "inputs": {
+        "main": "main.csv",
+        "attached": "attached-array.csv"
+      },
+      "receiver": "/Root/Target",
+      "skip_root": true,
+      "rejection": "attached-root-array"
+    }
+  }
+}

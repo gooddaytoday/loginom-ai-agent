@@ -1,0 +1,3 @@
+Path,Label,Type,Value,Present
+/Details,Сведения,container[],,true
+/Details/active,Новый признак,boolean,,false
