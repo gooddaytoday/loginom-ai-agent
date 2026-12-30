@@ -135,7 +135,7 @@ export function validateNodeApplyRequest(request, handlers, {fresh=false}={}) {
     &&(['transform.collapse_columns','transform.cross_table'].includes(request.target.type)
       ||['programming.javascript','integration.data_to_xml'].includes(request.target.type)&&handler.fullUiOutput===true
         &&request.read.sample_rows===100&&request.read.require_exact_numbers===true),
-    'Invalid parameters.read.coverage: full requires executed Collapse or CrossTable output 0 or installed JavaScript/DataToXml UI full-read support with 100 exact rows');
+    'Invalid parameters.read.coverage: full requires executed Collapse or CrossTable output 0 or installed JavaScript UI full-read support with 100 exact rows, or installed DataToXml UI full-read support with 100 exact rows');
   requireValue(Array.isArray(request.read.ports) && request.read.ports.length <= 16
     && new Set(request.read.ports).size === request.read.ports.length
     && request.read.ports.every(p=>Number.isInteger(p) && p>=0 && p<100)
