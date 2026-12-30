@@ -53,24 +53,42 @@ async function inspectSource({task, context, entry, ui, matching, unavailable, r
   guard();
   diagram.SelectItems(note ? [] : [item], note ? [item] : []);
   if (!selected()) refuse('DERIVED_NODE_SELECTION_CHANGED');
-  const target = await wait(() => {
+  const canvas = graph.container;
+  const hitsCell = ({x, y}, frame = canvas.getBoundingClientRect()) =>
+    graph.getCellAt?.(x - frame.x + canvas.scrollLeft, y - frame.y + canvas.scrollTop) === cell;
+  const {part, point} = await wait(() => {
     const state = graph.view?.getState(cell);
     const shape = state?.shape?.node;
-    if (!selected() || !shape || !graph.container.contains(shape) || !ready()) return null;
-    const box = shape.getBoundingClientRect();
-    if (box.width > 0 && box.height > 0 && ui.hitPoint(shape)) return shape;
-
-    const frame = graph.container.getBoundingClientRect();
-    const parts = [...shape.querySelectorAll('path,rect,image,ellipse,circle,polygon,text,use'), state.text?.node];
-    return parts.find(part => {
-      if (!part || !graph.container.contains(part)) return false;
+    if (!selected() || !shape || !canvas.contains(shape) || !ready()) return null;
+    const frame = canvas.getBoundingClientRect();
+    const parts = [shape, ...shape.querySelectorAll('path,rect,image,ellipse,circle,polygon,text,use'), state.text?.node];
+    for (const part of parts) {
+      if (!part || !canvas.contains(part) || unavailable(part)) continue;
       const bounds = part.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0) return false;
-      const point = ui.hitPoint(part);
-      return point && graph.getCellAt?.(point.x - frame.x + graph.container.scrollLeft,
-        point.y - frame.y + graph.container.scrollTop) === cell;
-    }) ?? null;
+      const left = Math.max(bounds.x, frame.x, 0), top = Math.max(bounds.y, frame.y, 0);
+      const right = Math.min(bounds.x + bounds.width, frame.x + frame.width, globalThis.innerWidth ?? Infinity);
+      const bottom = Math.min(bounds.y + bounds.height, frame.y + frame.height, globalThis.innerHeight ?? Infinity);
+      if (left >= right || top >= bottom) continue;
+      const center = ui.hitPoint(part);
+      if (center && center.x >= left && center.x < right && center.y >= top && center.y < bottom &&
+        hitsCell(center, frame)) return {part, point:center};
+      const dx = Math.min(2, (right - left) / 4), dy = Math.min(2, (bottom - top) / 4);
+      for (const x of [left + dx, (left + right) / 2, right - dx]) {
+        for (const y of [top + dy, (top + bottom) / 2, bottom - dy]) {
+          if (part.contains(document.elementFromPoint(x, y)) && hitsCell({x, y}, frame))
+            return {part, point:{x, y}};
+        }
+      }
+    }
+    return null;
   }, 'ACCESS_CONTEXT_TARGET_UNAVAILABLE');
+  // Give the shared click helper a point-sized target while validating against the real DOM and graph.
+  const target = {
+    get isConnected() { return canvas.contains(part); },
+    checkVisibility: () => selected() && !unavailable(part),
+    getBoundingClientRect: () => ({...point, width:0, height:0}),
+    contains: hit => part.contains(hit) && hitsCell(point),
+  };
   const {menu} = await contextMenu(target, 'mn');
   const cmp = ui.native(menu), owner = cmp?.ownerCmp?.el?.dom;
   if (!cmp || !selected() || !note && menu !== model.FNodeContextMenu?.el?.dom

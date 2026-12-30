@@ -2269,6 +2269,28 @@ function palettePanelFixture({pressed = true, readOnly} = {}) {
   return {...studio, sections, panel, toggle};
 }
 
+test('palette panel explains when to supply or omit section before acting', async t => {
+  const {run, clicks} = palettePanelFixture();
+
+  await t.test('advertises the section contract', () => {
+    const {section} = findStudioOp('dock_canvas_nodes_palette_panel').tool.inputSchema.properties;
+    assert.equal(section.description,
+      'Required for select_section, filter/clear/set_text/focus/set_mode, expand_branch/collapse_branch, and settings; omit for inspect/show/hide/resize.');
+  });
+
+  for (const [params, message] of [
+    [{action:'filter', query:'JavaScript'}, 'Supply section (standard, derived, or connections) for this action'],
+    [{action:'set_mode', mode:'search'}, 'Supply section (standard, derived, or connections) for this action'],
+    [{action:'inspect', section:'standard'}, 'Omit section for inspect, show, hide, and resize'],
+    [{action:'resize', section:'standard', width_delta:100}, 'Omit section for inspect, show, hide, and resize'],
+  ]) {
+    await t.test(params.action, async () => {
+      await assert.rejects(run('palette_panel', params), {message});
+    });
+  }
+  assert.deepEqual(clicks, []);
+});
+
 test('PAL-01 confirms the open standard section without clicking when the palette button is unpressed', async () => {
   const {run, clicks} = palettePanelFixture({pressed:false});
   const result = await run('palette_panel', {action:'select_section', section:'standard'});
@@ -2878,6 +2900,59 @@ test('PAL-25 reads the native search mode independently of the retained filter t
   assert.equal(result.output.mode, 'search');
   assert.equal(result.output.query, 'JavaScript');
   assert.equal(result.output.rows[1].visible, true);
+});
+
+test('PAL-25 chooses a mode only from the active field’s floating layer', async t => {
+  for (const layout of ['nested', 'separate', 'detached']) {
+    await t.test(layout, async () => {
+      const {run, document, sections, addElement, components, handlers, clicks, page, expireBrowserDeadline} =
+        palettePanelFixture();
+      const {wrapper, input} = sections.standard;
+      wrapper.classList.add('bg-filterfield-filter-before');
+      const icon = addElement(wrapper, 'span');
+      for (let element = icon; element !== document.body; element = element.parentElement)
+        element.rect = {x:20, y:20, width:420, height:280};
+      input.rect.x = 80;
+      icon.rect.width = 25;
+
+      const makeLayer = y => {
+        const layer = addElement(document.body, 'div', {className:'x-layer', ext:{ownerCmp:null}});
+        layer.rect = {x:20, y, width:150, height:60};
+        return layer;
+      };
+      const addOption = (parent, title, offset) => {
+        const container = addElement(parent, 'div', {ext:{ownerCt:components.get(parent.id)}});
+        const button = addElement(container, 'button', {ext:{ownerCt:components.get(container.id)}});
+        const label = addElement(button, 'span', {className:'x-btn-inner', text:title});
+        container.rect = button.rect = label.rect = {...parent.rect, y:parent.rect.y + offset, height:28};
+        return label;
+      };
+      handlers.set(icon, () => {
+        const layer = makeLayer(layout === 'detached' ? 605 : 65);
+        const searchLayer = layout === 'separate' ? makeLayer(145) : layer;
+        addOption(layer, 'Фильтровать', 0);
+        const search = addOption(searchLayer, 'Искать', 30);
+        handlers.set(search, () => {
+          wrapper.classList.remove('bg-filterfield-filter-before');
+          wrapper.classList.add('bg-filterfield-search-before');
+          layer.remove();
+        });
+      });
+      const wait = page.waitForTimeout;
+      page.waitForTimeout = ms => clicks.length === 1 ? expireBrowserDeadline() : wait(ms);
+
+      const result = await run('palette_panel', {action:'set_mode', section:'standard', mode:'search'});
+      if (layout === 'nested') {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+        assert.equal(result.output.mode, 'search');
+        assert.equal(clicks.length, 2);
+      } else {
+        assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+        assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+        assert.equal(clicks.length, 1, 'Only the field trigger may be clicked');
+      }
+    });
+  }
 });
 
 test('PAL-07 resizes the palette using its adjacent vertical splitter', async () => {

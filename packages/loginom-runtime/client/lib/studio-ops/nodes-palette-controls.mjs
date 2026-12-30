@@ -67,10 +67,16 @@ export function paletteModeMenu(rt, task, surface, seen) {
   const visible = buttons.filter(({element}) => !seen.includes(element.id));
   const options = captions.map(label => rt.one(visible.filter(button => button.label === label), 'palette mode button'));
   if (options.some(button => !button)) return null;
-  const owners = options.map(({element}) => rt.native(element)?.ownerCt);
-  const ownerElement = owners[0]?.el?.dom;
-  if (!ownerElement || owners[0] !== owners[1]) return null;
-  const owner = owners[0].ownerCmp?.el?.dom;
+  const [filterOwners, searchOwners] = options.map(({element}) => {
+    const chain = new Set();
+    for (let cmp = rt.native(element)?.ownerCt; cmp && chain.size < 16 && !chain.has(cmp); cmp = cmp.ownerCt)
+      chain.add(cmp);
+    return chain;
+  });
+  const container = [...filterOwners].find(cmp => searchOwners.has(cmp));
+  const ownerElement = container?.el?.dom;
+  if (!ownerElement) return null;
+  const owner = container.ownerCmp?.el?.dom;
   const anchor = field.getBoundingClientRect();
   const box = ownerElement.getBoundingClientRect();
   const attached = Math.abs(box.x - anchor.x) < anchor.width &&

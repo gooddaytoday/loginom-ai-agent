@@ -227,8 +227,11 @@ for (const section of ['derived', 'connections']) for (const scenario of
   });
 }
 
-test('PAL-87 reads Create Derivative for both connection node types and its absence on an annotation', async t => {
-  for (const [type,available] of [['reference',true],['inherited',true],['annotation',false],['foreign-cell',false]]) {
+test('PAL-87 reads Create Derivative only at a visible point of the requested cell', async t => {
+  for (const [type,available] of [
+    ['reference',true], ['inherited',true], ['annotation',false], ['foreign-cell',false],
+    ['partly-covered',true], ['fully-covered',false],
+  ]) {
     await t.test(type, async()=>{
       const {globals,controller,document,addElement,workspaceContext,prep,main}=createStudioFixture();
       main.Save=main.SaveAs=()=>assert.fail('Inspecting a node menu must not save');
@@ -242,34 +245,54 @@ test('PAL-87 reads Create Derivative for both connection node types and its abse
       const target=annotation?drawing:addElement(drawing,'path');
       const item={FGuid:type,FCell:{}};
       const foreign=type==='foreign-cell';
-      const hit=document.elementFromPoint.bind(document);
-      if (!annotation) {
+      const covered=type.endsWith('-covered');
+      const blocked=foreign || type==='fully-covered';
+      const bounds={x:100,y:100,width:40,height:30};
+      let overlay;
+      if (covered) {
+        drawing.rect=target.rect=bounds;
+        overlay=addElement(canvas,'rect');
+        overlay.rect=blocked ? bounds : {x:107,y:105,width:33,height:25};
+        assert.equal(document.elementFromPoint(120,115),overlay);
+      } else if (!annotation) {
+        const hit=document.elementFromPoint.bind(document);
         drawing.rect={x:0,y:0,width:0,height:0};
-        target.rect={x:100,y:100,width:40,height:30};
+        target.rect=bounds;
         document.elementFromPoint=(x,y)=>x===120 && y===115 ? target : hit(x,y);
       }
       canvas.rect={x:20,y:25,width:480,height:480};
       canvas.scrollLeft=8;
       canvas.scrollTop=5;
       let selected=[];
+      const otherCell={};
       model.FView.el.dom=form;
       model.FDiagram={
         FNodes:{FCollection:annotation?[]:[item]},FAnnotation:{FCollection:annotation?[item]:[]},
         FmxGraph:{container:canvas,view:{getState:cell=>cell===item.FCell?{shape:{node:drawing}}:null},
-          getCellAt:(x,y)=>x===108 && y===95 && !foreign ? item.FCell : null,
+          getCellAt(x,y) {
+            if (covered) {
+              const screenX=x+canvas.rect.x-canvas.scrollLeft;
+              const screenY=y+canvas.rect.y-canvas.scrollTop;
+              const hit=document.elementFromPoint(screenX,screenY);
+              return hit===overlay ? otherCell : target.contains(hit) ? item.FCell : null;
+            }
+            return (annotation || x===108 && y===95) && !foreign ? item.FCell : null;
+          },
           getSelectionCells:()=>selected,setSelectionCells:cells=>{selected=cells;},model:{contains:()=>true}},
         SelectItems(nodes,annotations){selected=[...nodes,...annotations].map(target=>target.FCell);},
       };
       const scope=runInNewContext('globalThis',{...globals,setTimeout:resolve=>{
         // An unavailable target should fail without waiting in real time.
-        if (foreign) scope.Date = class extends Date { static now() { return Date.now() + 4000; } };
+        scope.Date = class extends Date { static now() { return Date.now() + 4000; } };
         return setTimeout(resolve,0);
       }});
       let seen=0;
       const page={
         evaluate:async code=>structuredClone(await scope.eval(code)),
         mouse:{click:async(x,y,{button})=>{
+          seen++;
           assert.equal(document.elementFromPoint(x,y),target);
+          if (covered) assert.ok(x<overlay.rect.x || y<overlay.rect.y, 'Right-click must hit an exposed edge');
           assert.equal(button,'right');
           assert.deepEqual(selected,[item.FCell]);
           const menu=addElement(document.body,'div',{tid:'mn-1',className:'x-menu',
@@ -277,7 +300,6 @@ test('PAL-87 reads Create Derivative for both connection node types and its abse
           model.FNodeContextMenu=annotation?null:{el:{dom:menu}};
           if (available) addElement(menu,'button',{tid:'mn-1;mniDeriveNode',ext:{}}).click=
             ()=>assert.fail('Inspecting the menu must not create a component');
-          seen++;
         }},
       };
       const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},...workspaceContext,
@@ -286,7 +308,7 @@ test('PAL-87 reads Create Derivative for both connection node types and its abse
       assert.ok(operation);
       const result=await runtime.runStudioOp(operation,{document_id:prep.id,workflow_id:workflowRef.workflow_id,
         operation_id:'source-menu',node_id:type,action:'inspect'});
-      if (foreign) {
+      if (blocked) {
         assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
         assert.equal(result.error.code,'ACCESS_CONTEXT_TARGET_UNAVAILABLE');
         assert.equal(seen,0);

@@ -11,7 +11,10 @@ const settingActions = {
   hide_frequent: 'mniFrequentlyUsedVisibility', show_frequent: 'mniFrequentlyUsedVisibility',
 };
 const pathSchema = {type: 'array', minItems: 1, maxItems: 32, items: {type: 'string', maxLength: 240}};
-const sectionSchema = {enum: Object.keys(sections)};
+const sectionSchema = {
+  enum: Object.keys(sections),
+  description: 'Required for select_section, filter/clear/set_text/focus/set_mode, expand_branch/collapse_branch, and settings; omit for inspect/show/hide/resize.',
+};
 
 export const nodesPaletteOp = canvasOperation({
   name: 'palette_panel',
@@ -26,7 +29,8 @@ export const nodesPaletteOp = canvasOperation({
   prepare({action, section, query, path, mode, width_delta}) {
     const needsSection = action === 'select_section' || fieldActions.includes(action) ||
       branchActions.includes(action) || Object.hasOwn(settingActions, action);
-    if (needsSection !== Boolean(section)) throw Error('Supply the palette section for this action');
+    if (needsSection && !section) throw Error('Supply section (standard, derived, or connections) for this action');
+    if (!needsSection && section) throw Error('Omit section for inspect, show, hide, and resize');
     if (Object.hasOwn(settingActions, action) && section !== 'standard') throw Error('Select the standard palette settings');
     if (branchActions.includes(action) !== Boolean(path)) throw Error('Supply an exact branch path');
     if ((action === 'resize') !== Boolean(width_delta) || width_delta === 0)
