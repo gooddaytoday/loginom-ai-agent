@@ -24,8 +24,7 @@ function validate(parameters, _mode, request) {
   need(request.read.ports.every(port => port === 0), 'Tree join has one tree output (port 0)');
 }
 
-async function observeGraph(operation, request, ctx) {
-  const graph = await operation.nodeTargetAdapter.observe(request, ctx.deadline, ctx.signal);
+function requireOwnedGraph(graph, request) {
   need(graph.complete === true && graph.document_id === request.document_id
     && graph.workflow_ref.workflow_id === request.workflow_ref.workflow_id, 'Tree join requires the complete owned graph');
   return graph;
@@ -40,7 +39,16 @@ function boundInputs(graph, target) {
 
 async function preflight({operation, execute, now = Date.now}, ctx, {targetOrigin, targetBuild}) {
   const request = operation.parameters;
-  const graph = await observeGraph(operation, request, ctx);
+  const readBrowser = async call => {
+    try {
+      return await call();
+    } catch (error) {
+      operation.transportUncertain = true;
+      throw error;
+    }
+  };
+  const graph = requireOwnedGraph(await readBrowser(
+    () => operation.nodeTargetAdapter.observe(request, ctx.deadline, ctx.signal)), request);
   const links = request.inputs.length ? request.inputs : boundInputs(graph, request.target.ref);
   need(links.length === 2 && [0, 1].every(input => links.some(link => link.input === input)),
     'Tree join requires both main and attached links in the owned graph');
@@ -48,7 +56,7 @@ async function preflight({operation, execute, now = Date.now}, ctx, {targetOrigi
     ctx.signal?.throwIfAborted();
     const remaining = ctx.deadline - now();
     need(remaining > 0, 'Tree join source proof deadline elapsed');
-    return execute(code, {timeout: remaining + 5000});
+    return readBrowser(() => execute(code, {timeout: remaining + 5000}));
   };
   const bound = [];
   for (const input of [0, 1]) {
@@ -64,10 +72,9 @@ async function preflight({operation, execute, now = Date.now}, ctx, {targetOrigi
     'Tree join source port is inactive or its owner changed');
     const execution = existingOutputExecution(await read(makeNodeProcessContextCode(binding, {existingOutput: true})), source);
     need(execution.status === 'completed', 'Execute each tree source before joining');
-    const pending = read(makeNodePortOutputCode(binding, {
+    const receipt = await read(makeNodePortOutputCode(binding, {
       port: output, execution, sampleRows: 0, requireExactNumbers: true, treeSchemaOnly: true,
     }, {origin: targetOrigin, build: targetBuild, deadline: ctx.deadline}));
-    const receipt = await pending.catch(error => { operation.transportUncertain = true; throw error; });
     if (receipt?.cleanup_complete !== true) operation.transportUncertain = true;
     const value = receipt?.output;
     need(receipt?.verified === true && receipt.cleanup_complete === true
@@ -264,7 +271,8 @@ export function createTreeJoinNodeSupport(config) {
           const proof = await drivers.mapPorts(mappings, ctx);
           if (!proof.sources) return proof;
           const {operation} = options;
-          const graph = await observeGraph(operation, operation.nodeApply.request, ctx);
+          const request = operation.nodeApply.request;
+          const graph = requireOwnedGraph(await operation.nodeTargetAdapter.observe(request, ctx.deadline, ctx.signal), request);
           const target = graph.nodes.find(node => sameNode(node.ref, ctx.node));
           const links = boundInputs(graph, ctx.node);
           need(target?.type === 'trees.join' && target.input_kinds?.length === 2

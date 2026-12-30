@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {dispatchNodeApi, nodeApiTools} from '../lib/node-api.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {createNodeReadDrivers} from '../lib/node-read-driver.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
@@ -88,6 +89,65 @@ test('target preflight refuses array receivers, targets inside arrays and a skip
       assert.deepEqual(result.sources.map(port => [port.input, port.source.node_id, port.source_port_guid]),
         [[0, 'main', 'port-0'], [1, 'attached', 'port-1']]);
     }
+  }
+});
+
+test('tree join keeps target preflight pending when a browser response is lost', async t => {
+  for (const fault of ['graph', 'port inventory', 'process inventory', 'inactive source']) {
+    await t.test(fault, async () => {
+      const current = request();
+      const graph = {
+        complete: true, document_id: current.document_id, workflow_ref: workflow,
+        nodes: current.inputs.map(input => ({ref: input.source, outputs: [0], output_kinds: ['tree']})), links: [],
+      };
+      const verifyWorkflow = async () => ({
+        status: 'SUCCEEDED', verified: true, effect_possible: false, cleanup_complete: true,
+        document_id: current.document_id, workflow_ref: workflow,
+      });
+      let observations = 0;
+      let reads = 0;
+      let mutations = 0;
+      const lostReply = Error('Browser response was lost');
+      const runtime = createActionRuntime({
+        ...support,
+        pinned: {actions: new Map(), selectors: new Map(), pins: {}},
+        onRecord: async event => event,
+        nodeTargetAdapterFactory: () => ({
+          verifyWorkflow, activateWorkflow: verifyWorkflow,
+          observe: async () => {
+            observations++;
+            if (fault === 'graph' && observations === 2) throw lostReply;
+            return graph;
+          },
+          mutate: async () => { mutations++; },
+        }),
+        execute: async () => {
+          reads++;
+          if (fault === 'port inventory' || reads === 2) throw lostReply;
+          return {status: 'SUCCEEDED', output: {value: {
+            verified: true, node_context: ref('main'),
+            ports: [{index: 0, kind: 'tree', active: fault !== 'inactive source', port_guid: 'port-main'}],
+          }}};
+        },
+      });
+      const result = await runtime.runNodeApply(current);
+      assert.equal(mutations, 0);
+      assert.equal(observations, 2);
+      assert.equal(reads, fault === 'graph' ? 0 : fault === 'process inventory' ? 2 : 1);
+      if (fault === 'inactive source') {
+        assert.match(result.error.message, /source port is inactive/);
+        assert.equal(result.status, 'NOT_APPLIED');
+        assert.equal(result.effect_possible, false);
+        assert.equal(result.cleanup_complete, true);
+        runtime.assertPreparationAllowed();
+      } else {
+        assert.match(result.error.message, /Browser response was lost/);
+        assert.equal(result.status, 'AMBIGUOUS');
+        assert.equal(result.cleanup_complete, false);
+        assert.equal(result.output.pending_phase, 'target');
+        assert.throws(() => runtime.assertPreparationAllowed(), /effect remains uncertain/);
+      }
+    });
   }
 });
 
