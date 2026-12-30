@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import {createTabularTransformNodeSupport} from '../lib/calculator-node.mjs';
+import {neuralNetRegType,requireNeuralNetReg,validateNeuralNetRegParameters} from '../lib/neural-net-reg-parameters.mjs';
+import {applyNode} from '../lib/node-apply.mjs';
+import {dispatchNodeApi,neuralNetRegParametersSchema,nodeApiTools} from '../lib/node-api.mjs';
 import {createNodeExecutionProcedure,trainConfiguredNode} from '../lib/node-execution-procedure.mjs';
+import {NODE_RELEASE_BUDGET_MS,releasePendingNode} from '../lib/node-pending-release.mjs';
+import {createRedactor} from '../lib/redact.mjs';
 const node={document_id:'doc',workflow_id:'flow',node_id:'node'};
 const button='MF;cntMain;tlbMainToolbar;btnProgress',grid='ConsoleForm;ProgressForm;trpProgress;grd;tbl';
 
@@ -71,19 +79,20 @@ test('confirmed launch polls past baseline groups before identifying the new gro
  assert.equal(identifySamples,3);
 });
 async function fixture({hide=true,replace=false,lost=false,failure=false,closeFault=false,failedChild=false,
- training=false,trainUnknown=false,verifyFailedChild=false,ownerNode='node',childState='failed',showMismatch=false,changedError=false,replaceAtMenu=false,deadlineFault=false,cachedGroup=false,groupFault,repaintGroup=false,paintFault}={}){
+ training=false,trainUnknown=false,verifyFailedChild=false,ownerNode='node',childState='failed',showMismatch=false,changedError=false,replaceAtMenu=false,deadlineFault=false,cachedGroup=false,groupFault,repaintGroup=false,paintFault,
+ failureMessage='Missing own CSV',unsettled=false}={}){
  let opened=true,launched=false,selected=false,menu=false,shown=false,trainMenu=false,groupVisible=!cachedGroup,groupExpanded=!cachedGroup;
  let painted=!repaintGroup;
  const observations=[],actions=[],el=(tid,allowed_actions=['click'])=>({tid,ref:tid,allowed_actions});
- const state=()=>({prepared_node_context:{...node,...(showMismatch&&shown?{node_id:'foreign'}:{}),verified:true,surface:'graph',tid:'graph-node'},wizard:{status:'absent'},navigation_context:{status:'observed'},
-  node_outputs:{verified:true,node_selected:shown},
+ const state=()=>({prepared_node_context:{...node,...(showMismatch&&shown?{node_id:'foreign'}:{}),verified:true,surface:'graph',locked:false,tid:'graph-node'},wizard:{status:'absent'},navigation_context:{status:'observed'},
+  node_outputs:{verified:true,node_selected:shown||training},
   node_processes:{verified:opened,inventory_complete:true,show_completed:true,root_id:groupVisible&&groupFault==='root'||painted&&paintFault==='root'?'foreign':'root',node_context:{...node,verified:true,surface:'graph',...(painted&&paintFault==='node'?{node_id:'foreign'}:{})},processes:launched?[
-   {process_id:'1',record_id:groupVisible&&groupFault==='record'||painted&&paintFault==='record'?'foreign':'group',parent_id:null,state:failure?'pending_or_failed':'completed',error:failure,children_loaded:true,expanded:groupVisible?groupExpanded:null,rendered:painted,process_tid:'group-row',expander_tid:groupVisible?'group-expander':null,...(failure?{error_details:'Missing own CSV',progress_state:{verified:true,state:'failed',terminal:true,can_cancel:false,source:'native_progress_record'}}:{})},
+   {process_id:'1',record_id:groupVisible&&groupFault==='record'||painted&&paintFault==='record'?'foreign':'group',parent_id:null,state:failure?'pending_or_failed':'completed',error:failure,children_loaded:true,expanded:groupVisible?groupExpanded:null,rendered:painted,process_tid:'group-row',expander_tid:groupVisible?'group-expander':null,...(failure?{error_details:failureMessage,progress_state:{verified:true,state:'failed',terminal:!unsettled,can_cancel:false,source:'native_progress_record'}}:{})},
    {process_id:'1.1',record_id:replace&&shown||replaceAtMenu&&menu&&selected?'replaced':'child',parent_id:'1',state:'completed',error:false,rendered:true,selected,process_tid:'child-row',
     ...(failedChild?{state:'pending_or_failed',error:true,error_details:changedError&&shown?'Changed child error':'Own JS sentinel error',
       progress_state:{verified:true,state:childState,terminal:true,can_cancel:false,source:'native_progress_record'},
       owner:{verified:true,node_id:ownerNode,source:'native_process_model_identity'}}:{})}]:[]},
-  ui:{elements:[el(button),{...el('graph-node',['right_click']),graph_node:{part:'body'}},{...el('graph-node;Label;Label',['right_click']),graph_node:{part:'label'}},...(trainMenu?[{...el('mn;mniTrain'),label:'Обучить узел'}]:[]),...(opened?[el(grid,['right_click']),el('ConsoleForm;btnClose'),...(!cachedGroup||groupVisible?[el('child-row',['right_click'])]:[]),...(repaintGroup?[el('group-row'),el('group-expander')]:[]),...(cachedGroup?[{...el('ConsoleForm;ProgressForm;trpProgress;treepanel;tree',['scroll']),process_grid:{grid_id:'tree'},scroll:{ref:'ConsoleForm;ProgressForm;trpProgress;treepanel;tree',top:groupVisible?96:0,max_top:96}},...(groupVisible?[el('group-row'),el('group-expander')]:[])]:[])]:[]),
+  ui:{dialogs:[],masks:[],elements:[el(button),{...el('graph-node',training?['right_click','execute_graph_node']:['right_click']),graph_node:{part:'body'},graph_execution:{node_id:node.node_id}},{...el('graph-node;Label;Label',['right_click']),graph_node:{part:'label'}},...(trainMenu?[{...el('mn;mniTrain'),label:'Обучить узел'}]:[]),...(opened?[el(grid,['right_click']),el('ConsoleForm;btnClose'),...(!cachedGroup||groupVisible?[el('child-row',['right_click'])]:[]),...(repaintGroup?[el('group-row'),el('group-expander')]:[]),...(cachedGroup?[{...el('ConsoleForm;ProgressForm;trpProgress;treepanel;tree',['scroll']),process_grid:{grid_id:'tree'},scroll:{ref:'ConsoleForm;ProgressForm;trpProgress;treepanel;tree',top:groupVisible?96:0,max_top:96}},...(groupVisible?[el('group-row'),el('group-expander')]:[])]:[])]:[]),
    ...(menu?[el('mnContextMenu;mniShowCompletedProcesses',['click','press']),el('mnContextMenu;mniShowNodeToProcess',['show_process_node'])]:[])]}});
  const channel={observe:async o=>{observations.push(o);if(deadlineFault&&o.condition==='new process selects the prepared graph node')throw Error('Original deadline expired');
   if(o.condition==='execution group rendering settled'){
@@ -104,7 +113,7 @@ async function fixture({hide=true,replace=false,lost=false,failure=false,closeFa
   if(a.ref==='ConsoleForm;btnClose'){opened=false;if(launched&&closeFault)throw Error('Lost cleanup reply');}
   return {status:'SUCCEEDED'};
  }};
- if(training)return {actions,run:()=>trainConfiguredNode(channel,node)};
+ if(training)return {actions,channel,run:()=>trainConfiguredNode(channel,node)};
  const driver=createNodeExecutionProcedure(channel,node,{verifyFailedChild});await driver.prepare();launched=true;await driver.identify();actions.length=0;
  return {driver,actions,observations};
 }
@@ -179,6 +188,82 @@ for(const trainUnknown of [false,true])test('native training settles its owned p
  assert.equal(f.actions.filter(a=>a.ref==='mn;mniTrain').length,1);
  assert.equal(f.actions.filter(a=>a.ref==='graph-node;Label;Label').length,0,'label context menu cannot train a node');
  assert.equal(f.actions.some(a=>a.verb==='execute_graph_node'),false);
+});
+
+async function publicNeuralTrain(options){
+ const token='fixture-marker';
+ const f=await fixture({training:true,failure:true,failureMessage:'Missing own CSV for '+token,...options});
+ const source={...node,node_id:'source'};
+ const request={operation_id:'train-regression',contract_revision:'1.0.0',document_id:node.document_id,
+  workflow_ref:{workflow_id:node.workflow_id,prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+   navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Сервер',label:'Scenario'}]},
+  target:{kind:'new',type:neuralNetRegType,position:{x:96,y:80}},
+  inputs:[{source,output:0,input:0}],mode:'manual',parameters:{input_field:'X',target_field:'Y',seed:1729},
+  mappings:[],finish:'execute',read:{ports:[0],sample_rows:10,require_exact_numbers:true},
+  budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
+ const graph={complete:true,document_id:node.document_id,workflow_ref:request.workflow_ref,nodes:[{ref:node},{ref:source}],
+  links:[{source:source.node_id,target:node.node_id,input:0,output:0}]};
+ const operation={id:request.operation_id,parameters:request,nodeTargetAdapter:{observe:async()=>graph}};
+ const journal=[];
+ let lastReceipt;
+ const channel={...f.channel,async perform(options){
+  try{
+   const outcome=await f.channel.perform(options);
+   operation.lastReceipt={operation_id:operation.id+':n'+f.actions.length,action_key:'ui.act'};
+   lastReceipt={...outcome,...operation.lastReceipt,cleanup_complete:true};
+   return lastReceipt;
+  }catch(error){operation.transportUncertain=true;throw error;}
+ }};
+ const verified=extra=>({verified:true,cleanup_complete:true,effect_possible:false,...extra});
+ // Use the real finish and release drivers with the same console transport
+ // fixture as the execution tests. Earlier configuration phases are settled.
+ const tabular=vm.runInNewContext('('+createTabularTransformNodeSupport.toString()+')',{
+  createNodeProcedure:()=>channel,releasePendingNode,NODE_RELEASE_BUDGET_MS,createNodeExecutionProcedure,verified,
+  calculatorConfigurationReadback:()=>{},calculatorParametersSchema:{},validateCalculatorParameters:()=>{},
+ });
+ const sourceText=readFileSync(new URL('../lib/neural-net-reg-node.mjs',import.meta.url),'utf8')
+  .replace(/^import .*;\n/gm,'').replace(/^export /gm,'');
+ const create=vm.runInNewContext(sourceText+'\ncreateNeuralNetRegNodeSupport;',{
+  createTabularTransformNodeSupport:tabular,neuralNetRegType,neuralNetRegParametersSchema,requireNeuralNetReg,
+  validateNeuralNetRegParameters,createNodeExecutionProcedure,createRedactor,
+  configureNeuralNetReg:()=>assert.fail('Configuration already settled'),
+  neuralNetRegReadback:()=>assert.fail('Training never reached Execute'),
+ });
+ const support=create({redactor:createRedactor([token])});
+ const record=async event=>{journal.push(event);return event;};
+ const drivers={...support.nodeApplyDriverFactory({operation,now:()=>1,onRecord:record,
+  readReceipt:async()=>({state:'completed',receipt:lastReceipt})}),
+  prepareTarget:async()=>verified({node}),mapPorts:async()=>verified(),openWizard:async()=>verified(),
+  configureCalculator:async()=>verified(),finish:async()=>verified({mode:'done',settings_applied:true,execution_started:false}),
+  waitExecution:()=>assert.fail('Regression must stop at Train'),
+ };
+ const runtime={tools:nodeApiTools,startNodeApply:request=>applyNode({
+  request,operation,handlers:support.nodeApplyHandlers,drivers,record,now:()=>1,
+ })};
+ const result=await dispatchNodeApi(runtime,'dock_node_apply',request);
+ assert.equal(f.actions.filter(action=>action.ref==='mn;mniTrain').length,1,result.error?.message);
+ assert.equal(f.actions.some(action=>action.verb==='execute_graph_node'),false);
+ return {result,journal,actions:f.actions};
+}
+
+test('public NeuralNetReg Train reports a verified failure after console cleanup',async()=>{
+ const {result,journal,actions}=await publicNeuralTrain();
+ assert.equal(result.status,'FAILED',JSON.stringify(result.error));
+ assert.deepEqual({...result.error},{code:'NODE_EXECUTION_FAILED',message:'Missing own CSV for [redacted]'});
+ assert.equal(result.cleanup_complete,true);
+ assert.equal(result.pending_phase,null);
+ assert.equal(result.output.status,'not_refreshed');
+ assert.equal(actions.slice(actions.findIndex(action=>action.ref==='mn;mniTrain')).filter(action=>action.ref==='ConsoleForm;btnClose').length,1);
+ assert.equal(journal.filter(event=>event.phase==='node_operation_released'&&event.receipt.phase==='finish').length,1);
+});
+
+for(const fault of ['trainUnknown','closeFault','unsettled'])test('public NeuralNetReg Train retains uncertainty after '+fault,async()=>{
+ const {result,journal}=await publicNeuralTrain({[fault]:true});
+ assert.equal(result.status,'AMBIGUOUS');
+ assert.equal(result.pending_phase,'finish');
+ assert.equal(result.cleanup_complete,false);
+ assert.equal(result.output.status,'not_refreshed');
+ assert.equal(journal.some(event=>event.phase==='node_operation_released'),false);
 });
 
 // LAB-109 s3: process 15 / record 3400 has matching cached split-grid cells,

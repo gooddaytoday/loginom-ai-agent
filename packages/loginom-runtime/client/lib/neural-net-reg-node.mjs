@@ -1,14 +1,19 @@
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {neuralNetRegParametersSchema} from './node-api.mjs';
 import {resolveLinRegressionRoles} from './linregression-parameters.mjs';
-import {trainConfiguredNode} from './node-execution-procedure.mjs';
+import {createNodeExecutionProcedure} from './node-execution-procedure.mjs';
 import {selectPreparedGraphNode} from './node-graph-selection.mjs';
 import {neuralNetRegType, requireNeuralNetReg, validateNeuralNetRegParameters} from './neural-net-reg-parameters.mjs';
 import {configureNeuralNetReg} from './neural-net-reg-procedure.mjs';
 import {neuralNetRegReadback} from './neural-net-reg-readback.mjs';
 import {readNeuralNetRegPredictions} from './neural-net-reg-output.mjs';
+import {createRedactor} from './redact.mjs';
 
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+const ownedGraph = (state,node) => state.prepared_node_context?.verified === true
+  && state.prepared_node_context.surface === 'graph' && state.prepared_node_context.locked === false
+  && ['document_id','workflow_id','node_id'].every(key => state.prepared_node_context[key] === node[key])
+  && state.wizard?.status === 'absent';
 
 async function currentInput(options, context) {
   const graph = await options.operation.nodeTargetAdapter.observe({
@@ -21,10 +26,7 @@ async function currentInput(options, context) {
 }
 
 async function ensureInactiveBeforeTrain(channel, node) {
-  const graph = state => state.prepared_node_context?.verified === true
-    && state.prepared_node_context.surface === 'graph' && state.prepared_node_context.locked === false
-    && ['document_id','workflow_id','node_id'].every(key => state.prepared_node_context[key] === node[key])
-    && state.wizard?.status === 'absent' && state.node_outputs?.verified === true;
+  const graph = state => ownedGraph(state,node) && state.node_outputs?.verified === true;
   const before = await channel.observe({condition:'owned regression node before Train',readOutputs:true,ready:graph});
   if (!before.node_outputs.node_selected) await selectPreparedGraphNode(channel,before,'select owned regression node for Train',{refreshReplacedBody:true});
   const controls = (state,verb) => state.ui.elements.filter(element =>
@@ -50,7 +52,39 @@ async function ensureInactiveBeforeTrain(channel, node) {
   }
 }
 
+async function trainNeuralNetReg(channel, node, redactor) {
+  const driver = createNodeExecutionProcedure(channel,node);
+  await driver.prepare();
+  const ready = state => ownedGraph(state,node);
+  const clickRef = elements => {
+    requireNeuralNetReg(elements.length === 1,'one owned Train control is required');
+    return elements[0].ref;
+  };
+  const graph = await channel.observe({condition:'owned node before training',ready});
+  await channel.perform({condition:'open training menu of owned node',initialObservation:graph,ready,
+    identity:()=>node,resolve:state=>({verb:'right_click',ref:clickRef(state.ui.elements.filter(element =>
+      element.tid === state.prepared_node_context.tid && element.graph_node?.part === 'body'
+      && element.allowed_actions.includes('right_click')))})});
+  const menu = state => state.ui.elements.filter(element =>
+    element.label === 'Обучить узел' && element.tid?.startsWith('mn;') && element.allowed_actions.includes('click'));
+  const menuReady = state => ready(state) && menu(state).length === 1;
+  const observed = await channel.observe({condition:'native Train command',readTraining:true,ready:menuReady});
+  await channel.perform({condition:'train owned node once',initialObservation:observed,ready:menuReady,
+    identity:()=>node,resolve:state=>({verb:'click',ref:clickRef(menu(state))})});
+  await driver.identify();
+  const completed = await driver.waitCompleted();
+  if (completed.status === 'failed' && completed.verified === true
+    && completed.failure_verified === true && completed.cleanup_complete === true) {
+    const failure = {code:completed.error.code,message:redactor.text(completed.error.message).slice(0,1000)};
+    throw Object.assign(Error(failure.message),{nodeExecutionFailure:failure});
+  }
+  requireNeuralNetReg(completed.verified === true && completed.owner_verified === true,
+    'Native training completion is unconfirmed');
+  return {status:'trained',node:structuredClone(node),execution_id:completed.execution_id};
+}
+
 export function createNeuralNetRegNodeSupport(config) {
+  const redactor = config.redactor ?? createRedactor();
   const support = createTabularTransformNodeSupport(config, {
     type:neuralNetRegType,modes:['manual','apply'],revision:'neural-net-reg-v1-internal-1',
     parameterSchema:neuralNetRegParametersSchema,validate:validateNeuralNetRegParameters,
@@ -73,7 +107,7 @@ export function createNeuralNetRegNodeSupport(config) {
       if (options.operation.nodeApply.request.mode === 'apply') return {};
       const source = await currentInput(options, context);
       await ensureInactiveBeforeTrain(channel, context.node);
-      const training = await trainConfiguredNode(channel, context.node);
+      const training = await trainNeuralNetReg(channel, context.node, redactor);
       requireNeuralNetReg(same(await currentInput(options, context),source),'input changed during Train');
       return {training:{...training,source:[source]}};
     },
