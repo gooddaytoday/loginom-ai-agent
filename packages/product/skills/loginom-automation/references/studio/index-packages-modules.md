@@ -10,3 +10,4 @@ Operations for opening module scenarios, managing submodels, derived components,
 | Derived components | [Create, place, update or reset](derived-components.md) |
 | Access modifiers | [Modules, derived definitions, package links, search and properties](access-modifiers.md) |
 | Reference version mask | [Check syntax in Studio and cancel](reference-mask-check.md) |
+| Package locale | [Read the selection and try a locale with Cancel](local-locale-check.md) |
