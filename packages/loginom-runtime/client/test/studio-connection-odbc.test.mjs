@@ -636,7 +636,7 @@ test('counts an empty DSN picker and closes it without changing the address', as
   assert.equal(counts.closed, 1);
 });
 
-function mountReferenceScenario(f, { reopened = false } = {}) {
+function mountReferenceScenario(f, { reopened = false, dataLink = false } = {}) {
   const { scenario, document, globals, record, components, control, list, setView, workflow } = f;
   const canvas = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
   canvas.rect = { x: 200, y: 200, width: 400, height: 300 };
@@ -653,21 +653,32 @@ function mountReferenceScenario(f, { reopened = false } = {}) {
   const reference = makeNode('30303030-3030-3030-3030-303030303030', icon, { Engine: engine });
   const foreign = makeNode('40404040-4040-4040-4040-404040404040', 'bg-vendor-icon-other', { Engine: engine });
   const nodes = [reference, foreign], links = [];
-  const addPort = (node, FType, name) => {
-    const port = { parent: node, FType, FSubType: 6, FCell: { parent: node.FCell } };
+  const addPort = (node, FType, name, FSubType = 6) => {
+    const port = { parent: node, FType, FSubType, FCell: { parent: node.FCell } };
     node.FPorts[FType].FCollection.push(port);
     shapes.set(port.FCell, f.addElement(canvas, 'div', { tid: prefix + ';Graph;' + node.FGuid + ';' + name }));
     return port;
+  };
+  const addLink = (FGuid, source, target) => {
+    links.push({ FGuid, FSourcePort: source, FTargetPort: target,
+      FCell: { source: source.FCell, target: target.FCell } });
   };
   if (reopened) {
     const consumer = makeNode('50505050-5050-5050-5050-505050505050', 'bg-vendor-icon-dbimport', {});
     nodes.push(consumer);
     const source = addPort(reference, 1, 'Output_Connection-0');
     const target = addPort(consumer, 0, 'Input_Connection-0');
-    links.push({
-      FGuid: '60606060-6060-6060-6060-606060606060', FSourcePort: source, FTargetPort: target,
-      FCell: { source: source.FCell, target: target.FCell },
-    });
+    addLink('60606060-6060-6060-6060-606060606060', source, target);
+    if (dataLink) {
+      const exporter = makeNode('70707070-7070-7070-7070-707070707070', 'bg-vendor-icon-dbexport', {});
+      nodes.push(exporter);
+      addPort(exporter, 0, 'Input_Connection-0').FPortIndex = 0;
+      const dataSource = addPort(consumer, 1, 'Output_Data-0', 1);
+      const dataTarget = addPort(exporter, 0, 'Input_Data-1', 1);
+      dataSource.FPortIndex = 0;
+      dataTarget.FPortIndex = 1;
+      addLink('80808080-8080-8080-8080-808080808080', dataSource, dataTarget);
+    }
   }
   scenario.FDiagram = {
     FNodes: { FCollection: nodes }, FLinks: { FCollection: links },
@@ -756,6 +767,8 @@ test('inspects only ODBC references and omits labels copied from a protected sou
 test('inspects the exact ODBC source and consumer after reopening without port indexes', async () => {
   const f = fixture({ readOnly: true, packagePath: '/fixture/Scenario.lgp' });
   const { reference, links } = mountReferenceScenario(f, { reopened: true });
+  const [{ FSourcePort: source, FTargetPort: target }] = links;
+  source.FPortIndex = null;
   const result = await f.run('inspect_references');
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.references, [{
@@ -765,25 +778,29 @@ test('inspects the exact ODBC source and consumer after reopening without port i
   assert.equal(result.cleanup_complete, true);
   assert.equal(result.effect_possible, false);
   assert.equal(links.length, 1);
-  const [{ FSourcePort: source, FTargetPort: target }] = links;
-  assert.ok([source, target].every(port => !Object.hasOwn(port, 'FPortIndex')));
+  assert.equal(source.FPortIndex, null);
+  assert.ok(!Object.hasOwn(target, 'FPortIndex'));
   assert.equal(f.controller.Node.data.node, f.workflow);
   assert.ok(f.dispatched.every(tid => /;cnrNaviMode;|;ListView;headercontainer;title_/.test(tid)));
   assert.doesNotMatch(JSON.stringify([result, f.journal]), /synthetic-(address|config)-marker/);
 });
 
-test('replaces the ODBC source after reopening and preserves the reference and exact line', async () => {
+test('replaces the ODBC source after reopening beside an explicitly indexed data line', async () => {
   const f = fixture({ packagePath: '/fixture/Scenario.lgp' });
-  const { reference, engine, links, replacement } = mountReferenceScenario(f, { reopened: true });
-  const [edge] = links;
-  const { FSourcePort: source, FTargetPort: target, FCell: line } = edge;
+  const { reference, engine, links, replacement } = mountReferenceScenario(f, { reopened: true, dataLink: true });
+  const [{ FSourcePort: source, FTargetPort: target }] = links;
+  const originals = links.map(edge => ({ edge, ...edge }));
+  const consumer = target.parent;
   const node_id = reference.FGuid;
   const before = await f.run('inspect_references');
+  assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before));
+  assert.equal(before.output.package_saved, false);
+  assert.equal(before.cleanup_complete, true);
+  assert.equal(before.effect_possible, false);
+  assert.deepEqual(before.output.references, [{ node_id, connection_id: connectionId, broken: false, consumer_count: 1 }]);
   const dispatchStart = f.dispatched.length;
   const result = await f.run('replace_reference', { node_id, connection_id: replacement.Guid }, 'dock_connection_odbc');
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify([result, f.dispatched.slice(dispatchStart)]));
-  assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before));
-  assert.deepEqual(before.output.references, [{ node_id, connection_id: connectionId, broken: false, consumer_count: 1 }]);
   assert.partialDeepStrictEqual(result.output, {
     node_id, connection_id: replacement.Guid, consumers_preserved: true, package_saved: false,
   });
@@ -793,13 +810,20 @@ test('replaces the ODBC source after reopening and preserves the reference and e
   const after = await f.run('inspect_references');
   assert.equal(after.status, 'SUCCEEDED', JSON.stringify(after));
   assert.deepEqual(after.output.references, [{ node_id, connection_id: replacement.Guid, broken: false, consumer_count: 1 }]);
-  assert.equal(links.length, 1);
-  assert.equal(links[0], edge);
-  assert.equal(edge.FSourcePort, source);
-  assert.equal(edge.FTargetPort, target);
-  assert.equal(edge.FCell, line);
-  assert.equal(line.source, source.FCell);
-  assert.equal(line.target, target.FCell);
+  const graph = f.scenario.FDiagram;
+  assert.equal(graph.FNodes.FCollection.find(node => node.FGuid === node_id), reference);
+  assert.equal(graph.FNodes.FCollection[2], consumer);
+  assert.equal(graph.FLinks.FCollection.length, 2);
+  for (const [i, edge] of graph.FLinks.FCollection.entries()) {
+    assert.equal(edge, originals[i].edge);
+    assert.equal(edge.FGuid, originals[i].FGuid);
+    assert.equal(edge.FSourcePort, originals[i].FSourcePort);
+    assert.equal(edge.FTargetPort, originals[i].FTargetPort);
+    assert.equal(edge.FCell, originals[i].FCell);
+    assert.equal(edge.FCell.source, edge.FSourcePort.FCell);
+    assert.equal(edge.FCell.target, edge.FTargetPort.FCell);
+  }
+  assert.equal(links[1].FTargetPort.FPortIndex, 1);
   assert.ok([source, target].every(port => !Object.hasOwn(port, 'FPortIndex')));
   assert.equal(f.controller.Node.data.node, f.workflow);
   const scenarioGestures = f.dispatched.slice(dispatchStart)

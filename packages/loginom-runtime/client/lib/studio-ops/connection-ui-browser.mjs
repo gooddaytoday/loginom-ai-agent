@@ -589,12 +589,16 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
     const groups = node.FPorts;
     if (!Array.isArray(groups) || !groups.every(group => Array.isArray(group?.FCollection))) return;
     const collection = groups[direction]?.FCollection;
-    if (!collection || groups.flatMap(group => group.FCollection).filter(candidate =>
+    if (!collection?.includes(port) || groups.flatMap(group => group.FCollection).filter(candidate =>
       candidate === port || candidate?.FCell === port.FCell).length !== 1) return;
-    // Reopened sockets may omit FPortIndex. Ordinals are local to the socket subtype.
+    const nativeIndex = port.FPortIndex;
+    // Other port types can have explicit indexes that differ from their subtype ordinals.
+    if (nativeIndex != null && port.FSubType !== 6) {
+      return Number.isInteger(nativeIndex) && nativeIndex >= 0 ? nativeIndex : undefined;
+    }
     const peers = collection.filter(candidate => candidate?.FType === direction && candidate.FSubType === port.FSubType);
     const index = peers.indexOf(port);
-    if (index >= 0 && (port.FPortIndex === undefined || port.FPortIndex === index)) return index;
+    if (index >= 0 && (nativeIndex == null || nativeIndex === index)) return index;
   };
   const portNames = node => {
     const graph = model.FDiagram.FmxGraph;
