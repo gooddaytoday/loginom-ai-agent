@@ -3449,22 +3449,25 @@ def datamining_launches(op):
 
 
 def datamining_save(case, evidence, package, final_position):
-    saves = [i for i, event in enumerate(evidence) if event.get('phase') == 'completed'
-             and save_confirmed(case, event.get('outcome', {}), package)]
-    datamining_need(bool(saves) and saves[-1] > final_position and
-                    (case['datamining'] != 'sonn' or len(saves) == 1), 'SAVE_ORDER_OR_REPEAT')
+    saves = [(i, o) for i, event in enumerate(evidence) if event.get('phase') == 'completed'
+             and (o := event.get('outcome', {})).get('status') == 'SUCCEEDED'
+             and o.get('action_key') in ('package.save_checkpoint', 'package.save_as')]
+    if case['datamining'] == 'sonn':
+        datamining_need(len(saves) == 1, 'SAVE_ORDER_OR_REPEAT')
+    for i, receipt in reversed(saves):
+        output = receipt.get('output', {})
+        if (i > final_position and save_confirmed(case, receipt, package)
+                and package in (output.get('path'), (output.get('package_ref') or {}).get('path'))):
+            return
+    datamining_need(False, 'SAVE_ORDER_OR_REPEAT')
 
 
+DATAMINING_IMPORT_ENCODINGS = dict.fromkeys(('sonn', 'neuralnetclass'), 'UTF-8 (65001)')
 
-def datamining_model_ids(capture, proof, mode, previous=None):
-    model_id = proof.get('model_id')
-    datamining_need(datamining_id(model_id) and model_id not in (capture['execution_id'], capture['node']['node_id']),
-                    'MODEL_ID_MISSING')
-    if mode == 'apply':
-        before = proof.get('model_id_before_apply')
-        datamining_need(datamining_id(previous) and before == model_id == previous, 'MODEL_CHANGED_DURING_APPLY')
-        capture['model_id_before_apply'] = before
-    capture['model_id'] = model_id
+
+def datamining_import_encoding(kind, encoding):
+    if required := DATAMINING_IMPORT_ENCODINGS.get(kind):
+        datamining_need(encoding == required, 'IMPORT_ENCODING')
 
 
 def datamining_warm(case, evidence, package):
@@ -3472,10 +3475,17 @@ def datamining_warm(case, evidence, package):
     frozen = read(case['source'] / 'expected.json')
     settings = datamining_settings(kind, frozen)
     manifest = read(case['source'].parent / 'fixtures/manifest.json')['files']
+    if kind == 'sonn':
+        by_name = {}
+        for filename in case['input_files']:
+            matches = [f for f in manifest if f.get('path') == '../acceptance/data/' + filename]
+            datamining_need(len(matches) == 1, 'FIXTURE_MANIFEST')
+            by_name[filename] = matches[0]
+        manifest = by_name
     plan = DATAMINING_ROUNDS[kind]
     rounds, imports, executions = {}, {}, {}
     seen_ids, fit_source = set(), None
-    node, model_id, final_position = None, None, -1
+    node, final_position = None, -1
     for op in datamining_history(case, evidence):
         phases = op['phases']
         finish = phases.get('finish', {})
@@ -3489,12 +3499,24 @@ def datamining_warm(case, evidence, package):
                         and result.get('status') == 'SUCCEEDED' and result.get('cleanup_complete') is True,
                         'OPERATION_UNCONFIRMED')
         if target_type == 'imports.text':
-            if source := phases.get('source', {}).get('source'):
-                datamining_need(bool(finish) and op.get('completed_at') is not None, 'IMPORT_NOT_COMMITTED')
-                observed = result.get('configuration', {}).get('readback', {})
-                path = observed.get('source', {}).get('source_path')
+            source = phases.get('source', {}).get('source')
+            if source or finish.get('settings_applied') is True:
+                configuration = result.get('configuration', {})
+                status = configuration.get('status')
+                if status in ('discarded', 'not_requested'):
+                    datamining_need(finish.get('settings_applied') is False and
+                                    (status != 'discarded' or (finish.get('mode') == 'close'
+                                     and finish.get('draft_discarded') is True)), 'IMPORT_NOT_COMMITTED')
+                    continue
+                datamining_need(source and status == 'applied' and finish.get('settings_applied') is True,
+                                'IMPORT_NOT_COMMITTED')
+                observed = configuration.get('readback', {})
+                observed_source = observed.get('source', {})
+                path, encoding = observed_source.get('source_path'), observed_source.get('encoding')
                 datamining_need(observed.get('kind') == 'text_import' and observed.get('node') == native_node
+                                and observed.get('values_are') == 'observed_ui_values'
                                 and path == source.get('destination') and datamining_id(path), 'IMPORT_READBACK')
+                datamining_import_encoding(kind, encoding)
                 imports[native_node['node_id']] = dict(node=native_node, path=path, sha256=source.get('sha256'),
                                                        bytes=source.get('bytes'),
                     columns=[{k: c[k] for k in ('name', 'label', 'type')}
@@ -3531,16 +3553,15 @@ def datamining_warm(case, evidence, package):
             if mode == 'train':
                 datamining_need(fit_source is None or fit_source == source_node, 'TRAIN_IMPORT_REPLACED')
                 fit_source = source_node
+            # The classifier runtime has no independent native model ID read.
+            # A process ID or configuration projection cannot satisfy its oracle.
+            datamining_need(kind != 'neuralnetclass', 'NATIVE_MODEL_ID_UNAVAILABLE')
             config = result.get('configuration', {}).get('readback', {})
             datamining_need(config.get('node') == node and config.get('values_are') == 'observed_ui_values'
                             and all(config.get(k) == v for k, v in settings.items()), 'SETTINGS_READBACK')
             datamining_training(node, source_node, mode, execution_id, finish, config.get('training'), seen_ids)
             datamining_need(launches == (['train', 'execute'] if mode == 'train' else ['execute']), 'NATIVE_PHASE_ORDER')
             capture = dict(node=node, source=source, execution_id=execution_id, ports={}, variable_ports={})
-            if kind.startswith('neuralnet'):
-                datamining_model_ids(capture, config, mode, previous=model_id)
-                datamining_need(mode != 'train' or capture['model_id'] != model_id, 'RETRAIN_MODEL_UNCHANGED')
-                model_id = capture['model_id']
             seen_ids.add(execution_id)
             rounds[phase] = executions[execution_id] = capture
         output = phases.get('read', {})
@@ -3577,28 +3598,34 @@ def datamining_cold_plan(case, expected, rounds):
     neural = kind.startswith('neuralnet')
     return dict(**expected, datamining_plan=dict(
         type=DATAMINING_TYPES[kind], node_id=final['node']['node_id'], import_node_id=source['node']['node_id'],
+        source_path=source['path'], source_encoding=DATAMINING_IMPORT_ENCODINGS.get(kind),
         table_ports=[0] if neural else [0, 1], summary_port=0 if neural else None,
         rounds=rounds),
         static_sources=[dict(sha256=source['sha256'], bytes=source['bytes'], columns=source['columns'])])
 
 
-def datamining_cold(kind, rounds, actual):
+def datamining_cold(kind, rounds, actual, package):
     case = scenario('datamining-' + kind)
     final = rounds[DATAMINING_ROUNDS[kind][-1][0]]
     node, execution, source = (actual.get(k, {}) for k in ('node', 'execution', 'source'))
-    identity = ('workflow_id', 'node_id')
-    datamining_need(all(node.get(k) == final['node'][k] for k in identity) and datamining_id(node.get('document_id'))
+    package_ref = actual.get('package_ref', {})
+    datamining_need(package_ref.get('persisted') is True and package_ref.get('path') == package, 'REOPEN_PACKAGE')
+    # Native node GUIDs survive a reload. The document and workflow IDs bind
+    # observations inside the new session, where both IDs can be regenerated.
+    owner = ('document_id', 'workflow_id')
+    datamining_need(node.get('node_id') == final['node']['node_id'] and all(datamining_id(node.get(k)) for k in owner)
                     and actual.get('execute_count') == 1, 'REOPEN_NODE_OR_LAUNCH')
     execution_id = execution.get('execution_id')
     datamining_need(datamining_execution_owner(execution, node)
                     and execution_id not in {c['execution_id'] for c in rounds.values()}, 'REOPEN_EXECUTION')
+    source_node = source.get('node', {})
     datamining_need(all(source.get(k) == final['source'][k] for k in ('sha256', 'bytes', 'path'))
-                    and all(source.get('node', {}).get(k) == final['source']['node'][k] for k in identity)
-                    and source['node'].get('document_id') == node['document_id'], 'REOPEN_SOURCE')
+                    and source_node.get('node_id') == final['source']['node']['node_id']
+                    and all(source_node.get(k) == node[k] for k in owner), 'REOPEN_SOURCE')
+    datamining_import_encoding(kind, source.get('encoding'))
+    datamining_need(kind != 'neuralnetclass', 'NATIVE_MODEL_ID_UNAVAILABLE')
     tables, summary = datamining_read_ports(kind, actual.get('output', {}), execution_id)
     capture = dict(node=node, source=source, tables=tables, summary=summary, execution_id=execution_id)
-    if kind.startswith('neuralnet'):
-        datamining_model_ids(capture, actual.get('model', {}), 'apply', previous=final['model_id'])
     phase = 'reopened_holdout' if kind == 'sonn' else 'reopened'
     datamining_values(case, {**rounds, phase: capture}, reopened=True)
 

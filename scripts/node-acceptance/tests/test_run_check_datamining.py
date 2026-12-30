@@ -1,11 +1,99 @@
 import copy
 import importlib.util
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 spec = importlib.util.spec_from_file_location('run_check', Path(__file__).resolve().parents[1] / 'run-check.py')
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
+
+
+def execution_proof(document, group):
+    return dict(status='completed', execution_id=f'{document}:process-root:{group}', verified=True,
+                owner_verified=True, group_id=group, process_id=group + '.1', process_record_id='record-' + group)
+
+
+def native_table(index, execution_id, schema, rows):
+    return dict(port=index, port_guid=f'port-{index}', fresh=True, execution_id=execution_id,
+                freshness_basis='completed_execution_port_source', precision={'numbers_verified': True},
+                sample_complete=True, sample_rows=len(rows), row_count=len(rows), schema=schema,
+                sample=[[dict(type=c['type'], is_null=False, value=str(row[c['name']]) if c['type'] == 'integer'
+                              else row[c['name']]) for c in schema] for row in rows])
+
+
+def regression_summary(execution_id, train_samples, row_count):
+    inventory = []
+    fields = [('TotalSamples', row_count), ('TotalSelectedSamples', row_count), ('TrainSamples', train_samples),
+              ('TrainRMSError', 0.0), ('TrainAvgError', 0.0), ('TrainAvgRelError', 0.0), ('GTest_X', 0.0),
+              ('GTestDF_X', 1), ('GTestPValue_X', 0.0), ('MutualInf_X', 0.0)]
+    for index, (name, value) in enumerate(fields):
+        kind = 'integer' if type(value) is int else 'real'
+        inventory.append(dict(name=name, label=name, id=index, index=index, type=kind, cell=dict(
+            type=kind, is_null=False, value=str(value) if kind == 'integer' else value,
+            precision='exact_integer' if kind == 'integer' else '17_significant_digits')))
+    size = len(inventory)
+    return dict(port=0, port_guid='summary-0', execution_id=execution_id, fresh=True, kind='variables',
+                source='execution', native_source='VariablesForm', read_id='summary', complete=True, count=size,
+                completeness=dict(loaded=True, count=size, store_count=size, unique_ids=size), variables=inventory)
+
+
+class NativeJournal:
+    def __init__(self):
+        self.events = []
+        self.node = dict(node_id='network', document_id='warm', workflow_id='warm-flow')
+
+    def add(self, operation_id, phase, **fields):
+        self.events.append(dict(operation_id=operation_id, phase=phase, **fields))
+
+    def phase(self, token, name, **value):
+        self.add(token, 'node_phase_completed', receipt=dict(phase=name, status='verified',
+                 receipt_id=f'{token}:{name}', value=dict(value, verified=True, cleanup_complete=True)))
+
+    def checkpoint(self, token, node, readback, **fields):
+        self.add(token, 'node_checkpoint', result=dict(operation_id=token, status='SUCCEEDED', cleanup_complete=True,
+                 node=node, configuration=dict(status='applied', readback=readback), **fields))
+
+    def import_csv(self, token, guid, path, fixture, encoding='UTF-8 (65001)'):
+        node = dict(self.node, node_id=guid)
+        self.add(token, 'node_apply_prepared', request={'target': {'type': 'imports.text'}})
+        self.phase(token, 'target', node=node)
+        self.phase(token, 'source', source=dict(destination=path, bytes=fixture['bytes'], sha256=fixture['sha256']))
+        self.phase(token, 'finish', settings_applied=True)
+        self.checkpoint(token, node, dict(kind='text_import', node=node, values_are='observed_ui_values',
+                                        source=dict(source_path=path, encoding=encoding)))
+        return node
+
+    def execute(self, token, kind, execution, source, settings, output, train=None):
+        self.add(token, 'node_apply_prepared', request={'target': {'type': kind}})
+        self.phase(token, 'target', node=self.node)
+        self.add(token, 'node_target_checkpoint', target_state=dict(completed=True, final_graph={
+            'nodes': [dict(type='imports.text', ref=source)],
+            'links': [dict(source=source['node_id'], target=self.node['node_id'], input=0, output=0)],
+        }))
+        actions = []
+        finish = dict(execution_started=True, execution_id=execution['execution_id'])
+        readback = dict(settings, node=self.node, values_are='observed_ui_values', training={'status': 'not_requested'})
+        if train is not None:
+            self.add(token, 'node_observation_completed', outcome={'output': {'node_training_read': True,
+                     'ui': {'elements': [dict(label='Обучить узел', tid='mn;train', ref='menu', allowed_actions=['click'])]}}})
+            actions.append(dict(verb='click', ref='menu'))
+            finish['training'] = readback['training'] = dict(status='trained', node=self.node, execution_id=train,
+                                                            source=[dict(node=source, output=0, input=0)])
+        actions.append(dict(verb='execute_graph_node'))
+        for i, action in enumerate(actions):
+            step = f'{token}:n{i}'
+            self.add(token, 'node_step_prepared', internal_operation_id=step, action=action)
+            self.add(token, 'node_step_completed', internal_operation_id=step, outcome=dict(
+                     status='SUCCEEDED', operation_id=step, cleanup_complete=True, output={'gesture_applied': True}))
+        self.phase(token, 'finish', **finish)
+        self.phase(token, 'execute', **{k: v for k, v in execution.items() if k != 'verified'})
+        self.phase(token, 'read', execution_id=execution['execution_id'], **output)
+        self.checkpoint(token, self.node, readback, execution=execution)
+
+    def save(self, path):
+        self.add('save', 'completed', outcome=dict(status='SUCCEEDED', action_key='package.save_checkpoint',
+                 output=dict(save_completed=True, path=path)))
 
 
 class DataminingTests(unittest.TestCase):
@@ -105,36 +193,147 @@ class DataminingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'RMSE'):
             runner.datamining_values(case, rounds)
 
-    def test_model_identity_must_survive_apply_and_be_independent_of_execution(self):
-        capture = dict(node={'node_id': 'node'}, execution_id='process')
-        runner.datamining_model_ids(capture, dict(model_id_before_apply='fit', model_id='fit'), 'apply', previous='fit')
-        for proof in (dict(model_id_before_apply='fit', model_id='other'), dict(model_id='process'), {}):
-            with self.subTest(proof=proof), self.assertRaisesRegex(ValueError, 'DATAMINING_MODEL_'):
-                runner.datamining_model_ids(capture, proof, 'apply', previous='fit')
+    def test_regression_reopens_with_full_receipts_and_without_model_id(self):
+        case = runner.scenario('datamining-neuralnetreg')
+        frozen = runner.read(case['source'] / 'expected.json')
+        manifest = runner.read(case['source'].parent / 'fixtures/manifest.json')['files']
+        package = '/test/model.lgp'
+        journal = NativeJournal()
+        schema = runner.datamining_schema(case, frozen, 0)
+        settings = runner.datamining_settings('neuralnetreg', frozen)
+        phases = [('initial_train', 'train.csv'), ('holdout', 'holdout.csv'), ('replacement', 'replace.csv')]
+        for group, (phase, filename) in enumerate(phases, start=1):
+            fit = phase != 'holdout'
+            fixture = manifest[filename]
+            source_node = journal.import_csv('import-' + phase, 'fit-input' if fit else 'holdout-input',
+                                             '/test/' + filename, fixture)
+            execution = execution_proof('warm', str(group))
+            execution_id = execution['execution_id']
+            rows = frozen['checkpoints'].get(phase, frozen['outputs'][0])['rows']
+            output = dict(ports=[native_table(0, execution_id, schema, rows)],
+                          variable_ports=[regression_summary(execution_id, 41, len(rows))])
+            journal.execute(phase, 'datamining.neural_net_reg', execution, source_node, settings, output,
+                            train=f'warm:process-root:{group + 10}' if fit else None)
+        journal.save(package)
+        rounds = runner.datamining_warm(case, journal.events, package)
+        node, source = (rounds['replacement'][k] for k in ('node', 'source'))
+        execution = execution_proof('cold', '1')
+        reopened = dict(document_id='cold', workflow_id='cold-flow')
+        rows = frozen['outputs'][0]['rows']
+        actual = dict(package_ref=dict(path=package, persisted=True), node=dict(node, **reopened),
+                      source=dict(source, node=dict(source['node'], **reopened)), execution=execution,
+                      execute_count=1, output=dict(ports=[native_table(0, execution['execution_id'], schema, rows)],
+                          variable_ports=[regression_summary(execution['execution_id'], 41, len(rows))]))
+        runner.datamining_cold('neuralnetreg', rounds, actual, package)
+        actual['output']['variable_ports'][0]['variables'][2]['cell']['value'] = '4'
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_TRAIN_SAMPLES'):
+            runner.datamining_cold('neuralnetreg', rounds, actual, package)
+
+    def test_classifier_cannot_substitute_reported_identity_for_native_reads(self):
+        case = runner.scenario('datamining-neuralnetclass')
+        frozen = runner.read(case['source'] / 'expected.json')
+        manifest = runner.read(case['source'].parent / 'fixtures/manifest.json')['files']
+        package = '/test/model.lgp'
+        execution = execution_proof('warm', '2')
+        train = execution_proof('warm', '1')['execution_id']
+        for model in (None, train, execution['process_id'], execution['process_record_id'],
+                      'warm', 'warm-flow', 'network', package, 'claimed-model'):
+            with self.subTest(model=model), self.assertRaisesRegex(ValueError, 'DATAMINING_NATIVE_MODEL_ID_UNAVAILABLE'):
+                journal = NativeJournal()
+                file = 'binary/train.csv'
+                source = journal.import_csv('import', 'training-input', '/test/' + file, manifest[file])
+                settings = runner.datamining_settings('neuralnetclass', frozen)
+                if model is not None:
+                    settings.update(model_id=model, model_id_before_apply=model, model_identity_verified=True)
+                journal.execute('train', 'datamining.neural_net_class', execution, source, settings, {}, train=train)
+                runner.datamining_warm(case, journal.events, package)
 
     def test_sonn_checks_geometric_readback_and_reopened_weights(self):
         import math
 
         case = runner.scenario('datamining-sonn')
         frozen = runner.read(case['source'] / 'expected.json')
+        manifest = {f['path'].split('/')[-1]: f for f in
+                    runner.read(case['source'].parent / 'fixtures/manifest.json')['files']}
         initial = [(0, 0), (20, 0), (0, 20)]
         replacement = [(x + 100, y - 30) for x, y in initial]
-        rounds = {}
-        for phase, file in {**frozen['phases'], **frozen['optional_phases']}.items():
-            weights = initial if phase in ('initial', 'repeat', 'holdout') else replacement
+
+        def ports(filename, weights, execution_id):
             partition = []
-            for row, x, y in frozen['inputs'][file]['rows']:
+            for row, x, y in frozen['inputs'][filename]['rows']:
                 distances = [math.hypot(x - wx, y - wy) for wx, wy in weights]
                 index = distances.index(min(distances))
                 partition.append(dict(Cluster=index, Node=index, Distance=distances[index], RowID=row, X=x, Y=y))
             coordinates = [dict(Node=i, Cluster=i, X=x, Y=y) for i, (x, y) in enumerate(weights)]
-            rounds[phase] = dict(node={'node_id': 'network'}, source={'node': {'node_id': file if file == 'holdout.csv' else 'train'}},
-                tables=[dict(columns=runner.datamining_schema(case, frozen, i), rows=rows)
-                        for i, rows in enumerate([partition, coordinates])])
-        runner.datamining_values(case, rounds, reopened=True)
-        for substitute in ('holdout', 'replacement'):
-            with self.subTest(substitute=substitute), self.assertRaisesRegex(ValueError, 'reopened_holdout'):
-                runner.datamining_values(case, dict(rounds, reopened_holdout=rounds[substitute]), reopened=True)
+            return [native_table(i, execution_id, runner.datamining_schema(case, frozen, i), rows)
+                    for i, rows in enumerate([partition, coordinates])]
+
+        journal = NativeJournal()
+        phases = [('initial', 'points.csv', initial), ('repeat', 'points.csv', initial),
+                  ('holdout', 'holdout.csv', initial), ('replacement', 'replace.csv', replacement),
+                  ('final_holdout', 'holdout.csv', replacement)]
+        package = '/test/model.lgp'
+        sources = {}
+        for group, (phase, filename, weights) in enumerate(phases, start=1):
+            if filename not in sources:
+                sources[filename] = journal.import_csv('import-' + phase,
+                    'holdout-input' if filename == 'holdout.csv' else 'fit-input', '/test/' + filename, manifest[filename])
+            execution = execution_proof('warm', str(group))
+            journal.execute(phase, 'datamining.sonn', execution, sources[filename], frozen['settings'],
+                            dict(ports=ports(filename, weights, execution['execution_id'])),
+                            train=f'warm:process-root:{group + 10}' if filename != 'holdout.csv' else None)
+        journal.save(package)
+
+        rounds = runner.datamining_warm(case, journal.events, package)
+        execution = execution_proof('cold', '1')
+        reopened = dict(document_id='cold', workflow_id='cold-flow')
+        source = rounds['final_holdout']['source']
+        actual = dict(package_ref=dict(path=package, persisted=True), node=dict(journal.node, **reopened),
+                      source=dict(source, node=dict(source['node'], **reopened), encoding='UTF-8 (65001)'),
+                      execution=execution, execute_count=1,
+                      output=dict(ports=ports('holdout.csv', replacement, execution['execution_id'])))
+        runner.datamining_cold('sonn', rounds, actual, package)
+        for file, weights in [('holdout.csv', initial), ('replace.csv', replacement)]:
+            with self.subTest(file=file), self.assertRaisesRegex(ValueError, 'reopened_holdout'):
+                runner.datamining_cold('sonn', rounds,
+                    dict(actual, output=dict(ports=ports(file, weights, execution['execution_id']))), package)
+        actual['source']['encoding'] = 'Кириллическая (1251)'
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_IMPORT_ENCODING'):
+            runner.datamining_cold('sonn', rounds, actual, package)
+        events = copy.deepcopy(journal.events)
+        for event in events:
+            if event['operation_id'] == 'import-holdout' and event.get('receipt', {}).get('phase') == 'source':
+                event['receipt']['value']['source']['sha256'] = manifest['replace.csv']['sha256']
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_PHASE_SOURCE'):
+            runner.datamining_warm(case, events, package)
+
+    def test_warm_checks_observed_encoding_even_for_ascii_input(self):
+        for kind in ('sonn', 'neuralnetclass'):
+            case = runner.scenario('datamining-' + kind)
+            for encoding, reason in [('UTF-8 (65001)', 'MISSING_ROUNDS'), ('Кириллическая (1251)', 'IMPORT_ENCODING'),
+                                     (None, 'IMPORT_ENCODING')]:
+                journal = NativeJournal()
+                journal.import_csv('import', 'input', '/test/input.csv', dict(bytes=42, sha256='fixture'), encoding)
+                with self.subTest(kind=kind, encoding=encoding), self.assertRaisesRegex(ValueError, 'DATAMINING_' + reason):
+                    runner.datamining_warm(case, journal.events, '/test/model.lgp')
+
+    def test_sonn_resolves_only_frozen_input_paths_from_list_manifest(self):
+        case = runner.scenario('datamining-sonn')
+        frozen = runner.read(case['source'].parent / 'fixtures/manifest.json')
+        points = next(f for f in frozen['files'] if f['path'] == '../acceptance/data/points.csv')
+        foreign = dict(points, path='../foreign/points.csv')
+        others = [f for f in frozen['files'] if f != points]
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_MISSING_ROUNDS'):
+            runner.datamining_warm(case, [], '/test/model.lgp')
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            (root / 'fixtures').mkdir()
+            (root / 'acceptance').mkdir()
+            (root / 'acceptance/expected.json').write_bytes((case['source'] / 'expected.json').read_bytes())
+            for files in ([foreign, *others], [points, points, *others]):
+                runner.write(root / 'fixtures/manifest.json', dict(frozen, files=files))
+                with self.subTest(files=len(files)), self.assertRaisesRegex(ValueError, 'DATAMINING_FIXTURE_MANIFEST'):
+                    runner.datamining_warm(dict(case, source=root / 'acceptance'), [], '/test/model.lgp')
 
     def test_sonn_rejects_saving_before_readback_or_saving_twice(self):
         case = runner.scenario('datamining-sonn')
@@ -142,88 +341,73 @@ class DataminingTests(unittest.TestCase):
         saved = dict(phase='completed', outcome=dict(status='SUCCEEDED', action_key='package.save_checkpoint',
                       output=dict(save_completed=True, path=path)))
         runner.datamining_save(case, [{}, saved], path, 0)
-        for evidence in ([saved, {}], [saved, saved], []):
+        other = dict(phase='completed', outcome=dict(status='SUCCEEDED', action_key='package.save_as',
+                     action_revision='2', phase='verified', cleanup_complete=True, output=dict(
+                         reopened=True, package_ref=dict(kind='package', path='/test/other.lgp',
+                                                         active_identity='/test/other.lgp'))))
+        for evidence in ([saved, {}], [saved, saved], [other, saved], [saved, other], []):
             with self.subTest(evidence=evidence), self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER'):
                 runner.datamining_save(case, evidence, path, 0)
 
     def test_clope_warm_and_reopen_require_verified_source_and_native_launches(self):
         case = runner.scenario('datamining-clope')
-        node = dict(node_id='clope', document_id='warm', workflow_id='flow')
-        source = dict(node_id='import', document_id='warm', workflow_id='flow')
+        journal = NativeJournal()
+        node = journal.node
         manifest = runner.read(case['source'].parent / 'fixtures/manifest.json')['files']['transactions.csv']
         package, path = '/test/model.lgp', '/test/transactions.csv'
-        journal = []
-
-        def event(operation_id, phase, **fields):
-            journal.append(dict(operation_id=operation_id, phase=phase, **fields))
-
-        def phase(operation_id, name, **fields):
-            event(operation_id, 'node_phase_completed', receipt=dict(phase=name, status='verified',
-                  receipt_id=operation_id + ':' + name, value=dict(verified=True, cleanup_complete=True, **fields)))
-
-        def finish(operation_id, owner, configuration, **fields):
-            event(operation_id, 'node_checkpoint', result=dict(operation_id=operation_id,
-                  status='SUCCEEDED', cleanup_complete=True, node=owner, configuration={'readback': configuration}, **fields))
-
-        def gesture(operation_id, step, action):
-            event(operation_id, 'node_step_prepared', internal_operation_id=step, action=action)
-            event(operation_id, 'node_step_completed', internal_operation_id=step, outcome=dict(
-                  operation_id=step, status='SUCCEEDED', cleanup_complete=True, output={'gesture_applied': True}))
-
-        def proof(document):
-            return dict(status='completed', execution_id=document + ':process-root:2', verified=True,
-                        owner_verified=True, group_id='2', process_id='2.1', process_record_id='record')
+        source = journal.import_csv('import', 'input', path, manifest)
 
         def ports(execution_id):
             frozen = runner.read(case['source'] / 'expected.json')
-            return [dict(port=i, port_guid=f'port-{i}', fresh=True, execution_id=execution_id,
-                freshness_basis='completed_execution_port_source', precision={'numbers_verified': True},
-                sample_complete=True, sample_rows=len(table['rows']), row_count=len(table['rows']),
-                schema=[dict(c, label=c.get('label', c['name'])) for c in table['columns']],
-                sample=[[dict(type=c['type'], is_null=False,
-                    value=str(row[c['name']]) if c['type'] == 'integer' else row[c['name']])
-                    for c in table['columns']] for row in table['rows']])
-                for i, table in enumerate(frozen['outputs'])]
+            return [native_table(i, execution_id, [dict(c, label=c.get('label', c['name'])) for c in table['columns']],
+                                 table['rows']) for i, table in enumerate(frozen['outputs'])]
 
-        event('import', 'node_apply_prepared', request={'target': {'type': 'imports.text'}})
-        phase('import', 'target', node=source)
-        phase('import', 'source', source=dict(destination=path, bytes=manifest['bytes'], sha256=manifest['sha256']))
-        phase('import', 'finish', settings_applied=True)
-        finish('import', source, dict(kind='text_import', node=source, source={'source_path': path},
-               output_mapping={'fields': [dict(name=n, label=n, type='string') for n in ('Transaction', 'Item')]}))
-        event('target', 'node_apply_prepared', request={'target': {'type': 'datamining.clope'}})
-        phase('target', 'target', node=node)
-        event('target', 'node_target_checkpoint', target_state=dict(completed=True, final_graph={
-            'nodes': [dict(type='imports.text', ref=source)],
-            'links': [dict(source='import', target='clope', output=0, input=0)],
-        }))
-        event('target', 'node_observation_completed', outcome={'output': {'node_training_read': True,
-            'ui': {'elements': [dict(label='Обучить узел', tid='mn;train', ref='menu', allowed_actions=['click'])]}}})
-        gesture('target', 'target:n1', dict(verb='click', ref='menu'))
-        gesture('target', 'target:n2', dict(verb='execute_graph_node'))
-        execution = proof('warm')
-        execution_id = execution['execution_id']
-        training = dict(status='trained', node=node, source=[dict(node=source, output=0, input=0)],
-                        execution_id='warm:process-root:1')
-        phase('target', 'finish', execution_started=True, execution_id=execution_id, training=training)
-        phase('target', 'execute', **{k: v for k, v in execution.items() if k != 'verified'})
-        phase('target', 'read', execution_id=execution_id, ports=ports(execution_id))
-        finish('target', node, dict(node=node, values_are='observed_ui_values', training=training,
-               transaction_field='Transaction', item_field='Item', repulsion=2.6), execution=execution)
-        event('save', 'completed', outcome=dict(status='SUCCEEDED', action_key='package.save_checkpoint',
-              output=dict(save_completed=True, path=package)))
+        for token, status, request, finish_state in (
+            ('preview', 'discarded', dict(finish='close', parameters={'preview_only': True}),
+             dict(mode='close', draft_discarded=True, execution_started=False)),
+            ('read', 'not_requested', dict(mode='read_existing_output', finish='execute'),
+             dict(mode='execute', execution_started=False)),
+        ):
+            journal.add(token, 'node_apply_prepared', request=dict(target={'type': 'imports.text'}, **request))
+            journal.phase(token, 'target', node=source)
+            journal.phase(token, 'source', source=dict(destination='/test/foreign.csv', bytes=manifest['bytes'],
+                                                       sha256='foreign'))
+            journal.phase(token, 'finish', settings_applied=False, **finish_state)
+            journal.add(token, 'node_checkpoint', result=dict(operation_id=token, status='SUCCEEDED',
+                        cleanup_complete=True, node=source, configuration={'status': status}))
+        execution = execution_proof('warm', '2')
+        journal.execute('target', 'datamining.clope', execution, source,
+                        dict(transaction_field='Transaction', item_field='Item', repulsion=2.6),
+                        dict(ports=ports(execution['execution_id'])), train='warm:process-root:1')
+        journal.save(package)
 
-        rounds = runner.datamining_warm(case, journal, package)
-        cold_execution = proof('cold')
-        actual = dict(node=dict(node, document_id='cold'), execute_count=1, execution=cold_execution,
-                      source=dict(rounds['initial']['source'], node=dict(source, document_id='cold')),
+        rounds = runner.datamining_warm(case, journal.events, package)
+        substituted = copy.deepcopy(journal.events)
+        for e in substituted:
+            if e['operation_id'] == 'preview' and e.get('receipt', {}).get('phase') == 'finish':
+                e['receipt']['value']['settings_applied'] = True
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_IMPORT'):
+            runner.datamining_warm(case, substituted, package)
+        cold_execution = execution_proof('cold', '2')
+        actual = dict(node=dict(node, document_id='cold', workflow_id='cold-flow'),
+                      package_ref=dict(path=package, persisted=True), execute_count=1, execution=cold_execution,
+                      source=dict(rounds['initial']['source'], node=dict(source, document_id='cold', workflow_id='cold-flow')),
                       output={'ports': ports(cold_execution['execution_id'])})
-        runner.datamining_cold('clope', rounds, actual)
-        for changes in (dict(execute_count=2), dict(execution=execution), dict(source=dict(actual['source'], sha256='wrong'))):
+        runner.datamining_cold('clope', rounds, actual, package)
+        for changes in (dict(execute_count=2), dict(execution=execution),
+                        dict(package_ref=dict(path='/test/other.lgp', persisted=True)),
+                        dict(package_ref=dict(path=package, persisted=False)),
+                        dict(node=dict(actual['node'], node_id='substitute')),
+                        dict(source=dict(actual['source'], node=dict(actual['source']['node'], workflow_id='other'))),
+                        dict(source=dict(actual['source'], sha256='wrong'))):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'DATAMINING_REOPEN'):
-                runner.datamining_cold('clope', rounds, dict(actual, **changes))
+                runner.datamining_cold('clope', rounds, dict(actual, **changes), package)
         with self.assertRaisesRegex(ValueError, 'DATAMINING_NATIVE_PHASE_ORDER'):
-            runner.datamining_warm(case, [e for e in journal if e.get('internal_operation_id') != 'target:n1'], package)
+            runner.datamining_warm(case, [e for e in journal.events if e.get('internal_operation_id') != 'target:n0'],
+                                   package)
+        journal.events[-1]['outcome']['output'].pop('path')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER'):
+            runner.datamining_warm(case, journal.events, package)
 
     def test_classification_binds_binary_predictions_and_posterior_to_retrained_model(self):
         import csv

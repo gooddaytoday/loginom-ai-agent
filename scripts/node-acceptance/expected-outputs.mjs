@@ -172,13 +172,16 @@ export function selectColdOutputReads(graph,outputs,{exportInput,savedNode}={}){
  });
 }
 export function selectDataminingColdRead(graph, plan) {
+ need(graph?.complete === true, 'COLD_DATAMINING_GRAPH_INCOMPLETE');
  const nodes = graph.nodes.filter(n => n.type === plan.type);
  need(nodes.length === 1 && nodes[0].ref.node_id === plan.node_id, 'COLD_DATAMINING_NODE');
  const node = nodes[0];
  const links = graph.links.filter(e => e.target === plan.node_id);
+ const sources = graph.nodes.filter(n => n.ref.node_id === plan.import_node_id);
  need(links.length === 1 && links[0].source === plan.import_node_id && links[0].input === 0 && links[0].output === 0
-  && graph.nodes.some(n => n.type === 'imports.text' && n.ref.node_id === plan.import_node_id
-   && n.ref.document_id === node.ref.document_id && n.ref.workflow_id === node.ref.workflow_id), 'COLD_DATAMINING_SOURCE_LINK');
+  && sources.length === 1 && sources[0].type === 'imports.text'
+  && sources[0].ref.document_id === node.ref.document_id && sources[0].ref.workflow_id === node.ref.workflow_id,
+  'COLD_DATAMINING_SOURCE_LINK');
  return {node, ports: plan.table_ports.map(port => ({port}))};
 }
 

@@ -667,7 +667,8 @@ page = context.pages()[0]
    const datamining=expected.datamining_plan;
    const source=staticSources?.imports.find(s=>s.node_id===datamining.import_node_id);
    if(!source?.source?.bytes_verified)throw Error('COLD_DATAMINING_SOURCE_BYTES');
-   const modelBefore=datamining.summary_port===null?null:await readDataminingModelId(channel,node);
+   // The classifier needs independent native readings bracketing Apply.
+   if(expected.datamining==='neuralnetclass')throw Error('COLD_DATAMINING_NATIVE_MODEL_ID_UNAVAILABLE');
    const execution=await run();
    if(execution.status!=='completed'||execution.verified!==true||execution.owner_verified!==true)
     throw Error('COLD_DATAMINING_EXECUTION');
@@ -683,15 +684,13 @@ page = context.pages()[0]
     if(!read.verified||!read.cleanup_complete)throw Error('COLD_DATAMINING_SUMMARY_READ');
     output.variable_ports.push(read.output);
    }
-   const modelAfter=modelBefore===null?null:await readDataminingModelId(channel,node);
    const sourceNode=graph.nodes.find(n=>n.ref.node_id===datamining.import_node_id).ref;
    try {
     execFileSync('python3',['-B','-c',
      "import json,runpy,sys; v=json.load(sys.stdin); runpy.run_path(sys.argv[1])['datamining_cold'](**v)",
-     treeAuditPath], {input:JSON.stringify({kind:expected.datamining,rounds:datamining.rounds,actual:{
-      node,execution,output,execute_count:ownedExecutions.length,source:{node:sourceNode,path:source.source.destination,
-       sha256:source.source.sha256,bytes:source.source.bytes},
-      model:{model_id_before_apply:modelBefore,model_id:modelAfter},
+     treeAuditPath], {input:JSON.stringify({kind:expected.datamining,rounds:datamining.rounds,package:saved.path,actual:{
+      package_ref:prepared.package_ref,node,execution,output,execute_count:ownedExecutions.length,source:{node:sourceNode,path:source.source.destination,
+       sha256:source.source.sha256,bytes:source.source.bytes,encoding:source.configuration.source.encoding},
      }}),stdio:['pipe','pipe','pipe']});
    }catch(error){
     const code=String(error.stderr??'').match(/(?:ValueError|AssertionError): (DATAMINING_[A-Z_]+)\s*$/)?.[1];
@@ -1409,11 +1408,13 @@ async function observeDataminingImport({load,graph,channelFor,revealSource,plan}
    throw Error('COLD_DATAMINING_IMPORT_CANCEL');
  };
  await openPreparedWizard(channel);
- let source_path;
+ let source;
  try {
   const {wizard}=await channel.observe({condition:'cold saved import source',ready:isTextImportSourceReady});
-  source_path=wizard.import_source.fields.source_path.value;
-  if(source_path!==Object.values(plan.rounds).at(-1).source.path)throw Error('COLD_DATAMINING_IMPORT_PATH');
+  const {source_path,encoding}=wizard.import_source.fields;
+  if(source_path.value!==plan.source_path)throw Error('COLD_DATAMINING_IMPORT_PATH');
+  if(plan.source_encoding&&encoding.value!==plan.source_encoding)throw Error('COLD_DATAMINING_IMPORT_ENCODING');
+  source={source_path:source_path.value,encoding:encoding.value};
  }finally{await cancel();}
  await channel.openOutputPort(0);
  try {
@@ -1421,21 +1422,9 @@ async function observeDataminingImport({load,graph,channelFor,revealSource,plan}
   const {node_mapping}=await channel.observe({condition:'cold saved import schema',readMappings:true,
    ready:s=>s.node_mapping?.verified===true&&s.node_mapping.inventory_complete===true});
   const fields=node_mapping.target_fields.filter(f=>!f.excluded).map(({name,label,type})=>({name,label,type}));
-  return {imports:[{node_id:target.ref.node_id,configuration:{source:{source_path},output_mapping:{fields}}}],
+  return {imports:[{node_id:target.ref.node_id,configuration:{source,output_mapping:{fields}}}],
    collapses:[],crossTables:[]};
  }finally{await cancel();}
-}
-
-async function readDataminingModelId(channel,node) {
- // Require a native model observation tied to this node. A process, node or
- // saved package identity cannot serve as the identity of the fitted model.
- const observed=await channel.observe({condition:'cold saved model identity',readModelIdentity:true,ready:s=>
-  s.prepared_node_context?.verified===true&&s.prepared_node_context.surface==='graph'&&s.wizard?.status==='absent'});
- const model=observed.node_model_identity;
- if(model?.verified!==true||model.source!=='native_saved_model'||typeof model.model_id!=='string'||!model.model_id.trim()
-  ||!['document_id','workflow_id','node_id'].every(k=>model.node?.[k]===node[k]))
-  throw Error('COLD_DATAMINING_NATIVE_MODEL_ID_UNAVAILABLE');
- return model.model_id;
 }
 
 async function recordColdPackageModified({execute,record,makeSavedPackageStateCode,options,stage}) {
