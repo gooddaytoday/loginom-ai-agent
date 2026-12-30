@@ -1,0 +1,723 @@
+{
+  "package_path": "/own/datamining-neuralnetreg.lgp",
+  "nodes": [
+    {
+      "type": "datamining.neural_net_reg"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "datamining.neural_net_reg",
+      "output_port": 0,
+      "ordered": true,
+      "column_order": "exact",
+      "columns": [
+        {
+          "name": "Y_predicted",
+          "label": "Y|Прогноз",
+          "type": "real",
+          "tolerance": {
+            "abs": 0.006403124237432849
+          }
+        },
+        {
+          "name": "RowID",
+          "label": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "label": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "label": "Y",
+          "type": "real"
+        },
+        {
+          "name": "IsTest",
+          "label": "IsTest",
+          "type": "boolean"
+        }
+      ],
+      "rows": [
+        {
+          "RowID": 1,
+          "X": -2.0,
+          "Y": 13.0,
+          "IsTest": false,
+          "Y_predicted": 13.0
+        },
+        {
+          "RowID": 2,
+          "X": -1.9,
+          "Y": 12.9,
+          "IsTest": false,
+          "Y_predicted": 12.9
+        },
+        {
+          "RowID": 3,
+          "X": -1.8,
+          "Y": 12.8,
+          "IsTest": false,
+          "Y_predicted": 12.8
+        },
+        {
+          "RowID": 4,
+          "X": -1.7,
+          "Y": 12.7,
+          "IsTest": false,
+          "Y_predicted": 12.7
+        },
+        {
+          "RowID": 5,
+          "X": -1.6,
+          "Y": 12.6,
+          "IsTest": false,
+          "Y_predicted": 12.6
+        },
+        {
+          "RowID": 6,
+          "X": -1.5,
+          "Y": 12.5,
+          "IsTest": false,
+          "Y_predicted": 12.5
+        },
+        {
+          "RowID": 7,
+          "X": -1.4,
+          "Y": 12.4,
+          "IsTest": false,
+          "Y_predicted": 12.4
+        },
+        {
+          "RowID": 8,
+          "X": -1.3,
+          "Y": 12.3,
+          "IsTest": false,
+          "Y_predicted": 12.3
+        },
+        {
+          "RowID": 9,
+          "X": -1.2,
+          "Y": 12.2,
+          "IsTest": false,
+          "Y_predicted": 12.2
+        },
+        {
+          "RowID": 10,
+          "X": -1.1,
+          "Y": 12.1,
+          "IsTest": false,
+          "Y_predicted": 12.1
+        },
+        {
+          "RowID": 11,
+          "X": -1.0,
+          "Y": 12.0,
+          "IsTest": false,
+          "Y_predicted": 12.0
+        },
+        {
+          "RowID": 12,
+          "X": -0.9,
+          "Y": 11.9,
+          "IsTest": false,
+          "Y_predicted": 11.9
+        },
+        {
+          "RowID": 13,
+          "X": -0.8,
+          "Y": 11.8,
+          "IsTest": false,
+          "Y_predicted": 11.8
+        },
+        {
+          "RowID": 14,
+          "X": -0.7,
+          "Y": 11.7,
+          "IsTest": false,
+          "Y_predicted": 11.7
+        },
+        {
+          "RowID": 15,
+          "X": -0.6,
+          "Y": 11.6,
+          "IsTest": false,
+          "Y_predicted": 11.6
+        },
+        {
+          "RowID": 16,
+          "X": -0.5,
+          "Y": 11.5,
+          "IsTest": false,
+          "Y_predicted": 11.5
+        },
+        {
+          "RowID": 17,
+          "X": -0.4,
+          "Y": 11.4,
+          "IsTest": false,
+          "Y_predicted": 11.4
+        },
+        {
+          "RowID": 18,
+          "X": -0.3,
+          "Y": 11.3,
+          "IsTest": false,
+          "Y_predicted": 11.3
+        },
+        {
+          "RowID": 19,
+          "X": -0.2,
+          "Y": 11.2,
+          "IsTest": false,
+          "Y_predicted": 11.2
+        },
+        {
+          "RowID": 20,
+          "X": -0.1,
+          "Y": 11.1,
+          "IsTest": false,
+          "Y_predicted": 11.1
+        },
+        {
+          "RowID": 21,
+          "X": 0.0,
+          "Y": 11.0,
+          "IsTest": false,
+          "Y_predicted": 11.0
+        },
+        {
+          "RowID": 22,
+          "X": 0.1,
+          "Y": 10.9,
+          "IsTest": false,
+          "Y_predicted": 10.9
+        },
+        {
+          "RowID": 23,
+          "X": 0.2,
+          "Y": 10.8,
+          "IsTest": false,
+          "Y_predicted": 10.8
+        },
+        {
+          "RowID": 24,
+          "X": 0.3,
+          "Y": 10.7,
+          "IsTest": false,
+          "Y_predicted": 10.7
+        },
+        {
+          "RowID": 25,
+          "X": 0.4,
+          "Y": 10.6,
+          "IsTest": false,
+          "Y_predicted": 10.6
+        },
+        {
+          "RowID": 26,
+          "X": 0.5,
+          "Y": 10.5,
+          "IsTest": false,
+          "Y_predicted": 10.5
+        },
+        {
+          "RowID": 27,
+          "X": 0.6,
+          "Y": 10.4,
+          "IsTest": false,
+          "Y_predicted": 10.4
+        },
+        {
+          "RowID": 28,
+          "X": 0.7,
+          "Y": 10.3,
+          "IsTest": false,
+          "Y_predicted": 10.3
+        },
+        {
+          "RowID": 29,
+          "X": 0.8,
+          "Y": 10.2,
+          "IsTest": false,
+          "Y_predicted": 10.2
+        },
+        {
+          "RowID": 30,
+          "X": 0.9,
+          "Y": 10.1,
+          "IsTest": false,
+          "Y_predicted": 10.1
+        },
+        {
+          "RowID": 31,
+          "X": 1.0,
+          "Y": 10.0,
+          "IsTest": false,
+          "Y_predicted": 10.0
+        },
+        {
+          "RowID": 32,
+          "X": 1.1,
+          "Y": 9.9,
+          "IsTest": false,
+          "Y_predicted": 9.9
+        },
+        {
+          "RowID": 33,
+          "X": 1.2,
+          "Y": 9.8,
+          "IsTest": false,
+          "Y_predicted": 9.8
+        },
+        {
+          "RowID": 34,
+          "X": 1.3,
+          "Y": 9.7,
+          "IsTest": false,
+          "Y_predicted": 9.7
+        },
+        {
+          "RowID": 35,
+          "X": 1.4,
+          "Y": 9.6,
+          "IsTest": false,
+          "Y_predicted": 9.6
+        },
+        {
+          "RowID": 36,
+          "X": 1.5,
+          "Y": 9.5,
+          "IsTest": false,
+          "Y_predicted": 9.5
+        },
+        {
+          "RowID": 37,
+          "X": 1.6,
+          "Y": 9.4,
+          "IsTest": false,
+          "Y_predicted": 9.4
+        },
+        {
+          "RowID": 38,
+          "X": 1.7,
+          "Y": 9.3,
+          "IsTest": false,
+          "Y_predicted": 9.3
+        },
+        {
+          "RowID": 39,
+          "X": 1.8,
+          "Y": 9.2,
+          "IsTest": false,
+          "Y_predicted": 9.2
+        },
+        {
+          "RowID": 40,
+          "X": 1.9,
+          "Y": 9.1,
+          "IsTest": false,
+          "Y_predicted": 9.1
+        },
+        {
+          "RowID": 41,
+          "X": 2.0,
+          "Y": 9.0,
+          "IsTest": false,
+          "Y_predicted": 9.0
+        }
+      ]
+    }
+  ],
+  "checkpoints": {
+    "initial_train": {
+      "output_node_type": "datamining.neural_net_reg",
+      "output_port": 0,
+      "ordered": true,
+      "column_order": "exact",
+      "columns": [
+        {
+          "name": "Y_predicted",
+          "label": "Y|Прогноз",
+          "type": "real"
+        },
+        {
+          "name": "RowID",
+          "label": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "label": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "label": "Y",
+          "type": "real"
+        },
+        {
+          "name": "IsTest",
+          "label": "IsTest",
+          "type": "boolean"
+        }
+      ],
+      "rows": [
+        {
+          "RowID": 1,
+          "X": -2.0,
+          "Y": -1.0,
+          "IsTest": false,
+          "Y_predicted": -1.0
+        },
+        {
+          "RowID": 2,
+          "X": -1.9,
+          "Y": -0.8,
+          "IsTest": false,
+          "Y_predicted": -0.8
+        },
+        {
+          "RowID": 3,
+          "X": -1.8,
+          "Y": -0.6,
+          "IsTest": false,
+          "Y_predicted": -0.6
+        },
+        {
+          "RowID": 4,
+          "X": -1.7,
+          "Y": -0.4,
+          "IsTest": false,
+          "Y_predicted": -0.4
+        },
+        {
+          "RowID": 5,
+          "X": -1.6,
+          "Y": -0.2,
+          "IsTest": false,
+          "Y_predicted": -0.2
+        },
+        {
+          "RowID": 6,
+          "X": -1.5,
+          "Y": 0.0,
+          "IsTest": false,
+          "Y_predicted": 0.0
+        },
+        {
+          "RowID": 7,
+          "X": -1.4,
+          "Y": 0.2,
+          "IsTest": false,
+          "Y_predicted": 0.2
+        },
+        {
+          "RowID": 8,
+          "X": -1.3,
+          "Y": 0.4,
+          "IsTest": false,
+          "Y_predicted": 0.4
+        },
+        {
+          "RowID": 9,
+          "X": -1.2,
+          "Y": 0.6,
+          "IsTest": false,
+          "Y_predicted": 0.6
+        },
+        {
+          "RowID": 10,
+          "X": -1.1,
+          "Y": 0.8,
+          "IsTest": false,
+          "Y_predicted": 0.8
+        },
+        {
+          "RowID": 11,
+          "X": -1.0,
+          "Y": 1.0,
+          "IsTest": false,
+          "Y_predicted": 1.0
+        },
+        {
+          "RowID": 12,
+          "X": -0.9,
+          "Y": 1.2,
+          "IsTest": false,
+          "Y_predicted": 1.2
+        },
+        {
+          "RowID": 13,
+          "X": -0.8,
+          "Y": 1.4,
+          "IsTest": false,
+          "Y_predicted": 1.4
+        },
+        {
+          "RowID": 14,
+          "X": -0.7,
+          "Y": 1.6,
+          "IsTest": false,
+          "Y_predicted": 1.6
+        },
+        {
+          "RowID": 15,
+          "X": -0.6,
+          "Y": 1.8,
+          "IsTest": false,
+          "Y_predicted": 1.8
+        },
+        {
+          "RowID": 16,
+          "X": -0.5,
+          "Y": 2.0,
+          "IsTest": false,
+          "Y_predicted": 2.0
+        },
+        {
+          "RowID": 17,
+          "X": -0.4,
+          "Y": 2.2,
+          "IsTest": false,
+          "Y_predicted": 2.2
+        },
+        {
+          "RowID": 18,
+          "X": -0.3,
+          "Y": 2.4,
+          "IsTest": false,
+          "Y_predicted": 2.4
+        },
+        {
+          "RowID": 19,
+          "X": -0.2,
+          "Y": 2.6,
+          "IsTest": false,
+          "Y_predicted": 2.6
+        },
+        {
+          "RowID": 20,
+          "X": -0.1,
+          "Y": 2.8,
+          "IsTest": false,
+          "Y_predicted": 2.8
+        },
+        {
+          "RowID": 21,
+          "X": 0.0,
+          "Y": 3.0,
+          "IsTest": false,
+          "Y_predicted": 3.0
+        },
+        {
+          "RowID": 22,
+          "X": 0.1,
+          "Y": 3.2,
+          "IsTest": false,
+          "Y_predicted": 3.2
+        },
+        {
+          "RowID": 23,
+          "X": 0.2,
+          "Y": 3.4,
+          "IsTest": false,
+          "Y_predicted": 3.4
+        },
+        {
+          "RowID": 24,
+          "X": 0.3,
+          "Y": 3.6,
+          "IsTest": false,
+          "Y_predicted": 3.6
+        },
+        {
+          "RowID": 25,
+          "X": 0.4,
+          "Y": 3.8,
+          "IsTest": false,
+          "Y_predicted": 3.8
+        },
+        {
+          "RowID": 26,
+          "X": 0.5,
+          "Y": 4.0,
+          "IsTest": false,
+          "Y_predicted": 4.0
+        },
+        {
+          "RowID": 27,
+          "X": 0.6,
+          "Y": 4.2,
+          "IsTest": false,
+          "Y_predicted": 4.2
+        },
+        {
+          "RowID": 28,
+          "X": 0.7,
+          "Y": 4.4,
+          "IsTest": false,
+          "Y_predicted": 4.4
+        },
+        {
+          "RowID": 29,
+          "X": 0.8,
+          "Y": 4.6,
+          "IsTest": false,
+          "Y_predicted": 4.6
+        },
+        {
+          "RowID": 30,
+          "X": 0.9,
+          "Y": 4.8,
+          "IsTest": false,
+          "Y_predicted": 4.8
+        },
+        {
+          "RowID": 31,
+          "X": 1.0,
+          "Y": 5.0,
+          "IsTest": false,
+          "Y_predicted": 5.0
+        },
+        {
+          "RowID": 32,
+          "X": 1.1,
+          "Y": 5.2,
+          "IsTest": false,
+          "Y_predicted": 5.2
+        },
+        {
+          "RowID": 33,
+          "X": 1.2,
+          "Y": 5.4,
+          "IsTest": false,
+          "Y_predicted": 5.4
+        },
+        {
+          "RowID": 34,
+          "X": 1.3,
+          "Y": 5.6,
+          "IsTest": false,
+          "Y_predicted": 5.6
+        },
+        {
+          "RowID": 35,
+          "X": 1.4,
+          "Y": 5.8,
+          "IsTest": false,
+          "Y_predicted": 5.8
+        },
+        {
+          "RowID": 36,
+          "X": 1.5,
+          "Y": 6.0,
+          "IsTest": false,
+          "Y_predicted": 6.0
+        },
+        {
+          "RowID": 37,
+          "X": 1.6,
+          "Y": 6.2,
+          "IsTest": false,
+          "Y_predicted": 6.2
+        },
+        {
+          "RowID": 38,
+          "X": 1.7,
+          "Y": 6.4,
+          "IsTest": false,
+          "Y_predicted": 6.4
+        },
+        {
+          "RowID": 39,
+          "X": 1.8,
+          "Y": 6.6,
+          "IsTest": false,
+          "Y_predicted": 6.6
+        },
+        {
+          "RowID": 40,
+          "X": 1.9,
+          "Y": 6.8,
+          "IsTest": false,
+          "Y_predicted": 6.8
+        },
+        {
+          "RowID": 41,
+          "X": 2.0,
+          "Y": 7.0,
+          "IsTest": false,
+          "Y_predicted": 7.0
+        }
+      ]
+    },
+    "holdout": {
+      "output_node_type": "datamining.neural_net_reg",
+      "output_port": 0,
+      "ordered": true,
+      "column_order": "exact",
+      "columns": [
+        {
+          "name": "Y_predicted",
+          "label": "Y|Прогноз",
+          "type": "real"
+        },
+        {
+          "name": "RowID",
+          "label": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "label": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "label": "Y",
+          "type": "real"
+        },
+        {
+          "name": "IsTest",
+          "label": "IsTest",
+          "type": "boolean"
+        }
+      ],
+      "rows": [
+        {
+          "RowID": 101,
+          "X": -1.75,
+          "Y": -0.5,
+          "IsTest": true,
+          "Y_predicted": -0.5
+        },
+        {
+          "RowID": 102,
+          "X": -0.25,
+          "Y": 2.5,
+          "IsTest": true,
+          "Y_predicted": 2.5
+        },
+        {
+          "RowID": 103,
+          "X": 1.25,
+          "Y": 5.5,
+          "IsTest": true,
+          "Y_predicted": 5.5
+        },
+        {
+          "RowID": 104,
+          "X": 1.75,
+          "Y": 6.5,
+          "IsTest": true,
+          "Y_predicted": 6.5
+        }
+      ]
+    }
+  },
+  "rmse_limit": 0.001
+}
