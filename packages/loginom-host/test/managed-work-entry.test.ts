@@ -1364,7 +1364,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       await Bun.write(finishSample, "")
     }
     expect(await nextCall).toMatchObject({ result: { content: [{ type: "text", text: "new turn ran" }] } })
-    expect(await packageWhileSampling).toEqual({ staleForSeconds: 2 })
+    // The next call may have started by the time the state is read, and the reply then says so with `unfinished`.
+    expect(await packageWhileSampling).toMatchObject({ staleForSeconds: 2 })
     expect(await sample).toEqual({ sample: null })
     expect(await runtime.request("packageSchema")).toEqual(snapshot)
     expect(await runtime.request("nodeOutput", nodeOutputRequest)).toEqual({ sample: { rows: [[{ value: "sample" }]] } })

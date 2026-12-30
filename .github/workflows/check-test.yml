@@ -160,15 +160,8 @@ jobs:
         working-directory: packages/codemode
         run: bun run pack
 
-      - name: Verify packed workerd SDK
-        if: runner.os == 'Linux'
-        timeout-minutes: 15
-        run: |
-          if [ "$AFFECTED" = "true" ]; then
-            bun turbo verify:package --affected --filter=@opencode/sdk
-            exit 0
-          fi
-          bun turbo verify:package --filter=@opencode/sdk
+      # Upstream also packs the SDK for npm here. The fork does not publish it (ADR-0001, item 9), and its packages depend
+      # on the private product package, which has no build to pack.
 
       - name: Check generated client
         if: runner.os == 'Linux'
