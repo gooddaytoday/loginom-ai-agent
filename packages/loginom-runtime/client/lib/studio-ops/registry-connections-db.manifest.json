@@ -30,6 +30,18 @@
     "action_key": "connection.manage"
   },
   {
+    "module": "./connection-odbc.mjs",
+    "symbol": "connectionOdbcOp",
+    "tool": "dock_connection_odbc",
+    "action_key": "connection.odbc"
+  },
+  {
+    "module": "./connection-odbc.mjs",
+    "symbol": "connectionOdbcReadOp",
+    "tool": "dock_connection_odbc_read",
+    "action_key": "connection.odbc.read"
+  },
+  {
     "module": "./connection-postgres-manage.mjs",
     "symbol": "connectionPostgresManageOp",
     "tool": "dock_connection_postgres_manage",

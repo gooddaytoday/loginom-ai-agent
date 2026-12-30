@@ -21,3 +21,4 @@ Use `UTF8` or `WIN1251` for Cyrillic Deductor Warehouse [Firebird] data even whe
 | DW Firebird references | [Inspect or rebind scenario references and activate Import or Export](connections-warehouse-manage.md) |
 | ClickHouse | [Configure, test, activate, or disconnect a ClickHouse card](connections-clickhouse.md) |
 | Firebird (UniDAC) | [Create, read, configure, cancel, test, or delete a Firebird card](connections-firebird.md) |
+| ODBC | [Manage ODBC cards, test settings, and rebind scenario references](connection-odbc.md) |
