@@ -11,6 +11,9 @@ const request = {
   connection_id: '{11111111-1111-4111-8111-111111111111}',
 };
 const kafka = () => findStudioOp('dock_connection_kafka');
+const creationSettings = {
+  brokers: '127.0.0.1:1', label_mode: 'manual', title: 'Kafka draft', protocol: 'PLAINTEXT',
+};
 
 test('Kafka rejects literal credentials and security overrides before browser admission', () => {
   const { workspaceContext } = createStudioFixture();
@@ -58,6 +61,110 @@ test('double-click creates a blank card and drag opens the newly added card', as
     assert.equal(fixture.cards[0].stored.comment, '');
     assert.equal(fixture.cards[1].stored.comment, 'new draft');
   }
+});
+
+test('double-click refusal returns to the scenario after a transient list mask', async () => {
+  const fixture = kafkaFixture({}, { empty: true, listEntryMaskMs: 4750 });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt));
+  assert.equal(receipt.error.code, 'KAFKA_EDIT_UNAVAILABLE');
+  assert.equal(receipt.effect_possible, false);
+  assert.equal(receipt.cleanup_complete, true);
+  assert.deepEqual(receipt.trace, [
+    { event: 'kafka_primary_failure', stage: 'open_catalog' },
+    { event: 'kafka_recovery_confirmed', stage: 'scenario' },
+  ]);
+  assert.equal(fixture.cards.length, 0);
+  assert.equal(fixture.vendorDoubleClicks(), 0);
+  assert.equal(fixture.inScenario(), true);
+});
+
+test('drag verifies the new card and returns after the list mask from confirming close', async () => {
+  const fixture = kafkaFixture({}, { empty: true, closeConfirm: true, closeMaskMs: 320 });
+  const receipt = await fixture.run('create', { create_via: 'drag', settings: creationSettings });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.equal(receipt.cleanup_complete, true);
+  assert.match(receipt.output.connection_id, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+  assert.partialDeepStrictEqual(receipt.output, {
+    status: 'untested', settings_applied: true, package_saved: false,
+    settings: { protocol: 'PLAINTEXT', label_mode: 'manual', brokers_set: true },
+  });
+  assert.equal(fixture.cards.length, 1);
+  const [created] = fixture.cards;
+  assert.equal(created.data.Data.Guid, receipt.output.connection_id);
+  assert.equal(created.data.Title, creationSettings.title);
+  assert.equal(created.data.ConnectionPath, creationSettings.brokers);
+  assert.equal(fixture.closeYesClicks(), 1);
+  assert.equal(fixture.openSurfaces(), 0);
+  assert.equal(fixture.inScenario(), true);
+});
+
+test('a permanently masked list leaves cleanup unconfirmed', async () => {
+  const fixture = kafkaFixture({}, { empty: true, listEntryMaskMs: Infinity });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assert.equal(receipt.status, 'AMBIGUOUS', JSON.stringify(receipt));
+  assert.equal(receipt.effect_possible, true);
+  assert.equal(receipt.cleanup_complete, false);
+  assert.equal(fixture.cards.length, 0);
+  assert.equal(fixture.vendorDoubleClicks(), 0);
+  assert.equal(fixture.inScenario(), false);
+});
+
+test('drag cannot succeed if the reopened card shows a different security protocol', async () => {
+  const fixture = kafkaFixture({}, { empty: true, reopenProtocol: 2 });
+  const receipt = await fixture.run('create', { create_via: 'drag', settings: creationSettings });
+  assert.equal(receipt.status, 'AMBIGUOUS', JSON.stringify(receipt));
+  assert.equal(receipt.error.code, 'KAFKA_UNCONFIRMED');
+  assert.equal(receipt.effect_possible, true);
+  assert.equal(receipt.cleanup_complete, true);
+  assert.equal(fixture.cards.length, 1);
+  assert.equal(fixture.openSurfaces(), 0);
+  assert.equal(fixture.inScenario(), true);
+});
+
+test('an unknown outcome for Yes on close is never retried', async () => {
+  const fixture = kafkaFixture({}, { empty: true, closeConfirm: true, loseCloseAnswer: true });
+  const receipt = await fixture.run('create', { create_via: 'drag', settings: creationSettings });
+  assert.equal(receipt.status, 'AMBIGUOUS', JSON.stringify(receipt));
+  assert.equal(receipt.error.code, 'KAFKA_UNCONFIRMED');
+  assert.equal(receipt.cleanup_complete, false);
+  assert.equal(fixture.closeYesClicks(), 1);
+  assert.equal(fixture.inScenario(), false);
+  assert.deepEqual(receipt.trace, [
+    { event: 'kafka_primary_failure', stage: 'close_wizard' },
+    { event: 'kafka_recovery_failure', stage: 'close_wizard' },
+  ]);
+});
+
+test('a session or tab owner change during a navigation trial stops subsequent gestures', async () => {
+  for (const replaceOwner of ['session', 'tab']) {
+    const fixture = kafkaFixture({}, { empty: true, replaceOwner });
+    const receipt = await fixture.run('create', { create_via: 'drag', settings: creationSettings });
+    assert.equal(receipt.status, 'AMBIGUOUS', JSON.stringify(receipt));
+    assert.equal(receipt.cleanup_complete, false);
+    assert.equal(fixture.navigationTrialsAfterCreate(), 1);
+    assert.equal(fixture.gesturesAfterOwnerChange(), 0);
+    assert.equal(fixture.inScenario(), false);
+  }
+});
+
+test('create waits for the control that opens a closed vendor catalog', async () => {
+  const fixture = kafkaFixture({}, { empty: true, delayCatalog: true });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.equal(fixture.cards.length, 1);
+  assert.equal(fixture.vendorDoubleClicks(), 1);
+  assert.equal(fixture.inScenario(), true);
+});
+
+test('cleanup waits for a temporarily unrecognized connections list', async () => {
+  const fixture = kafkaFixture({}, { empty: true, interruptVendorTrial: true });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt));
+  assert.equal(receipt.error.code, 'KAFKA_EDIT_UNAVAILABLE');
+  assert.equal(receipt.cleanup_complete, true);
+  assert.equal(fixture.vendorDoubleClicks(), 0);
+  assert.equal(fixture.inScenario(), true);
 });
 
 test('editing an active Kafka card requires explicit deactivation permission', async () => {
@@ -220,9 +327,12 @@ test('wizard test waits for its own reply and discards the temporary edit', asyn
   assert.deepEqual(fixture.submissions, ['test']);
 });
 
-function kafkaFixture(initial = {}, { active = false, closeConfirm = false } = {}) {
+function kafkaFixture(initial = {}, {
+  active = false, closeConfirm = false, closeMaskMs = 0, delayCatalog = false, empty = false, listEntryMaskMs = 0,
+  interruptVendorTrial = false, loseCloseAnswer = false, reopenProtocol, replaceOwner,
+} = {}) {
   const f = createStudioFixture();
-  const { controller, workflow, pkg, document, globals, components, WindowManager } = f;
+  const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
   const workflowRef = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
   workflowRef.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
   const prefix = workflowRef.prefix;
@@ -247,7 +357,9 @@ function kafkaFixture(initial = {}, { active = false, closeConfirm = false } = {
   const scenario = controller.FController;
   scenario.FDiagram = {};
   class ConnectionsViewWizard {}
-  let tick = Date.now(), opId = 0, selected, wizard, draft, pending;
+  let tick = Date.now(), opId = 0, selected, wizard, draft, pending, listMaskUntil = 0, vendorDoubleClicks = 0;
+  let closeYesClicks = 0;
+  let navigationTrialsAfterCreate = 0, ownerChanged = false, gesturesAfterOwnerChange = 0;
   const cards = [];
   function newCard(guid, settings = {}, status = 0) {
     const stored = {
@@ -268,12 +380,21 @@ function kafkaFixture(initial = {}, { active = false, closeConfirm = false } = {
     return record;
   }
   const drop = add(listRoot, listTid + ';cntTile;ListView');
-  const existing = newCard(request.connection_id, {
+  const existing = !empty && newCard(request.connection_id, {
     brokers: 'kafka.example.invalid:9092', label_mode: false, title: 'Kafka trial', ...initial,
   }, active ? 1 : 0);
   const vendor = control(listRoot,
     listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>Kafka;TreeText',
     'Kafka', () => { selected = newCard('22222222-2222-4222-8222-222222222222'); });
+  let showVendors;
+  if (delayCatalog) {
+    vendor.style.display = 'none';
+    showVendors = control(listRoot, listTid + ';tbrActions;btnShowVendors', 'Источники данных', () => {
+      add(listRoot, listTid + ';pnlConnectionsTree');
+      vendor.style.display = '';
+    });
+    showVendors.classList.add('x-btn-disabled');
+  }
   const list = Object.assign(new ConnectionsViewWizard(), view(listRoot), {
     Store: { ...f.makeStore(cards), getCount: () => cards.length, getTotalCount: () => cards.length,
       getRange: () => cards, getData: () => f.makeStore(cards).getData() },
@@ -295,9 +416,28 @@ function kafkaFixture(initial = {}, { active = false, closeConfirm = false } = {
     moduleRoot.style.display = node === module ? '' : 'none';
     listRoot.style.display = node === connections ? '' : 'none';
   }
-  control(document.body, prefix + ';cnrNaviMode;b.s_module', 'Module', () => move(module, view(moduleRoot)),
+  const enterModule = () => move(module, view(moduleRoot));
+  const crumb = control(document.body, prefix + ';cnrNaviMode;b.s_module', 'Module', enterModule,
     { _node: { data: { node: module } } });
-  control(moduleRoot, prefix + ';ListView;headercontainer;title_0', 'Подключения', () => move(connections, list));
+  control(document.body, 'MF;cntMain;tlbMainToolbar;btnNavigator', 'Navigator', () => {
+    let item;
+    const tree = add(document.body, 'MF;MapTreeForm;tree', { ext: {
+      getRecord: () => ({ data: { node: module } }), findItemByChild: () => item,
+    } });
+    item = control(tree, 'MF;MapTreeForm;Module;TreeText', 'Module', () => { tree.remove(); enterModule(); });
+  });
+  function maskListFor(ms) {
+    listRoot.classList.add('bg-mask-message');
+    listMaskUntil = tick + ms;
+  }
+  control(moduleRoot, prefix + ';ListView;headercontainer;title_0', 'Подключения', () => {
+    move(connections, list);
+    if (showVendors) pending = () => showVendors.classList.remove('x-btn-disabled');
+    if (listEntryMaskMs) {
+      maskListFor(listEntryMaskMs);
+      vendor.style.display = 'none';
+    }
+  });
   control(moduleRoot, prefix + ';ListView;headercontainer;title_1', 'Scenario', () => move(workflow, scenario));
   control(listRoot, listTid + ';tbrActions;btnConfigConnection', 'Настроить', () => {
     if (selected.data.ConnectionStatus !== 1) return open();
@@ -346,6 +486,7 @@ function kafkaFixture(initial = {}, { active = false, closeConfirm = false } = {
   }
   function open() {
     draft = structuredClone(selected.stored);
+    if (reopenProtocol !== undefined && submissions.includes('apply')) draft.protocol = reopenProtocol;
     wizard = f.addWizard(wizardTid);
     wizard.classList.add('bg-mask-message');
     const inner = add(wizard, innerTid);
@@ -498,7 +639,13 @@ function kafkaFixture(initial = {}, { active = false, closeConfirm = false } = {
         mask.remove();
         WindowManager.front = null;
       }
-      handlers.set(yesButton, () => { dismiss(); close(); });
+      handlers.set(yesButton, () => {
+        closeYesClicks++;
+        if (loseCloseAnswer) throw Error('synthetic browser exception');
+        dismiss();
+        close();
+        if (closeMaskMs) maskListFor(closeMaskMs);
+      });
       control(dialog, 'msgbox;tlb;no', 'Нет', dismiss);
     });
   }
@@ -511,6 +658,11 @@ function kafkaFixture(initial = {}, { active = false, closeConfirm = false } = {
     },
     async waitForTimeout(ms) {
       tick += ms;
+      if (listMaskUntil && tick >= listMaskUntil) {
+        listRoot.classList.remove('bg-mask-message');
+        listMaskUntil = 0;
+        if (listEntryMaskMs) vendor.style.display = '';
+      }
       const run = pending;
       pending = null;
       run?.();
@@ -519,8 +671,29 @@ function kafkaFixture(initial = {}, { active = false, closeConfirm = false } = {
       selector = selector.replace(/:visible$/, '');
       const el = selector.startsWith('#') ? components.get(selector.slice(1))?.el.dom : document.querySelectorAll(selector)[0];
       assert.ok(el?.checkVisibility(), selector);
-      const click = async options => { if (!options.trial) await handlers.get(el)(options); };
-      return { click, dblclick: click, fill: async value => inputs.get(el)(value), async press(key) { keyHandlers.get(el)?.(key); }, element: el,
+      const click = async options => {
+        if (options.trial) {
+          if (el === vendor && interruptVendorTrial) {
+            move(connections, view(listRoot));
+            pending = () => move(connections, list);
+            throw Error('synthetic browser exception');
+          }
+          if (el === crumb && replaceOwner && controller.Node.data.node === connections) {
+            navigationTrialsAfterCreate++;
+            if (replaceOwner === 'session') main.FMapTree.FServerConnection.Session = {};
+            else main.Items.Workspace.getActiveTab = () => ({});
+            ownerChanged = true;
+          }
+          return;
+        }
+        if (ownerChanged) gesturesAfterOwnerChange++;
+        await handlers.get(el)(options);
+      };
+      const dblclick = async options => {
+        if (!options.trial && el === vendor) vendorDoubleClicks++;
+        await click(options);
+      };
+      return { click, dblclick, fill: async value => inputs.get(el)(value), async press(key) { keyHandlers.get(el)?.(key); }, element: el,
         async dragTo(destination) {
           assert.equal(el, vendor);
           assert.equal(destination.element, drop);
@@ -536,6 +709,12 @@ function kafkaFixture(initial = {}, { active = false, closeConfirm = false } = {
     execute: code => runInNewContext(code, { Date: globals.Date })(page),
   });
   return { submissions, journal, cards, stored: () => existing.stored,
+    vendorDoubleClicks: () => vendorDoubleClicks,
+    closeYesClicks: () => closeYesClicks,
+    navigationTrialsAfterCreate: () => navigationTrialsAfterCreate,
+    gesturesAfterOwnerChange: () => gesturesAfterOwnerChange,
+    openSurfaces: () => document.querySelectorAll('[data-tid="' + wizardTid + '"],.x-window,.x-message-box').length,
+    inScenario: () => controller.Node.data.node === workflow,
     run(action, args = {}) {
       const { connection_id, ...scope } = request;
       return runtime.runStudioOp(kafka(), { ...scope, operation_id: 'kafka-' + ++opId, action,

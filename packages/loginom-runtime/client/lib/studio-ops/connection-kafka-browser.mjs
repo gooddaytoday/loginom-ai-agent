@@ -5,7 +5,10 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
   const patch = request.settings ?? {};
   const applying = action === 'create' || action === 'update';
   let browser, target, row, output, failure, restoring = false, clean = false, effect = false;
-  let closed = false, deactivated = false, filePending = false, resultAnswered = false, submitting = false;
+  let closeSent = false, closeAnswered = false;
+  let deactivated = false, filePending = false, resultAnswered = false, submitting = false;
+  const trace = [];
+  let stage = 'prepare_scenario';
   const read = (command, value) => browser.evaluate((dispatch, args) => dispatch(...args), [command, value]);
   const wait = (fn, long = false) => poll(page, Math.min(
     Date.now() + (long ? 45_000 : 4500), task.deadline - (restoring ? 0 : 8000)), fn);
@@ -13,7 +16,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
   const workspace = stage => wait(async () => await read('where') === stage && await read('quiet'));
   const current = () => wait(async () => (await read('rows'))?.rows.find(row => row.connection_id === target.connection_id));
 
-  async function gesture(command, value, { method = 'click', fill, key = 'Tab', arm, mutation = false, button, modifiers } = {}) {
+  async function gesture(command, value, { method = 'click', fill, key = 'Tab', arm, mutation = false, button, modifiers, before } = {}) {
     const selector = await until(command, value);
     const locator = page.locator(selector);
     const options = { timeout: Math.max(1, Math.min(3000, task.deadline - Date.now())) };
@@ -23,6 +26,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     if (arm && !await read('arm', arm)) throw Error('KAFKA_CONTROL_CHANGED');
     if (mutation) effect = true;
     if (arm && ['apply', 'test', 'connect', 'disconnect'].includes(arm)) submitting = true;
+    before?.();
     if (method === 'fill') {
       try {
         await locator.fill(fill, options);
@@ -34,18 +38,22 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
   }
 
   async function toModule() {
-    if (await read('crumb')) await gesture('crumb');
-    else {
-      if (await read('navigator')) await gesture('navigator');
-      await gesture('navigatorRow');
-    }
+    const route = await wait(async () => {
+      for (const command of ['crumb', 'navigatorRow', 'navigator']) {
+        if (await read(command)) return command;
+      }
+      return null;
+    });
+    await gesture(route);
+    if (route === 'navigator') await gesture('navigatorRow');
     await workspace('module');
   }
 
   async function open() {
+    stage = 'open_wizard';
     const active = (await current()).status === 'on';
     if (active && !request.allow_deactivate) throw Error('KAFKA_ACTIVE_CARD');
-    closed = false;
+    closeSent = closeAnswered = false;
     await gesture('row');
     await gesture('open', undefined, { arm: 'configure', mutation: active });
     if (active) {
@@ -58,21 +66,24 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
   }
 
   async function close(keep = false) {
-    if (!closed) {
-      await gesture('close', undefined, { arm: 'close' });
-      closed = true;
+    if (!restoring) stage = 'close_wizard';
+    if (!closeSent) {
+      await gesture('close', undefined, { arm: 'close', before() { closeSent = true; } });
     }
-    const next = await wait(async () => await read('where') === 'list' ? 'list' :
-      await read('closeYes') ? 'confirm' : null);
-    if (next === 'confirm' && keep) {
-      await gesture('closeNo');
-      await workspace('wizard');
-      closed = false;
-      await until('snapshot', 'applied');
-      await close();
-      return true;
+    if (!closeAnswered) {
+      const next = await wait(async () => await read('where') === 'list' ? 'list' :
+        await read('closeYes') ? 'confirm' : null);
+      if (next === 'confirm') {
+        await gesture(keep ? 'closeNo' : 'closeYes', undefined, { before() { closeAnswered = true; } });
+        if (keep) {
+          await workspace('wizard');
+          closeSent = closeAnswered = false;
+          await until('snapshot', 'applied');
+          await close();
+          return true;
+        }
+      }
     }
-    if (next === 'confirm') await gesture('closeYes');
     await workspace('list');
     return false;
   }
@@ -183,15 +194,23 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     browser = await page.evaluateHandle(`(${bind})(${JSON.stringify(task)},${runtime},${JSON.stringify(spec)},${guid},
       ${formFor},${allowedProperty},${safePath},${guard},${binding},${JSON.stringify(secrets)})`);
     await workspace('scenario');
+    stage = 'enter_module';
     await toModule();
+    stage = 'enter_connections';
     await gesture('tile', 'Подключения', { method: 'dblclick' });
     await workspace('list');
     const initial = await until('rows');
     if (action === 'create') {
       if (initial.total >= 200) throw Error('KAFKA_CAPACITY');
-      if (!await read('vendor') && !await read('vendorExpand') && await read('showVendors')) await gesture('showVendors');
-      const leaf = await wait(async () => await read('vendor') ? 'visible' : await read('vendorExpand') && 'collapsed');
+      stage = 'open_catalog';
+      const vendorLeaf = async () => await read('vendor') ? 'visible' : await read('vendorExpand') && 'collapsed';
+      let leaf = await wait(async () => (await vendorLeaf()) || (await read('showVendors') ? 'hidden' : null));
+      if (leaf === 'hidden') {
+        await gesture('showVendors');
+        leaf = await wait(vendorLeaf);
+      }
       if (leaf === 'collapsed') await gesture('vendorExpand');
+      stage = 'create_card';
       if (request.create_via === 'drag') {
         const source = await until('vendor'), destination = await until('vendorDrop');
         const vendor = page.locator(source), drop = page.locator(destination);
@@ -211,7 +230,10 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
           return added.length === 1 && added[0].blank ? added[0] : null;
         });
       }
-    } else target = initial.rows.find(row => row.connection_id === guid(request.connection_id));
+    } else {
+      stage = 'find_card';
+      target = initial.rows.find(row => row.connection_id === guid(request.connection_id));
+    }
     if (!target) throw Error('KAFKA_NOT_FOUND');
     if (request.create_via !== 'drag') await until('target', target.connection_id);
 
@@ -230,6 +252,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     }
     if (request.create_via === 'drag') await workspace('wizard');
     else await open();
+    stage = 'read_settings';
     const settings = await until('snapshot', 'initial');
     if (action === 'read') {
       await close();
@@ -249,6 +272,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
       return;
     }
 
+    stage = 'edit_settings';
     const draft = await configure(settings);
     if (applying) {
       await gesture('apply', undefined, { arm: 'apply', mutation: true });
@@ -288,6 +312,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
       });
     }
     await open();
+    stage = 'verify_settings';
     const verified = await until('snapshot', applying ? 'applied' : 'discarded');
     await close();
     if (!applying && !deactivated && (await current()).status !== target.status) throw Error('KAFKA_UNCONFIRMED');
@@ -299,14 +324,17 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
 
   try {
     await execute();
+    stage = 'verify_card';
     row = await current();
     if (deactivated && action !== 'connect' && row.status === 'on') throw Error('KAFKA_UNCONFIRMED');
   } catch (error) {
+    trace.push({ event: 'kafka_primary_failure', stage });
     const codes = ['KAFKA_CAPACITY', 'KAFKA_NOT_FOUND', 'KAFKA_ACTIVE_CARD', 'KAFKA_SASL_INCOMPLETE',
       'KAFKA_BROKERS_REQUIRED', 'KAFKA_PROPERTY_INDEX', 'KAFKA_PROPERTY_BLOCKED', 'KAFKA_STUDIO_REJECTED'];
     failure = codes.includes(error.message) ? error.message : effect ? 'KAFKA_UNCONFIRMED' : 'KAFKA_EDIT_UNAVAILABLE';
   } finally {
     restoring = true;
+    let recoveryStage = 'resolve_dialogs';
     try {
       if (browser) {
         if (!resultAnswered && await read('resultOK')) await acknowledgeResult();
@@ -314,15 +342,28 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
         if (await read('deactivateNo')) await gesture('deactivateNo');
         if (await read('gridClearNo')) await gesture('gridClearNo');
         if (filePending && await read('fileCancel')) await gesture('fileCancel');
-        if (await read('where') === 'wizard') await close();
-        if (await read('where') === 'list') await toModule();
-        if (await read('where') === 'module') {
+        recoveryStage = 'recognize_screen';
+        let screen = await wait(() => read('where'));
+        if (screen === 'wizard') {
+          recoveryStage = 'close_wizard';
+          await close();
+          screen = 'list';
+        }
+        if (screen === 'list') {
+          recoveryStage = 'return_to_module';
+          await toModule();
+          screen = 'module';
+        }
+        recoveryStage = 'return_to_scenario';
+        if (screen === 'module') {
           await gesture('tile', task.workflowRef.navigation_path.at(-1).label, { method: 'dblclick' });
         }
         await workspace('scenario');
         clean = true;
+        trace.push({ event: 'kafka_recovery_confirmed', stage: 'scenario' });
       }
     } catch {
+      trace.push({ event: 'kafka_recovery_failure', stage: recoveryStage });
       failure ??= 'KAFKA_UNCONFIRMED';
     }
     try { await browser?.dispose(); } catch {}
@@ -330,7 +371,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
   return receipt(task, {
     actionKey: 'connection.kafka',
     status: !clean || (failure && effect) ? 'AMBIGUOUS' : failure ? 'NOT_APPLIED' : 'SUCCEEDED',
-    effectPossible: effect || !clean, cleanupComplete: clean, code: failure,
+    effectPossible: effect || !clean, cleanupComplete: clean, code: failure, trace,
     output: clean && !failure ? { ...output, document_id, workflow_id, action, connection_id: row.connection_id,
       status: row.status, connected: row.status === 'on', ...(deactivated ? { deactivated_for_edit: true } : {}) } : {},
   });
