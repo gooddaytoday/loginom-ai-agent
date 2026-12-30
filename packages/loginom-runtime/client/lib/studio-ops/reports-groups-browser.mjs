@@ -269,9 +269,9 @@ export async function runReports(page, task, runtime, poll, evaluate, surface, r
   let message;
   try {
     const prepared = await wait('bind', {}, 'the prepared scenario without a foreign mask, loading indicator, dialog or menu');
-    restoreNavigator = prepared.navigatorOpen;
-    if (restoreNavigator) {
+    if (prepared.navigatorOpen) {
       await read('navigator', {open: false, toggle: true});
+      restoreNavigator = true;
       await waitNavigator(false);
     }
     attemptedNavigation = true;

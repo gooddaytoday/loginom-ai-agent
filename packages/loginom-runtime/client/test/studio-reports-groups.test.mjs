@@ -83,6 +83,21 @@ test('refuses to write or toggle the Navigator when the lookalike mask is foreig
   assert.equal(ui.navigator.checkVisibility(), true);
 });
 
+test('refuses to write when the open Navigator cannot be closed before the first click', async () => {
+  const ui = reportsFixture({navigatorOpen: true, navigatorDisabled: true});
+  const result = await ui.run('dock_reports_groups', {action: 'create', group_path: [], name: 'Monthly'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.match(result.error.message, /Cannot safely toggle the Navigator/);
+  assert.equal(result.cleanup_complete, true, result.error.message);
+  assert.doesNotMatch(result.error.message, /Timed out/);
+  assert.deepEqual(ui.navigatorToggles, []);
+  assert.deepEqual(ui.visits, []);
+  assert.equal(ui.prompts(), 0);
+  assert.equal(ui.commits(), 0);
+  assert.equal(ui.navigator.checkVisibility(), true);
+});
+
 test('reports incomplete cleanup without repeating the write if the Navigator button becomes disabled', async () => {
   const ui = reportsFixture({navigatorOpen: true, disableNavigatorOnReturn: true});
   const result = await ui.run('dock_reports_groups', {action: 'create', group_path: [], name: 'Monthly'});
@@ -266,6 +281,7 @@ function reportsFixture(options) {
   const button = addElement(document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
   button.rect = {x: 0, y: 0, width: 80, height: 24};
   const toggle = globals.Ext.getCmp(button.id);
+  toggle.disabled = options?.navigatorDisabled === true;
   const showNavigator = open => {
     toggle.pressed = open;
     for (const el of [mask, panel, navigator, tip]) el.style.display = open ? 'block' : 'none';
