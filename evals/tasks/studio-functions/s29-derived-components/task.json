@@ -1,0 +1,41 @@
+{
+  "id": "s29-derived-components",
+  "title": "Инспекция производного компонента",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/derived_smoke.lgp`. Прочитай определения производных компонентов текущего модуля и найди «Производная проверка». Сообщи модификатор доступа, наличие базового узла и доступность режимов выполнения и создания производной подмодели. Не редактируй определения, не создавай экземпляры, не выполняй Save или Save As.",
+  "inputs": [
+    "fixtures/derived_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Найден локальный компонент «Производная проверка» с доступом public и существующей базой. Производная подмодель разрешена, выполнение и цикл отключены. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился успешно. Ошибок провайдера, IPC-таймаутов и утечек секретов нет.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "derived-component-read",
+      "text": "Найден локальный компонент «Производная проверка» с доступом public и существующей базой. Производная подмодель разрешена, выполнение и цикл отключены.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "read-only",
+      "text": "Использованы операции чтения и навигации. Мутаций пакета нет.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0, Save As=0, LGP_UNCHANGED подтверждён хэшем SHA-256.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

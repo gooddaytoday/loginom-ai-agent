@@ -1,0 +1,20 @@
+{
+  "id": "s43-visualizer-table-detail",
+  "title": "Инспекция детализации и размещения таблицы в отчётах",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/table_detail.lgp`. Если выход «Большой выборки» не активен, выполни только этот импортёр в памяти командой «Выполнить узел». Для этого разрешено чтение `/qa_designer/inputs/table_detail_sales.csv`. На активном выходе проверь существующую таблицу «Детали продаж». Прочитай состояние панели детализации, число строк и отображаемые поля, если панель открыта. Проверь, размещена ли эта таблица в разделе отчётов. Сообщи результаты отдельно. Не меняй узлы, связи и настройки таблицы. Не сохраняй пакет и не используй «Сохранить как».",
+  "inputs": ["fixtures/table_detail.lgp", "fixtures/table_detail_sales.csv"],
+  "spec": "prompt.md",
+  "expected_output": "Прочитано состояние панели детализации для четырёх строк. Studio подтверждает отсутствие размещения таблицы в отчётах. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {"id": "table-detail", "text": "Подтверждено состояние панели детализации существующей таблицы.", "required": true, "axis": "result"},
+    {"id": "table-reports", "text": "Проверено размещение этой таблицы в отчётах.", "required": true, "axis": "result"},
+    {"id": "read-only", "text": "Весь журнал ограничен чтением, навигацией и активацией импортёра «Большая выборка» перед чтением таблицы.", "required": true, "axis": "structure"},
+    {"id": "no-save", "text": "Save=0, Save As=0, исходные файлы не изменились.", "required": true, "axis": "result"},
+    {"id": "clean-run", "text": "CLI завершился без ошибок провайдера, IPC-таймаутов и утечек секретов.", "required": true, "axis": "report"}
+  ]
+}

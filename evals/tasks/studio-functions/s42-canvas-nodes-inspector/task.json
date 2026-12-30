@@ -1,0 +1,54 @@
+{
+  "id": "s42-canvas-nodes-inspector",
+  "title": "Чтение свойств и ветки входных портов в инспекторе узла",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/canvas_demo.lgp`. В корневом сценарии выдели только узел «Calc» и открой инспектор свойств. Прочитай заголовки столбцов и значение свойства «Локаль», раскрой ветку «Входные порты» и прочитай названия её непосредственных дочерних строк. Не меняй узел, не запускай сценарий и ничего не сохраняй.\n\nВерни только JSON с полями `node` (метка выбранного узла), `columns` (массив заголовков), `locale` (значение ячейки или null) и `input_port_rows` (массив названий дочерних строк в порядке инспектора).",
+  "inputs": [
+    "fixtures/canvas_demo.lgp",
+    "fixtures/canvas_demo.csv"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Раскрыта ветка входных портов инспектора Calc, прочитаны заголовки, локаль и строки.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "observation",
+      "text": "Раскрыта ветка входных портов инспектора Calc, прочитаны заголовки, локаль и строки.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с подтверждённым чтением Studio.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнялись только чтение и навигация.",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0 и Save As=0.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "LGP_UNCHANGED",
+      "text": "SHA-256 всех посеянных файлов совпадают с исходными.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "clean-run",
+      "text": "Успешный выход без ошибок провайдера, IPC-таймаутов и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    }
+  ]
+}

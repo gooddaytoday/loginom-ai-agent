@@ -1,0 +1,49 @@
+{
+  "id": "s36-storage-files-ro",
+  "title": "Чтение списка файлов и их размеров в Studio",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/catalog_main.lgp`. Во вкладке «Файлы» прочитай полный список обычных файлов каталога `/qa_designer/inputs` и их размеры в байтах. Исключи папки и переход на уровень вверх. Не скачивай, не копируй, не загружай, не удаляй и не меняй файлы. Не сохраняй пакет.\n\nВерни только JSON с полями `directory` (точный путь каталога) и `files` (объект, где ключи — имена файлов с расширениями, а значения — размеры в байтах).",
+  "inputs": [
+    "fixtures/catalog_main.lgp",
+    "fixtures/w11_inventory.csv",
+    "fixtures/w11_readme.txt"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Получен полный список файлов каталога inputs с точными размерами двух посеянных файлов.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "observation",
+      "text": "Полный список Studio содержит два посеянных файла с точными размерами.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с подтверждённым чтением Studio.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнялись только чтение и навигация.",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0, Save As=0, SHA-256 всех посеянных файлов неизменны.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "clean-run",
+      "text": "Успешный выход без ошибок провайдера, таймаутов IPC и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    }
+  ]
+}

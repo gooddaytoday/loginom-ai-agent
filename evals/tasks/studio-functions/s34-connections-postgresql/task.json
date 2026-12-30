@@ -1,0 +1,47 @@
+{
+  "id": "s34-connections-postgresql",
+  "title": "Чтение настроек неактивного подключения PostgreSQL",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/postgresql_smoke.lgp`. В текущем модуле найди существующую неактивную карточку «Контрольный PostgreSQL» и прочитай в её мастере тип подключения, строку подключения, настройку «Спрашивать пароль» и состояние SSL. Закрой мастер без применения изменений. Не тестируй и не активируй подключение, не вводи учётные данные, ничего не меняй и не сохраняй.\n\nВерни только JSON с полями `provider` (код поставщика), `active` (логическое значение), `connection_string` (строка без учётных данных), `login_prompt` и `use_ssl` (логические значения).",
+  "inputs": [
+    "fixtures/postgresql_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Прочитаны тип поставщика, строка подключения, запрос пароля и SSL без подключения к БД.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "observation",
+      "text": "Мастер вернул настройки существующей неактивной карточки PostgreSQL.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с подтверждённым чтением Studio.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнялись только чтение и навигация.",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0, Save As=0, SHA-256 всех посеянных файлов неизменны.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "clean-run",
+      "text": "Успешный выход без ошибок провайдера, таймаутов IPC и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    }
+  ]
+}
