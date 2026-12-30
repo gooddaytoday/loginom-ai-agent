@@ -178,8 +178,9 @@ function inspectNode(rt, task, state, nodes) {
   const confirmedTags = new Set(tid ? [tid] : []);
   const iconName = elements => {
     const images = elements.flatMap(element => rt.all('image', element));
-    if (images.length !== 1) return '';
-    const [image] = images;
+    return images.length === 1 ? imageName(images[0]) : '';
+  };
+  const imageName = image => {
     const href = image.getAttribute('href');
     const xlinkHref = image.getAttribute('xlink:href');
     if (href && xlinkHref && href !== xlinkHref) return '';
@@ -221,14 +222,18 @@ function inspectNode(rt, task, state, nodes) {
       : kind === 'Order' ? 'Output_Order'
       : kind && Number.isInteger(index) && index >= 0 ? 'Output_' + kind + '-' + index : null;
     const fullTag = marker || (tid && tid + ';' + port);
-    if (!port || otherBodies.has(element) || (!domTid && !portExposed(socket, element, nativeOutputs)) || outputs.has(port) ||
-        (fullTag && hasDuplicate(fullTag, element, body => isBodyPortCollision(fullTag, body, element)))) {
+    const hit = domTid ? null : portHit(socket, element, nativeOutputs);
+    const exposed = element.contains(hit);
+    const image = !exposed && confirmedOutputImage(hit, socket, element, nativeTid) ? hit : null;
+    if (!port || otherBodies.has(element) || (!domTid && !exposed && !image) || outputs.has(port) ||
+        (fullTag && hasDuplicate(fullTag, element, body => isBodyPortCollision(fullTag, body, element), image))) {
       return {error:{code:'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED',
         message:'A visible output could not be matched to a unique port and index. Uncover the node and its outputs on the active graph, then retry with a fresh operation ID.'}};
     }
     if (tag) confirmedTags.add(tag[1]);
-    const status = signal?.[2];
-    outputs.set(port, status ?? (icon === 'orderport_inactive.svg' ? 'inactive' : 'unknown'));
+    const observedIcon = image ? imageName(image) : icon;
+    const status = image ? outputSignal(observedIcon)?.[2] : signal?.[2];
+    outputs.set(port, status ?? (observedIcon === 'orderport_inactive.svg' ? 'inactive' : 'unknown'));
   }
 
   const [controlTag] = confirmedTags;
@@ -270,8 +275,8 @@ function inspectNode(rt, task, state, nodes) {
       (tag[3] === undefined || socket.FPortIndex === undefined || Number(tag[3]) === socket.FPortIndex));
   }
 
-  function hasDuplicate(tag, element, isOtherRole) {
-    const matches = rt.exact(tag, canvas).filter(match => match !== element);
+  function hasDuplicate(tag, element, isOtherRole, confirmedImage = null) {
+    const matches = rt.exact(tag, canvas).filter(match => match !== element && match !== confirmedImage);
     return matches.length > 1 || (matches.length === 1 && !isOtherRole(matches[0]));
   }
 
@@ -310,7 +315,7 @@ function inspectNode(rt, task, state, nodes) {
     if (!ownerPorts.includes(socket) || socket.FType !== 1 || socket.parent !== owner || cell?.parent !== owner.FCell ||
         drawingOf(cell) !== port || (dom || native) !== tag || (dom && native && dom !== native)) return false;
     return matchesPortTag(socket, parsed, outputKind(socket, outputSignal(iconName([port])))) &&
-      portExposed(socket, port, ownerPorts);
+      port.contains(portHit(socket, port, ownerPorts));
   }
 
   function hitAt(x, y) {
@@ -320,14 +325,28 @@ function inspectNode(rt, task, state, nodes) {
     return {hit, cell:graph.getCellAt(x - frame.x + (canvas.scrollLeft ?? 0), y - frame.y + (canvas.scrollTop ?? 0))};
   }
 
-  function portExposed(socket, element, ports) {
+  function portHit(socket, element, ports) {
     if (!socket.FGuid || !socket.data || !Number.isInteger(socket.FSubType) ||
         ports.some(other => other !== socket && (other.FGuid === socket.FGuid ||
-          other.FCell === socket.FCell || drawingOf(other.FCell) === element))) return false;
+          other.FCell === socket.FCell || drawingOf(other.FCell) === element))) return null;
     const {x, y, width, height} = element.getBoundingClientRect();
-    if (width <= 0 || height <= 0) return false;
+    if (width <= 0 || height <= 0) return null;
     const {hit, cell} = hitAt(x + width / 2, y + height / 2);
-    return cell === socket.FCell && element.contains(hit);
+    return cell === socket.FCell ? hit : null;
+  }
+
+  function confirmedOutputImage(hit, socket, element, tag) {
+    if (!tid || !tag || hit?.namespaceURI !== 'http://www.w3.org/2000/svg' || !hit.matches('image') ||
+        hit.getAttribute('data-tid') !== tag || !rt.visible(hit) || otherTags.has(tag)) return false;
+    // The preview layer can share the native port tag, but no other graph drawing can claim it.
+    return !nodes.some(owner => owner.FCell === socket.FCell || drawingOf(owner.FCell)?.contains(hit) ||
+      nodeOutputs(owner).some(other => {
+        if (owner === node && other === socket) return false;
+        const otherDrawing = drawingOf(other.FCell);
+        return other.FCell === socket.FCell || other.FGuid === socket.FGuid || otherDrawing === element ||
+          otherDrawing?.contains(hit) || otherDrawing?.getAttribute('data-tid') === tag ||
+          nativeTag(other.FCell) === tag;
+      }));
   }
 
   function nodeExposed(bodyCell = nodeCell, element = drawing, tag = tid, matchesTag = ownsTag) {

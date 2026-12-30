@@ -215,9 +215,106 @@ function outputCollision(label = 'a;b;c;Output_Data-0') {
   const first = f.addNode('node-a', 'a;b;c', 100, '#39b54a');
   const second = f.addNode('node-b', label, 260, '#ff0000');
   const output = first.icon('Output_Data-0', 'output_table_active');
-  second.icon('Output_Data-0', 'output_table_warning');
-  return {f, first, second, output};
+  const secondOutput = second.icon('Output_Data-0', 'output_table_warning');
+  return {f, first, second, output, secondOutput};
 }
+
+function outputAfterPreview({f, secondOutput}) {
+  const {group, icon, port} = secondOutput;
+  const tag = group.getAttribute('data-tid');
+  delete group.attrs['data-tid'];
+  icon.setAttribute('href', '/assets/output_table_hover.svg');
+  const image = f.addElement(f.canvas, 'image', {tid:tag, attrs:{href:'/assets/output_table_hover.svg'}});
+  image.namespaceURI = 'http://www.w3.org/2000/svg';
+  image.rect = {...group.rect};
+  const diagram = f.controller.FController.FDiagram;
+  diagram.TestIdentifier = {GetId:cell => cell === port.FCell ? tag : null};
+  const getCellAt = f.graph.getCellAt;
+  f.graph.getCellAt = (x, y) => {
+    const {x:left, y:top, width, height} = group.rect;
+    const canvasX = x + f.canvas.rect.x;
+    const canvasY = y + f.canvas.rect.y;
+    if (canvasX >= left && canvasX < left + width && canvasY >= top && canvasY < top + height) return port.FCell;
+    return getCellAt(x, y);
+  };
+  return {image, tag};
+}
+
+test('reads the selected output beneath its separate SVG image after preview', async () => {
+  const pair = outputCollision();
+  const {f, second, output, secondOutput} = pair;
+  output.icon.setAttribute('href', '/assets/output_table_warning.svg');
+  secondOutput.icon.setAttribute('href', '/assets/output_table_active.svg');
+  second.border.setAttribute('stroke', '#71b1e4');
+  const selection = [second.node.FCell, secondOutput.port.FCell];
+  f.select(selection);
+  f.document.activeElement = f.canvas;
+  const neighbor = await f.run({node_id:'node-a'});
+  assert.equal(neighbor.status, 'SUCCEEDED', JSON.stringify(neighbor.error));
+  assert.deepEqual(neighbor.output.target.outputs, [{port:'Output_Data-0', state:'warning'}]);
+  const before = await f.run({node_id:'node-b'});
+  assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before.error));
+  assert.deepEqual(before.output.target.outputs, [{port:'Output_Data-0', state:'active'}]);
+
+  outputAfterPreview(pair);
+  const after = await f.run({node_id:'node-b'});
+  assert.equal(after.status, 'SUCCEEDED', JSON.stringify(after.error));
+  assert.deepEqual(after.output.target, {node_id:'node-b', border:'selected', execution:'unknown',
+    stop_visible:false, status_icon_visible:false, outputs:[{port:'Output_Data-0', state:'unknown'}]});
+  assert.deepEqual(after.output.selection, {cell_count:2, node_ids:['node-b']});
+  assert.equal(after.effect_possible, false);
+  assert.equal(after.output.package_saved, false);
+  assert.equal(f.graph.getSelectionCells(), selection);
+  assert.equal(f.document.activeElement, f.canvas);
+
+  // The hover image is still on top when a stale active icon is underneath.
+  secondOutput.icon.setAttribute('href', '/assets/output_table_active.svg');
+  const stale = await f.run({node_id:'node-b'});
+  assert.equal(stale.status, 'SUCCEEDED', JSON.stringify(stale.error));
+  assert.deepEqual(stale.output.target, after.output.target);
+});
+
+test('refuses a separate preview image with conflicting port evidence', async t => {
+  for (const [problem, change] of [
+    ['foreign output tag', ({first, image}) => {
+      const {group} = first.icon('Output_Data-1', 'output_table_active', 170);
+      image.setAttribute('data-tid', group.getAttribute('data-tid'));
+    }],
+    ['foreign graph cell', ({f, output, secondOutput}) => {
+      const getCellAt = f.graph.getCellAt;
+      f.graph.getCellAt = (x, y) => {
+        const cell = getCellAt(x, y);
+        return cell === secondOutput.port.FCell ? output.port.FCell : cell;
+      };
+    }],
+    ['missing native tag', ({f}) => { delete f.controller.FController.FDiagram.TestIdentifier; }],
+    ['unknown image namespace', ({image}) => { image.namespaceURI = 'http://www.w3.org/1999/xhtml'; }],
+    ['second real output', ({second}) => second.icon('Output_Data-0', 'output_table_error', 170)],
+    ['unclaimed duplicate tag', ({f, image, tag}) => {
+      const duplicate = f.addElement(f.canvas, 'g', {tid:tag});
+      duplicate.rect = {...image.rect, y:170};
+    }],
+    ['conflicting native tag from another port', ({f, first, tag}) => {
+      const {port} = first.icon('Output_Data-1', 'output_table_active', 170);
+      const identifier = f.controller.FController.FDiagram.TestIdentifier;
+      const getId = identifier.GetId;
+      identifier.GetId = cell => cell === port.FCell ? tag : getId(cell);
+    }],
+    ['conflicting tag from another node', ({f, tag}) => {
+      f.addNode('node-c', tag.slice((f.prefix + ';Graph;').length), 460, '#9a9faf');
+    }],
+    ['ambiguous output owner', ({first, secondOutput}) => {
+      first.node.FPorts[1].FCollection.push(secondOutput.port);
+    }],
+  ]) {
+    await t.test(problem, async () => {
+      const pair = outputCollision();
+      const layer = outputAfterPreview(pair);
+      change({...pair, ...layer});
+      await assertCollisionRefused(pair.f, 'node-b', 'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED');
+    });
+  }
+});
 
 test('reads each node when a body and another node’s output share a tag', async t => {
   for (const [node_id, border, execution, state] of [
