@@ -24,7 +24,8 @@ function graphFixture(options = {}) {
     FNodes: {FCollection: nodes},
     FmxGraph: {container: canvas, view: {getState: cell => labels.get(cell)}},
   };
-  const button = f.addElement(body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnPackagesMenu', ext: {}});
+  const button = f.addElement(body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnPackagesMenu', ext: {pressed: false}});
+  const buttonComponent = f.components.get(button.id);
   button.rect = {x: 300, y: 20, width: 120, height: 28};
   const addControl = (root, name, disabled) => {
     const control = f.addElement(root, 'button', {
@@ -45,10 +46,21 @@ function graphFixture(options = {}) {
     addControl(menu, 'btnSaveAsPackage', false);
     return menu;
   };
-  button.click = () => {
+  let ownedMenu;
+  buttonComponent.toggle = pressed => {
+    if (buttonComponent.pressed === pressed) return;
+    buttonComponent.pressed = pressed;
+    if (!pressed) {
+      button.classList.remove('x-btn-pressed');
+      if (ownedMenu?.isConnected) f.components.get(ownedMenu.id).hide();
+      return;
+    }
+    button.classList.add('x-btn-pressed');
     events.push('open menu');
-    return openMenu();
+    ownedMenu = openMenu();
+    return ownedMenu;
   };
+  button.click = () => buttonComponent.toggle(!buttonComponent.pressed);
   const addLabel = (label, {hidden = false, delayed = false, renderedText} = {}) => {
     const cell = {};
     nodes.push({FLabel: {FRawValue: label, FCell: cell}});
@@ -81,7 +93,7 @@ function graphFixture(options = {}) {
       document_id: 'doc-1', workflow_id: 'wf-1', operation_id: 'graph-check', ...parameters,
     }).catch(error => runtime.requestFailure(error));
   };
-  return {...f, body, canvas, button, events, addLabel, openMenu, run};
+  return {...f, body, canvas, button, buttonComponent, events, addLabel, openMenu, run};
 }
 
 test('reads the active saved reader graph and both native menu states without clicking either write control', async () => {
@@ -148,11 +160,38 @@ test('distinguishes rendered line breaks from a single line and preserves repeat
   });
 });
 
+test('restores the Packages toggle between two checks of the same multiline label', async () => {
+  const f = graphFixture();
+  const group = f.addLabel('AB');
+  const foreignObject = f.addElement(group, 'foreignObject');
+  const html = f.addElement(foreignObject, 'div', {text: 'AB'});
+  f.addElement(html, 'br');
+  html.innerText = 'A\nB';
+  const menuState = () => ({
+    pressed: f.buttonComponent.pressed,
+    pressedClass: f.button.classList.contains('x-btn-pressed'),
+    open: Boolean(f.document.querySelectorAll(`[data-tid="${menuTid}"]`).length),
+  });
+  const closed = {pressed: false, pressedClass: false, open: false};
+
+  const same = await f.run({operation_id: 'multiline-label', expected_labels: ['A\nB']});
+  const afterFirst = menuState();
+  const different = await f.run({operation_id: 'single-line-label', expected_labels: ['AB']});
+
+  assert.equal(same.status, 'SUCCEEDED', same.error?.message);
+  assert.deepEqual(same.output.comparison, {matches: true, missing_labels: [], extra_labels: []});
+  assert.deepEqual(afterFirst, closed);
+  assert.equal(different.status, 'SUCCEEDED', different.error?.message);
+  assert.deepEqual(different.output.comparison, {matches: false, missing_labels: ['AB'], extra_labels: ['A\nB']});
+  assert.deepEqual(menuState(), closed);
+});
+
 test('waits for native labels to render after its menu closes and accepts a ready empty draft', async () => {
   const f = graphFixture();
   const render = f.addLabel('Late label', {delayed: true});
   const click = f.button.click;
   f.button.click = () => {
+    if (f.buttonComponent.pressed) return click();
     const menu = click();
     const component = f.components.get(menu.id);
     const hide = component.hide;
@@ -204,6 +243,7 @@ test('refuses a tab change observed while the Packages menu opens and closes its
   const click = f.button.click;
   const foreignTab = f.addElement(f.body, 'div', {tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2', className: 'x-tab'});
   f.button.click = () => {
+    if (f.buttonComponent.pressed) return click();
     f.tab.classList.remove('x-tab-active');
     foreignTab.classList.add('x-tab-active');
     workspace.getActiveTab = () => ({tab: {el: {dom: foreignTab}}});
@@ -292,6 +332,28 @@ test('refuses a pre-existing dialog or Packages menu without interacting with it
   assert.deepEqual(f.events, []);
 });
 
+test('refuses to click a Packages button that is already pressed while its menu is hidden', async () => {
+  for (const nativePressed of [true, false]) {
+    const f = graphFixture();
+    f.buttonComponent.pressed = nativePressed;
+    if (!nativePressed) f.button.classList.add('x-btn-pressed');
+    let clicks = 0;
+    const click = f.button.click;
+    f.button.click = () => {
+      clicks++;
+      return click();
+    };
+
+    const result = await f.run();
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(clicks, 0);
+    assert.equal(result.error.code, 'COLLABORATION_GRAPH_UI_BLOCKED');
+    assert.match(result.error.message, /Release the Packages button in Studio/);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(result.effect_possible, false);
+  }
+});
+
 test('allows a new observation after the Packages button fails to open a menu', async () => {
   const f = graphFixture();
   const click = f.button.click;
@@ -308,11 +370,66 @@ test('allows a new observation after the Packages button fails to open a menu', 
   assert.deepEqual(f.events, ['attempt to open menu', 'open menu', 'close menu']);
 });
 
+test('closes the owned menu through the native toggle when its backdrop covers the Packages button', async () => {
+  const f = graphFixture();
+  const click = f.button.click;
+  let backdrop;
+  f.button.click = () => {
+    assert.equal(f.buttonComponent.pressed, false, 'The backdrop blocks the second click');
+    const menu = click();
+    backdrop = f.addElement(f.body, 'div', {className: 'x-mask'});
+    backdrop.rect = f.button.rect;
+    const component = f.components.get(menu.id);
+    component.zIndexManager = {getActive: () => component, mask: {dom: backdrop}};
+    const hide = component.hide;
+    component.hide = () => {
+      hide();
+      backdrop.remove();
+    };
+  };
+
+  const result = await f.run();
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.buttonComponent.pressed, false);
+  assert.equal(backdrop.isConnected, false);
+  assert.deepEqual(f.events, ['open menu', 'close menu']);
+});
+
+test('reports incomplete cleanup if the Packages button stays pressed with no menu', async () => {
+  for (const opened of [true, false]) {
+    const f = graphFixture();
+    const click = f.button.click;
+    let menu;
+    f.button.click = () => {
+      if (!opened) {
+        f.buttonComponent.pressed = true;
+        return;
+      }
+      if (f.buttonComponent.pressed) {
+        f.components.get(menu.id).hide();
+        return;
+      }
+      menu = click();
+    };
+
+    const result = await f.run();
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, 'COLLABORATION_GRAPH_MENU_NOT_CLOSED');
+    assert.match(result.error.message, /release the Packages button in Studio/);
+    assert.equal(result.cleanup_complete, false);
+    assert.equal(result.effect_possible, false);
+    assert.equal(f.buttonComponent.pressed, true);
+    assert.equal(menu?.isConnected ?? false, false);
+  }
+});
+
 test('waits for the original canvas to become visible again after the owned menu closes', async () => {
   const f = graphFixture();
   f.addLabel('Original');
   const click = f.button.click;
   f.button.click = () => {
+    if (f.buttonComponent.pressed) return click();
     const menu = click();
     f.canvas.style.visibility = 'hidden';
     const component = f.components.get(menu.id);

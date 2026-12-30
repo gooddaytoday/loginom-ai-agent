@@ -13,6 +13,7 @@ export async function graphCheckInStudio(rt, task, poll) {
   const canvasTid = formTid + ';cmpDiagram';
   const tid = element => element.getAttribute('data-tid');
   const shown = el => rt.visible(el) && !el.closest('.x-hidden-offsets');
+  const pressed = (el, component) => component?.pressed === true || el?.classList.contains('x-btn-pressed') === true;
   const menu = () => rt.one(rt.exact(menuTid).filter(shown), 'Studio package menu');
   const refuse = (code, message) => {
     throw Object.assign(Error(message), {graphCheckCode: 'COLLABORATION_GRAPH_' + code});
@@ -93,6 +94,9 @@ export async function graphCheckInStudio(rt, task, poll) {
 
     const trigger = rt.one(rt.exact('MF;cntMain;tlbMainToolbar;btnPackagesMenu'), 'Studio package menu button');
     const triggerComponent = rt.native(trigger);
+    if (pressed(trigger, triggerComponent)) {
+      refuse('UI_BLOCKED', 'The Packages button is already pressed. Release the Packages button in Studio and retry with a new operation ID.');
+    }
     if (!triggerComponent || triggerComponent.isDisabled?.() === true || !rt.hitPoint(trigger)) {
       refuse('MENU_UNAVAILABLE', 'The Studio Packages button is unavailable. Make it visible and retry.');
     }
@@ -132,23 +136,22 @@ export async function graphCheckInStudio(rt, task, poll) {
         return typeof saveDisabled === 'boolean' && typeof saveAsDisabled === 'boolean'
           ? [!saveDisabled, !saveAsDisabled] : null;
       }, 'CONTROLS_UNAVAILABLE', 'Studio did not expose both Save controls. Open the scenario fully and retry.');
-    } catch (error) {
-      if (!root && error.graphCheckCode === 'COLLABORATION_GRAPH_MENU_UNAVAILABLE'
-        && !targetFailure && !menu() && clear(target())) cleanupComplete = true;
-      throw error;
     } finally {
-      if (root) {
-        if (shown(root) && menuComponent && rt.native(root) === menuComponent
-          && typeof menuComponent.hide === 'function') {
-          backdrop ??= menuBackdrop(menuComponent);
-          menuComponent.hide();
+      if (shown(root) && menu() === root && menuComponent && rt.native(root) === menuComponent) {
+        backdrop ??= menuBackdrop(menuComponent);
+        const sameTrigger = rt.native(trigger) === triggerComponent;
+        if (sameTrigger && triggerComponent.pressed === true && rt.hitPoint(trigger)) {
+          trigger.click();
+        } else {
+          if (sameTrigger && pressed(trigger, triggerComponent)) triggerComponent.toggle?.(false);
+          if (shown(root) && !pressed(trigger, triggerComponent)) menuComponent.hide?.();
         }
-        await wait(() => {
-          watchTarget();
-          return !shown(root) && !shown(backdrop);
-        }, 'MENU_NOT_CLOSED', 'The inspected Packages menu is still open. Close it in Studio before retrying.');
-        cleanupComplete = true;
       }
+      await wait(() => {
+        watchTarget();
+        return !shown(root) && !shown(backdrop) && !pressed(trigger, triggerComponent);
+      }, 'MENU_NOT_CLOSED', 'The Packages menu, its backdrop or its button did not reset. Close the menu and release the Packages button in Studio before retrying.');
+      cleanupComplete = Boolean(root) || (!targetFailure && !menu() && clear(target()));
     }
 
     if (targetFailure) throw targetFailure;
