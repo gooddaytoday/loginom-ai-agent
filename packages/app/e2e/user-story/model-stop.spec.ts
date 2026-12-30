@@ -492,6 +492,8 @@ test("keeps an unidentified limit through failed lookups and a reload", async ({
   await expect(dialog.locator('[data-option-key="opencode:free-test"]')).not.toContainText("лимит")
   await page.keyboard.press("Escape")
   await expect(dialog).toHaveCount(0)
+  // A closed picker gives the focus back to its button a moment later, and Enter there would open it again.
+  await expect(page.locator('[data-action="composer-model"]')).toBeFocused()
   await view.editor.press("Enter")
   await expect.poll(() => prompts).toEqual([draft])
 })

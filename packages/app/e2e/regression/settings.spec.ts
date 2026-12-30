@@ -5127,7 +5127,8 @@ test("providers: a device code names the page that asks for it", async ({ page, 
 
   await openSettingsSection(settings, "Providers")
   await settings
-    .locator(".settings-provider-row", { hasText: "OpenAI" })
+    // The row of a custom server names OpenAI too.
+    .locator(".settings-provider-row", { has: page.getByText("OpenAI", { exact: true }) })
     .getByRole("button", { name: "Connect", exact: true })
     .click()
   await page.getByRole("dialog").getByRole("button", { name: "Device code", exact: true }).click()
