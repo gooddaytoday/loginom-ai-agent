@@ -95,11 +95,14 @@ def journal_receipt(call):
 
 def has_save_evidence(call):
     receipt = journal_receipt(call)
-    if call["short_tool"] == "dock_operation_inspect":
+    tool = call["short_tool"]
+    if tool == "dock_operation_inspect":
         outcome = obj(obj(receipt.get("output")).get("outcome"))
-        if outcome.get("action_key") in ("package.save", "package.save_as"):
+        if str(outcome.get("action_key")) in oc.SAVE_ACTION_KEYS:
             return True
-    return has_save_marker(receipt) or oc.count_save_calls({"tool_calls": [call]}) > 0
+    return has_save_marker(receipt) or (
+        tool != "dock_action_describe" and oc.count_save_calls({"tool_calls": [call]}) > 0
+    )
 
 
 def seed_hashes(case_dir, fixtures, seed, inspection):

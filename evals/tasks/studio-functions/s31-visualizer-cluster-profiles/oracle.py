@@ -148,7 +148,7 @@ def has_inspected_save(call):
 
     output = outcome.get("output")
     return (
-        outcome.get("action_key") in ("package.save", "package.save_as")
+        str(outcome.get("action_key")) in oc.SAVE_ACTION_KEYS
         or (isinstance(output, dict) and has_positive_save_counter(output))
     )
 
@@ -160,7 +160,9 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
     provider_errors = oc.detect_provider_errors(events, stderr, archive_dir)
     timeouts = oc.detect_ipc_timeouts(events, stderr)
     secret_leaks = oc.detect_secret_leaks([events["raw_text"], stderr], oc.load_literal_secrets(secrets_file))
-    save_count = oc.count_save_calls(events)
+    save_count = oc.count_save_calls({"tool_calls": [
+        call for call in events["tool_calls"] if call["short_tool"] != "dock_action_describe"
+    ]})
     forbidden = sorted({call["short_tool"] for call in events["tool_calls"] if not is_read_only(call)})
     save_receipt = any(
         payload.get("package_saved") is True

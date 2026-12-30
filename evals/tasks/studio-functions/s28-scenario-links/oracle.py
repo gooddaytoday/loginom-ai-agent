@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import oracle_common as oc
+from wave9_readonly import count_saves
 
 TASK_ID = "s28-scenario-links"
 PACKAGE = "/qa_designer/packages/links_smoke.lgp"
@@ -17,6 +19,24 @@ ACTION = "workspace.observe"
 SOURCE = "e00639bb-6091-56f6-be65-2385ac3db9fc"
 TARGET = "cfb8264d-85db-58bc-80e6-ce1f9112cf4f"
 READBACK_DETAIL = "one verified table link from Source output 0 to Sorted input 0"
+ENDPOINTS = {SOURCE: "Source", TARGET: "Sorted"}
+NATIVE_PORT = re.compile(r"\b(?:Output|Input)_Data-(\d+)\b", re.IGNORECASE)
+PORT_ZERO = re.compile(r"(?<!\d,)(?<![\w.])0(?!\w|[.,]\d)")
+LINK = r"(?:(?:табличн\w+|table|tabular)\s+)?(?:связ(?:ь|и|ей)|links?|connections?)"
+LINK_NUMBER = (
+    r"(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten"
+    r"|ноль|один|одн[аоу]|дв[ае]|три|четыре|пять|шесть|семь|восемь|девять|десять)"
+)
+LINK_COUNT = re.compile(
+    rf"\b(?:(?P<before>{LINK_NUMBER})\s+{LINK}\b|{LINK}\s*[:=]\s*(?P<after>{LINK_NUMBER})\b)",
+    re.IGNORECASE,
+)
+NO_LINK = r"(?:нет|отсутств\w*|не\s+(?:было|найден\w*|обнаружен\w*|выявлен\w*))"
+NO_LINKS = re.compile(
+    rf"\b(?:no|{NO_LINK})\s+(?:ни\s+одной\s+)?{LINK}\b"
+    rf"|\b(?P<additional>(?:других|иных|дополнительных)\s+)?{LINK}\s+{NO_LINK}\b",
+    re.IGNORECASE,
+)
 
 
 def is_read_only(call):
@@ -87,7 +107,7 @@ def matches_readback(call, workspace):
         if not isinstance(label, str) or not label or node_id in endpoints:
             return False
         endpoints[node_id] = label
-    return set(endpoints) == {SOURCE, TARGET} and links == [
+    return endpoints == ENDPOINTS and links == [
         f"{prefix}{endpoints[SOURCE]}|Output_Data-0|{endpoints[TARGET]}|Input_Data-0"
     ]
 
@@ -103,6 +123,20 @@ def verified_readback(events):
     return False
 
 
+def matches_final_report(text):
+    # Strip inline Markdown markers while preserving Studio's native port names.
+    text = re.sub(r"[*`]|(?<!\w)_+|_+(?!\w)", "", text).strip()
+    if not all(re.search(rf"\b{label}\b", text, re.IGNORECASE) for label in ENDPOINTS.values()):
+        return False
+    named_ports = NATIVE_PORT.findall(text)
+    if any(port != "0" for port in named_ports) or not (named_ports or PORT_ZERO.search(text)):
+        return False
+    counts = (match.group("before") or match.group("after") for match in LINK_COUNT.finditer(text))
+    if any(count.casefold() not in ("1", "one", "один", "одна", "одно", "одну") for count in counts):
+        return False
+    return all(match.group("additional") for match in NO_LINKS.finditer(text))
+
+
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
              seed_manifest_path, exit_code, secrets_file):
     events = oc.parse_events_file(events_path)
@@ -110,12 +144,8 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
     provider_errors = oc.detect_provider_errors(events, stderr, archive_dir)
     timeouts = oc.detect_ipc_timeouts(events, stderr)
     secret_leaks = oc.detect_secret_leaks([events["raw_text"], stderr], oc.load_literal_secrets(secrets_file))
-    save_count = oc.count_save_calls(events)
+    save_count = count_saves(events["tool_calls"])
     forbidden = sorted({call["short_tool"] for call in events["tool_calls"] if not is_read_only(call)})
-    save_receipt = any(
-        any(type(output.get(key)) is int and output[key] > 0 for key in ("save", "save_as"))
-        for output in (oc.extract_receipt_payload(call["receipt"]) for call in events["tool_calls"])
-    )
 
     seed = oc.load_optional_json(seed_manifest_path)
     files = seed.get("files") if seed else None
@@ -135,9 +165,10 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
                       f"exit={exit_code}; provider_errors={len(provider_errors)}; "
                       f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
         oc.make_check(CHECK, verified_readback(events), READBACK_DETAIL),
+        oc.make_check("final-report", matches_final_report(events["final_text"]), READBACK_DETAIL),
         oc.make_check("read-only", not forbidden, f"forbidden tools: {', '.join(forbidden) or 'none'}"),
-        oc.make_check("no-save", save_count == 0 and not save_receipt and unchanged,
-                      f"Save/SaveAs calls={save_count}; positive receipt counters={save_receipt}; {hash_detail}"),
+        oc.make_check("no-save", save_count == 0 and unchanged,
+                      f"Save/SaveAs evidence={save_count}; {hash_detail}"),
     ]
     return oc.build_verdict(task_id=TASK_ID, exit_code=exit_code, checks=checks,
                             provider_errors=provider_errors, save_count=save_count, lgp_unchanged=unchanged)

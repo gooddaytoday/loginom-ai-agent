@@ -73,17 +73,18 @@ def saves(events):
     for call in events["tool_calls"]:
         receipt = obj(call["receipt"])
         payload = oc.extract_receipt_payload(receipt)
-        signals = [oc.count_save_calls({"tool_calls": [call]})]
+        describes_action = call["short_tool"] == "dock_action_describe"
+        signals = [0 if describes_action else oc.count_save_calls({"tool_calls": [call]})]
         for part in (receipt, payload):
             signals.extend([
                 int(part.get("package_saved") is True or part.get("save_completed") is True
-                    or str(part.get("action_key")) in oc.SAVE_ACTION_KEYS),
+                    or (not describes_action and str(part.get("action_key")) in oc.SAVE_ACTION_KEYS)),
                 *(part[key] for key in ("save_count", "save_as_count") if type(part.get(key)) is int),
             ])
         outputs = [payload]
         if call["short_tool"] == "dock_operation_inspect":
             outcome = obj(payload.get("outcome"))
-            if outcome.get("action_key") in ("package.save", "package.save_as"):
+            if str(outcome.get("action_key")) in oc.SAVE_ACTION_KEYS:
                 signals.append(1)
             outputs.append(obj(outcome.get("output")))
         for output in outputs:

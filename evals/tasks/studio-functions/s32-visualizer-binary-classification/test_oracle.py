@@ -117,11 +117,19 @@ class TestOracle(unittest.TestCase):
             for field in ("save", "save_as")
             for value in (0.5, 1)
         ]
-        outcomes.extend({"action_key": key} for key in ("package.save", "package.save_as"))
+        outcomes.extend({"action_key": key} for key in (
+            "package.save", "package.save_as", "package.save_checkpoint", "collaboration.save_all",
+        ))
         for position, index in TRACE_POSITIONS:
             for outcome in outcomes:
                 with self.subTest(position=position, outcome=outcome):
                     self.assert_save_rejected({"outcome": outcome}, index)
+
+    def test_accepts_save_action_description(self):
+        metadata = {"action_key": "package.save"}
+        report = self.evaluate(extra=[event("dock_action_describe", metadata, {"output": metadata})])
+        self.assertEqual(report["verdict"], "PASS", report)
+        self.assertEqual(report["save_count"], 0)
 
     def test_accepts_inspected_read_with_no_positive_numeric_save_counters(self):
         for value in (True, False, 0, -0.5, "1"):

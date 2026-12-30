@@ -90,6 +90,38 @@ class TestOracle(unittest.TestCase):
             with self.subTest(output=output):
                 self.assert_failed("no-save", extra=[tool_event("dock_operation_inspect", {}, {"output": output})])
 
+    def test_rejects_nested_save_markers(self):
+        for counters in (
+            {"save": 1}, {"save": 0.5}, {"save_as": 1}, {"save_count": 1}, {"save_as_count": 0.5},
+            {"package_saved": True}, {"save_completed": True},
+        ):
+            with self.subTest(counters=counters):
+                receipt = {"output": {"outcome": {"output": counters}}}
+                self.assert_failed("no-save", extra=[tool_event("dock_operation_inspect", {}, receipt)])
+
+    def test_rejects_inspected_save_actions(self):
+        for action_key in ("package.save_checkpoint", "collaboration.save_all"):
+            with self.subTest(action=action_key):
+                receipt = {"output": {"outcome": {
+                    "action_key": action_key, "output": {"package_ref": {"path": PACKAGE}},
+                }}}
+                self.assert_failed("no-save", extra=[tool_event("dock_operation_inspect", {}, receipt)])
+
+    def test_accepts_inspected_read_without_positive_save_markers(self):
+        receipt = {"output": {"outcome": {"output": {
+            "save": True, "save_as": 0, "save_count": -1, "save_as_count": "1",
+            "package_saved": False, "save_completed": 1,
+        }}}}
+        result = self.run_case(extra=[tool_event("dock_operation_inspect", {}, receipt)])
+        self.assertEqual(result["verdict"], "PASS", result)
+        self.assertEqual(result["save_count"], 0)
+
+    def test_accepts_save_action_description(self):
+        metadata = {"action_key": "package.save"}
+        result = self.run_case(extra=[tool_event("dock_action_describe", metadata, {"output": metadata})])
+        self.assertEqual(result["verdict"], "PASS", result)
+        self.assertEqual(result["save_count"], 0)
+
     def test_requires_successful_cli_and_provider(self):
         self.assert_failed("provider-ok", exit_code=1)
         self.assert_failed("provider-ok", extra=[{"type": "error", "error": {

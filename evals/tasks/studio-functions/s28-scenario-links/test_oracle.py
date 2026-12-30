@@ -15,6 +15,7 @@ PACKAGE = oracle.PACKAGE
 FIXTURE = Path(__file__).with_name("fixtures") / PACKAGE.rsplit("/", 1)[1]
 SCOPE = {"document_id": "doc-sample", "workflow_id": "flow-sample"}
 TAB = "MF;TF-1;ModelForm"
+FINAL_TEXT = "One table link: Source output 0 → Sorted input 0."
 
 
 def tool_event(tool, args, receipt, status="completed"):
@@ -25,7 +26,7 @@ def tool_event(tool, args, receipt, status="completed"):
 
 class TestOracle(unittest.TestCase):
     def run_case(self, *, rewrite=None, extra=(), changed=False, no_manifest=False,
-                 wrong_manifest=False, forged_hash=False, exit_code=0):
+                 wrong_manifest=False, forged_hash=False, exit_code=0, final_text=FINAL_TEXT):
         prepared = tool_event("dock_prepare", {"intent": "open_package", "package_path": PACKAGE}, {
             "prepared": True, "workspace": {
                 "status": "READY", "document_id": SCOPE["document_id"],
@@ -37,6 +38,8 @@ class TestOracle(unittest.TestCase):
         if rewrite:
             rewrite(args, receipt)
         events = [prepared, tool_event(oracle.TOOL, args, receipt), *extra]
+        if final_text is not None:
+            events.append({"type": "text", "part": {"text": final_text}})
         path = "/workdir/UserStorage" + PACKAGE
         digest = oracle.oc.sha256_file(FIXTURE)
         if forged_hash:
@@ -70,6 +73,42 @@ class TestOracle(unittest.TestCase):
         self.assertEqual(result["save_count"], 0)
         self.assertTrue(result["lgp_unchanged"])
 
+    def test_accepts_russian_markdown_report_from_live_run(self):
+        text = (
+            "Открыт пакет /qa_designer/packages/links_smoke.lgp, прочитан граф сценария модуля Smoke. "
+            "Обнаружена 1 табличная связь: | Source | 0 (Output_Data-0) | Sorted | 0 (Input_Data-0) |"
+        )
+        result = self.run_case(final_text=text)
+        self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_accepts_named_ports_and_no_additional_links(self):
+        text = "Одна связь: **Source** (`Output_Data-0`) → **Sorted** (`Input_Data-0`). Других связей нет."
+        result = self.run_case(final_text=text)
+        self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_rejects_missing_or_incomplete_final_report(self):
+        for text in (
+            None, "", "  ",
+            "Одна связь: порт 0 → Sorted (0).",
+            "Source (0) → узел на входе 0.",
+            "Source (10) → Sorted (10).",
+            "Source (0.5) → Sorted (0.5).",
+            "Source (Output_Data-1) → Sorted (Input_Data-0).",
+            "Data SourceFile (0) → Sorted (0).",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
+    def test_rejects_contradictory_link_counts(self):
+        for claim in (
+            "Обнаружено **0 табличных связей**.", "Обнаружены 2 связи.", "Связи: 2.",
+            "Связей нет.", "Нет табличных связей.", "Связи не обнаружены.", "Две связи.",
+            "Нет ни одной табличной связи.", "Ни одной связи не обнаружено.", "Связей не было.",
+            "No table links.", "Found 3 links.",
+        ):
+            with self.subTest(claim=claim):
+                self.assert_failed("final-report", final_text=f"{claim} {FINAL_TEXT}")
+
     def test_rejects_changed_lgp_without_save(self):
         self.assert_failed("no-save", changed=True)
 
@@ -89,6 +128,38 @@ class TestOracle(unittest.TestCase):
         for output in ({"save": 1}, {"save_as": 1}, {"package_saved": True}):
             with self.subTest(output=output):
                 self.assert_failed("no-save", extra=[tool_event("dock_operation_inspect", {}, {"output": output})])
+
+    def test_rejects_nested_save_markers(self):
+        for counters in (
+            {"save": 1}, {"save": 0.5}, {"save_as": 1}, {"save_count": 1}, {"save_as_count": 0.5},
+            {"package_saved": True}, {"save_completed": True},
+        ):
+            with self.subTest(counters=counters):
+                receipt = {"output": {"outcome": {"output": counters}}}
+                self.assert_failed("no-save", extra=[tool_event("dock_operation_inspect", {}, receipt)])
+
+    def test_rejects_inspected_save_actions(self):
+        for action_key in ("package.save_checkpoint", "collaboration.save_all"):
+            with self.subTest(action=action_key):
+                receipt = {"output": {"outcome": {
+                    "action_key": action_key, "output": {"package_ref": {"path": PACKAGE}},
+                }}}
+                self.assert_failed("no-save", extra=[tool_event("dock_operation_inspect", {}, receipt)])
+
+    def test_accepts_inspected_read_without_positive_save_markers(self):
+        receipt = {"output": {"outcome": {"output": {
+            "save": True, "save_as": 0, "save_count": -1, "save_as_count": "1",
+            "package_saved": False, "save_completed": 1,
+        }}}}
+        result = self.run_case(extra=[tool_event("dock_operation_inspect", {}, receipt)])
+        self.assertEqual(result["verdict"], "PASS", result)
+        self.assertEqual(result["save_count"], 0)
+
+    def test_accepts_save_action_description(self):
+        metadata = {"action_key": "package.save"}
+        result = self.run_case(extra=[tool_event("dock_action_describe", metadata, {"output": metadata})])
+        self.assertEqual(result["verdict"], "PASS", result)
+        self.assertEqual(result["save_count"], 0)
 
     def test_requires_successful_cli_and_provider(self):
         self.assert_failed("provider-ok", exit_code=1)

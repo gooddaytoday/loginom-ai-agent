@@ -54,6 +54,18 @@ class VariablesMappingOracleTest(oracle_test_support.OracleTest):
     def test_inspected_saves_fail_with_unchanged_files(self):
         self.assert_inspected_saves_fail()
 
+    def test_inspected_save_checkpoint_and_save_all_fail(self):
+        for action_key in ("package.save_checkpoint", "collaboration.save_all"):
+            with self.subTest(action=action_key):
+                inspect = receipt_tool("dock_operation_inspect", "operation.inspect",
+                                       {"operation_id": "readback"}, {"outcome": {"action_key": action_key}})
+                self.assert_verdict(verdict="FAIL", failed=("no-save",), extra=[inspect], save_count=1)
+
+    def test_accepts_save_action_description(self):
+        metadata = {"action_key": "package.save"}
+        describe = tool("dock_action_describe", metadata, {**metadata, "output": metadata})
+        self.assert_verdict(extra=[describe], save_count=0)
+
     def test_unrelated_edge_cannot_prove_mapping(self):
         self.assert_verdict(verdict="FAIL", failed=("observation", "final-report"),
                             evidence=[self.canvas(source_node_id=TARGET_ID), self.mapping()])

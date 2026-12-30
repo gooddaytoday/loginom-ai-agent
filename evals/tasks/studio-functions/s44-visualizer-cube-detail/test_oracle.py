@@ -189,6 +189,23 @@ class CubeDetailOracleTest(OracleTest):
         state["output"] = json.dumps(receipt)
         self.assert_rejected("cube-statistics")
 
+    def test_accepts_save_action_descriptions(self):
+        baseline = self.events
+        for action_key in ("package.save", "package.save_as"):
+            with self.subTest(action=action_key):
+                metadata = {"action_key": action_key}
+                self.events = [*baseline, event("dock_action_describe", metadata, {"output": metadata})]
+                report = self.evaluate()
+                self.assertEqual(report["verdict"], "PASS", report)
+                self.assertEqual(report["save_count"], 0)
+
+    def test_rejects_inspected_save_checkpoint_and_save_all(self):
+        for action_key in ("package.save_checkpoint", "collaboration.save_all"):
+            with self.subTest(action=action_key):
+                inspect = operation("dock_operation_inspect", "operation.inspect", "readback", {},
+                                    {"outcome": {"action_key": action_key}})
+                self.reject_at_each_position(inspect, "no-save")
+
     def test_rejects_output_save(self):
         self.reject_save("save", 1)
 

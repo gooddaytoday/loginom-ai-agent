@@ -7,7 +7,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s28-scenario-links"))
 import oracle_common as oc
+from wave9_readonly import count_saves
 
 TASK_ID = "s30-visualizer-coarse-classes"
 PACKAGE = "/qa_designer/packages/coarse_classes_smoke.lgp"
@@ -114,12 +116,8 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
     provider_errors = oc.detect_provider_errors(events, stderr, archive_dir)
     timeouts = oc.detect_ipc_timeouts(events, stderr)
     secret_leaks = oc.detect_secret_leaks([events["raw_text"], stderr], oc.load_literal_secrets(secrets_file))
-    save_count = oc.count_save_calls(events)
+    save_count = count_saves(events["tool_calls"])
     forbidden = sorted({call["short_tool"] for call in events["tool_calls"] if not is_read_only(call)})
-    save_receipt = any(
-        any(type(output.get(key)) is int and output[key] > 0 for key in ("save", "save_as"))
-        for output in (oc.extract_receipt_payload(call["receipt"]) for call in events["tool_calls"])
-    )
 
     seed = oc.load_optional_json(seed_manifest_path)
     files = seed.get("files") if seed else None
@@ -140,8 +138,8 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
                       f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
         oc.make_check(CHECK, verified_readback(events), READBACK_DETAIL),
         oc.make_check("read-only", not forbidden, f"forbidden tools: {', '.join(forbidden) or 'none'}"),
-        oc.make_check("no-save", save_count == 0 and not save_receipt and unchanged,
-                      f"Save/SaveAs calls={save_count}; positive receipt counters={save_receipt}; {hash_detail}"),
+        oc.make_check("no-save", save_count == 0 and unchanged,
+                      f"Save/SaveAs evidence={save_count}; {hash_detail}"),
     ]
     return oc.build_verdict(task_id=TASK_ID, exit_code=exit_code, checks=checks,
                             provider_errors=provider_errors, save_count=save_count, lgp_unchanged=unchanged)
