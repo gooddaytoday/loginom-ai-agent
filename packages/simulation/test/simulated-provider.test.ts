@@ -243,6 +243,13 @@ test("controls arbitrary tools through scoped SDK overlays", async () => {
         yield* Effect.forEach([primary, secondary], (context) =>
           Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(context)),
         )
+        // The product's plugin reads the session of every tool call.
+        yield* Session.Service.use((sessions) =>
+          sessions.create({
+            id: Session.ID.make("ses_simulated_tools"),
+            location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
+          }),
+        )
 
         yield* Effect.gen(function* () {
           socket.send(
@@ -689,7 +696,7 @@ const toolLifecycleLayer = (endpoint: string) => {
     deps: [SdkPlugins.node],
   })
   return AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, SdkPlugins.node, LocationServiceMap.node, provider]),
+    LayerNode.group([Database.node, Bus.node, Session.node, SdkPlugins.node, LocationServiceMap.node, provider]),
     [Config.node.replace(Config.testLayer())],
   )
 }
