@@ -1,0 +1,25 @@
+{
+  "ledger_table": "Ledger",
+  "once_variables": {
+    "Id": 10,
+    "Value": "once"
+  },
+  "row_variables": {
+    "Value": "variable"
+  },
+  "split_commands": [
+    {
+      "Id": 22,
+      "Value": "first"
+    },
+    {
+      "Id": 21,
+      "Value": "second"
+    }
+  ],
+  "ledger_ddl": "CREATE TABLE \"Ledger\" (\"WriteSeq\" integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \"Id\" integer UNIQUE NOT NULL, \"Value\" text NOT NULL)",
+  "insert_pattern": "INSERT INTO \"{table}\" (\"Id\", \"Value\") VALUES ({id}, {value})",
+  "duplicate_table": "KeyAmounts",
+  "duplicate_ddl": "CREATE TABLE \"KeyAmounts\" (\"Key\" text PRIMARY KEY, \"Amount\" integer NOT NULL)",
+  "upsert_pattern": "INSERT INTO \"KeyAmounts\" (\"Key\", \"Amount\") VALUES ({key}, {amount}) ON CONFLICT (\"Key\") DO UPDATE SET \"Amount\" = EXCLUDED.\"Amount\""
+}

@@ -1,0 +1,121 @@
+{
+  "package_path": "{{PACKAGE_PATH}}",
+  "component_id": "component.integration.SqlScript",
+  "error_output": {
+    "documented_column_roles": [
+      "input_row_number",
+      "completion_code",
+      "message"
+    ],
+    "studio_schema_status": "not_checked",
+    "expected_rows_on_success": []
+  },
+  "external_effects": {
+    "kind": "postgresql_sql_script",
+    "cold_execute_forbidden": true,
+    "ledger": {
+      "table": "Ledger",
+      "columns": [
+        {
+          "name": "Id",
+          "label": "Id",
+          "type": "integer"
+        },
+        {
+          "name": "Value",
+          "label": "Value",
+          "type": "string"
+        }
+      ],
+      "order_by": "WriteSeq",
+      "before": [],
+      "cases": {
+        "once": {
+          "expected_write_count": 1,
+          "after": [
+            {
+              "Id": 10,
+              "Value": "once"
+            }
+          ]
+        },
+        "rows": {
+          "expected_write_count": 3,
+          "after": [
+            {
+              "Value": "gamma",
+              "Id": 3
+            },
+            {
+              "Value": "alpha",
+              "Id": 1
+            },
+            {
+              "Value": "",
+              "Id": 4
+            }
+          ]
+        },
+        "empty_input": {
+          "expected_write_count": 0,
+          "after": []
+        },
+        "split": {
+          "expected_write_count": 2,
+          "after": [
+            {
+              "Id": 22,
+              "Value": "first"
+            },
+            {
+              "Id": 21,
+              "Value": "second"
+            }
+          ]
+        }
+      }
+    },
+    "duplicate_keys": {
+      "table": "KeyAmounts",
+      "columns": [
+        {
+          "name": "Key",
+          "label": "Key",
+          "type": "string"
+        },
+        {
+          "name": "Amount",
+          "label": "Amount",
+          "type": "integer"
+        }
+      ],
+      "order_by": "Key",
+      "policy": "last_write_wins",
+      "before": [],
+      "expected_write_count": 2,
+      "ordered_writes": [
+        {
+          "Key": "A",
+          "Amount": 15
+        },
+        {
+          "Key": "A",
+          "Amount": 5
+        }
+      ],
+      "after": [
+        {
+          "Key": "A",
+          "Amount": 5
+        }
+      ]
+    }
+  },
+  "deferred_not_null": {
+    "input": "ledger.csv",
+    "column": "Value",
+    "input_row_positions_1_based": [
+      2
+    ]
+  }
+}
