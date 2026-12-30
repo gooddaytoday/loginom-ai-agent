@@ -1479,6 +1479,40 @@ test('wizard context exposes the current step and lifecycle states on a narrow r
   assert.equal(mixed.output.wizard.stage,null);assert.equal(mixed.output.wizard.stage_status,'ambiguous');
 });
 
+test('ExtractXml observes both native pages and verifies Next and Previous',async()=>{
+  const page=new Page(),base='MF;TF-1;WizrdMCF',form=page.add('div',base);
+  const next=page.add('button',base+';btnNext','Далее',{x:40,y:180,width:60,height:24},form);
+  const previous=page.add('button',base+';btnPrev','Назад',{x:110,y:180,width:60,height:24},form);
+  const input=';TuneDataSourceInputPortWizard;grdTargetColumns';
+  const properties=';ExtractXmlPropertiesWizard;pedInputColumn';
+  const fields=';ExtractXmlFieldsWizard;cbxRoot';
+  let marker=page.add('div',base+input,'',undefined,form);
+  page.waitForTimeout=async ms=>{page.clock.advance(ms);};
+  const click=page.mouse.click;
+  for(const [button,direction,from,to,stage] of [
+    [next,'next','input_mapping',properties,'extract_xml_properties'],
+    [next,'next','extract_xml_properties',fields,'extract_xml_fields'],
+    [previous,'previous','extract_xml_fields',properties,'extract_xml_properties'],
+    [previous,'previous','extract_xml_properties',input,'input_mapping'],
+  ]){
+    const snapshot=await page.observe();
+    assert.equal(snapshot.wizard.stage,from);
+    const control=snapshot.ui.elements.find(e=>e.tid===button.getAttribute('data-tid'));
+    assert.equal(control.wizard_step?.direction,direction);
+    page.mouse.click=async(...args)=>{
+      await click(...args);
+      marker.remove();
+      marker=page.add('div',base+to,'',undefined,form);
+    };
+    const result=await page.execute({mode:'act',operation_id:'extract-'+from+'-'+direction,snapshot,
+      action:{verb:'wizard_step',ref:control.ref,expected_stage:stage}});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    const roots=await page.execute({mode:'observe',discover_roots:true});
+    assert.equal(roots.output.wizard.stage,stage);
+  }
+  assert.equal(page.events.filter(e=>e==='click').length,4);
+});
+
 test('cold export input card treats its grid and Add button as one stage without accepting conflicting markers',async()=>{
   for(const fault of ['none','duplicate_grid','duplicate_add','foreign_card','other_stage','hidden_other_stage']) {
     const page=new Page({clock:fixtureClock().Date}),base='MF;TF-1;WizrdMCF',form=page.add('div',base);

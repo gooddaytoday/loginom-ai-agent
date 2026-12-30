@@ -125,6 +125,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |Pearson correlation of numeric fields| [`research.corr_analysis`](references/nodes/research.corr_analysis.md) / pearson|
 |Factor analysis| [`research.factor_analysis`](references/nodes/research.factor_analysis.md) / pca_fixed, apply|
 |REST GET| [`integration.rest_request`](references/nodes/integration.rest_request.md) / request|
+|Extract XML| [`integration.extract_xml`](references/nodes/integration.extract_xml.md) / xsd|
 |Linear regression or prediction| [`datamining.lin_regression`](references/nodes/datamining.lin_regression.md) / enter, apply, forward|
 |Clustering/scaling| [`datamining.clustering`](references/nodes/datamining.clustering.md) / k_means|
 |Association rules| [`datamining.assn_rules`](references/nodes/datamining.assn_rules.md) / fp_growth|

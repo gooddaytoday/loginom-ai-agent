@@ -4,6 +4,7 @@ import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
 import {alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution} from './node-read-contract.mjs';
+import {EXTRACT_XML_TYPE,requireExtractXmlPortPair} from './extract-xml-contract.mjs';
 import {openPreparedWizard} from './node-wizard-open.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {joinReady} from './join-procedure.mjs';
@@ -160,8 +161,10 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
    enter(ctx);need(execution?.verified===true&&execution.owner_verified===true&&execution.execution_id===ctx.execution.execution_id,
     'Fresh owned execution required for reread');
    const ports=[];
+   const extractXml=request.target.type===EXTRACT_XML_TYPE;
    for(const port of read.ports){
-    const schema=unchanged?null:request.parameters.schemas.find(s=>s.port===port)?.schema;
+    const retained=unchanged?null:request.parameters.schemas.find(s=>s.port===port);
+    const schema=unchanged?null:retained?.schema;
     need(schema||schema===null&&(unchanged||request.parameters.observed_schema===true),'Retained output schema missing');
     const result=await channel.readOutputPort({port,execution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
     const output=result.output;
@@ -171,6 +174,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
       throw Object.assign(Error('Retained table-to-tree schema changed or tree is incomplete'),{code:'NODE_READ_SCHEMA_CHANGED'});
      ports.push(output);continue;
     }
+    if(extractXml&&retained)need(output.port_guid===retained.port_guid,'ExtractXml output port identity changed');
     if(output.port_kind==='tree'){
      need(request.target.type==='trees.from_json'&&typeof output.tree?.complete==='boolean'&&output.sample_complete===output.tree.complete
       &&JSON.stringify(output.tree.schema)===JSON.stringify(schema),'Retained tree schema changed');
@@ -185,9 +189,10 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
       &&['document_id','workflow_id','node_id'].every(k=>policy.node[k]===ctx.node[k]),'CrossTable reread owner/port differs');
      materialized=resolveCrossTableSchema(output.schema,policy.configuration);
     }
-    ports.push({...output,schema:materialized?.columns??alignReadSchema(output.schema,schema),
+    ports.push({...output,schema:materialized?.columns??(extractXml&&!retained?output.schema:alignReadSchema(output.schema,schema,{strict:extractXml})),
      ...(materialized?{category_fields:materialized.category_fields}:{})});
    }
+   if(extractXml)requireExtractXmlPortPair(ports,ctx.execution.execution_id);
    return verified({effect_possible:true,status:ports.every(p=>p.sample_complete)?'complete':'partial',
     execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports,
     ...(javascript&&!existing?{javascript_source:{...request.parameters.javascript_source,
