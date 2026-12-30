@@ -158,15 +158,17 @@ def check_readback(actual, expected, manifest):
     holdout_file = profile["holdout"]["input"]
     require(actual.get("holdout_sha256") == manifest["files"][holdout_file]["sha256"], "wrong holdout")
     runs = actual.get("runs")
-    require(isinstance(runs, dict) and set(runs) == {"initial", "retrained", "reopened"},
-            "expected initial, retrained and reopened readbacks")
+    require(isinstance(runs, dict) and set(runs) == {"initial", "before_teach", "retrained", "reopened"},
+            "expected initial, before_teach, retrained and reopened readbacks")
 
-    summary_counts = {"TotalSamples", "TotalSelectedSamples", "TrainSamples", "GTestDF_X", "GTestDF_Y"}
+    sample_counts = ("TotalSamples", "TotalSelectedSamples", "TrainSamples")
+    summary_counts = {*sample_counts, "GTestDF_X", "GTestDF_Y"}
     summary_metrics = {"TrainRMSError", "TrainClsErrorPercentage", "TrainAvgCE"} | {
         f"{metric}_{field}" for field in ("X", "Y") for metric in ("GTest", "GTestPValue", "MutualInf")
     }
     for name, run in runs.items():
-        reference = profile["runs"]["retrained" if name == "reopened" else name]
+        fit_stage = "initial" if name in ("initial", "before_teach") else "retrained"
+        reference = profile["runs"][fit_stage]
         require(isinstance(run, dict), f"{name}: readback must be an object")
         require(run.get("fit_sha256") == reference["fit_sha256"], f"{name}: wrong training source")
         count = run.get("train_rows")
@@ -190,6 +192,8 @@ def check_readback(actual, expected, manifest):
                 and all(type(values[key]) is int or (type(values[key]) is float and isfinite(values[key]))
                         for key in summary_metrics),
                 f"{name}: invalid Summary values")
+        for key in sample_counts:
+            require(values[key] == reference["train_rows"], f"{name}: wrong Summary {key}")
         rows = run.get("rows")
         require(isinstance(rows, list) and len(rows) == len(reference["rows"]), f"{name}: wrong row count")
         for row, exact in zip(rows, reference["rows"]):
@@ -200,12 +204,18 @@ def check_readback(actual, expected, manifest):
             require(type(probability) in (int, float)
                     and posterior["min"] <= probability <= posterior["max"] and isfinite(probability), f"{name}: invalid posterior")
 
-    first, retrained, reopened = (runs[name] for name in ("initial", "retrained", "reopened"))
-    require(first["node_id"] == retrained["node_id"] == reopened["node_id"], "node replaced")
+    first, before_teach = runs["initial"], runs["before_teach"]
+    retrained, reopened = runs["retrained"], runs["reopened"]
+    require(all(run["node_id"] == first["node_id"] for run in runs.values()), "node replaced")
     apply_ids = {run["execution_id"] for run in runs.values()}
     require(len(apply_ids) == len(runs), "Apply reused an execution")
 
-    # The normalized evidence lists the observed actions in order between the two warm Applies.
+    require(before_teach.get("rows_execution_id") == before_teach["execution_id"],
+            "before_teach: predictions belong to a different execution")
+    require(first["rows"] == before_teach["rows"], "predictions changed before Teach")
+    require(first["summary"]["values"] == before_teach["summary"]["values"], "Summary changed before Teach")
+
+    # The normalized evidence lists the observed actions between before_teach and retrained.
     actions = retrained.get("retrain")
     diagnostic = "retrained: expected explicit Deactivate then Teach"
     require(isinstance(actions, list) and len(actions) == 2 and all(isinstance(step, dict) for step in actions),
@@ -218,6 +228,16 @@ def check_readback(actual, expected, manifest):
             and teach.get("status") == "trained" and teach.get("fit_sha256") == retrained["fit_sha256"]
             and isinstance(teach_id, str) and teach_id.strip() and teach_id not in apply_ids | {first["node_id"]},
             diagnostic)
+    replacement = before_teach.get("source_replacement")
+    require(isinstance(replacement, dict) and replacement.get("sha256") == retrained["fit_sha256"],
+            "before_teach: expected replacement source")
+    # These positions come from the warm observation log, independent of JSON key order.
+    events = (first, replacement, before_teach, deactivation, teach, retrained)
+    positions = [event.get("event_index") for event in events]
+    require(all(type(position) is int and position >= 0 for position in positions)
+            and all(earlier < later for earlier, later in zip(positions, positions[1:])),
+            "expected ordered source replacement, Apply, Deactivate and Teach")
+
     require(retrained["summary"]["values"] == reopened["summary"]["values"], "Summary changed after reopen")
     require(all(isclose(row[2], cold_row[2], rel_tol=0.0, abs_tol=posterior["reopen_atol"])
                 for row, cold_row in zip(retrained["rows"], reopened["rows"])),

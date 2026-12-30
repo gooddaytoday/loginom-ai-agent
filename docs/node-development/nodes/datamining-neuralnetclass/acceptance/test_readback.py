@@ -1,5 +1,6 @@
 """Exercise the normalized readback contract through oracle.py --actual."""
 
+from itertools import combinations
 import json
 from pathlib import Path
 import subprocess
@@ -10,7 +11,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 PROFILES = ("binary", "multiclass")
-STAGES = ("initial", "retrained", "reopened")
+STAGES = ("initial", "before_teach", "retrained", "reopened")
 SUMMARY = {
     "TotalSamples": 36, "TotalSelectedSamples": 36, "TrainSamples": 36,
     "TrainRMSError": 0.01, "TrainClsErrorPercentage": 0.0, "TrainAvgCE": 0.01,
@@ -30,7 +31,8 @@ class ReadbackTest(unittest.TestCase):
         reference = self.expected["profiles"][profile]
         runs = {}
         for stage in STAGES:
-            fit = reference["runs"]["retrained" if stage == "reopened" else stage]
+            fit_stage = "initial" if stage in ("initial", "before_teach") else "retrained"
+            fit = reference["runs"][fit_stage]
             runs[stage] = {
                 "fit_sha256": fit["fit_sha256"],
                 "train_rows": fit["train_rows"],
@@ -42,14 +44,20 @@ class ReadbackTest(unittest.TestCase):
                 "training": {"status": "not_requested"},
                 "summary": {
                     "execution_id": f"execute-{stage}",
-                    "values": {**SUMMARY, "TrainRMSError": 0.02 if stage == "initial" else 0.01},
+                    "values": {**SUMMARY, "TrainRMSError": 0.02 if stage in ("initial", "before_teach") else 0.01},
                 },
                 "rows": [[row_id, label, 0.9] for row_id, label in fit["rows"]],
             }
+        for stage, event_index in (("initial", 10), ("before_teach", 30), ("retrained", 60)):
+            runs[stage]["event_index"] = event_index
+        runs["before_teach"]["rows_execution_id"] = runs["before_teach"]["execution_id"]
+        runs["before_teach"]["source_replacement"] = {
+            "sha256": reference["runs"]["retrained"]["fit_sha256"], "event_index": 20,
+        }
         runs["retrained"]["retrain"] = [
-            {"action": "deactivate", "node_id": "node-1", "verified": True},
+            {"action": "deactivate", "node_id": "node-1", "verified": True, "event_index": 40},
             {"action": "teach", "node_id": "node-1", "status": "trained",
-             "execution_id": "teach-replacement", "fit_sha256": runs["retrained"]["fit_sha256"]},
+             "execution_id": "teach-replacement", "fit_sha256": runs["retrained"]["fit_sha256"], "event_index": 50},
         ]
         return {
             "profile": profile,
@@ -78,6 +86,66 @@ class ReadbackTest(unittest.TestCase):
             with self.subTest(profile=profile):
                 result = self.run_oracle(self.readback(profile))
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_requires_readback_after_source_replacement_and_before_teach(self):
+        actual = self.readback("binary")
+        del actual["runs"]["before_teach"]
+        self.assert_rejected(actual, "expected initial, before_teach, retrained and reopened readbacks")
+
+    def test_rejects_changed_predictions_or_summary_before_teach(self):
+        for field, diagnostic in (
+            ("label", "RowID or prediction differs from the ordered reference"),
+            ("posterior", "predictions changed before Teach"),
+            ("summary", "Summary changed before Teach"),
+        ):
+            with self.subTest(field=field):
+                actual = self.readback("binary")
+                before_teach = actual["runs"]["before_teach"]
+                if field == "label":
+                    before_teach["rows"][0][1] = actual["runs"]["retrained"]["rows"][0][1]
+                elif field == "posterior":
+                    before_teach["rows"][0][2] = 0.8
+                else:
+                    before_teach["summary"]["values"]["TrainAvgCE"] = 0.02
+                self.assert_rejected(actual, diagnostic)
+
+    def test_requires_evidence_of_replacement_before_the_fresh_apply(self):
+        for invalid in (None, {}, {"sha256": "wrong-source", "event_index": 20}):
+            with self.subTest(replacement=invalid):
+                actual = self.readback("binary")
+                run = actual["runs"]["before_teach"]
+                if invalid is None:
+                    del run["source_replacement"]
+                else:
+                    run["source_replacement"] = invalid
+                self.assert_rejected(actual, "before_teach: expected replacement source")
+
+    def test_requires_warm_events_in_observed_order(self):
+        for index, value in ((0, 20), (1, 31), (2, 19), (2, 41), (2, 51), (3, 51),
+                             (4, 61), (5, 50), (2, None), (0, True), (0, -1), (2, 30.0)):
+            with self.subTest(event=index, value=value):
+                actual = self.readback("binary")
+                runs = actual["runs"]
+                before_teach = runs["before_teach"]
+                retrained = runs["retrained"]
+                events = (runs["initial"], before_teach["source_replacement"], before_teach,
+                          *retrained["retrain"], retrained)
+                if value is None:
+                    del events[index]["event_index"]
+                else:
+                    events[index]["event_index"] = value
+                self.assert_rejected(actual, "expected ordered source replacement, Apply, Deactivate and Teach")
+
+    def test_rejects_predictions_from_an_older_execution_before_teach(self):
+        for evidence in (None, "execute-initial"):
+            with self.subTest(evidence=evidence):
+                actual = self.readback("binary")
+                before_teach = actual["runs"]["before_teach"]
+                if evidence is None:
+                    del before_teach["rows_execution_id"]
+                else:
+                    before_teach["rows_execution_id"] = evidence
+                self.assert_rejected(actual, "before_teach: predictions belong to a different execution")
 
     def test_requires_each_apply_proof_without_model_id_substitutes(self):
         for stage in STAGES:
@@ -110,13 +178,13 @@ class ReadbackTest(unittest.TestCase):
                     self.assert_rejected(actual, f"{stage}: training must be not_requested")
 
     def test_rejects_node_replacement_and_replayed_executions(self):
-        for stage in ("retrained", "reopened"):
+        for stage in STAGES[1:]:
             with self.subTest(stage=stage):
                 actual = self.readback("binary")
                 actual["runs"][stage]["node_id"] = "different-node"
                 self.assert_rejected(actual, "node replaced")
 
-        for old_stage, stage in (("initial", "retrained"), ("initial", "reopened"), ("retrained", "reopened")):
+        for old_stage, stage in combinations(STAGES, 2):
             with self.subTest(old_stage=old_stage, stage=stage):
                 actual = self.readback("binary")
                 run = actual["runs"][stage]
@@ -185,6 +253,27 @@ class ReadbackTest(unittest.TestCase):
                     else:
                         summary[field] = substitute
                     self.assert_rejected(actual, "reopened: invalid Summary values")
+
+    def test_requires_exact_native_training_counts(self):
+        counters = ("TotalSamples", "TotalSelectedSamples", "TrainSamples")
+        actual = self.readback("binary")
+        for stage in ("retrained", "reopened"):
+            actual["runs"][stage]["summary"]["values"]["TrainSamples"] = 9
+        with self.subTest(case="nine training samples in warm and cold readbacks"):
+            self.assert_rejected(actual, "retrained: wrong Summary TrainSamples")
+
+        actual = self.readback("binary")
+        for run in actual["runs"].values():
+            run["summary"]["values"].update(dict.fromkeys(counters, -123))
+        with self.subTest(case="all three counters wrong in every phase"):
+            self.assert_rejected(actual, "wrong Summary")
+
+        for stage in STAGES:
+            for field in counters:
+                with self.subTest(stage=stage, field=field):
+                    actual = self.readback("binary")
+                    actual["runs"][stage]["summary"]["values"][field] = 9
+                    self.assert_rejected(actual, f"{stage}: wrong Summary {field}")
 
     def test_rejects_changed_labels_posteriors_and_summary_after_reopen(self):
         for field, diagnostic in (
