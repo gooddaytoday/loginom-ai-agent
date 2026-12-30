@@ -255,6 +255,62 @@ test('reports running, completed, error and unknown from separate SVG signals', 
   assert.equal(uncertain.outputs[0].state, 'unknown');
 });
 
+test('reads xlink:href for a selected JavaScript output, stop control, and status icon', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'JavaScript', 260, '#71b1e4');
+  f.select([target.node.FCell]);
+  const signals = [
+    target.icon('Output_Data-0', 'output_table_warning'),
+    target.icon('ControlStop', 'stop', 170),
+    target.icon('Status', 'status', 188),
+  ];
+  for (const {icon} of signals) {
+    icon.setAttribute('xlink:href', icon.getAttribute('href') + '?theme=current#icon');
+    delete icon.attrs.href;
+  }
+
+  const result = await f.run({node_id:'node-b'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.target.outputs, [{port:'Output_Data-0', state:'warning'}]);
+  assert.equal(result.output.target.execution, 'running');
+  assert.equal(result.output.target.stop_visible, true);
+  assert.equal(result.output.target.status_icon_visible, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.output.package_saved, false);
+});
+
+test('treats ambiguous SVGs as unknown for the output and stop, and inconclusive for status', async t => {
+  for (const ambiguity of ['duplicate image', 'image without a link', 'conflicting attributes']) {
+    await t.test(ambiguity, async () => {
+      const f = fixture();
+      const target = f.addNode('node-b', 'JavaScript', 260, '#71b1e4');
+      f.select([target.node.FCell]);
+      const signals = [
+        target.icon('Output_Data-0', 'output_table_warning'),
+        target.icon('ControlStop', 'stop', 170),
+        target.icon('Status', 'status', 188),
+      ];
+      for (const {group, icon} of signals) {
+        const href = icon.getAttribute('href');
+        if (ambiguity === 'conflicting attributes') {
+          icon.setAttribute('xlink:href', href + '?theme=other');
+        } else {
+          const attrs = ambiguity === 'duplicate image' ? {href} : {};
+          const extra = f.addElement(group, 'image', {attrs});
+          extra.rect = group.rect;
+        }
+      }
+
+      const result = await f.run({node_id:'node-b'});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(result.output.target, {node_id:'node-b', border:'selected', execution:'unknown',
+        stop_visible:true, status_icon_visible:false, outputs:[{port:'Output_Data-0', state:'unknown'}]});
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.output.package_saved, false);
+    });
+  }
+});
+
 test('refuses to assign an index to an untagged variable output after a data output', async () => {
   const f = fixture();
   const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');

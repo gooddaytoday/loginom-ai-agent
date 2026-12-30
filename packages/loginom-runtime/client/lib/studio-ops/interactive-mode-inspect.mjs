@@ -176,8 +176,15 @@ function inspectNode(rt, task, state, nodes) {
       message:'The requested node is not uniquely visible on the active graph. Reveal that node and uncover its drawing before retrying.'}};
   }
 
-  const images = elements => elements.flatMap(element => rt.all('image[href]', element)
-    .map(image => image.getAttribute('href').split(/[?#]/u, 1)[0].split('/').at(-1)));
+  const iconName = elements => {
+    const images = elements.flatMap(element => rt.all('image', element));
+    if (images.length !== 1) return '';
+    const [image] = images;
+    const href = image.getAttribute('href');
+    const xlinkHref = image.getAttribute('xlink:href');
+    if (href && xlinkHref && href !== xlinkHref) return '';
+    return (href ?? xlinkHref ?? '').split(/[?#]/u, 1)[0].split('/').at(-1);
+  };
   const outputs = new Map();
   const nativeOutputs = (node.FPorts ?? []).flatMap(group => group?.FCollection ?? []).filter(port => port.FType === 1);
   if (node.FOrderOutputPort && !nativeOutputs.includes(node.FOrderOutputPort)) nativeOutputs.push(node.FOrderOutputPort);
@@ -195,8 +202,7 @@ function inspectNode(rt, task, state, nodes) {
     if (marker && (!tag || !ownsTag(tag[1]))) continue;
     if (socket.FSubType === 10 && (!tag ||
         (socket.FGuid == null && tag[2] === 'Output_Add' && tag[3] === undefined))) continue;
-    const icons = images([element]);
-    const icon = icons.length === 1 ? icons[0] : '';
+    const icon = iconName([element]);
     const signal = /^output_(table|variable|datatree|model|connection)_(active|inactive|warning|error)(?:_no_automapping)?\.svg$/u.exec(icon);
     const kind = {1:'Data', 3:'Var', 6:'Connection', 9:'Order'}[socket.FSubType] ??
       {datatree:'DataTree', model:'Model'}[signal?.[1]];
@@ -230,14 +236,14 @@ function inspectNode(rt, task, state, nodes) {
   const activeOutput = statuses.includes('active');
   const inactiveOutputs = statuses.length > 0 && statuses.every(status => status === 'inactive');
   const conflicting = border === 'active' && inactiveOutputs || border === 'inactive' && activeOutput;
-  const execution = stop.length > 0 ? (images(stop).includes('stop.svg') ? 'running' : 'unknown')
+  const execution = stop.length > 0 ? (iconName(stop) === 'stop.svg' ? 'running' : 'unknown')
     : border === 'error' || statuses.includes('error') ? 'error'
     : conflicting ? 'unknown'
     : border === 'active' || activeOutput ? 'active'
     : border === 'inactive' || inactiveOutputs ? 'inactive'
     : 'unknown';
   return {node_id, border, execution, stop_visible:stop.length > 0,
-    status_icon_visible:images(byName('Status')).includes('status.svg'), outputs:result};
+    status_icon_visible:iconName(byName('Status')) === 'status.svg', outputs:result};
 
   function hitAt(x, y) {
     if (x < frame.x || x >= frame.x + frame.width || y < frame.y || y >= frame.y + frame.height) return {};
