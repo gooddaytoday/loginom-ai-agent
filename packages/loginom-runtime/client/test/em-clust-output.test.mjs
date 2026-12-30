@@ -55,3 +55,10 @@ test('refuses outputs that reuse the same native port',async()=>{
   return {output:{...studioOutput(portRequest.port),port_guid:'same-port'}};
  }},read,context,{fields}),/distinct native port/);
 });
+
+test('refuses a centers table returned from a different execution',async()=>{
+ await assert.rejects(readEmClustOutputs({async readOutputPort({port}){
+  const output=studioOutput(port);
+  return {output:port===1?{...output,execution_id:'previous-execute'}:output};
+ }},read,context,{fields}),/current execution/);
+});

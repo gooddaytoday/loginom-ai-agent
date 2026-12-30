@@ -5,6 +5,7 @@ const requireValue = (valid,message)=>{
 export function validateEmClustParameters(parameters,mode,request) {
  requireValue(parameters && typeof parameters==='object' && !Array.isArray(parameters),'parameters must be an object');
  requireValue(request.read.ports.every(port=>port===0 || port===1),'read assignments (0) or centers (1)');
+ requireValue(!request.variable_inputs?.length && !request.read.variable_ports?.length,'only tabular ports are supported');
  if(mode==='apply') {
   requireValue(Object.keys(parameters).length===0,'apply requires parameters:{} to preserve saved settings');
   requireValue(request.target.kind==='existing' && request.finish==='execute','apply requires an existing node and finish execute');

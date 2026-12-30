@@ -6,6 +6,9 @@ export async function readEmClustOutputs(channel,read,ctx,configuration) {
  for(const port of read.ports) {
   const {output} = await channel.readOutputPort({port,execution:ctx.portExecution,sampleRows:read.sample_rows,
    requireExactNumbers:read.require_exact_numbers});
+  if(output?.port!==port || output.fresh!==true || output.execution_id!==ctx.execution.execution_id) {
+   throw Error('EM clustering requires both tables from the current execution');
+  }
   const expected = port===0
    ? [cluster,probability,...configuration.fields]
    : [cluster,...configuration.fields.filter(field=>field.usage_type===3).map(field=>({...field,type:'real'}))];
