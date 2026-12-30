@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {resolveCrossTableSchema} from './crosstable-schema.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
@@ -19,6 +20,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
  const {operation,execute,onRecord,now,receiptOptions}=options;
  const request=operation.parameters,javascript=request.target.type==='programming.javascript';
  const existing=request.mode==='read_existing_output'&&request.parameters.execution_policy==='existing';
+ const sourceExecutionId=existing?request.parameters.source_execution_id:undefined;
  const unchangedImport=isUnchangedTextImportExecution(request)||handler?.unchangedExecution?.(request)===true,unchangedTransform=isUnchangedTransformExecution(request,handler);
  const unchanged=unchangedImport||unchangedTransform;
  const owner=javascript?{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,
@@ -28,6 +30,8 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
   signal=ctx.signal;signal?.throwIfAborted();operation.deadline=ctx.deadline;
   if(javascript)need(['document_id','workflow_id','node_id'].every(key=>ctx.node?.[key]===owner[key]),
    'JavaScript output reread owner changed');
+  if(sourceExecutionId)need(['document_id','workflow_id','node_id'].every(key=>ctx.node?.[key]===request.target.ref[key]),
+   'Released table-to-tree reread owner changed');
   channel??=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,targetOrigin,targetBuild,
    signal:{throwIfAborted:()=>signal?.throwIfAborted(),get aborted(){return signal?.aborted;},get reason(){return signal?.reason;}},
    preparedNodeContext:{document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:ctx.node},
@@ -60,6 +64,8 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     if(!transient){
      try{execution=existingOutputExecution(snapshot,request.target.ref);}
      catch(error){refuse('NODE_OUTPUT_NOT_FRESH',String(error.message)+'. No Execute was sent. Ask whether to execute the node.');}
+     if(sourceExecutionId&&(execution.status!=='completed'||execution.execution_id!==sourceExecutionId))
+      refuse('NODE_OUTPUT_NOT_FRESH','The released table-to-tree execution is no longer the current completed execution.');
      const identity=execution.execution_id?JSON.stringify([execution.execution_id,execution.process_record_id]):null;
      if(pinned&&identity&&pinned!==identity)refuse('NODE_OUTPUT_NOT_FRESH','The native running execution was replaced. No Execute was sent.');
      if(execution.status==='completed')return verified({settings_changed:false,execution_started:false,execution_id:execution.execution_id});
@@ -159,6 +165,12 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     need(schema||schema===null&&(unchanged||request.parameters.observed_schema===true),'Retained output schema missing');
     const result=await channel.readOutputPort({port,execution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
     const output=result.output;
+    if(sourceExecutionId){
+     need(port===0&&output.execution_id===sourceExecutionId,'Released table-to-tree output execution or port differs');
+     if(output.port_kind!=='tree'||output.tree?.complete!==true||output.sample_complete!==true||!isDeepStrictEqual(output.tree.schema,schema))
+      throw Object.assign(Error('Retained table-to-tree schema changed or tree is incomplete'),{code:'NODE_READ_SCHEMA_CHANGED'});
+     ports.push(output);continue;
+    }
     if(output.port_kind==='tree'){
      need(request.target.type==='trees.from_json'&&typeof output.tree?.complete==='boolean'&&output.sample_complete===output.tree.complete
       &&JSON.stringify(output.tree.schema)===JSON.stringify(schema),'Retained tree schema changed');
