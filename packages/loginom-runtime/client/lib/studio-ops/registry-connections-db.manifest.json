@@ -30,6 +30,12 @@
     "action_key": "connection.manage"
   },
   {
+    "module": "./connection-mysql.mjs",
+    "symbol": "connectionMySqlOp",
+    "tool": "dock_connection_mysql",
+    "action_key": "connection.mysql"
+  },
+  {
     "module": "./connection-odbc.mjs",
     "symbol": "connectionOdbcOp",
     "tool": "dock_connection_odbc",

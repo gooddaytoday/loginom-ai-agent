@@ -52,6 +52,8 @@ function isVerifiedConnectionFailure(actionKey, outcome) {
   const code = outcome.error?.code;
   if (actionKey === 'connection.postgres')
     return ['POSTGRES_VALIDATION_FAILED', 'POSTGRES_PASSWORD_PROMPT_REQUIRED'].includes(code);
+  if (actionKey === 'connection.mysql')
+    return ['MYSQL_CONNECT_TEST_FAILED', 'MYSQL_PASSWORD_SAVE_DISABLED', 'MYSQL_FIELD_DISABLED'].includes(code);
   return actionKey === 'connection.warehouse' && [
     'WAREHOUSE_PASSWORD_PROMPT_REQUIRED', 'WAREHOUSE_CONNECT_TEST_FAILED',
   ].includes(code);
