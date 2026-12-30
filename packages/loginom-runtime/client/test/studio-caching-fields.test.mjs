@@ -12,7 +12,8 @@ import {createStudioFixture} from './support/studio-fixture.mjs';
 const labels = ['Отключено', 'При активации', 'При обращении', 'Выбранные поля'];
 
 function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', 'amount'],
-  renderLimit = fieldNames.length, offscreen = false, deactivation = false, fromInput = false, ...options} = {}) {
+  renderLimit = fieldNames.length, offscreen = false, deactivation = false, fromInput = false,
+  maskedWizardTeardown = false, ...options} = {}) {
   const studio = createStudioFixture(options);
   const {addElement, addWizard, showCloseConfirm, makeStore, components, controller, document,
     globals, workflow, page, workspaceContext} = studio;
@@ -40,6 +41,7 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
   let operation = 0;
   let saved = {mode, methods:[...methods]};
   let controlDown = false;
+  let settleGraph = null;
   const counters = {done:0, closes:0, wizard:0, save:0};
   const add = (parent, tid, attrs = {}) => {
     const el = addElement(parent, 'div', {tid, ...attrs});
@@ -64,7 +66,14 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
     down:async key => { assert.equal(key, 'Control'); controlDown = true; },
     up:async key => { assert.equal(key, 'Control'); controlDown = false; },
   };
-  page.waitForTimeout = async () => { elapsed += 30_000; };
+  page.waitForTimeout = async () => {
+    if (settleGraph) {
+      settleGraph();
+      settleGraph = null;
+      return;
+    }
+    elapsed += 30_000;
+  };
   class BrowserDate extends Date {
     static now() { return Date.now() + elapsed; }
   }
@@ -78,10 +87,21 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
     controller.FController = {FModelNode:node.data, FView:{el:{dom:root}}};
     counters.wizard++;
     const returnToGraph = () => {
-      controller.Node.data.node = workflow;
-      controller.FController = original;
       root.remove();
       counters.wizard--;
+      const restore = () => {
+        controller.Node.data.node = workflow;
+        controller.FController = original;
+      };
+      if (!maskedWizardTeardown) return restore();
+      const mask = addElement(document.body, 'div', {className:'x-mask'});
+      form.style.display = 'none';
+      controller.FController = original;
+      settleGraph = () => {
+        mask.remove();
+        form.style.display = '';
+        restore();
+      };
     };
     button(root, base + ';btnClose', () => {
       counters.closes++;
@@ -400,6 +420,46 @@ function assertFlags(current, required, usageType, isDerived) {
   assert.deepEqual(current.usage_type, usageType);
   assert.deepEqual(current.is_derived, isDerived);
 }
+
+test('waits for the graph after Done and confirmed close in CACHE-18', async () => {
+  const {run, counters, clicks} = fixture({mode:0, maskedWizardTeardown:true});
+  const result = await run('edit', {steps:[{mode:1}], finish:'apply'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.before.mode, 0);
+  assert.equal(result.output.current.mode, 1);
+  assert.deepEqual(result.output.current.field_names, ['idx', 'group', 'amount']);
+  assert.deepEqual(result.output.current.methods, result.output.before.methods);
+  assert.equal(result.output.wizard_count, 0);
+  assert.equal(clicks.filter(tid => tid?.endsWith(';btnSetup')).length, 2);
+  assert.equal(clicks.filter(tid => tid === 'msgbox;tlb;yes').length, 1);
+  assert.deepEqual(counters, {done:1, closes:1, wizard:0, save:0});
+});
+
+test('refuses to interact with a visible foreign wizard after Done', async () => {
+  const {run, counters, clicks, page, controller, addWizard} = fixture({mode:0});
+  const click = page.mouse.click;
+  let foreignWizard;
+  let clicksAtDone;
+  page.mouse.click = async (x, y) => {
+    const active = controller.Node.data.node;
+    const done = counters.done;
+    await click(x, y);
+    if (counters.done === done) return;
+    clicksAtDone = clicks.length;
+    foreignWizard = addWizard();
+    controller.Node.data.node = active;
+    controller.FController = {FModelNode:{}, FView:{el:{dom:foreignWizard}}};
+  };
+
+  const result = await run('edit', {steps:[{mode:1}], finish:'apply'});
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.error.code, 'CACHING_FIELDS_UNCONFIRMED');
+  assert.match(result.error.message, /^The visible wizard belongs to another node\./);
+  assert.equal(clicks.length, clicksAtDone);
+  assert.equal(foreignWizard.isConnected, true);
+  assert.equal(counters.done, 1);
+  assert.equal(counters.save, 0);
+});
 
 test('applies one Ctrl-selected group, preserves the other field, and reads actual usage after reopening', async () => {
   const {run, counters, clicks} = fixture();

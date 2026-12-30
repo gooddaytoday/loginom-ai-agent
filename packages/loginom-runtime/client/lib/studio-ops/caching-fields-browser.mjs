@@ -45,8 +45,11 @@ export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsag
 
   rt.need(q.kind !== 'graph', 'Return to the scenario graph and close any open wizard first');
   const tree = active?.ParentNode;
+  // Studio can detach the wizard model before the workflow becomes active.
+  const returningToGraph = !root && (q.kind === 'closed' || q.kind === 'closing');
   rt.need(active instanceof app.WizardTreeNode && tree?.FGuid === q.nodeId && tree.ParentNode === workflow &&
-    tree.FModelNode && tree.FModelNode === model?.FModelNode, 'The visible wizard belongs to another node');
+    tree.FModelNode && (returningToGraph || tree.FModelNode === model?.FModelNode),
+    'The visible wizard belongs to another node');
   if (!root) return null;
   rt.need(root.getAttribute('data-tid') === base && model.FView?.el?.dom === root && rt.native(root) &&
     (!q.rootId || root.id === q.rootId), 'The opened wizard owner changed');
