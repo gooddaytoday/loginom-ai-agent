@@ -168,13 +168,15 @@ export const storageBrowseOp = {
     const request = operation.parameters;
     const changesTab = ['open', 'return'].includes(request.command);
     const flexibleTab = ['favorites_open', 'open_package', 'favorite_go', 'favorite_add'].includes(request.command);
+    const rootNoOp = request.command === 'open' && directory === '/' && outcome.effect_possible === false;
     const {bookmark_result: result, favorites} = outcome.output;
     let expectedDirectory = request.directory ?? null;
     if (request.command === 'navigate') expectedDirectory = request.destination;
     if (['return', 'open_package', 'favorites_open', 'favorite_add'].includes(request.command)) expectedDirectory = null;
     if (request.command === 'favorite_go' && result === 'navigated')
       expectedDirectory = request.path.slice(0, request.path.lastIndexOf('/'));
-    if (document_id !== operation.checkpoint.documentId || (!flexibleTab && (tab_tid === request.tab_tid) === changesTab)
+    if (document_id !== operation.checkpoint.documentId
+      || (!flexibleTab && !rootNoOp && (tab_tid === request.tab_tid) === changesTab)
       || directory !== expectedDirectory || !complete || entry_count !== entries.length || package_saved)
       throw Error('Storage browse receipt differs from the admitted view');
     const containsPath = favorites?.entries.some(entry => entry.path === request.path);
