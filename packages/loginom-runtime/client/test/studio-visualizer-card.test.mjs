@@ -15,6 +15,7 @@ import {createActionRuntime} from '../lib/executor.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
+import {installLogoutMenu} from './support/logout-menu.mjs';
 
 const op=findStudioOp('dock_visualizer_card');
 const request={operation_id:'open-card',document_id:'doc',workflow_id:'flow',node_id:'node',
@@ -351,13 +352,7 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
       throw Error('Timed out waiting for package close');
     },
     locator:selector=>({
-      click:async()=>{
-        if (selector.includes('btnLogOut')) {
-          loggedOut=true;
-          gestures.push('LogOut');
-        } else assert.match(selector,/btnAvatar/);
-      },
-      innerText:async()=>connection.UserName,
+      click:async()=>assert.match(selector,/btnAvatar/),
       waitFor:async()=>assert.equal(tabEl.isConnected,false),
       locator:()=>({waitFor:async()=>assert.equal(loggedOut,true)}),
       isVisible:async()=>!loggedOut,
@@ -395,6 +390,10 @@ function fixture({kind='table',outputPort=request.output_port,active=true,socket
       }
     },
   };
+  installLogoutMenu(page,document,()=>connection.UserName,()=>{
+    loggedOut=true;
+    gestures.push('LogOut');
+  });
   const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
     studioWorkspace:{metadata,loginomUrl:origin+'/app/'},
     execute:async code=>{

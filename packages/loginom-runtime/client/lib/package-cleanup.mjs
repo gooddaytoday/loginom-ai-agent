@@ -5,7 +5,7 @@ import {withBrowserReceipt} from './executor.mjs';
 // Loginom's own close guard remains
 // enabled: CloseAllPackages(true, false) from E2E would bypass that guard.
 export function makePackageCleanupCode(options) {
-  const {sessionId, documentId, account, packagePath, loginomUrl, loginomBuild, tabTid, timeoutMs = 8000, diagnosticDiscard = false, diagnosticReadOnly = false, diagnosticWaitForIdle = false, unsavedDraft = false, cliDiscard} = options;
+  const {sessionId, documentId, account, packagePath, loginomUrl, loginomBuild, tabTid, timeoutMs = 8000, diagnosticDiscard = false, diagnosticReadOnly = false, diagnosticWaitForIdle = false, unsavedDraft = false, cliDiscard, ownedPackages} = options;
   if (![sessionId, documentId, account, tabTid].every(v => typeof v === 'string' && v.length > 0 && v.length <= 200)
       || (unsavedDraft ? packagePath !== null : typeof packagePath !== 'string' || !/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/.test(packagePath)
       || packagePath.split('/').some(p => p === '.' || p === '..')) || loginomBuild !== '7.4.2'
@@ -14,10 +14,14 @@ export function makePackageCleanupCode(options) {
       || cliDiscard !== undefined && (diagnosticDiscard || !['require_clean','no_mutations','unsaved_mutations'].includes(cliDiscard))
       || typeof diagnosticWaitForIdle !== 'boolean' || diagnosticWaitForIdle && !diagnosticDiscard
       || !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 15000) throw Error('Exact isolated cleanup identity required');
+  if (ownedPackages !== undefined && (unsavedDraft || cliDiscard !== 'require_clean'
+      || !Array.isArray(ownedPackages) || ownedPackages.length < 2
+      || ownedPackages.some(p => !p?.operationId || !p.tabTid || !p.packagePath || typeof p.readOnly !== 'boolean')))
+    throw Error('Exact opened package inventory required');
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error('Invalid cleanup origin');
   // Match the existing bridge cleanup call's 30000 ms budget, including dispatch.
-  return `async page=>(${closeOwnedPackage.toString()})(page,${JSON.stringify({sessionId, documentId, account, packagePath, origin:url.origin, loginomBuild, tabTid, timeoutMs, diagnosticDiscard, diagnosticReadOnly, diagnosticWaitForIdle, unsavedDraft, cliDiscard})},${Date.now()+30000})`;
+  return `async page=>(${closeOwnedPackage.toString()})(page,${JSON.stringify({sessionId, documentId, account, packagePath, origin:url.origin, loginomBuild, tabTid, timeoutMs, diagnosticDiscard, diagnosticReadOnly, diagnosticWaitForIdle, unsavedDraft, cliDiscard, ownedPackages})},${Date.now()+30000})`;
 }
 
 // Reconcile an unsuccessful Open or new draft without promoting prepare to
@@ -145,7 +149,8 @@ export function parsePackageCleanupResult(response, expected) {
           ? value.unsaved_mutations_discarded !== (value.unsaved_changes_discarded && expected.cliDiscard === 'unsaved_mutations')
           : value.unsaved_mutations_discarded === true)) continue;
     if (value.status === 'SUCCEEDED' && (value.package_closed !== true || value.logged_out !== true
-        || value.packages_before !== 1 || value.packages_after !== 0 || value.reason !== null)) continue;
+        || value.packages_before !== (expected.ownedPackages?.length ?? 1)
+        || value.packages_after !== 0 || value.reason !== null)) continue;
     return value;
   }
   throw Error('Bound package cleanup receipt missing');
@@ -153,6 +158,7 @@ export function parsePackageCleanupResult(response, expected) {
 
 async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
   const {sessionId, documentId, account, packagePath, tabTid, timeoutMs} = options;
+  const packagesBefore = options.ownedPackages?.length ?? 1;
   const receipt = {version:1, session_id:sessionId, document_id:documentId, account, package_path:packagePath,
     package_closed:false, logged_out:false, unsaved_changes_discarded:false, stage:'close_request', started_at:new Date().toISOString(),
     ...(options.cliDiscard ? {unsaved_mutations_discarded:false} : {}),
@@ -229,15 +235,21 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     if (ms <= 0) throw Error('Cleanup deadline exceeded');
     return ms;
   };
-  try {
-    const cliIdleDeadline = Math.min(deadline, Date.now()+timeoutMs);
-    const beginClose = (dismissOpenError=false) => page.evaluate(async ({options:o, deadline,cliIdleDeadline,dismissOpenError}) => {
+  const cliIdleDeadline = Math.min(deadline, Date.now()+timeoutMs);
+  const closeNext = async packageIndex => {
+    const packagesAfter = packagesBefore-packageIndex-1;
+    receipt.stage='close_request';
+    closeStarted=false;
+    delete receipt.native_close_readback;
+    const beginClose = (dismissOpenError=false) => page.evaluate(async ({options:o, deadline,cliIdleDeadline,dismissOpenError,packageIndex,packagesAfter}) => {
       const app = globalThis.bg?.app, f = app?.Application?.FInstance?.FMainForm, m = f?.FMapTree;
       const prep = globalThis.__loginomDockPreparationV1;
       const identity = JSON.stringify(o);
       const previous = globalThis.__loginomDockCleanupV1;
       if (previous && (previous.identity !== identity || previous.document !== document)) return {reason:'CLEANUP_IDENTITY_CHANGED'};
-      if (previous && previous.close_started !== false) return {reason:'CLEANUP_ALREADY_ATTEMPTED'};
+      const advance = o.ownedPackages && previous?.packageIndex === packageIndex-1 && previous.closed === true;
+      if (!advance && (previous && previous.close_started !== false || (previous?.packageIndex ?? 0) !== packageIndex))
+        return {reason:'CLEANUP_ALREADY_ATTEMPTED'};
       const ownReceipt = prep?.receipts instanceof Map && [...prep.receipts.values()].some(r => {
         try { return JSON.parse(r.request).session === o.sessionId; } catch { return false; }
       });
@@ -247,28 +259,77 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if (!m.FServerConnection.Connected) return {reason:'CONNECTION_DISCONNECTED'};
       // Retain the original native handles before any idle-wait. A replacement
       // session with the same account/package is not this cleanup's owner.
-      const state=previous??(globalThis.__loginomDockCleanupV1={identity,document,
-        connection:m.FServerConnection,serverSession:m.FServerConnection.Session,close_started:false,done:false,closed:false});
+      const state=advance ? (globalThis.__loginomDockCleanupV1={identity,document,packageIndex,
+        connection:previous.connection,serverSession:previous.serverSession,remoteSession:previous.remoteSession,
+        localSession:previous.localSession,bindings:previous.bindings,close_started:false,done:false,closed:false})
+        : previous??(globalThis.__loginomDockCleanupV1={identity,document,packageIndex,
+        connection:m.FServerConnection,serverSession:m.FServerConnection.Session,
+        remoteSession:m.FServerConnection.FRemoteSession,localSession:m.FServerConnection.FSession,
+        close_started:false,done:false,closed:false});
       const ownerBound=()=>state.connection===m.FServerConnection&&state.serverSession
         &&state.serverSession===m.FServerConnection.Session;
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
+      const normalized = value => typeof value === 'string' && value ? '/'+value.replaceAll('\\','/').replace(/^\/+/, '') : null;
+      const openBinding = entry => {
+        const r = prep.receipts.get(entry.operationId);
+        let request;
+        try { request = JSON.parse(r?.request ?? 'null'); } catch { return null; }
+        const owner = r?.stepSession;
+        const opened = request?.intent === 'open_package' && request.packagePath === entry.packagePath
+          && r.openSubmitted === true && Array.isArray(r.before) && (!r.before.includes(r.tab) || r.packageInventoryBefore === 0);
+        const draftReplacement = r?.draftReplaced === true && r.boundPackagePath === entry.packagePath;
+        if (request?.session !== o.sessionId || (!opened && !draftReplacement) || !['verified','superseded'].includes(r.phase)
+            || !r.packageNode || normalized(r.packageNode.PackageFileName) !== entry.packagePath || r.packageNode.ReadOnly !== entry.readOnly
+            || r.tab?.getAttribute('data-tid') !== entry.tabTid || !document.contains(r.tab)
+            || owner?.account !== o.account || owner.connection !== state.connection || owner.nativeSession !== state.serverSession
+            || owner.remote !== state.remoteSession || owner.local !== state.localSession) return null;
+        return r;
+      };
+      const inventoryBound = index => {
+        // Check the retained owner even when no Open bindings remain.
+        if (globalThis.__loginomDockPreparationV1 !== prep || prep.id !== o.documentId
+            || globalThis.bg?.app !== app || app.Application?.FInstance?.FMainForm !== f || f.FMapTree !== m
+            || !ownerBound() || m.FServerConnection.Connected !== true || m.FServerConnection.UserName !== o.account
+            || state.remoteSession !== state.connection.FRemoteSession || state.localSession !== state.connection.FSession
+            || f.FReconnecting || prep.stepActivation || prep.connectionGuard?.get(o.sessionId)?.pending
+            || [...prep.receipts.values()].some(r => r.restore?.pending || r.restore?.replaced)) return false;
+        const bindings = state.bindings.slice(index);
+        if (m.PackageNodes?.Count !== bindings.length) return false;
+        const inventory = new Set(bindings.map(b => b.node));
+        if (inventory.size !== bindings.length) return false;
+        for (let i=0; i<bindings.length; i++) if (!inventory.delete(m.PackageNodes.Items(i))) return false;
+        return bindings.every(({entry,receipt,node,tab}) =>
+          receipt && openBinding(entry) === receipt && receipt.packageNode === node && receipt.tab === tab);
+      };
+      if (o.ownedPackages) {
+        if (new Set(o.ownedPackages.map(entry => entry.tabTid)).size !== o.ownedPackages.length)
+          return {reason:'PACKAGE_INVENTORY_CHANGED'};
+        state.bindings ??= o.ownedPackages.map(entry => {
+          const receipt = openBinding(entry);
+          return {entry,receipt,node:receipt?.packageNode,tab:receipt?.tab};
+        });
+        if (!inventoryBound(packageIndex)) return {reason:'PACKAGE_INVENTORY_CHANGED'};
+      }
       const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
       // Studio can retain laid-out children of the native-hidden Open picker.
       const blockingDialog = (selector, node) => [...document.querySelectorAll(selector)].some(e=>{
         if(!visible(e))return false;
-        if(!o.cliDiscard || !node)return true;
+        if(!o.cliDiscard || !node && !o.ownedPackages)return true;
         const picker=e.closest?.('[data-tid="OpenDialogForm"]')??e;
         if(picker.getAttribute('data-tid')!=='OpenDialogForm')return true;
         const component=globalThis.Ext?.getCmp?.(picker.id);
         const inactive=component?.$className==='bg.filedialog.view.OpenDialogForm' && component.el?.dom===picker && component.hidden===true
           && [...prep.receipts.values()].some(r=>{
-            if(r.packageNode!==node || r.openDialogElement!==picker || r.openDialog!==component
+            if((o.ownedPackages ? !state.bindings.some(b => b.receipt === r) : r.packageNode!==node)
+              || r.openDialogElement!==picker || r.openDialog!==component
               || r.stepSession?.connection!==state.connection || r.stepSession.nativeSession!==state.serverSession)return false;
             try { return JSON.parse(r.request).session===o.sessionId; } catch { return false; }
           });
         return !inactive;
       });
-      const operationBlockers='[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg';
+      const closeDialogs='[role="dialog"],.x-message-box'
+        +(o.ownedPackages ? ',[role="alertdialog"],.bg-error-messages' : '');
+      const operationBlockers=closeDialogs+',.bg-mask-message,.x-mask-msg';
       if (!o.failedOpenOperation && blockingDialog(operationBlockers,m.PackageNodes?.Count===1?m.PackageNodes.Items(0):null))
         return {reason:'DIALOG_OR_OPERATION_OPEN'};
       // Absence is safe only after our OK, with the original empty inventory
@@ -291,17 +352,19 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
         state.tab=prepared.tab;state.close_started=true;state.done=true;state.closed=true;state.result='absent';
         return {started:true,packages_before:1,modified:false,already_absent:true};
       }
-      if (m.PackageNodes?.Count !== 1) return {reason:'PACKAGE_INVENTORY_CHANGED'};
-      const node = m.PackageNodes.Items(0), normalized = value => typeof value === 'string' && value ? '/'+value.replaceAll('\\','/').replace(/^\/+/, '') : null;
-      if (normalized(node.PackageFileName) !== o.packagePath || node.ReadOnly !== o.diagnosticReadOnly) return {reason:'PACKAGE_IDENTITY_CHANGED'};
-      const prepared = [...prep.receipts.values()].find(r => {
+      const binding = o.ownedPackages ? state.bindings[packageIndex] : null;
+      if (!binding && m.PackageNodes?.Count !== 1) return {reason:'PACKAGE_INVENTORY_CHANGED'};
+      const node = binding?.node ?? m.PackageNodes.Items(0);
+      const {packagePath,tabTid,readOnly} = binding?.entry ?? {...o,readOnly:o.diagnosticReadOnly};
+      if (normalized(node.PackageFileName) !== packagePath || node.ReadOnly !== readOnly) return {reason:'PACKAGE_IDENTITY_CHANGED'};
+      const prepared = binding?.receipt ?? [...prep.receipts.values()].find(r => {
         try {
           return JSON.parse(r.request).session === o.sessionId && r.packageNode === node
             && r.tab?.getAttribute('data-tid') === o.tabTid && document.contains(r.tab);
         }
         catch { return false; }
       });
-      const tabBound = () => prepared?.packageNode === node && prepared.tab?.getAttribute('data-tid') === o.tabTid && document.contains(prepared.tab);
+      const tabBound = () => prepared?.packageNode === node && prepared.tab?.getAttribute('data-tid') === tabTid && document.contains(prepared.tab);
       if (!tabBound()) return {reason:'TAB_IDENTITY_CHANGED'};
       if(o.failedOpenOperation){
         if(state.failed_open_receipt&&state.failed_open_receipt!==prepared)return {reason:'FAILED_OPEN_OWNER_CHANGED'};
@@ -421,7 +484,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       const packageRunning=node.HasRunningNodes(),sessionRunning=m.HasRunningNodes();
       if (packageRunning !== false || sessionRunning !== false) {
         const own_running=packageRunning===true&&sessionRunning===true;
-        const launches=o.cliDiscard && own_running ? [...(prep.scenarioRunningLaunches?.values()??[])].filter(launch=>
+        const launches=!binding && o.cliDiscard && own_running ? [...(prep.scenarioRunningLaunches?.values()??[])].filter(launch=>
           launch.sessionId===o.sessionId && launch.packageNode===node && launch.connection===state.connection
           && launch.serverSession===state.serverSession && launch.isRunning()) : [];
         if (launches.length) {
@@ -451,8 +514,9 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       // repeats lock/dirty checks and may show a prompt.
       if (o.cliDiscard && (node.HasRunningNodes() !== false || m.HasRunningNodes() !== false))
         return {reason:'RUNNING_NODES'};
-      if (m.PackageNodes.Count !== 1 || m.PackageNodes.Items(0) !== node || normalized(node.PackageFileName) !== o.packagePath
-          || node.ReadOnly !== o.diagnosticReadOnly || m.FServerConnection.UserName !== o.account || node.HasRunningNodes() !== false) return {reason:'PACKAGE_CHANGED_DURING_CHECK'};
+      if (binding && !inventoryBound(packageIndex)) return {reason:'PACKAGE_INVENTORY_CHANGED'};
+      if ((!binding && (m.PackageNodes.Count !== 1 || m.PackageNodes.Items(0) !== node)) || normalized(node.PackageFileName) !== packagePath
+          || node.ReadOnly !== readOnly || m.FServerConnection.UserName !== o.account || node.HasRunningNodes() !== false) return {reason:'PACKAGE_CHANGED_DURING_CHECK'};
       if (!tabBound()) return {reason:'TAB_IDENTITY_CHANGED'};
       if(!openOwnerBound())return {reason:'FAILED_OPEN_OWNER_CHANGED'};
       if (o.diagnosticWaitForIdle || o.cliDiscard) {
@@ -463,6 +527,10 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
       state.tab=prepared.tab;state.close_started=true;
       state.hasBlockingDialog=selector=>blockingDialog(selector,node);
+      if (binding) {
+        state.inventoryAfterClose=()=>inventoryBound(packageIndex+1);
+        state.hasCloseDialog=()=>blockingDialog(closeDialogs,node);
+      }
       if (o.cliDiscard && modified === true) state.confirmDiscard = () => {
         if (!ownerBound() || globalThis.__loginomDockPreparationV1 !== prep || prep.id !== o.documentId
             || m.FServerConnection.UserName !== o.account || m.FServerConnection.Connected !== true
@@ -485,16 +553,16 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
         button.click();
         return null;
       };
-      Promise.resolve().then(() => {
+      (async () => {
         if(!ownerBound())throw Error('Cleanup session changed before Close');
         return m.ClosePackage(node, false, true);
-      }).then(value => {
-        state.closed = value === true && m.PackageNodes.Count === 0;
+      })().then(value => {
+        state.closed = value === true && m.PackageNodes.Count === packagesAfter;
         state.result=value===true?'true':value===false?'false':'other';
         state.done = true;
       }, error => { state.done = true; state.failed = true; state.error={name:error?.name,code:error?.code,message:error?.message}; });
       return {started:true, packages_before:1, modified, display_name:node.DisplayName};
-    }, {options, deadline,cliIdleDeadline,dismissOpenError});
+    }, {options, deadline,cliIdleDeadline,dismissOpenError,packageIndex,packagesAfter});
     let before = await beginClose();
     if(before.reason==='OWNED_OPEN_ERROR') {
       if(!guardedDismiss)return finish('BLOCKED','FAILED_OPEN_ERROR_UNCONFIRMED');
@@ -536,7 +604,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     receipt.stage = 'close_wait';
     await page.waitForFunction(() => {
       const state = globalThis.__loginomDockCleanupV1;
-      return state?.done || state?.hasBlockingDialog?.('[role="dialog"],.x-message-box');
+      return state?.done || state?.hasCloseDialog?.() || state?.hasBlockingDialog?.('[role="dialog"],.x-message-box');
     }, undefined, {timeout:remaining()});
     const cliDirty = !!options.cliDiscard && before.modified === true;
     if (cliDirty) {
@@ -581,19 +649,29 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     const closed = await page.evaluate(o => {
       const state = globalThis.__loginomDockCleanupV1;
       return {done:state?.done === true, closed:state?.closed === true,
+        inventoryChanged:o.ownedPackages && state?.inventoryAfterClose?.() !== true,
+        dialogOpen:state?.hasCloseDialog?.(),
         remaining:globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.PackageNodes?.Count,
         diagnostic:state?.document===document&&state.identity===JSON.stringify(o)?{status:'observed',
           done:state?.done===true,closed:state?.closed===true,failed:state?.failed===true,result:state?.result??'pending',
           original_tab_attached:document.contains(state?.tab),error:state?.error??null}:{status:'identity_changed'}};
     },options);
     receipt.native_close_readback={...closed.diagnostic,packages_after:closed.remaining??null};
-    if (!closed.done || !closed.closed || closed.remaining !== 0) return finish('BLOCKED', 'NATIVE_CLOSE_UNCONFIRMED');
+    if (closed.dialogOpen) return finish('BLOCKED', 'DIALOG_OR_OPERATION_OPEN');
+    if (closed.inventoryChanged) return finish('BLOCKED', 'PACKAGE_INVENTORY_CHANGED');
+    if (!closed.done || !closed.closed || closed.remaining !== packagesAfter) return finish('BLOCKED', 'NATIVE_CLOSE_UNCONFIRMED');
     if (cliDirty) {
       receipt.unsaved_changes_discarded = true;
       receipt.unsaved_mutations_discarded = options.cliDiscard === 'unsaved_mutations';
     }
     receipt.stage = 'tab_detach';
-    await at(tabTid).waitFor({state:'detached', timeout:remaining()});
+    await at(options.ownedPackages?.[packageIndex].tabTid ?? tabTid).waitFor({state:'detached', timeout:remaining()});
+  };
+  try {
+    for (let i=0; i<packagesBefore; i++) {
+      const blocked = await closeNext(i);
+      if (blocked) return blocked;
+    }
     receipt.package_closed = true;
     receipt.stage = 'logout_menu_open';
     try {
@@ -615,6 +693,8 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
             || m.FServerConnection.Connected !== true || m.PackageNodes?.Count !== 0
             || cleanup?.document !== document || cleanup.identity !== JSON.stringify(o)
             || cleanup.connection !== m.FServerConnection || cleanup.serverSession !== m.FServerConnection.Session) return {safe:false};
+        if (o.ownedPackages && cleanup.inventoryAfterClose?.() !== true) return {safe:false,reason:'PACKAGE_INVENTORY_CHANGED'};
+        if (cleanup.hasCloseDialog?.()) return {safe:false,reason:'DIALOG_OR_OPERATION_OPEN'};
         const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
         const hasBlocker = selector => cleanup.hasBlockingDialog?.(selector) ?? [...document.querySelectorAll(selector)].some(visible);
         if (hasBlocker('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')) return false;
@@ -628,7 +708,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       }, options, {timeout:remaining(30000)});
       const state = await observed.jsonValue();
       await observed.dispose();
-      if (!state?.safe) return finish('BLOCKED', 'CLEANUP_UNCONFIRMED');
+      if (!state?.safe) return finish('BLOCKED', state?.reason ?? 'CLEANUP_UNCONFIRMED');
       if (!state.menu) {
         receipt.logout_menu_step='retry_click';
         await at('MF;cntMain;tlbMainToolbar;btnAvatar').click({timeout:remaining()});
@@ -636,9 +716,12 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     }
     receipt.stage = 'logout_account_readback';
     if ((await at('MF;AppMenuForm;p.h;p.t').innerText({timeout:remaining()})).trim() !== account) return finish('BLOCKED', 'LOGOUT_ACCOUNT_CHANGED');
-    // Native close already removed every package; logout cannot discard work.
+    const logoutSelector = '[data-tid="MF;AppMenuForm;btnLogOut"]';
+    const disabled = ':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled';
+    receipt.stage = 'logout_click';
+    await page.locator(logoutSelector+':not(:is('+disabled+'),:is('+disabled+') *)').click({trial:true,timeout:remaining()});
     receipt.stage = 'logout_inventory_readback';
-    const logoutGuard = await page.evaluate(o => {
+    const logoutGuard = await page.evaluate(({options:o,deadline,logoutSelector,disabled}) => {
       const m = globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree;
       const state = globalThis.__loginomDockCleanupV1;
       // Close may await native callbacks. Its original session must still own
@@ -646,18 +729,33 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if(state?.document!==document||state.identity!==JSON.stringify(o)
         ||state.connection!==m?.FServerConnection||!state.serverSession
         ||state.serverSession!==m?.FServerConnection?.Session)return 'LOGOUT_SESSION_CHANGED';
-      return m?.PackageNodes?.Count === 0 && m.FServerConnection.UserName === o.account ? null : 'LOGOUT_INVENTORY_CHANGED';
-    }, options);
-    if(logoutGuard)return finish('BLOCKED',logoutGuard);
-    receipt.stage = 'logout_click';
-    await at('MF;AppMenuForm;btnLogOut').click({timeout:remaining()});
+      if (o.ownedPackages && state.inventoryAfterClose?.() !== true) return 'PACKAGE_INVENTORY_CHANGED';
+      if (state.hasCloseDialog?.())
+        return 'DIALOG_OR_OPERATION_OPEN';
+      if (!(m?.PackageNodes?.Count === 0 && m.FServerConnection.UserName === o.account && m.FServerConnection.Connected === true))
+        return 'LOGOUT_INVENTORY_CHANGED';
+      const accounts = document.querySelectorAll('[data-tid="MF;AppMenuForm;p.h;p.t"]');
+      if (accounts.length !== 1 || accounts[0].innerText.trim() !== o.account) return 'LOGOUT_ACCOUNT_CHANGED';
+      // Recheck the button after the trial. Do not yield between these checks
+      // and the sole Logout gesture.
+      const buttons = document.querySelectorAll(logoutSelector);
+      const button = buttons.length === 1 && buttons[0];
+      if (!button || button.closest(disabled)
+          || getComputedStyle(button).visibility !== 'visible') return 'CLEANUP_UNCONFIRMED';
+      const {x,y,width,height} = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(x+width/2,y+height/2);
+      if (width <= 0 || height <= 0 || !button.contains(hit) || Date.now() >= deadline) return 'CLEANUP_UNCONFIRMED';
+      button.click();
+      return null;
+    }, {options,deadline,logoutSelector,disabled});
+    if (logoutGuard) return finish('BLOCKED',logoutGuard);
     receipt.stage = 'login_form_wait';
     await at('LoginForm;Login;edtUsername').locator('input').waitFor({state:'visible', timeout:remaining()});
     receipt.stage = 'logout_readback';
     if (await at('MF;cntMain;tlbMainToolbar;btnAvatar').isVisible()) return finish('BLOCKED', 'LOGOUT_UNCONFIRMED');
     receipt.logged_out = true;
     receipt.stage = 'complete';
-    return finish('SUCCEEDED', null, {packages_before:1, packages_after:0});
+    return finish('SUCCEEDED', null, {packages_before:packagesBefore, packages_after:0});
   } catch(error) {
     receipt.error=describeError(error,receipt.stage);
     receipt.failure_class=error?.name==='TimeoutError'?'ui_timeout':'step_failed';

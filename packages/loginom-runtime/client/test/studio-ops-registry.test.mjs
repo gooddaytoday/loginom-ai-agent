@@ -16,6 +16,7 @@ import {STUDIO_OPS, findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
 import {modulePage,targetModuleGuid} from './support/module-scenario-page.mjs';
 import {createBundledSkillFixture} from './support/bundled-skill-fixture.mjs';
+import {installLogoutMenu} from './support/logout-menu.mjs';
 
 const op = findStudioOp('dock_module_scenario_open');
 const request = {operation_id:'switch',module_label:'Контроль'};
@@ -72,11 +73,10 @@ for(const [scenario,reason] of [
       assert.equal(ui.state.receipts.get('switch').tab.isConnected,false);
     }};
     if(tid==='MF;cntMain;tlbMainToolbar;btnAvatar')return {click:async()=>events.push('avatar'),isVisible:async()=>!events.includes('logout')};
-    if(tid==='MF;AppMenuForm;p.h;p.t')return {innerText:async()=>map.FServerConnection.UserName};
-    if(tid==='MF;AppMenuForm;btnLogOut')return {click:async()=>events.push('logout')};
     if(tid==='LoginForm;Login;edtUsername')return {locator:()=>({waitFor:async()=>assert.ok(events.includes('logout'))})};
     return ui.page.locator(selector);
   }};
+  installLogoutMenu(page,ui.state.document,()=>map.FServerConnection.UserName,()=>events.push('logout'));
   const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
   browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
   browser.setRequestHandler(CallToolRequestSchema,async({params})=>{

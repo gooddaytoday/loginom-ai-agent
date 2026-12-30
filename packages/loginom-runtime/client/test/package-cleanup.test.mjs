@@ -49,15 +49,19 @@ function fixture(overrides = {}) {
   const message = {...dialog,get innerText(){return prompt();},getAttribute:()=>'msgbox;cnt;cnt;cmp'};
   const no = {...dialog,getAttribute:name=>name==='data-tid'?'msgbox;tlb;no':null,
     click(){events.push('discard');state.confirm();}};
+  const logout = {...dialog,closest:()=>null,contains:element=>element===logout,
+    click(){events.push('logout');state.loggedOut=true;}};
   const tab = {getAttribute:() => state.tabTid ?? options.tabTid};
   const doc = {querySelectorAll:query => {
     if(query.includes('cnt;cnt;cmp'))return state.dialog?[message]:[];
     if(query.includes('tlb;no'))return state.dialog?[no]:[];
+    if(query.includes('btnLogOut'))return state.menu?[logout]:[];
+    if(query.includes('p.h;p.t'))return state.menu?[{innerText:state.account}]:[];
     if(query.includes('MF;AppMenuForm'))return state.menu ? Array(state.menuCount??1).fill(dialog) : [];
     if(query.includes('btnAvatar'))return state.avatarAbsent ? [] : [dialog];
     // Timeout adds a plain backdrop; initial masks also expose busy markers.
     return state.dialog || state.mask && (query.split(',').includes('.x-mask') || !state.maskAfterTimeout) ? [dialog] : [];
-  }, contains:value => value === tab && state.tab,elementFromPoint:()=>dialog};
+  }, contains:value => value === tab && state.tab,elementFromPoint:()=>state.menu?logout:dialog};
   const context = vm.createContext({document:doc, location:{origin:'http://loginom.invalid'},
     ownedPackage:state.foreignPreparedPackage ? {} : node, ownedTab:tab,
     getComputedStyle:() => ({visibility:'visible'}), bg:{app:{Version:'7.4.2', Application:{FInstance:{FMainForm:{FMapTree:m}}}}}});
@@ -75,7 +79,7 @@ function fixture(overrides = {}) {
       timed(query.includes('tlb;no')?'discard_click':query.includes('btnLogOut')?'logout_click':'logout_menu_open',settings);
       fail(query.includes('tlb;no')?'discard_click':query.includes('btnLogOut')?'logout_click':'logout_menu_open');
       if (query.includes('tlb;no')) {events.push('discard');state.confirm();}
-      else if (query.includes('btnLogOut')) { events.push('logout'); state.loggedOut=true; }
+      else if (query.includes('btnLogOut')) { if (!settings.trial) logout.click(); }
       else {
         state.avatarClicks++; state.avatarBudgets.push(settings.timeout); events.push('avatar');
         if(state.avatarTimeouts >= state.avatarClicks){
@@ -94,7 +98,7 @@ function fixture(overrides = {}) {
   });
   const page = {locator,
     async waitForTimeout(ms){
-      if(events.includes('close')){
+      if(events.some(event=>event==='close'||event.startsWith('close:'))){
         (state.diagnosticWaitBudgets??=[]).push(ms);
         return new Promise(resolve=>{const timer=setTimeout(resolve,ms);timer.unref?.();});
       }
@@ -135,6 +139,248 @@ function fixture(overrides = {}) {
     return vm.runInNewContext('('+code+')',{Date:Clock})(page);
   }};
 }
+
+function multiPackageFixture() {
+  const f = fixture();
+  const {document, __loginomDockPreparationV1:prep} = f.context;
+  const map = f.context.bg.app.Application.FInstance.FMainForm.FMapTree;
+  const connection = map.FServerConnection;
+  connection.FRemoteSession = {};
+  connection.FSession = {};
+  const first = map.PackageNodes.Items(0);
+  const second = {...first, PackageFileName:'/test-2/packages/other.lgp', DisplayName:'other', Package:{}};
+  const nativePackages = [first, second];
+  const ownedPackages = [first, second].map((node, index) => {
+    const operationId = index === 0 ? 'prepare' : 'prepare-other';
+    const tabTid = index === 0 ? options.tabTid : 'other-tab';
+    const tab = index === 0 ? f.context.ownedTab : {getAttribute:() => tabTid};
+    prep.receipts.set(operationId, {
+      request:JSON.stringify({session:options.sessionId, intent:'open_package', packagePath:node.PackageFileName}),
+      packageNode:node, tab, phase:'verified', openSubmitted:true, before:[], packageInventoryBefore:index,
+      stepSession:{account:options.account, connection, nativeSession:connection.Session,
+        remote:connection.FRemoteSession, local:connection.FSession},
+    });
+    return {operationId, tabTid, packagePath:node.PackageFileName, readOnly:false};
+  });
+  document.contains = tab => [...prep.receipts.values()].some(r => r.tab === tab && nativePackages.includes(r.packageNode));
+  map.PackageNodes = {get Count(){return nativePackages.length;}, Items:index => nativePackages[index]};
+  map.ClosePackage = async (target, suppressEvents, processAfterCall) => {
+    assert.equal(suppressEvents,false);
+    assert.equal(processAfterCall,true);
+    assert.ok(nativePackages.includes(target));
+    f.events.push('close:'+target.DisplayName);
+    nativePackages.splice(nativePackages.indexOf(target),1);
+    if (target === first) f.state.tab = false;
+    return true;
+  };
+  const locator = f.page.locator;
+  f.page.locator = query => query.includes('other-tab') ? {async waitFor(){
+    assert.equal(nativePackages.includes(second),false);
+    f.events.push('other-tab-detached');
+  }} : locator(query);
+  return {...f, nativePackages, prep, runMulti:() => f.run({ownedPackages, cliDiscard:'require_clean'})};
+}
+
+test('CLI closes both owned opens before logging out once', async () => {
+  const f = multiPackageFixture();
+  f.nativePackages.reverse();
+  const receipt = await f.runMulti();
+  assert.equal(receipt.status,'SUCCEEDED',receipt.reason);
+  assert.equal(receipt.packages_before,2);
+  assert.equal(receipt.packages_after,0);
+  assert.equal(receipt.package_closed,true);
+  assert.equal(receipt.logged_out,true);
+  assert.deepEqual(f.events, [
+    'modified-read','close:result','tab-detached','modified-read','close:other','other-tab-detached',
+    'avatar','logout','login-visible',
+  ]);
+});
+
+test('CLI closes a verified Share replacement together with a later Open', async () => {
+  const f = multiPackageFixture();
+  const replacement = f.prep.receipts.get('prepare');
+  Object.assign(replacement,{request:JSON.stringify({session:options.sessionId}),
+    draftReplaced:true,boundPackagePath:options.packagePath});
+  delete replacement.openSubmitted;
+  delete replacement.before;
+  delete replacement.packageInventoryBefore;
+  const receipt = await f.runMulti();
+  assert.equal(receipt.status,'SUCCEEDED',receipt.reason);
+  assert.deepEqual(f.events.filter(event => event.startsWith('close:')),['close:result','close:other']);
+  assert.equal(f.events.filter(event => event === 'logout').length,1);
+});
+
+for (const fault of ['extra package','missing package','same-path replacement','lost receipt','different tab','adopted tab']) {
+  test('CLI validates the full Open inventory before closing any package: '+fault, async () => {
+    const f = multiPackageFixture();
+    const second = f.prep.receipts.get('prepare-other');
+    if (fault === 'extra package') f.nativePackages.push({...second.packageNode});
+    if (fault === 'missing package') f.nativePackages.pop();
+    if (fault === 'same-path replacement') f.nativePackages[1] = {...second.packageNode};
+    if (fault === 'lost receipt') f.prep.receipts.delete('prepare-other');
+    if (fault === 'different tab') second.tab = {getAttribute:() => 'foreign-tab'};
+    if (fault === 'adopted tab') second.before = [second.tab];
+    const receipt = await f.runMulti();
+    assert.equal(receipt.status,'BLOCKED');
+    assert.equal(receipt.reason,'PACKAGE_INVENTORY_CHANGED');
+    assert.deepEqual(f.events,[]);
+  });
+}
+
+test('CLI stops before the next Close if the remaining Open binding changes', async () => {
+  const f = multiPackageFixture();
+  const locator = f.page.locator;
+  f.page.locator = query => {
+    const target = locator(query);
+    if (query.includes(options.tabTid)) {
+      const waitFor = target.waitFor;
+      target.waitFor = async settings => {
+        await waitFor(settings);
+        f.nativePackages[0] = {...f.nativePackages[0]};
+      };
+    }
+    return target;
+  };
+  const receipt = await f.runMulti();
+  assert.equal(receipt.status,'BLOCKED');
+  assert.equal(receipt.reason,'PACKAGE_INVENTORY_CHANGED');
+  assert.deepEqual(f.events,['modified-read','close:result','tab-detached']);
+});
+
+for (const handle of ['FRemoteSession','FSession']) {
+  test(`Chromium blocks logout if ${handle} changes while Logout is disabled`, {
+    skip: !process.env.LOGINOM_DOCK_TEST_BROWSER,
+  }, async t => {
+    const {chromium} = await import('playwright-core');
+    const browser = await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,
+      chromiumSandbox:true,args:['--no-proxy-server']});
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.route(options.loginomUrl, route => route.fulfill({contentType:'text/html',body:`
+      <button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar">Account</button>
+      <section hidden>
+        <span data-tid="MF;AppMenuForm;p.h;p.t">${options.account}</span>
+        <button data-tid="MF;AppMenuForm;btnLogOut" disabled>Logout</button>
+      </section>
+      <div data-tid="LoginForm;Login;edtUsername" hidden><input></div>
+      <div data-tid="own-tab"></div><div data-tid="other-tab"></div>
+    `}));
+    await page.goto(options.loginomUrl);
+    const ownedPackages = await page.evaluate(({options,handle}) => {
+      const byTid = tid => document.querySelector('[data-tid="'+tid+'"]');
+      const avatar = byTid('MF;cntMain;tlbMainToolbar;btnAvatar');
+      const logout = byTid('MF;AppMenuForm;btnLogOut');
+      const connection = {UserName:options.account,Connected:true,
+        Session:{IsPackageModified:async () => false},FRemoteSession:{},FSession:{}};
+      const receipts = new Map(), packages = [];
+      const owned = [options.tabTid,'other-tab'].map((tabTid,index) => {
+        const operationId = 'open-'+index, packagePath = index ? '/test-2/packages/other.lgp' : options.packagePath;
+        const node = {PackageFileName:packagePath,ReadOnly:false,Package:{},HasRunningNodes:() => false};
+        const stepSession = {account:options.account,connection,nativeSession:connection.Session,
+          remote:connection.FRemoteSession,local:connection.FSession};
+        packages.push(node);
+        receipts.set(operationId,{request:JSON.stringify({session:options.sessionId,intent:'open_package',packagePath}),
+          packageNode:node,tab:byTid(tabTid),phase:'verified',openSubmitted:true,before:[],packageInventoryBefore:index,stepSession});
+        return {operationId,tabTid,packagePath,readOnly:false};
+      });
+      const calls = window.cleanupCalls = {close:[],logout:0};
+      const map = {FServerConnection:connection,PackageNodes:{get Count(){return packages.length;},Items:i => packages[i]},
+        HasRunningNodes:() => false, async ClosePackage(node) {
+          packages.splice(packages.indexOf(node),1);
+          const entry = owned.find(entry => entry.packagePath === node.PackageFileName);
+          byTid(entry.tabTid).remove();
+          calls.close.push(entry.packagePath);
+          return true;
+        }};
+      window.bg = {app:{Version:options.loginomBuild,Application:{FInstance:{FMainForm:{FMapTree:map}}}}};
+      window.__loginomDockPreparationV1 = {document,id:options.documentId,receipts};
+      avatar.onclick = () => {
+        logout.parentElement.hidden = false;
+        setTimeout(() => {
+          connection[handle] = {};
+          logout.disabled = false;
+        },500);
+      };
+      logout.onclick = () => {
+        calls.logout++;
+        avatar.hidden = true;
+        byTid('LoginForm;Login;edtUsername').hidden = false;
+      };
+      return owned;
+    },{options,handle});
+    const code = makePackageCleanupCode({...options,ownedPackages,cliDiscard:'require_clean',timeoutMs:5000});
+    const receipt = await Function('return ('+code+')')()(page);
+    const calls = await page.evaluate(() => window.cleanupCalls);
+    assert.deepEqual(calls.close,ownedPackages.map(entry => entry.packagePath));
+    assert.deepEqual([receipt.status,receipt.reason,calls.logout],['BLOCKED','PACKAGE_INVENTORY_CHANGED',0],JSON.stringify(receipt));
+  });
+
+  for (const stage of ['last Close','logout menu','avatar timeout']) {
+    test(`CLI blocks logout if ${handle} changes at ${stage} with no packages left`, async () => {
+      const f = multiPackageFixture();
+      if (stage === 'avatar timeout') f.state.avatarTimeouts = 1;
+      const map = f.context.bg.app.Application.FInstance.FMainForm.FMapTree;
+      const close = map.ClosePackage;
+      map.ClosePackage = async (...args) => {
+        const closed = await close(...args);
+        if (stage === 'last Close' && f.nativePackages.length === 0) map.FServerConnection[handle] = {};
+        return closed;
+      };
+      const locator = f.page.locator;
+      f.page.locator = query => {
+        const target = locator(query);
+        if (stage !== 'last Close' && query.includes('btnAvatar')) {
+          const click = target.click;
+          target.click = async settings => {
+            try { await click(settings); }
+            finally { map.FServerConnection[handle] = {}; }
+          };
+        }
+        return target;
+      };
+      const receipt = await f.runMulti();
+      assert.equal(f.nativePackages.length,0);
+      assert.deepEqual(f.events.filter(event => event.startsWith('close:')),['close:result','close:other']);
+      assert.deepEqual([receipt.status,receipt.reason,f.events.filter(event => event === 'logout').length],
+        ['BLOCKED','PACKAGE_INVENTORY_CHANGED',0]);
+      if (stage === 'avatar timeout') assert.equal(f.state.avatarClicks,1);
+    });
+  }
+}
+
+test('multi-package CLI refuses native dirty state or a dialog during Close', async () => {
+  const dirty = multiPackageFixture();
+  dirty.state.modified = true;
+  assert.equal((await dirty.runMulti()).reason,'UNSAVED_CHANGES');
+  assert.deepEqual(dirty.events,['modified-read']);
+
+  const blocked = multiPackageFixture();
+  const map = blocked.context.bg.app.Application.FInstance.FMainForm.FMapTree;
+  map.ClosePackage = async () => {
+    blocked.events.push('close-prompt');
+    blocked.state.dialog = true;
+    return false;
+  };
+  const receipt = await blocked.runMulti();
+  assert.equal(receipt.status,'BLOCKED');
+  assert.equal(receipt.reason,'DIALOG_OR_OPERATION_OPEN');
+  assert.deepEqual(blocked.events,['modified-read','close-prompt']);
+});
+
+test('multi-package CLI reports a pending second Close independently of the first', async () => {
+  const f = multiPackageFixture();
+  const map = f.context.bg.app.Application.FInstance.FMainForm.FMapTree;
+  const close = map.ClosePackage;
+  map.ClosePackage = async (...args) => {
+    if (f.nativePackages.length === 2) return close(...args);
+    return new Promise(() => {});
+  };
+  const receipt = await f.runMulti();
+  assert.equal(receipt.reason,'CLEANUP_UNCONFIRMED');
+  assert.equal(receipt.stage,'close_wait');
+  assert.equal(receipt.native_close_readback.result,'pending');
+  assert.equal(receipt.native_close_readback.original_tab_attached,true);
+});
 
 test('isolated CLI closes a renamed package with native modified and no edits', async () => {
   const f=fixture({modified:true});
@@ -724,7 +970,8 @@ function failedOpenFixture(fault='none') {
   q==='[data-tid="MF;TF-1"]'?[root]:q==='.bg-error-messages'?[body]:q==='[data-tid="msgbox;tlb;ok"]'?[ok]:
   q==='[data-tid^="msgbox;tlb;"]'?(fault==='confirmation'?[ok,element('msgbox;tlb;yes')]:[ok]):
   q.startsWith('[role="dialog"]')?[...(f.state.mask?[root]:[]),...(f.state.openError?[error]:[]),...(fault==='foreign dialog'?[element('foreign')]:[])]:query(q);
- c.document.elementFromPoint=()=>fault==='covered'?element('cover'):ok;
+ const hit=c.document.elementFromPoint;
+ c.document.elementFromPoint=()=>f.state.menu?hit():fault==='covered'?element('cover'):ok;
  Object.assign(r,{request:JSON.stringify({session:options.sessionId,intent:'open_package',packagePath:options.packagePath}),phase:'effect_possible',before:[],openSubmitted:true,
   openAccount:options.account,openConnection:m.FServerConnection,openServerSession:m.FServerConnection.Session,packageInventoryBefore:0,
   openError:{instance,message,root:error,messages,info,element:body}});
