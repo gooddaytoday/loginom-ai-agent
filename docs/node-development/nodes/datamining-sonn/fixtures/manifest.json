@@ -1,0 +1,150 @@
+{
+  "format": {
+    "encoding": "UTF-8",
+    "bom": false,
+    "delimiter": ",",
+    "decimal_separator": ".",
+    "header": true,
+    "line_ending": "LF",
+    "null_marker": "?",
+    "empty_string": ""
+  },
+  "oracle": {
+    "validated_python": "3.14.4",
+    "external_dependencies": []
+  },
+  "files": [
+    {
+      "path": "../acceptance/data/points.csv",
+      "bytes": 149,
+      "sha256": "92ec8dbc85df904e2ef550cea18d22a3dfca97455b48fed3b5bd69d1f07fda90",
+      "rows": 12,
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        }
+      ]
+    },
+    {
+      "path": "../acceptance/data/holdout.csv",
+      "bytes": 51,
+      "sha256": "cd3950efff4d439208e9ae56e48c6bf515c4ae7f8b9156d282db1dad33351814",
+      "rows": 3,
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        }
+      ]
+    },
+    {
+      "path": "../acceptance/data/replace.csv",
+      "bytes": 175,
+      "sha256": "a645368d5175bf464a191c415ec98eb71aa068a0edc50519b05dbd38b65ef886",
+      "rows": 12,
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        }
+      ]
+    },
+    {
+      "path": "../acceptance/data/empty.csv",
+      "bytes": 10,
+      "sha256": "43dcf3c3ef3684eecbbd340c6c907aa29bb52582ddb28dbe815107ae08002d82",
+      "rows": 0,
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        }
+      ]
+    },
+    {
+      "path": "../acceptance/data/null.csv",
+      "bytes": 57,
+      "sha256": "8a41b14fd3fb32abb4197a770e425cd065e0f7f0b51f5bbabe8103b178a0d766",
+      "rows": 3,
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        },
+        {
+          "name": "Category",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "path": "../acceptance/data/invalid.csv",
+      "bytes": 70,
+      "sha256": "c0171eee432e7afd8a9ce296b5252c37658d69c11105823b1c8a004ff51ae027",
+      "rows": 2,
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        },
+        {
+          "name": "Category",
+          "type": "string"
+        },
+        {
+          "name": "Malformed",
+          "type": "string"
+        }
+      ]
+    }
+  ]
+}
