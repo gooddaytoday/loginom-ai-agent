@@ -85,7 +85,8 @@ jobs:
       matrix:
         include:
           - arch: x64
-            runner: windows-2025
+            # As in loginom-pty.yml: windows-2025 now ships MSVC 14.52, which rejects the Clang inside Zig 0.16.0.
+            runner: windows-2022
             target: x86_64-pc-windows-msvc
             machine: "8664"
           - arch: arm64
