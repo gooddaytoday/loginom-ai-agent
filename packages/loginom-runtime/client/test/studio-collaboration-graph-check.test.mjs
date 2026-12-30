@@ -216,10 +216,21 @@ test('distinguishes invalid input, a different prepared workflow and missing pre
   const invalid = await f.run({expected_labels: ['A', 1]});
   assert.equal(invalid.error.code, 'REQUEST_REJECTED');
   assert.match(invalid.error.message, /expected_labels/);
+
+  const operation = findStudioOp('dock_collaboration_graph_check');
+  assert.throws(() => operation.prepare({
+    document_id: 'doc-1', workflow_id: 'wf-other', operation_id: 'graph-check',
+  }, f.workspaceContext), error => {
+    assert.ok(error.cause instanceof Error, 'prepare must retain the original Error as its cause');
+    assert.equal(error.cause.message, 'A matching prepared Studio scenario is required');
+    return true;
+  });
+
   const wrongWorkflow = await f.run({workflow_id: 'wf-other'});
   assert.equal(wrongWorkflow.error.code, 'REQUEST_REJECTED');
   assert.match(wrongWorkflow.error.message, /IDs do not match the prepared Studio scenario/);
   assert.match(wrongWorkflow.error.message, /Use both IDs from the preparation/);
+  assert.doesNotMatch(JSON.stringify(wrongWorkflow), /A matching prepared Studio scenario is required/);
 
   const metadata = f.workspaceContext.studioWorkspace.metadata;
   metadata.workspaceReady = false;

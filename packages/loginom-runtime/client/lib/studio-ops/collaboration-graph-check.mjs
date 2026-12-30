@@ -39,16 +39,16 @@ export const collaborationGraphCheckOp = {
   prepare(request, context) {
     try {
       return prepareStudioScenario(request, context, {writable: false, extraTask: {actionKey}});
-    } catch {
+    } catch (error) {
       const metadata = context.studioWorkspace?.metadata;
       const state = metadata?.workspacePreparation?.state;
       if (!metadata?.workspaceReady || state?.status !== 'READY') {
-        throw Error('No Studio scenario is prepared. Open and prepare the intended Studio 7.4.2 scenario, then use its document_id and workflow_id.');
+        throw Error('No Studio scenario is prepared. Open and prepare the intended Studio 7.4.2 scenario, then use its document_id and workflow_id.', {cause: error});
       }
       if (state.document_id !== request.document_id || state.workflow_ref?.workflow_id !== request.workflow_id) {
-        throw Error('The requested IDs do not match the prepared Studio scenario. Use both IDs from the preparation of the intended scenario.');
+        throw Error('The requested IDs do not match the prepared Studio scenario. Use both IDs from the preparation of the intended scenario.', {cause: error});
       }
-      throw Error('Dock could not bind the request to its prepared Studio session. Check the connection to Studio 7.4.2 and prepare the intended scenario again.');
+      throw Error('Dock could not bind the request to its prepared Studio session. Check the connection to Studio 7.4.2 and prepare the intended scenario again.', {cause: error});
     }
   },
   browserCode: task => makeStudioBrowserCode(runGraphCheck, task, graphCheckInStudio, makeStudioReceipt, compareGraphLabels),
