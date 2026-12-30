@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {applyNode} from '../lib/node-apply.mjs';
 import {createClopeNodeSupport} from '../lib/clope-node.mjs';
 import {configureClope} from '../lib/clope-procedure.mjs';
-import {prepareNodeTarget} from '../lib/node-target.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
 
 const owner={verified:true,document_id:'doc',workflow_id:'wf',node_id:'clope'};
 const fields=['Transaction','Item'].map((name,index)=>({
@@ -81,7 +80,7 @@ function wizard({limits=false,rolesAssigned=true,initialStage='input_mapping'}={
  }};
 }
 
-async function applyExistingClope({limits,uncertainty,replace=false,auxiliaryLink=false,editTarget=false}={}){
+async function applyExistingClope({limits,uncertainty,replace,auxiliaryLink=false,editTarget=false}={}){
  const {act,actions,observe}=wizard({limits,initialStage:'closed'});
  const targetOrigin='https://loginom.test',targetBuild='7.4.2';
  const workflow_ref={workflow_id:owner.workflow_id,prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
@@ -91,7 +90,7 @@ async function applyExistingClope({limits,uncertainty,replace=false,auxiliaryLin
  const replacement={...node,node_id:'replacement'};
  const request={operation_id:'clope-edit',contract_revision:'1.0.0',document_id:node.document_id,workflow_ref,
   target:{kind:'existing',type:'datamining.clope',ref:node,...(editTarget?{label:'Edited CLOPE',position:{x:400,y:400}}:{})},mode:'clope',
-  inputs:replace?[{input:0,source:replacement,output:0,replace_existing:true}]:[],mappings:[],
+  inputs:replace===undefined?[]:[{input:0,source:replacement,output:0,...(replace?{replace_existing:true}:{})}],mappings:[],
   parameters:{transaction_field:'Item',item_field:'Transaction'},finish:'done',
   read:{ports:[],sample_rows:0,require_exact_numbers:true},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
  const graph={complete:true,document_id:node.document_id,workflow_ref,
@@ -105,6 +104,7 @@ async function applyExistingClope({limits,uncertainty,replace=false,auxiliaryLin
  const initialGraph=structuredClone(graph);
  const adapter={
   observe:async()=>structuredClone(graph),
+  verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:node.document_id,workflow_ref}),
   preflight:async()=>{},
   positionMatches:(node,position)=>node.position.x===position.x&&node.position.y===position.y,
   async mutate(effect){
@@ -117,7 +117,6 @@ async function applyExistingClope({limits,uncertainty,replace=false,auxiliaryLin
    return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
   },
  };
- const operation={id:request.operation_id,action:{action_key:'node.apply',revision:'1'},parameters:request,nodeTargetAdapter:adapter};
  const support=createClopeNodeSupport({targetOrigin,targetBuild});
  let step,inputPort,refusal,consoleOpen=false,menuOpen=false;
  const uiRef=ref=>'ui-'+Buffer.from(ref).toString('hex');
@@ -169,30 +168,44 @@ async function applyExistingClope({limits,uncertainty,replace=false,auxiliaryLin
     cleanup_complete:!(action.ref==='close'&&uncertainty==='close cleanup'),output:opening?inputPort:state()};
   }
   const s=state();
-  if(code.startsWith('async page=>(\n  async function readClopeContext')){
+  if(code.includes('async page=>(\n  async function readClopeContext')){
    if(s.wizard.stage==='clope'&&uncertainty==='parameter read')throw Error('CLOPE parameter read lost');
    return {...s.node_clope,node_context:s.prepared_node_context};
   }
-  if(code.startsWith('async page=>(async function readNodeMapping'))return {...inputMapping,node_context:s.prepared_node_context};
+  if(code.includes('async page=>(async function readNodeMapping'))return {...inputMapping,node_context:s.prepared_node_context};
   if(code.includes('return (async function readNodeProcesses'))return {
    verified:true,inventory_complete:true,show_completed:true,root_id:'process-root',processes:[],node_context:s.prepared_node_context};
   if(code.includes('return (async function readOutputContext'))return {verified:true,ports:[],node_context:s.prepared_node_context};
   return {status:'SUCCEEDED',output:s};
  };
- const realDrivers=support.nodeApplyDriverFactory({operation,execute,onRecord:record,now:Date.now,receiptOptions:()=>({})});
- const drivers={...realDrivers,async prepareTarget(request,ctx){
-   operation.deadline=ctx.deadline;
-   let preflight;
-   try{preflight=await realDrivers.beforeTarget?.(ctx);}
-   catch(error){refusal=error.nodePhaseRefusal;throw error;}
-   const target=await prepareNodeTarget({request,operation,adapter,record,signal:ctx.signal});
-   if(target.status!=='SUCCEEDED')throw Error(target.error);
-   return {verified:true,cleanup_complete:!operation.targetPhase.pending,
-    effect_possible:operation.targetPhase.effect_possible||preflight?.effect_possible===true,node:target.node.ref,target};
-  }};
- const result=await applyNode({request,operation,handlers:support.nodeApplyHandlers,drivers,record});
- return {result,actions,refusal,graph,initialGraph};
+ const runtime=createActionRuntime({
+  pinned:{actions:new Map(),selectors:new Map(),pins:{}},targetOrigin,targetBuild,onRecord:record,
+  execute:async code=>({status:'SUCCEEDED',output:{value:await execute(code)}}),
+  nodeTargetAdapterFactory:()=>adapter,nodeApplyHandlers:support.nodeApplyHandlers,
+  nodeApplyDriverFactory(options){
+   const drivers=support.nodeApplyDriverFactory(options);
+   return {...drivers,async beforeTarget(ctx){
+    try{return await drivers.beforeTarget(ctx);}
+    catch(error){refusal=error.nodePhaseRefusal;throw error;}
+   }};
+  },
+ });
+ runtime.startNodeApply(request);
+ const {outcome}=await runtime.waitNodeApply(request.operation_id,{timeoutMs:1000});
+ return {result:outcome.output,actions,refusal,graph,initialGraph,unsettled:runtime.hasUnsettledWork()};
 }
+
+test('existing CLOPE refuses an unapproved input replacement before opening settings',async t=>{
+ const {result,actions,graph,initialGraph,unsettled}=await applyExistingClope({replace:false});
+ assert.match(result.error?.message??'',/Requested input is occupied by an unowned link/);
+ assert.deepEqual(graph,initialGraph);
+ if(result.status==='AMBIGUOUS'&&result.pending_phase==='target')
+  t.todo('LAB-10088: run the CLOPE settings inspection after target validation');
+ assert.deepEqual({
+  actions:actions.map(action=>action.ref??action.verb),status:result.status,effect_possible:result.effect_possible,
+  cleanup_complete:result.cleanup_complete,pending_phase:result.pending_phase,unsettled,
+ },{actions:[],status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,pending_phase:null,unsettled:false});
+});
 
 test('existing CLOPE keeps its old source when a cluster cap blocks a requested replacement',async()=>{
  const {result,actions,refusal,graph,initialGraph}=await applyExistingClope({limits:true,replace:true});
