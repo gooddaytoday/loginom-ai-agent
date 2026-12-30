@@ -91,6 +91,15 @@ class TestOracle(unittest.TestCase):
         result = self.run_case(final_text=text)
         self.assertEqual(result["verdict"], "PASS", result)
 
+    def test_accepts_linking_phrases_after_explicit_ports(self):
+        for text in (
+            "One table link: Source output 0 connects to Sorted input 0.",
+            "Найдена 1 табличная связь: Source, выходной порт 0 подключён к Sorted, входной порт 0.",
+        ):
+            with self.subTest(text=text):
+                result = self.run_case(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
+
     def test_accepts_ordered_link_in_prose_or_table(self):
         for text in (
             "Source (Output_Data-0) → Sorted (Input_Data-0)",
@@ -138,6 +147,7 @@ class TestOracle(unittest.TestCase):
     def test_rejects_non_port_zero_counts_in_endpoints(self):
         for text in (
             "Найдена 1 табличная связь: Source (0 строк) → Sorted (0 строк)",
+            "Source (выход 0 строк) → Sorted (вход 0 строк)",
             "Source (0 rows) -> Sorted (0 rows)",
             "Source (0 записей) → Sorted (порт 0)",
             "Source output 0 → Sorted (0 columns)",

@@ -26,8 +26,15 @@ OPPOSITE_PORT_DIRECTION = {
     "output": re.compile(r"\b(?:inputs?|вход\w*)\b", re.IGNORECASE),
     "input": re.compile(r"\b(?:outputs?|выход\w*)\b", re.IGNORECASE),
 }
-PORT_NUMBER_PREFIX = re.compile(
-    r"(?:^[\s(|,:]*|\b(?:ports?|порт\w*|inputs?|outputs?|вход\w*|выход\w*)[\s:=]*)(?:[№#]\s*)?$",
+EXPLICIT_PORT_PREFIX = re.compile(
+    r"\b(?:ports?|порт\w*|inputs?|outputs?|вход\w*|выход\w*)[\s:=]*(?:[№#]\s*)?$",
+    re.IGNORECASE,
+)
+BARE_PORT_PREFIX = re.compile(r"^[\s(|,:]*(?:[№#]\s*)?$")
+NON_PORT_UNIT = re.compile(
+    r"\s*(?:строк\w*|rows?|запис\w*|records?|столбц\w*|колон\w*|cols?|columns?"
+    r"|файл\w*|files?|узл\w*|nodes?|ошиб\w*|errors?|сохран\w*|saves?"
+    r"|компонент\w*|components?|байт\w*|bytes?|мс|ms|сек\w*|sec\w*)\b",
     re.IGNORECASE,
 )
 PORT_NUMBER_SUFFIX = re.compile(
@@ -154,8 +161,16 @@ def matches_port_zero(segment, direction):
         and all(kind.casefold() == direction and number == "0" for kind, number in named_ports)
         and all(
             number.group() == "0"
-            and PORT_NUMBER_PREFIX.search(unnamed, 0, number.start())
-            and PORT_NUMBER_SUFFIX.match(unnamed, number.end())
+            and (
+                (
+                    EXPLICIT_PORT_PREFIX.search(unnamed, 0, number.start())
+                    and not NON_PORT_UNIT.match(unnamed, number.end())
+                )
+                or (
+                    BARE_PORT_PREFIX.search(unnamed, 0, number.start())
+                    and PORT_NUMBER_SUFFIX.match(unnamed, number.end())
+                )
+            )
             for number in numbers
         )
     )
