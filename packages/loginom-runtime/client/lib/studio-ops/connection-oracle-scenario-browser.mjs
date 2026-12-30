@@ -2,7 +2,7 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
   canvasSurface, canvasNodeBody, bindEditors, consumerSurface, variableSurface, bindTest, guid, spec) {
   const request = task.parameters;
   const { action, document_id, workflow_id } = request;
-  let handle, dragStart, clean = true, failure, output = {}, restoring = false, pending = false, changed = false;
+  let handle, abortedGraph, clean = true, failure, output = {}, restoring = false, pending = false, changed = false;
   const send = (name, value) => handle.evaluate((dispatch, args) => dispatch(...args), [name, value]);
   const wait = step => poll(page, Math.min(Date.now() + 4500, task.deadline - (restoring ? 0 : 8000)), step);
   const until = (name, value) => wait(() => send(name, value));
@@ -61,12 +61,29 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
     return result;
   };
   const inspectConsumer = async () => {
+    const observed = {};
     if (request.import_view === 'sql') {
       const state = await until('consumerState');
       if (state.mode !== 'sql') await click('consumerRadio', 'sql');
       await wait(async () => (await send('consumerState'))?.mode === 'sql');
-    } else if (await send('consumerNext') || request.import_view === 'filter') await click('consumerNext');
-    if (request.import_view !== 'activate_cancel') return { consumer: await until('consumerState') };
+    } else await consumerPage();
+    const numberField = request.timeout_entry !== undefined ? 'timeout' : request.batch_size !== undefined ? 'batch_size' : null;
+    if (numberField) {
+      await until('consumerState');
+      const selector = await until('consumerNumberInput', numberField);
+      const editor = page.locator(selector);
+      const options = { timeout: Math.max(1, Math.min(3000, task.deadline - Date.now())) };
+      await editor.fill(String(request.timeout_entry ?? request.batch_size), options);
+      await editor.press('Tab', options);
+      observed[numberField + '_bounds'] = await until('consumerNumberBounds', numberField);
+      await wait(async () => {
+        const state = await send('consumerState');
+        return state && (numberField === 'timeout' || state.batch_size === request.batch_size) && state;
+      });
+    }
+    if (request.consumer_variable) observed.variable = await inspectVariableChoices();
+    if (request.variable_name) observed.export_modes_disabled = await until('consumerExportRadios');
+    if (request.import_view !== 'activate_cancel') return { consumer: { ...await until('consumerState'), ...observed } };
     const before = await until('consumerState');
     if (before.tree_count !== 0 || !before.can_activate) throw Error('ORACLE_SCENARIO_IMPORT_NOT_READY');
     const address = await until('consumerTestAddress');
@@ -79,6 +96,26 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
     if (state.tree_count !== 0 || !state.can_activate) throw Error('ORACLE_SCENARIO_UNCONFIRMED');
     return { consumer: { ...state, prompt_cancelled: true } };
   };
+  const consumerPage = async () => {
+    const page = await wait(async () => await send('consumerNext') ? 'next' : await send('consumerState') ? 'parameters' : null);
+    if (page === 'next') await click('consumerNext');
+  };
+  const updateConsumer = async () => {
+    await consumerPage();
+    const before = await until('consumerState');
+    if (before.silent_activation === request.ignore_errors) return { consumer: before };
+    await click('consumerIgnoreErrors');
+    await wait(async () => (await send('consumerState'))?.silent_activation === request.ignore_errors);
+    await click('consumerDone', undefined, true);
+    await until('graph');
+    await open();
+    await consumerPage();
+    const consumer = await until('consumerState');
+    if (JSON.stringify(consumer) !== JSON.stringify({ ...before, silent_activation: request.ignore_errors })) {
+      throw Error('ORACLE_SCENARIO_UNCONFIRMED');
+    }
+    return { consumer };
+  };
 
   const openVariablePicker = async () => {
     if (!(await until('variableState')).picker_open) await click('variablePicker');
@@ -90,16 +127,21 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
     await page.locator(selector).press('Escape', { timeout: Math.max(1, task.deadline - Date.now()) });
     await wait(async () => (await send('variableState'))?.picker_open === false);
   };
-  const inspectVariables = async () => {
+  const inspectVariableChoices = async () => {
     const { available, bound } = await until('variableState');
-    const variable = { field: request.variable_field, available, bound };
+    const variable = { available, bound };
     if (available) {
       if (!bound) await click('variableToggle');
       await openVariablePicker();
       variable.choice_count = (await until('variableChoices')).count;
+      if (request.variable_name) await click('variableOption', request.variable_name);
       await dismissVariablePicker();
     }
-    return { variable };
+    if (request.variable_name) {
+      await until('variableMatched', request.variable_name);
+      variable.bound = true;
+    }
+    return variable;
   };
   const bindDirect = async () => {
     const requested = Boolean(request.variable_name);
@@ -144,13 +186,30 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
     if (downstream.has(source)) throw Error('ORACLE_SCENARIO_LINK_CYCLE');
     const points = await until('linkPoints', before);
     await page.mouse.move(points.from.x, points.from.y);
-    dragStart = points.from;
-    await page.mouse.down();
-    await page.mouse.move(points.to.x, points.to.y, { steps: 12 });
-    if (!await send('dropReady', before)) throw Error('ORACLE_SCENARIO_DROP_UNCONFIRMED');
-    pending = true;
-    await page.mouse.up();
-    dragStart = null;
+    try {
+      await page.mouse.down();
+      let pointer = points.to;
+      await page.mouse.move(pointer.x, pointer.y, { steps: 12 });
+      await wait(async () => {
+        const drop = await send('dropReady', before);
+        if (!drop) return false;
+        if (drop.incompatible) throw Error('ORACLE_SCENARIO_LINK_INCOMPATIBLE');
+        const { targetCenter, ready } = drop;
+        if (targetCenter.x === pointer.x && targetCenter.y === pointer.y) return ready;
+        await page.mouse.move(targetCenter.x, targetCenter.y);
+        pointer = targetCenter;
+        return false;
+      });
+      pending = true;
+    } catch (error) {
+      abortedGraph = before;
+      try { await page.mouse.move(points.from.x, points.from.y); }
+      catch { clean = false; }
+      throw error;
+    } finally {
+      try { await page.mouse.up(); }
+      catch { clean = false; throw Error('ORACLE_SCENARIO_DROP_UNCONFIRMED'); }
+    }
     const unchanged = before.edges.filter(edge => edge !== existing);
     const linkId = await wait(async () => {
       const after = await send('graph');
@@ -178,7 +237,8 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
       }
       await open();
       if (action === 'inspect_consumer') output = await inspectConsumer();
-      else if (action === 'inspect_variables') output = await inspectVariables();
+      else if (action === 'update_consumer') output = await updateConsumer();
+      else if (action === 'inspect_variables') output = { variable: { field: request.variable_field, ...await inspectVariableChoices() } };
       else if (action === 'bind_direct') output = await bindDirect();
       else output = await inherited();
       await close();
@@ -192,10 +252,7 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
     restoring = true;
     if (handle) {
       try {
-        if (dragStart) {
-          await page.mouse.move(dragStart.x, dragStart.y);
-          await page.mouse.up();
-        }
+        if (abortedGraph) await until('linkAbortVerified', abortedGraph);
         if (await send('oracleTestCancel')) await click('oracleTestCancel');
         if (await send('oracleTestOK')) await click('oracleTestOK');
         if (await send('resetMenuOpen')) await page.keyboard.press('Escape');
@@ -224,7 +281,7 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
   const diagram = model.FDiagram, graph = diagram?.FmxGraph;
   const wizardTid = prefix + ';WizrdMCF';
   const nodeId = guid(task.parameters.node_id);
-  const inspect = task.parameters.action === 'inspect_consumer';
+  const consumerAction = ['inspect_consumer', 'update_consumer'].includes(task.parameters.action);
   const icon = 'bg-vendor-icon-oracleunidacdbconnection';
   const sourceId = guid(task.parameters.source_node_id);
   const node = () => ui.one(diagram.FNodes.FCollection.filter(node => guid(node.FGuid) === nodeId));
@@ -249,6 +306,7 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
   const findSource = () => ui.one(diagram.FNodes.FCollection.filter(item => guid(item.FGuid) === sourceId));
   const graphPort = (item, name) => ui.one(portsOf(item).filter(port => portName(port) === name));
   const onCanvas = element => ui.visible(element) && graph.container.contains(element);
+  let drag;
   const linkPoints = before => {
     if (!matchesStamp(before) || before.edges.length >= 400 && !task.parameters.replace_existing) return null;
     const source = findSource(), target = node();
@@ -257,7 +315,9 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
     const outputEl = shape(output?.FCell), inputEl = shape(input?.FCell);
     if (!onCanvas(outputEl) || !onCanvas(inputEl)) return null;
     const from = ui.hitPoint(outputEl), to = ui.hitPoint(inputEl);
-    return from && to && { from, to };
+    if (!from || !to) return null;
+    drag = { output, input, from: output.FCell, to: input.FCell };
+    return { from, to };
   };
   const renderedLink = id => {
     const edge = ui.one(nativeEdges().filter(edge => guid(edge.FGuid) === id));
@@ -282,7 +342,7 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
     if (command.startsWith('oracleTest')) return test(command, value);
     const current = ui.requireSession({ allowNested: true });
     if (command === 'missingBaseOK') {
-      if (!armed || inspect || node() !== armed || current.active !== workflow && current.active.FGuid !== nodeId) return null;
+      if (!armed || consumerAction || node() !== armed || current.active !== workflow && current.active.FGuid !== nodeId) return null;
       const modal = exact('msgbox-1');
       const box = errorBox();
       if (!modal || !box || ui.native(modal) !== box || box.cfg === priorSetupError
@@ -297,8 +357,25 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
     }
     if (current.active === workflow) {
       if (command === 'dropReady') {
-        return current.model === model && !ui.classifyOverlays({ prep: current.prep }).hasBlockingOverlay
-          && Boolean(linkPoints(value));
+        if (current.model !== model || model.FDiagram !== diagram || diagram.FmxGraph !== graph || !drag
+          || !matchesStamp(value) || ui.classifyOverlays({ prep: current.prep }).hasBlockingOverlay) return null;
+        const source = findSource(), target = node();
+        if (!source || !target || source.FRunning || source.FLocked || target.FRunning || target.FLocked
+          || graphPort(source, 'Output_Connection-0') !== drag.output
+          || graphPort(target, 'Input_Connection-0') !== drag.input) return null;
+        const { from, to } = drag, handler = graph.connectionHandler;
+        if (drag.output.FCell !== from || drag.input.FCell !== to) return null;
+        if (!graph.isMouseDown || !handler?.first || handler.previous?.cell !== from) return null;
+        const compatible = diagram.FValidatedConnectionsCache?.FCache?.[from.id]?.[to.id];
+        if (compatible === false) return { incompatible: true };
+        // The drag preview can cover the port during hit testing.
+        const drawing = shape(to);
+        if (!onCanvas(drawing)) return null;
+        const { x, y, width, height } = drawing.getBoundingClientRect();
+        const targetCenter = { x: x + width / 2, y: y + height / 2 };
+        if (!(width > 0 && height > 0 && targetCenter.x >= 0 && targetCenter.x < innerWidth
+          && targetCenter.y >= 0 && targetCenter.y < innerHeight)) return null;
+        return { targetCenter, ready: compatible === true && handler.marker?.validState?.cell === to && handler.error == null };
       }
       const menuCommand = command === 'resetMenuItem' || command === 'resetMenuOpen';
       const currentCanvas = canvasSurface(ui, task, { allowMenus: menuCommand });
@@ -315,13 +392,14 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
         return ui.text(item) === 'Восстановить исходную конфигурацию узла' && locator(item);
       }
       if (command === 'graph') return stamp();
+      if (command === 'linkAbortVerified') return !graph.isMouseDown && !graph.connectionHandler?.first && matchesStamp(value);
       if (command === 'linkPoints') return linkPoints(value);
       if (command === 'linkVisible') return renderedLink(value);
       if (command !== 'setup' && command !== 'resetPoint') return null;
       const item = node(), selected = graph.getSelectionCells();
       const names = portsOf(item).map(portName);
       if (!item || item.FLocked || item.FRunning || selected.length !== 1 || selected[0] !== item.FCell) return null;
-      if (inspect) {
+      if (consumerAction) {
         if (!names.includes('Input_Connection-0')) return null;
         const edges = stamp().edges.filter(edge => edge[3] === nodeId && edge[4] === 'Input_Connection-0');
         const source = findSource();
@@ -354,6 +432,7 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
       return closing === root && locator(ui.findCloseConfirmDialog({ prep: current.prep, ownedWizard: root })?.yesButton);
     }
     if (command.startsWith('variable')) {
+      if (consumerAction) return consumerSurface(ui, root, wizardTid, locator, task.parameters, variableSurface, spec)(command, value);
       const panel = exact(wizardTid + ';OracleUniDACDBConnectionWizard', root);
       return panel && variableSurface(ui, root, panel, locator, spec, task.parameters, command, value);
     }
@@ -363,7 +442,7 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
       if (close) closing = root;
       return close;
     }
-    if (inspect) return consumerSurface(ui, root, wizardTid, locator, task.parameters)(command, value);
+    if (consumerAction) return consumerSurface(ui, root, wizardTid, locator, task.parameters, variableSurface, spec)(command, value);
     const panel = exact(wizardTid + ';OracleUniDACDBConnectionWizard', root);
     if (!ui.native(panel)) return null;
     if (command === 'wizardButton' && value === 'btnDone') {

@@ -7,6 +7,7 @@ const MAX_OPERATION_TIMEOUT_MS = 300_000
 const STUDIO_OP_TIMEOUT_MS = Object.freeze({
   dock_connection_clickhouse: 100_000,
   dock_connection_mysql: 100_000,
+  dock_connection_oracle: 100_000,
   dock_connection_warehouse: 100_000,
   dock_visualizer_cube_detail_stats: 120_000,
   dock_visualizer_cube_filters: 120_000,

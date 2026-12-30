@@ -7,7 +7,7 @@ import { createStudioFixture } from './support/studio-fixture.mjs';
 
 const id = suffix => '10000000-0000-4000-8000-' + String(suffix).padStart(12, '0');
 
-function scenarioFixture(kind = 'inherited', { missingBase = false } = {}) {
+function scenarioFixture(kind = 'inherited', { missingBase = false, compatibility = true, markerDelay = 240 } = {}) {
   const ui = createStudioFixture();
   const { globals, controller, components, document, workflow, workspaceContext } = ui;
   const ref = workspaceContext.studioWorkspace.metadata.workflowRef;
@@ -37,10 +37,10 @@ function scenarioFixture(kind = 'inherited', { missingBase = false } = {}) {
   const connection = { FGuid: id(2), FIconCls: node.FIconCls, FCell: {} };
   const graphNodes = kind === 'inherited' ? [node] : [node, connection];
   const port = (owner, name) => {
-    const portCell = {};
+    const portCell = { id: owner.FGuid + ':' + name };
     const shape = el(canvas, formTid + ';Graph;synthetic-' + owner.FGuid + ';' + name);
     const x = name.startsWith('Output') ? 30 : 240;
-    shape.rect = { x, y: 30, width: 10, height: 10 };
+    shape.rect = { x, y: name.includes('_Data') ? 70 : 30, width: 10, height: 10 };
     portCells.set(portCell, shape);
     return { FCell: portCell, parent: owner };
   };
@@ -53,14 +53,20 @@ function scenarioFixture(kind = 'inherited', { missingBase = false } = {}) {
     node.FPorts = [{ FCollection: [importerInput] }];
   }
   const graph = {
-    container: canvas, getSelectionCells: () => [cell], getCellAt: () => cell,
+    container: canvas, getSelectionCells: () => [cell], getCellAt: () => cell, connectionHandler: {},
     view: { getState: drawing => ({ shape: { node: portCells.get(drawing) ?? nodeDrawings.get(drawing) } }) },
   };
-  const edges = importerInput && kind === 'import' ? [{
+  const edges = importerInput && ['import', 'sql', 'export'].includes(kind) ? [{
     FGuid: id(3), FSourcePort: output, FTargetPort: importerInput,
     FCell: { source: output.FCell, target: importerInput.FCell },
   }] : [];
-  model.FDiagram = { FmxGraph: graph, FNodes: { FCollection: graphNodes }, FLinks: { FCollection: edges } };
+  const cache = { [output.FCell.id]: { unrelated: true } };
+  model.FDiagram = { FmxGraph: graph, FNodes: { FCollection: graphNodes }, FLinks: { FCollection: edges },
+    FValidatedConnectionsCache: { FCache: cache } };
+  const otherEdge = kind === 'unlinked' ? {
+    FGuid: id(4), FSourcePort: port(connection, 'Output_Data-0'), FTargetPort: port(node, 'Input_Data-1'),
+  } : null;
+  if (otherEdge) edges.push(otherEdge);
   const setup = el(form, formTid + ';btnSetup', 'Настроить', open);
   setup.rect = { x: 440, y: 40, width: 30, height: 20 };
   const values = {
@@ -69,7 +75,7 @@ function scenarioFixture(kind = 'inherited', { missingBase = false } = {}) {
     ConnectionTimeout: 20, BusyTimeout: 0,
   };
 
-  let directBound = false, boundName = '';
+  let directBound = false, boundName = '', ignoreErrors = false;
   function open() {
     if (missingBase) {
       const dialog = el(document.body, 'msgbox-1', '', undefined, 'x-message-box');
@@ -94,9 +100,77 @@ function scenarioFixture(kind = 'inherited', { missingBase = false } = {}) {
       form.style.display = '';
     };
     el(root, wTid + ';btnClose', 'Закрыть', close);
+    if (kind === 'export') {
+      const pTid = wTid + ';DBExportParamsWizard';
+      const panel = el(root, pTid);
+      const control = (name, value) => {
+        const element = el(panel, pTid + ';' + name);
+        cmp(element).getValue = () => value;
+        return element;
+      };
+      cmp(control('edtConnection', 'SYNTHETIC_TNS')).readOnly = true;
+      control('pedRecordCountForCommit;ValueControl', 0);
+      const batch = control('pedMaxParamSets;ValueControl', 1000);
+      const input = ui.addElement(batch, 'input', { tid: pTid + ';pedMaxParamSets;ValueControl;InputEl' });
+      Object.assign(cmp(batch), { inputEl: { dom: input }, minValue: 1, maxValue: 1000000 });
+      handlers.set(input, value => { cmp(batch).getValue = () => Number(value); });
+      let selectedMode = false, bound = false;
+      const radios = Array.from({ length: 6 }, (_, index) => {
+        const radio = control('rbgExportType;radiofield' + (index ? '-' + index : ''), false);
+        cmp(radio).getValue = () => index === 0 && !selectedMode;
+        return cmp(radio);
+      });
+      const field = pTid + ';pedExportType';
+      const toggle = el(panel, field + ';SwitchButton', '', () => { cmp(toggle).pressed = !cmp(toggle).pressed; });
+      cmp(toggle).pressed = false;
+      const pickerTid = field + ';VariableControl';
+      const combo = el(panel, pickerTid);
+      const modeRecord = { get: key => key === 'display' ? 'R2_MODE ( 2 )' : 'R2_MODE' };
+      let menu;
+      Object.assign(cmp(combo), {
+        displayField: 'display', getRawValue: () => bound ? modeRecord.get('display') : '',
+        getPicker: () => menu ? cmp(menu) : null, getStore: () => ui.makeStore([modeRecord]),
+      });
+      el(combo, pickerTid + ';trg_picker', '', () => {
+        menu = el(root, pickerTid + ';boundlist');
+        cmp(combo).isExpanded = true;
+        el(menu, pickerTid + ';item-0', modeRecord.get('display'), () => {
+          bound = selectedMode = true;
+          for (const radio of radios) radio.disabled = true;
+          menu.remove();
+          menu = null;
+          cmp(combo).isExpanded = false;
+        }, 'x-boundlist-item');
+      });
+      return;
+    }
+    if (kind === 'sql') {
+      const pTid = wTid + ';SQLScriptQueryWizard';
+      const panel = el(root, pTid);
+      const scalar = (name, value) => {
+        const control = el(panel, pTid + ';ped' + name + ';ValueControl');
+        cmp(control).getValue = () => value;
+      };
+      const connection = el(panel, pTid + ';edtConnection');
+      Object.assign(cmp(connection), { getValue: () => 'SYNTHETIC_TNS', readOnly: true });
+      scalar('Timeout', -1);
+      scalar('TransactionBlockSize', 0);
+      scalar('Run4EachRow', true);
+      scalar('SplitQuery', false);
+      let draft = ignoreErrors;
+      const flag = el(panel, pTid + ';pedSilentActivation;ValueControl');
+      cmp(flag).getValue = () => draft;
+      el(flag, pTid + ';pedSilentActivation;ValueControl;DisplayEl', '', () => { draft = !draft; });
+      el(root, wTid + ';btnDone', 'Готово', () => { ignoreErrors = draft; close(); });
+      return;
+    }
     if (kind !== 'inherited') {
       const pTid = wTid + ';DBImportWizard';
       const panel = el(root, pTid);
+      if (kind === 'missing_import') {
+        el(panel, pTid + ';message', 'Нет подключения к базе данных');
+        return;
+      }
       const input = el(panel, pTid + ';edtConnection');
       Object.assign(cmp(input), { getValue: () => 'SYNTHETIC_TNS', readOnly: true });
       el(panel, pTid + ';btnConnect', 'Активировать', () => {
@@ -122,7 +196,10 @@ function scenarioFixture(kind = 'inherited', { missingBase = false } = {}) {
       const preview = el(panel, pTid + ';btnPreview');
       cmp(preview).disabled = true;
       const timeout = el(panel, pTid + ';pedTimeout;ValueControl');
-      cmp(timeout).getValue = () => 0;
+      const inputTimeout = ui.addElement(timeout, 'input', { tid: pTid + ';pedTimeout;ValueControl;InputEl' });
+      let timeoutValue = 0;
+      Object.assign(cmp(timeout), { getValue: () => timeoutValue, inputEl: { dom: inputTimeout }, minValue: 0, maxValue: 2073600 });
+      handlers.set(inputTimeout, value => { timeoutValue = Math.round(Number(value.replace(',', '.'))); });
       return;
     }
     const draft = { ...values };
@@ -186,15 +263,24 @@ function scenarioFixture(kind = 'inherited', { missingBase = false } = {}) {
     });
   }
 
-  let tick = Date.now(), index = 0, pointer, down;
+  let tick = Date.now(), index = 0, pointer, down, validateAt, markAt;
+  const releases = [];
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
+  globals.innerWidth = 1000;
+  globals.innerHeight = 800;
   const page = {
     async evaluateHandle(code) {
       const dispatch = runInNewContext(code, globals);
       return { evaluate: async (fn, arg) => structuredClone(await fn(dispatch, arg)), dispose: async () => {} };
     },
-    async waitForTimeout(ms) { tick += ms; },
+    async waitForTimeout(ms) {
+      tick += ms;
+      if (validateAt && tick >= validateAt) cache[output.FCell.id][importerInput.FCell.id] = compatibility;
+      if (markAt && tick >= markAt && pointer.x === 250) {
+        graph.connectionHandler.marker.validState = { cell: importerInput.FCell };
+      }
+    },
     locator(value) {
       const selector = value.replace(/:visible$/, '');
       const query = selector.startsWith('#') ? '[id=' + JSON.stringify(selector.slice(1)) + ']' : selector;
@@ -211,10 +297,25 @@ function scenarioFixture(kind = 'inherited', { missingBase = false } = {}) {
       }, fill: async input => handlers.get(locate())(input), press: async () => {} };
     },
     mouse: {
-      async move(x, y) { pointer = { x, y }; },
-      async down() { down = pointer; },
+      async move(x, y) {
+        pointer = { x, y };
+        if (down && x === 245 && importerInput) {
+          validateAt = tick + 120;
+          portCells.get(importerInput.FCell).rect.width = 20;
+        }
+        if (x === 250) markAt = tick + markerDelay;
+        graph.connectionHandler.marker = { validState: null };
+      },
+      async down() {
+        down = pointer;
+        graph.isMouseDown = true;
+        graph.connectionHandler.first = pointer;
+        graph.connectionHandler.previous = { cell: output.FCell };
+      },
       async up() {
-        if (down.x === 35 && pointer.x === 245 && importerInput) {
+        releases.push(pointer);
+        if (down.x === 35 && pointer.x === 250 && cache[output.FCell.id][importerInput.FCell.id] === true
+          && graph.connectionHandler.marker.validState?.cell === importerInput.FCell) {
           const FCell = { source: output.FCell, target: importerInput.FCell };
           const from = portCells.get(output.FCell).getAttribute('data-tid').split(';').at(-2);
           const to = portCells.get(importerInput.FCell).getAttribute('data-tid').split(';').at(-2);
@@ -222,6 +323,8 @@ function scenarioFixture(kind = 'inherited', { missingBase = false } = {}) {
           edges.push({ FGuid: id(3), FSourcePort: output, FTargetPort: importerInput, FCell });
         }
         down = null;
+        graph.isMouseDown = false;
+        graph.connectionHandler.first = null;
       },
       async click(_x, _y, options) {
         if (options?.button === 'right') {
@@ -240,7 +343,7 @@ function scenarioFixture(kind = 'inherited', { missingBase = false } = {}) {
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page) });
-  return { values, clicks, edges, async run(action, args = {}) {
+  return { values, clicks, edges, otherEdge, releases, async run(action, args = {}) {
     const op = findStudioOp('dock_connection_oracle_scenario');
     assert.ok(op, 'Oracle scenario operation must be registered');
     const result = await runtime.runStudioOp(op, {
@@ -288,6 +391,62 @@ test('inspects an Oracle import consumer only after checking its connection-port
   assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_TNS/);
 });
 
+test('reports the native missing connection warning before import field selection', async () => {
+  const fixture = scenarioFixture('missing_import');
+  const result = await fixture.run('inspect_consumer', { consumer_kind: 'import' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.consumer, { connected: false, connection_read_only: true, missing_connection: true });
+  assert.ok(!fixture.clicks.some(tid => /;(btnExecute|btnDone|btnConnect|btnPreview)$/.test(tid)));
+});
+
+test('applies Ignore Errors at transaction mode zero and reopens the same SQL consumer', async () => {
+  const fixture = scenarioFixture('sql');
+  const result = await fixture.run('update_consumer', {
+    consumer_kind: 'sql', source_node_id: id(2), ignore_errors: true,
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.consumer.silent_activation, true);
+  assert.equal(result.output.consumer.transaction_block_size, 0);
+  assert.equal(fixture.clicks.filter(tid => tid.endsWith(';btnSetup')).length, 2);
+  assert.equal(fixture.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
+  assert.ok(!fixture.clicks.some(tid => /;(btnExecute|btnConnect|btnPreview)$/.test(tid)));
+});
+
+test('reads the native rounding and bounds of an import timeout without applying the draft', async () => {
+  const fixture = scenarioFixture('import');
+  const result = await fixture.run('inspect_consumer', {
+    consumer_kind: 'import', source_node_id: id(2), timeout_entry: '1,5',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.consumer.timeout, 2);
+  assert.deepEqual(result.output.consumer.timeout_bounds, { min: 0, max: 2073600 });
+  assert.ok(!fixture.clicks.some(tid => /;(btnExecute|btnDone|btnPreview)$/.test(tid)));
+});
+
+test('reads the edited export batch size and limits without applying or starting export', async () => {
+  const fixture = scenarioFixture('export');
+  const result = await fixture.run('inspect_consumer', {
+    consumer_kind: 'export', source_node_id: id(2), batch_size: 1000000,
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.consumer.batch_size, 1000000);
+  assert.deepEqual(result.output.consumer.batch_size_bounds, { min: 1, max: 1000000 });
+  assert.equal(result.output.consumer.export_mode, 0);
+  assert.ok(!fixture.clicks.some(tid => /;(btnExecute|btnDone|btnConnect|btnCreateTable)$/.test(tid)));
+});
+
+test('reads an export mode bound to a variable with all six literal choices disabled', async () => {
+  const fixture = scenarioFixture('export');
+  const result = await fixture.run('inspect_consumer', {
+    consumer_kind: 'export', source_node_id: id(2), consumer_variable: 'export_mode', variable_name: 'R2_MODE',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.consumer.variable, { available: true, bound: true, choice_count: 1 });
+  assert.equal(result.output.consumer.export_mode, -1);
+  assert.equal(result.output.consumer.export_modes_disabled, true);
+  assert.ok(!fixture.clicks.some(tid => /;(btnExecute|btnDone|btnConnect|btnCreateTable)$/.test(tid)));
+});
+
 test('links the native Oracle output to a consumer and checks the new graph edge', async () => {
   const fixture = scenarioFixture('unlinked');
   const result = await fixture.run('link_consumer', { source_node_id: id(2) });
@@ -295,9 +454,28 @@ test('links the native Oracle output to a consumer and checks the new graph edge
   assert.equal(result.output.link_id, id(3));
   assert.equal(result.output.source_node_id, id(2));
   assert.equal(result.effect_possible, true);
-  assert.equal(fixture.edges.length, 1);
-  assert.equal(fixture.edges[0].FSourcePort.parent.FGuid, id(2));
-  assert.equal(fixture.edges[0].FTargetPort.parent.FGuid, id(1));
+  assert.deepEqual(fixture.releases, [{ x: 250, y: 35 }]);
+  assert.equal(fixture.edges.length, 2);
+  assert.equal(fixture.edges[0], fixture.otherEdge);
+  assert.equal(fixture.edges[1].FSourcePort.parent.FGuid, id(2));
+  assert.equal(fixture.edges[1].FTargetPort.parent.FGuid, id(1));
+});
+
+test('releases a rejected Oracle drag away from the consumer and preserves other edges', async () => {
+  const fixture = scenarioFixture('unlinked', { compatibility: false });
+  const result = await fixture.run('link_consumer', { source_node_id: id(2) });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ORACLE_SCENARIO_LINK_INCOMPATIBLE');
+  assert.deepEqual(fixture.releases, [{ x: 35, y: 35 }]);
+  assert.deepEqual(fixture.edges, [fixture.otherEdge]);
+});
+
+test('releases an expired Oracle drag without a valid target marker even when compatible', async () => {
+  const fixture = scenarioFixture('unlinked', { markerDelay: Infinity });
+  const result = await fixture.run('link_consumer', { source_node_id: id(2) });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.deepEqual(fixture.releases, [{ x: 35, y: 35 }]);
+  assert.deepEqual(fixture.edges, [fixture.otherEdge]);
 });
 
 test('binds Direct to a variable and verifies the effective mode after reopening, then restores a literal', async () => {

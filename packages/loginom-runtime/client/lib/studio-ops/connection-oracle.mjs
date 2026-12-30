@@ -31,6 +31,7 @@ const controls = {
     connection_timeout: 'ConnectionTimeout', busy_timeout: 'BusyTimeout',
   }).map(([name, editor]) => [name, 'ped' + editor + ';ValueControl'])),
 };
+const timerEntry = { oneOf: [{ ...timeout, type: 'number' }, { const: null }] };
 const privateFields = ['title', 'comment', 'connection_string', 'login'];
 const statuses = ['untested', 'on', 'off', 'error'];
 const testResults = ['passed', 'empty_address', 'prompt_cancelled', 'prompt_timeout', 'connection_refused', 'oci_unavailable', 'other'];
@@ -39,10 +40,12 @@ const scope = { document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA,
   action: choice('create', 'read', 'update', 'cancel', 'test', 'connect', 'disconnect', 'active_warning') };
 const inputSchema = shape({
   operation_id: STUDIO_ID_SCHEMA, ...scope, connection_id: STUDIO_GUID_SCHEMA,
-  settings: shape(fields), expect: shape(fields), allow_empty_address: { const: true },
+  settings: shape({ ...fields, busy_timeout: timerEntry, connection_timeout: timerEntry }),
+  expect: shape(fields), allow_empty_address: { const: true },
   allow_activation: { const: true }, allow_deactivate: { const: true },
   keep_then_discard: { const: true }, decision: choice('cancel', 'deactivate'), scope: choice('wizard', 'list'),
   prompt: choice('cancel', 'wait', 'submit_synthetic', 'submit_synthetic_enter'), inspect_tns: { const: true }, reset_title: { const: true },
+  inspect_busy_timeout: { const: true }, test_oci_before_apply: { const: true },
 }, ['operation_id', ...Object.keys(scope)]);
 export const oracleSnapshotSchema = shape({
   ...Object.fromEntries(Object.entries(fields).filter(([name]) => !privateFields.includes(name))),
@@ -59,6 +62,9 @@ const output = {
   connection_timeout_discarded: { const: true }, tns_choice_count: { type: 'integer', minimum: 0 },
   warning_cancelled: { const: true }, live_verified: bool, test_result: choice(...testResults),
   prompt_seen: bool, prompt_initial_focus: choice('login', 'password', 'other'),
+  busy_timeout_editable: shape({ fresh: bool, returned_to_pool: bool, reopened: bool }, ['fresh', 'returned_to_pool', 'reopened']),
+  direct_address_formats: { type: 'array', minItems: 2, maxItems: 2, uniqueItems: true,
+    items: choice('host[:port]/ServiceName', 'host:port:SID') },
 };
 
 export function normalizeOracleGuid(value) {
@@ -93,6 +99,8 @@ export const connectionOracleOp = {
       || (scope !== undefined && !['test', 'connect'].includes(action))
       || (request.prompt !== undefined && action !== 'test')
       || (request.inspect_tns && action !== 'read')
+      || (request.inspect_busy_timeout && action !== 'read')
+      || (request.test_oci_before_apply && (action !== 'update' || request.allow_empty_address))
       || (request.reset_title && (!edits || settings?.title !== undefined || settings?.label_mode === 'auto'))
       || (request.allow_empty_address && action !== 'update')
       || (request.allow_activation === true) !== (action === 'connect')
@@ -118,7 +126,7 @@ export const connectionOracleOp = {
     if (outcome.status !== 'SUCCEEDED') return;
     const o = outcome.output;
     const wizard = ['read', 'update', 'cancel'].includes(p.action) || p.action === 'test' && p.scope !== 'list';
-    const test = p.action === 'test';
+    const test = p.action === 'test' || p.test_oci_before_apply === true;
     const args = browserTask.parameters;
     const expectation = Object.keys(args.expect ?? {}).sort();
     if (!outcome.cleanup_complete || o.document_id !== p.document_id || o.workflow_id !== p.workflow_id
@@ -129,12 +137,15 @@ export const connectionOracleOp = {
       || (o.matches && JSON.stringify(Object.keys(o.matches).sort()) !== JSON.stringify(expectation))
       || (Boolean(o.discarded) !== (p.action === 'cancel')) || Boolean(o.kept_draft) !== Boolean(p.keep_then_discard)
       || (o.test_result !== undefined) !== test || (o.prompt_seen !== undefined) !== test
+      || (p.test_oci_before_apply && o.test_result !== 'oci_unavailable')
       || (test ? o.live_verified !== (o.test_result === 'passed')
         : o.live_verified !== (p.action === 'connect' ? false : undefined))
       || (p.action === 'connect' && o.status !== 'on') || (p.action === 'disconnect' && o.status === 'on')
       || (p.action === 'active_warning' && (o.warning_cancelled === true) !== (p.decision === 'cancel')
         || p.action === 'active_warning' && (o.status === 'on') !== (p.decision === 'cancel'))
-      || (o.tns_choice_count !== undefined) !== Boolean(p.inspect_tns)) {
+      || (o.tns_choice_count !== undefined) !== Boolean(p.inspect_tns)
+      || (o.direct_address_formats !== undefined && (p.action !== 'read' || o.settings?.without_client !== true))
+      || (o.busy_timeout_editable !== undefined) !== Boolean(p.inspect_busy_timeout)) {
       throw Error('Oracle receipt does not match the admitted request');
     }
   },

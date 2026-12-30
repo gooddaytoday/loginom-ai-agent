@@ -22,6 +22,7 @@ export function oracleVariableSurface(ui, root, panel, locator, spec, request, c
     const available = !protectedField && Boolean(locator(toggle, button));
     return { bound: pressed, available, picker_open: pickerOpen };
   }
+  if (command === 'variableMatched') return pressed === true && matches(selected);
   if (command === 'variableDirect') {
     if (typeof pressed !== 'boolean') return null;
     const timeout = cmp('pedConnectionTimeout;ValueControl');

@@ -33,6 +33,10 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
     await until('at', 'module');
   };
   const selected = async () => {
+    if (action === 'update') {
+      await until('prepareExposure');
+      await until('exposeCard');
+    }
     if (!await send('cardRow')) fail('ORACLE_CARD_NOT_VISIBLE');
     await gesture('cardRow');
     await until('selectedCard');
@@ -64,7 +68,8 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
       await gesture('modeOption', value);
     } else if (typeof value === 'boolean') await gesture('oracleToggle', name);
     else await gesture('oracleInput', name, { method: 'fill', input: value });
-    await wait(async () => (await send('oracleField', name))?.value === value);
+    const expected = typeof value === 'number' ? Math.round(value) : value;
+    await wait(async () => (await send('oracleField', name))?.value === expected);
   };
   const configure = async before => {
     const applied = before.values;
@@ -114,7 +119,7 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
   const runTest = async (draft, list) => {
     const { connection_string: address, without_client: direct, login_prompt: loginPrompt, login } = draft.values;
     if (address && !loginPrompt) fail('ORACLE_TEST_REQUIRES_LOGIN_PROMPT');
-    const synthetic = request.prompt === 'submit_synthetic' || request.prompt === 'submit_synthetic_enter';
+    const synthetic = request.test_oci_before_apply || request.prompt === 'submit_synthetic' || request.prompt === 'submit_synthetic_enter';
     if (synthetic && !(direct ? /^127\.0\.0\.1:1[/:][A-Za-z0-9_]+$/.test(address) : address === 'SYNTHETIC_TNS')) {
       fail('ORACLE_SYNTHETIC_TARGET_REQUIRED');
     }
@@ -187,6 +192,8 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
   };
   const warning = async status => {
     if (status !== 'on') fail('ORACLE_CARD_INACTIVE');
+    // The Studio preference can be changed outside Dock. The shared flag only records Dock's own changes.
+    if (request.decision === 'cancel') fail('ORACLE_WARNING_NOT_GUARANTEED');
     if (await send('warningSuppressed')) fail('ORACLE_WARNING_SUPPRESSED');
     await open(true);
     const stage = await wait(async () => await send('warningAnswer', 'no') ? 'warning'
@@ -198,21 +205,19 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
       pending = false;
       fail('ORACLE_WARNING_SUPPRESSED');
     }
-    const cancel = request.decision === 'cancel';
-    await gesture('warningAnswer', cancel ? 'no' : 'yes', { effect: !cancel });
-    if (!cancel) {
-      await until('oracleSnapshot');
-      await discard();
-    }
-    const after = await until('targetStatus');
-    if ((after === 'on') !== cancel) fail('ORACLE_UNCONFIRMED');
     pending = false;
-    changed = !cancel;
-    if (cancel) output.warning_cancelled = true;
+    await gesture('warningAnswer', 'yes', { effect: true });
+    await until('oracleSnapshot');
+    await discard();
+    const after = await until('targetStatus');
+    if (after === 'on') fail('ORACLE_UNCONFIRMED');
+    pending = false;
+    changed = true;
     return after;
   };
   const apply = async draft => {
     if (draft.values.connection_string === '' && !request.allow_empty_address) fail('ORACLE_EMPTY_ADDRESS_REQUIRES_CONFIRMATION');
+    if (!await send('oracleApplyExposure')) fail('ORACLE_UPDATE_EXPOSURE_UNVERIFIED');
     await gesture('oracleButton', 'done', { arm: 'apply', effect: true });
     const next = await wait(async () => await send('listQuiet') ? 'list'
       : await send('oracleButton', 'acceptEmpty') ? 'empty' : await send('applyError') ? 'error' : null);
@@ -252,12 +257,31 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
       return 'on';
     }
     if (action === 'read') {
+      if (before.values.without_client) {
+        const formats = await send('oracleDirectAddressHint');
+        if (formats) output.direct_address_formats = formats;
+      }
       if (request.inspect_tns) {
         if (before.values.without_client) fail('ORACLE_TNS_REQUIRES_OCI');
         await gesture('oracleTnsPicker');
         output.tns_choice_count = (await until('oracleTnsChoices')).count;
         await gesture('oracleTnsInput', undefined, { method: 'press', input: 'Escape' });
         await until('oracleSnapshot');
+      }
+      if (request.inspect_busy_timeout) {
+        if (before.values.single_session) fail('ORACLE_BUSY_TIMEOUT_REQUIRES_POOL');
+        await set('single_session', true);
+        await set('single_session', false);
+        const transitioned = await until('oracleField', 'busy_timeout');
+        await discard();
+        await open(false);
+        const reopened = await until('oracleSnapshot');
+        if (transitioned.value !== before.values.busy_timeout || !equal(reopened.values, before.values)) {
+          fail('ORACLE_UNCONFIRMED');
+        }
+        output.busy_timeout_editable = {
+          fresh: before.editable.busy_timeout, returned_to_pool: transitioned.editable, reopened: reopened.editable.busy_timeout,
+        };
       }
       await discard();
       readOutput(before);
@@ -277,10 +301,20 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
       return after;
     }
     const draft = Object.keys(patch).length || request.reset_title ? await configure(before) : before;
-    if (action === 'test') {
+    if (action === 'test' || request.test_oci_before_apply) {
+      if (request.test_oci_before_apply) {
+        if (draft.values.without_client || draft.values.connection_string !== 'SYNTHETIC_TNS') {
+          fail('ORACLE_OCI_SYNTHETIC_TARGET_REQUIRED');
+        }
+        await until('oraclePinTestWizard');
+      }
       await runTest(draft, false);
       const afterTest = await until('oracleSnapshot');
       if (!equal(afterTest.values, draft.values)) fail('ORACLE_UNCONFIRMED');
+      if (request.test_oci_before_apply && output.test_result !== 'oci_unavailable') {
+        pending = false;
+        fail('ORACLE_OCI_ERROR_REQUIRED');
+      }
     }
     if (action === 'update') await apply(draft);
     else await discard(request.keep_then_discard);
@@ -321,7 +355,7 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
     await until('listQuiet');
     listEntered = true;
     const inventory = await until('inventory');
-    await until('saveSelection');
+    if (action !== 'update') await until('saveSelection');
     if (action === 'create') {
       if (inventory.total_count >= 200) fail('ORACLE_CARD_CAPACITY');
       if (!inventory.tree_visible) await gesture('button', 'btnShowVendors', { arm: 'catalog' });
@@ -346,6 +380,10 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
       if (!target) fail('ORACLE_CARD_NOT_FOUND');
       status = target.status;
       await until('bindTarget', connectionId);
+      if (action === 'update') {
+        if (!await send('oracleUpdateExposure')) fail('ORACLE_UPDATE_EXPOSURE_UNVERIFIED');
+        await until('snapshotExposure');
+      }
       status = await manageCard(target.status);
     }
   } catch (error) {
@@ -354,7 +392,10 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
     restoring = true;
     if (handle) {
       try {
-        if (await send('warningAnswer', 'no')) await gesture('warningAnswer', 'no');
+        if (await send('warningAnswer', 'no')) {
+          await gesture('warningAnswer', 'no');
+          await wait(async () => await send('targetStatus') === 'on');
+        }
         if (await send('oracleTestCancel')) {
           await gesture('oracleTestCancel');
           await until('oracleTestOK');
@@ -365,7 +406,11 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
         if (await send('closeAnswer', 'yes')) await gesture('closeAnswer', 'yes');
         if (await send('ownedWizard')) await discard();
         if (listEntered && await send('at', 'list')) {
-          await until('restoreSelection');
+          const restore = action === 'update' ? ['restoreExposure', 'restoreSelection'] : ['restoreSelection'];
+          for (const command of restore) {
+            try { await until(command); }
+            catch { clean = false; }
+          }
           await until('restoreCatalogBranches');
           if (await until('restoreCatalogState') === 'open') {
             await gesture('button', 'btnShowVendors');

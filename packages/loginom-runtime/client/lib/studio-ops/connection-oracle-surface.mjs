@@ -1,7 +1,9 @@
 export function bindOracle(task, runtime, bindDialog, bindList, bindTest, bindEditors, guid, sensitive, sqliteValue, spec) {
   const ui = runtime(task);
   const { prefix, card } = ui.requireSession();
-  const dialog = bindDialog(task, runtime, bindList, task, guid, sensitive, [], sqliteValue);
+  const dialogTask = task.parameters.action === 'update'
+    ? { ...task, parameters: { ...task.parameters, finish: 'apply' } } : task;
+  const dialog = bindDialog(dialogTask, runtime, bindList, task, guid, sensitive, [], sqliteValue);
   const base = prefix + ';ConnectionsViewWizard';
   const wizard = prefix + ';WizardModelConnectionForm';
   const provider = wizard + ';OracleUniDACDBConnectionWizard';
@@ -17,7 +19,14 @@ export function bindOracle(task, runtime, bindDialog, bindList, bindTest, bindEd
   const vendor = base + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Базы_данных>Oracle;TreeText';
   const modalOwner = () => [card.el?.dom, card.Controller.FController?.FView?.el?.dom];
   const test = bindTest(ui, dialog, locator, wizard, modalOwner);
-  let beforeCreate;
+  let beforeCreate, testedWizard, updateStore;
+  const canVerifyUpdate = store => {
+    const filters = store?.getFilters?.()?.items;
+    const source = store && globalThis.bg.ext.GetStoreSource(store);
+    // The shared restoration does not account for address-driven changes to filter membership.
+    return Array.isArray(filters) && filters.every(filter => filter.getDisabled?.() === true)
+      && source?.getCount?.() === store.getCount?.();
+  };
   const cards = async () => {
     const inventory = await dialog('inventory');
     if (!inventory) return null;
@@ -40,6 +49,13 @@ export function bindOracle(task, runtime, bindDialog, bindList, bindTest, bindEd
     if (command.startsWith('oracleTest')) return test(command, value);
     if (!command.startsWith('oracle')) return dialog(command, value);
     if (command === 'oracleCards') return value === 'before' ? beforeCreate : cards();
+    if (command === 'oracleUpdateExposure') {
+      if (!await dialog('listQuiet')) return false;
+      const store = card.Controller.FController.Store;
+      if (!canVerifyUpdate(store)) return false;
+      updateStore = store;
+      return true;
+    }
     if (command === 'oracleVendor') {
       if (!await dialog('listQuiet')) return null;
       const catalog = await dialog('catalog');
@@ -80,16 +96,32 @@ export function bindOracle(task, runtime, bindDialog, bindList, bindTest, bindEd
       return store.complete ? { count: store.items.length } : null;
     }
     if (overlays.hasBlockingOverlay) return null;
+    if (command === 'oracleApplyExposure') return canVerifyUpdate(updateStore);
+    if (command === 'oraclePinTestWizard') {
+      testedWizard = { root, panel, controller: card.Controller.FController };
+      return true;
+    }
     if (command === 'oracleSnapshot' && !await dialog('snapshot')) return null;
+    if (command === 'oracleDirectAddressHint') {
+      const path = ui.native(ending('pedDatabasePath;ValueControl'));
+      const hint = path?.getEmptyText?.() ?? path?.emptyText ?? path?.inputEl?.dom?.getAttribute('placeholder');
+      const formats = ['host[:port]/ServiceName', 'host:port:SID'];
+      return typeof hint === 'string' && formats.every(format => hint.includes(format)) ? formats : null;
+    }
     if (command === 'oracleTnsPicker') return locator(ending('pedDatabasePath;ValueControl;trg_picker'));
     if (command === 'oracleButton') {
       if (value === 'test') return locator(ending('btnTestConnection'));
       if (value === 'execute') return locator(ending('btnExecute'));
       const done = ending('btnDone');
-      if (value === 'done') return ui.text(done) === 'Готово' && locator(done);
+      if (value === 'done') {
+        if (!canVerifyUpdate(updateStore)) return null;
+        if (task.parameters.test_oci_before_apply && (testedWizard?.root !== root || testedWizard.panel !== panel
+          || testedWizard.controller !== card.Controller.FController)) return null;
+        return ui.text(done) === 'Готово' && locator(done);
+      }
       const warning = ending('pedDatabasePath')?.getAttribute('data-errorqtip')
         ?? ending('btnError')?.getAttribute('data-qtip');
-      return ui.text(done) === 'Всё равно продолжить'
+      return canVerifyUpdate(updateStore) && ui.text(done) === 'Всё равно продолжить'
         && warning?.includes('Не указана строка подключения') && locator(done);
     }
     return bindEditors(ui, root, panel, locator, spec)(command, value);

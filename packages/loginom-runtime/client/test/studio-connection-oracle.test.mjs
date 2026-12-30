@@ -13,7 +13,10 @@ const defaults = {
   ConnectionTimeout: 20, BusyTimeout: 0,
 };
 
-function oracleFixture(initial = {}, { layeredTestError = false, foreignTestError = false } = {}) {
+function oracleFixture(initial = {}, {
+  layeredTestError = false, foreignTestError = false, suppressWarning = false, filterByAddress = false,
+  disableWarningYes = false, initiallySelected = false,
+} = {}) {
   const ui = createStudioFixture();
   const { globals, controller, components, document, workflow, pkg, workspaceContext } = ui;
   const ref = workspaceContext.studioWorkspace.metadata.workflowRef;
@@ -52,12 +55,13 @@ function oracleFixture(initial = {}, { layeredTestError = false, foreignTestErro
   el(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Сценарий', () => navigate(workflow, model));
 
   const applied = { ...defaults, ...initial };
+  let appliedComment = '';
   const Data = { Guid: connectionId };
   const record = { data: {
     Data, Title: 'Oracle', ConnectionPath: applied.DatabasePath, Group: 'Oracle',
     IconCls: 'bg-vendor-icon-oracleunidacdbconnection', ConnectionStatus: 0, GeneratedTitle: false,
   } };
-  let selected = [];
+  let selected = initiallySelected ? [record] : [];
   const row = el(listRoot, base + ';row_0', 'Oracle', () => { selected = [record]; });
   const entries = [record];
   const gridRows = new Map([[record, row]]);
@@ -78,14 +82,20 @@ function oracleFixture(initial = {}, { layeredTestError = false, foreignTestErro
   Object.assign(cmp(tree), { getStore: () => ({ getRoot: () => treeRoot }),
     getView: () => ({ getNode: () => vendor, getRecord: () => leaf }) });
   view.Items = { pnlConnectionsTree: cmp(tree) };
-  const store = { getRange: () => entries.slice(), getCount: () => entries.length };
+  const source = { getRange: () => entries.slice(), getCount: () => entries.length };
+  const filter = { getDisabled: () => false, getProperty: () => 'ConnectionPath' };
+  const visibleEntries = () => entries.filter(item => !filterByAddress || item.data.ConnectionPath === defaults.DatabasePath);
+  const store = {
+    getRange: visibleEntries, getCount: () => visibleEntries().length,
+    getFilters: () => ({ items: filterByAddress ? [filter] : [] }),
+  };
   view.Store = store;
   view.ListView = {
-    el: { dom: listRoot }, getNode: item => gridRows.get(item),
+    el: { dom: listRoot }, getNode: item => visibleEntries().includes(item) ? gridRows.get(item) : null,
     getRecord: node => [...gridRows].find(([, element]) => element === node)?.[0],
     getSelectionModel: () => ({ deselectAll: () => { selected = []; }, select: records => { selected = records; } }),
   };
-  globals.bg.ext = { GetStoreSource: () => store, GetSelectedGridRecords: () => selected };
+  globals.bg.ext = { GetStoreSource: () => source, GetSelectedGridRecords: () => selected };
   el(listRoot, base + ';tbrActions;btnConfigConnection', 'Настроить', open);
   el(listRoot, base + ';tbrActions;btnConnect', 'Подключить', () => {
     assert.deepEqual(selected, [record]);
@@ -155,11 +165,18 @@ function oracleFixture(initial = {}, { layeredTestError = false, foreignTestErro
 
   function open() {
     if (record.data.ConnectionStatus === 1) {
-      dialog('Loginom 7.4.2', 'Настройка узла приведет к его деактивации.', [
+      if (suppressWarning) {
+        record.data.ConnectionStatus = 0;
+        return open();
+      }
+      const box = dialog('Loginom 7.4.2', 'Настройка узла приведет к его деактивации.', [
         ['yes', 'Да', () => { record.data.ConnectionStatus = 0; open(); }],
         ['no', 'Да, больше не спрашивать', () => assert.fail('Profile setting changed')],
         ['cancel', 'Нет', () => {}],
       ]);
+      if (disableWarningYes) {
+        cmp(box.el.dom.querySelectorAll('[data-tid="msgbox;tlb;yes"]')[0]).disabled = true;
+      }
       return;
     }
     const root = el(document.body, wizardTid);
@@ -192,13 +209,18 @@ function oracleFixture(initial = {}, { layeredTestError = false, foreignTestErro
           if (name === 'SingleConnectionMode' && !draft[name]) switchedToPool = true;
         } : undefined);
       input.value = String(value);
-      handlers.set(input, v => { draft[name] = typeof value === 'number' ? (v === '' ? null : Number(v)) : v; });
+      if (name === 'DatabasePath' && draft.WithoutClient) {
+        input.setAttribute('placeholder', 'host[:port]/ServiceName | host:port:SID');
+      }
+      handlers.set(input, v => { draft[name] = typeof value === 'number' ? (v === '' ? null : Math.round(Number(v))) : v; });
     }
     const password = field(panel, formTid + ';pedPassword;ValueControl', () => assert.fail('Password read'), () => true);
     password.type = 'password';
     cmp(el(root, wizardTid + ';cbxConnectionTitleMode')).getValue = () => false;
     field(root, wizardTid + ';fldLabel', input => input.value).value = record.data.Title;
-    field(root, wizardTid + ';fldDescription', input => input.value).value = '';
+    const comment = field(root, wizardTid + ';fldDescription', input => input.value);
+    comment.value = appliedComment;
+    handlers.set(comment, value => { comment.value = value; });
     el(panel, formTid + ';btnTestConnection', 'Тестировать', () => testConnection(draft.DatabasePath, draft.Login));
     const close = () => { root.remove(); selected = []; showList(); };
     el(root, wizardTid + ';btnClose', 'Закрыть', () => dialog(
@@ -210,6 +232,7 @@ function oracleFixture(initial = {}, { layeredTestError = false, foreignTestErro
       if (!draft.WithoutClient) draft.ConnectionTimeout = applied.ConnectionTimeout;
       if (draft.SingleConnectionMode) draft.ClearPoolOnDeactivate = applied.ClearPoolOnDeactivate;
       Object.assign(applied, draft);
+      appliedComment = comment.value;
       record.data.ConnectionPath = applied.DatabasePath;
       close();
     });
@@ -245,7 +268,7 @@ function oracleFixture(initial = {}, { layeredTestError = false, foreignTestErro
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page) });
-  return { applied, steps, entries, async run(action, args = {}) {
+  return { applied, steps, entries, selection: () => selected.map(item => item.data.Data.Guid), async run(action, args = {}) {
     const op = findStudioOp('dock_connection_oracle');
     assert.ok(op, 'Oracle Dock operation must be registered');
     const { connection_id, ...ids } = request;
@@ -324,15 +347,87 @@ test('cancels the owned login prompt without publishing the draft address or log
   assert.equal(fixture.applied.Login, '');
 });
 
-test('declining the active-card warning uses cancel and leaves activation on', async () => {
+test('refuses to open active configuration when native prompting cannot be guaranteed', async () => {
+  for (const suppressWarning of [true, false]) {
+    const fixture = oracleFixture({}, { suppressWarning });
+    await fixture.run('connect', { allow_activation: true });
+    const result = await fixture.run('active_warning', { allow_deactivate: true, decision: 'cancel' });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'ORACLE_WARNING_NOT_GUARANTEED');
+    assert.equal(fixture.entries[0].data.ConnectionStatus, 1);
+    assert.ok(!fixture.steps.some(tid => tid.endsWith(';btnConfigConnection')));
+  }
+});
+
+test('explicit consent to deactivate uses the owned native warning and checks the final status', async () => {
   const fixture = oracleFixture();
   await fixture.run('connect', { allow_activation: true });
-  const result = await fixture.run('active_warning', { allow_deactivate: true, decision: 'cancel' });
+  const result = await fixture.run('active_warning', { allow_deactivate: true, decision: 'deactivate' });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.equal(result.output.warning_cancelled, true);
-  assert.equal(result.output.status, 'on');
-  assert.ok(fixture.steps.includes('msgbox;tlb;cancel'));
+  assert.equal(result.output.status, 'untested');
+  assert.ok(fixture.steps.includes('msgbox;tlb;yes'));
   assert.ok(!fixture.steps.includes('msgbox;tlb;no'));
+});
+
+test('cleans up an owned warning through native Cancel if the affirmative control cannot be used', async () => {
+  const fixture = oracleFixture({}, { disableWarningYes: true });
+  await fixture.run('connect', { allow_activation: true });
+  const result = await fixture.run('active_warning', { allow_deactivate: true, decision: 'deactivate' });
+  assert.notEqual(result.status, 'SUCCEEDED');
+  assert.equal(fixture.entries[0].data.ConnectionStatus, 1);
+  assert.deepEqual(fixture.steps.filter(tid => tid.startsWith('msgbox;tlb;')), ['msgbox;tlb;cancel']);
+});
+
+test('refuses to apply an address edit when an active filter cannot be restored safely', async () => {
+  const fixture = oracleFixture({}, { filterByAddress: true, initiallySelected: true });
+  const result = await fixture.run('update', { settings: { connection_string: 'SYNTHETIC_OTHER' } });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ORACLE_UPDATE_EXPOSURE_UNVERIFIED');
+  assert.equal(fixture.applied.DatabasePath, defaults.DatabasePath);
+  assert.equal(fixture.entries[0].data.Data.Guid, connectionId);
+  assert.deepEqual(fixture.selection(), [connectionId]);
+  assert.ok(!fixture.steps.some(tid => /;(btnConfigConnection|btnDone)$/.test(tid)));
+});
+
+test('observes BusyTimeout on a fresh opening, after switching back to pool and after reopening', async () => {
+  const fixture = oracleFixture({ BusyTimeout: 27 });
+  const result = await fixture.run('read', { inspect_busy_timeout: true });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.busy_timeout_editable, { fresh: true, returned_to_pool: false, reopened: true });
+  assert.equal(result.output.settings.busy_timeout, 27);
+  assert.equal(fixture.applied.BusyTimeout, 27);
+  assert.ok(!fixture.steps.some(tid => tid.endsWith(';btnDone')));
+});
+
+test('applies fractional Oracle timer entries after native rounding and verifies both values', async () => {
+  const fixture = oracleFixture({ WithoutClient: true });
+  const result = await fixture.run('update', {
+    settings: { busy_timeout: 1.5, connection_timeout: 2.5 },
+    expect: { busy_timeout: 2, connection_timeout: 3 },
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.matches, { busy_timeout: true, connection_timeout: true });
+});
+
+test('reports the Direct address formats from the native hint without exposing the address', async () => {
+  const fixture = oracleFixture({ WithoutClient: true, DatabasePath: 'SYNTHETIC_DIRECT' });
+  const result = await fixture.run('read');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.direct_address_formats, ['host[:port]/ServiceName', 'host:port:SID']);
+  assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_DIRECT/);
+});
+
+test('explicitly applies the same Oracle draft only after the OCI error is acknowledged', async () => {
+  const fixture = oracleFixture({ DatabasePath: 'SYNTHETIC_OLD_TNS' });
+  const settings = { connection_string: 'SYNTHETIC_TNS', login: 'synthetic-login', comment: 'synthetic-comment' };
+  const result = await fixture.run('update', { settings, expect: settings, test_oci_before_apply: true });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.test_result, 'oci_unavailable');
+  assert.deepEqual(result.output.matches, { connection_string: true, login: true, comment: true });
+  const ordered = fixture.steps.filter(tid => /;(btnConfigConnection|btnTestConnection|ok|btnDone)$/.test(tid));
+  assert.deepEqual(ordered.map(tid => tid.split(';').at(-1)),
+    ['btnConfigConnection', 'btnTestConnection', 'ok', 'btnDone', 'btnConfigConnection']);
+  assert.doesNotMatch(JSON.stringify(result), /synthetic-(login|comment)|SYNTHETIC_TNS|libclntsh/);
 });
 
 test('distinguishes empty, Direct SID, Direct ServiceName and OCI tests without returning diagnostics', async () => {
@@ -374,9 +469,10 @@ test('accepts integer timeout boundaries and preserves the previously applied cl
   assert.equal(result.output.settings.editable.clear_pool, false);
   assert.equal(result.output.settings.busy_timeout, 2073600);
   assert.equal(result.output.settings.connection_timeout, 0);
-  for (const value of [-1, 2073601, 1.5, 'letters']) {
+  for (const value of [-1, 2073601, 'letters']) {
     await assert.rejects(() => fixture.run('update', { settings: { busy_timeout: value } }), /Invalid/);
   }
+  await assert.rejects(() => fixture.run('read', { expect: { busy_timeout: 1.5 } }), /Invalid/);
   assert.equal(fixture.steps.filter(tid => tid.endsWith(';btnDone')).length, 1);
 });
 
