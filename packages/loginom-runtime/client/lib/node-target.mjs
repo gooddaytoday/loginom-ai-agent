@@ -385,6 +385,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     const retained = g => ({ nodes: g.nodes.filter(n => !ids.includes(n.ref.node_id)).map(domainNode), links: g.links.filter(e => !edges.includes(edgeKey(e))),variable_links:(g.variable_links??[]).filter(e=>!edges.includes(edgeKey(e))), foreign_links: g.foreign_links });
     return same(retained(before), retained(after));
   };
+  const inspectClopeSettings=request.target.kind==='existing'&&request.target.type==='datamining.clope'
+    ?operation.nodeApplyDrivers?.inspectClopeSettings:undefined;
+  let clopeInspectionStarted=false;
   if(beforeTarget){
     if(request.target.kind!=='new'||!['transform.cross_table','transform.calculator','preprocessing.data_recovery'].includes(request.target.type)
       ||state.baseline||state.last_graph||state.pending||state.targetId||state.receipts.length)
@@ -502,6 +505,28 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       for(const input of request.inputs.map(i=>i.input).filter(i=>i>=capacity).sort((a,b)=>a-b)){
         if(!NODE_TYPES[request.target.type].additional_tabular_inputs||input!==capacity)throw new Error('Additional tabular inputs must be contiguous');
         capacity++;
+      }
+      if(inspectClopeSettings){
+        const owner=node(graph,state.targetId);
+        if(owner.locked!==false||graph.interaction_ready!==true||!same(owner.ref,request.target.ref))
+          throw Error('CLOPE existing graph target owner is not ready');
+        // Keep the admitted graph for read-only recovery if Close is interrupted.
+        clopeInspectionStarted=true;
+        if(state.last_graph)throw Error('CLOPE settings inspection already started; release without replay');
+        state.last_graph=structuredClone(graph);
+        await commit();budget();
+        const {closed,refusal}=await inspectClopeSettings(graph,{document_id:request.document_id,
+          workflow_ref:request.workflow_ref,deadline:operation.deadline,signal});
+        graph=await observe();budget();
+        if(!sameDomainGraph(state.last_graph,graph))throw Error('CLOPE graph changed during settings inspection');
+        if(refusal){
+          const error=Error('CLOPE: '+refusal);
+          error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
+            verification:'clope_input_preflight_refused',proof:{closed,graph_unchanged:true}};
+          throw error;
+        }
+        clopeInspectionStarted=false;
+        state.effect_possible=true;
       }
       if(request.target.kind==='new' && !request.target.position){
         if(typeof adapter.choosePosition!=='function')throw Error('target.position: automatic placement is unavailable in this driver');
@@ -643,6 +668,7 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       effects: state.receipts.map(({ id, kind, verified }) => ({ id, kind, verified })), ...(addOnly?{unconnected_verified:true}:{}), configured: false, executed: false, package_saved: false };
     await commit(); return structuredClone(state.result);
   } catch (error) {
+    if(clopeInspectionStarted)throw error;
     if(state.move_mismatch)return structuredClone(state.result);
     return { status: state.effect_possible ? 'AMBIGUOUS' : 'NOT_APPLIED', phase: 'target_incomplete',
       error: String(error?.message ?? error), node_id: state.targetId, partial_effect: state.effect_possible,

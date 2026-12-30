@@ -452,10 +452,19 @@ export async function applyNode({request, operation, handlers, drivers, record,
         await acknowledge({phase:'node_phase_refused',signature,receipt:{...pending,...refusal}});
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
       }
+      const clopeClosed=refusal?.proof?.closed;
+      const clopeTargetRefusal=name==='target'&&request.target.kind==='existing'&&request.target.type==='datamining.clope'
+        &&refusal?.verification==='clope_input_preflight_refused'&&refusal.proof?.graph_unchanged===true
+        &&operation.cleanupConfirmed===true&&!operation.transportUncertain
+        &&clopeClosed?.verified===true&&clopeClosed.cleanup_complete===true&&clopeClosed.mode==='close'
+        &&clopeClosed.draft_discarded===true&&clopeClosed.settings_applied===false
+        &&clopeClosed.execution_started===false&&clopeClosed.execution_id==null&&clopeClosed.package_saved===false
+        &&clopeClosed.node_context?.verified===true&&clopeClosed.node_context.surface==='graph'&&clopeClosed.node_context.locked===false
+        &&['document_id','workflow_id','node_id'].every(k=>clopeClosed.node_context[k]===request.target.ref[k]);
       const restConnectionRefusal=request.target.type==='integration.rest_request'&&!operation.transportUncertain
         &&refusal?.verification==='rest_connection_pre_edit_refused';
       if((name==='target'&&(['reform_mapped_preflight_completed','missing_values_preflight_completed','crosstable_preflight_completed'].includes(refusal?.verification)
-          ||restConnectionRefusal
+          ||restConnectionRefusal||clopeTargetRefusal
           ||refusal?.verification==='node_move_position_mismatch'&&operation.targetPhase?.move_mismatch&&!operation.targetPhase.pending)
           ||replacementRefusal||regressionRefusal)
         &&refusal?.phase===name&&refusal.status==='FAILED'

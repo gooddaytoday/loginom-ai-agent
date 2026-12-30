@@ -52,13 +52,8 @@ export async function preflightClopeSettings(channel){
  // Close only the draft reached by this inspection. Unknown reads or
  // gestures throw before we can assert that the saved settings were kept.
  const closed=await closePreparedWizard(channel,{initialObservation:inspected});
- if(hasAuxiliary||limitsEnabled(inspected.node_clope)){
-  const error=Error('CLOPE: '+(hasAuxiliary?'auxiliary input must remain empty':limitMessage));
-  error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
-   verification:'clope_input_preflight_refused',proof:{closed}};
-  throw error;
- }
- return {verified:true,cleanup_complete:true,effect_possible:true,settings_changed:false};
+ const refusal=hasAuxiliary?'auxiliary input must remain empty':limitsEnabled(inspected.node_clope)?limitMessage:null;
+ return {closed,refusal};
 }
 
 async function editRole(channel,field,label,fieldCount){
