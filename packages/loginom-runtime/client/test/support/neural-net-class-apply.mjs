@@ -4,32 +4,38 @@ import {readVariableRecords} from '../../lib/node-output-context.mjs';
 import {decodePortCell} from '../../lib/node-port-output.mjs';
 
 const type='datamining.neural_net_class';
-const profile=process.argv[2],summaryOnly=profile==='summary-only';
+const profile=process.argv[2];
+const summaryProfiles={
+ 'summary-only':{input:['X','Y'],output:['X','Y']},
+ 'summary-native-request-order':{input:['Y','X'],output:['Y','X']},
+ 'summary-wrong-order':{input:['X','Y'],output:['Y','X'],refused:true},
+};
+const summaryProfile=summaryProfiles[profile];
+const nativePredictors=summaryProfile?.input??['X','Y'];
 const refusals={'hidden-layer':/saved.*hidden layers/i,normalization:/saved.*normalization/i,roles:/saved roles/i,tuning:/saved.*automatic tuning/i};
 const node={document_id:'doc',workflow_id:'wf',node_id:'neural'};
 const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',
  navigation_path:[{tid:'scenario',label:'Scenario'}]};
 const request={operation_id:'neural-apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
  target:{kind:'existing',type,ref:node},inputs:[],mode:'apply',
- parameters:{neural_net:{input_fields:['X','Y'],target_field:'Class'}},mappings:[],finish:'execute',
- read:{ports:[],...(summaryOnly?{variable_ports:[0]}:{}),sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:60000}};
+ parameters:{neural_net:{input_fields:summaryProfile?['Y','X']:['X','Y'],target_field:'Class'}},mappings:[],finish:'execute',
+ read:{ports:[],...(summaryProfile?{variable_ports:[0]}:{}),sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:60000}};
 const tid='MF;TF-1;Graph;Neural',root='MF;TF-1;WizrdMCF';
 const opening={node:{node_label:'Neural'},workflow_path:workflow.navigation_path};
 const owner={status:'observed',node:{tid:'scenario>Neural',label:'Neural'},path:[...workflow.navigation_path,{},{}]};
 const roles=[
- {index:0,name:'X',label:'X',type:'real',data_kind:'Непрерывный',usage_type:3},
- {index:1,name:'Y',label:'Y',type:'real',data_kind:'Непрерывный',usage_type:3},
+ ...nativePredictors.map((name,index)=>({index,name,label:name,type:'real',data_kind:'Непрерывный',usage_type:3})),
  {index:2,name:'Class',label:'Class',type:'string',data_kind:'Дискретный',usage_type:4},
 ];
-if(summaryOnly){
- roles[0]={...roles[0],name:'Y',label:'Y'};
- roles[1]={...roles[1],name:'X',label:'X'};
-}
 if(profile==='roles')roles[0].usage_type=0;
 const processReceipt={verified:true,cleanup_complete:true,owner_verified:true,status:'completed',execution_id:'doc:root:execution',
  process_id:'execution.child',process_record_id:'child'};
+const predictorStatistics={
+ X:['GTest_X','GTestDF_X','GTestPValue_X','MutualInf_X'],
+ Y:['GTest_Y','GTestDF_Y','GTestPValue_Y','MutualInf_Y'],
+};
 const summaryNames=['TotalSamples','TotalSelectedSamples','TrainSamples','TrainRMSError','TrainClsErrorPercentage','TrainAvgCE',
- 'GTest_Y','GTestDF_Y','GTestPValue_Y','MutualInf_Y','GTest_X','GTestDF_X','GTestPValue_X','MutualInf_X'];
+ ...(summaryProfile?.output??[]).flatMap(name=>predictorStatistics[name])];
 
 const receipt={status:'SUCCEEDED',cleanup_complete:true,action_key:'ui.act',action_revision:'1',
  operation_id:'graph-execute',output:{gesture_applied:true}};
@@ -141,6 +147,12 @@ if(profile==='unconfirmed-cancel'){
  assert.equal(result.cleanup_complete,true);
  assert.equal(result.pending_phase,null);
  assert.deepEqual(actions,['Open','Close','Confirm Cancel']);
+}else if(summaryProfile?.refused){
+ assert.equal(result.status,'AMBIGUOUS');
+ assert.equal(result.execution.status,'completed');
+ assert.equal(result.pending_phase,'read');
+ assert.match(result.error.message,/Summary schema/);
+ assert.deepEqual(result.output.variable_ports??[],[]);
 }else{
  assert.equal(result.status,'SUCCEEDED',JSON.stringify({error:result.error,actions}));
  assert.equal(result.cleanup_complete,true);
@@ -151,9 +163,12 @@ if(profile==='unconfirmed-cancel'){
  assert.equal(readback.settings.layers,0);
  assert.deepEqual(readback.training,{status:'not_requested'});
  assert.equal(readback.model_identity_verified,false);
- if(summaryOnly){
-  assert.deepEqual(readback.input_fields,['Y','X']);
+ if(summaryProfile){
+  assert.deepEqual(readback.input_fields,nativePredictors);
+  assert.deepEqual(result.output.ports,[]);
+  assert.equal(result.output.variable_ports.length,1);
   const summary=result.output.variable_ports[0];
+  assert.equal(summary.port,0);
   assert.deepEqual(summary.variables.map(variable=>variable.name),summaryNames);
   assert.equal(summary.execution_id,result.execution.execution_id);
  }

@@ -52,8 +52,16 @@ test('public Apply inspects and discards a supported profile before executing on
  runApply('supported');
 });
 
-test('public Apply reads a Summary-only request in the saved native predictor order',()=>{
+test('public Apply reads only Summary in native X, Y order for a Y, X request',()=>{
  runApply('summary-only');
+});
+
+test('public Apply reads only Summary in native Y, X order when the request already matches',()=>{
+ runApply('summary-native-request-order');
+});
+
+test('public Apply refuses Summary in request order when the verified input has a different order',()=>{
+ runApply('summary-wrong-order');
 });
 
 function runApply(profile){
