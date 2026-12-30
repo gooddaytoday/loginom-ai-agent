@@ -55,9 +55,12 @@ function fixture(options) {
     return ui.addElement(root, tag, { tid: tid + ';' + suffix, attrs });
   }
   function line(base, target, { inheritance = true } = {}) {
-    const endpoint = node => Object.assign(new InheritancePort(), { FCell: { parent: node.FCell } });
-    const FSourcePort = endpoint(base);
-    const FTargetPort = endpoint(target);
+    // Studio places the port cell under graph cells separate from the node cell.
+    const endpoint = FNode => Object.assign(new InheritancePort(), {
+      FNode, FCell: { parent: { parent: { parent: {} } } },
+    });
+    const FSourcePort = inheritance ? (base.FInheritanceOutputPort ??= endpoint(base)) : endpoint(base);
+    const FTargetPort = inheritance ? (target.FInheritanceInputPort ??= endpoint(target)) : endpoint(target);
     const FCell = { source: FSourcePort.FCell, target: FTargetPort.FCell };
     links.push(Object.assign(inheritance ? new InheritanceLink() : {}, { FSourcePort, FTargetPort, FCell }));
     const key = node => states.get(node.FCell).shape.node.getAttribute('data-tid').slice((prefix + ';Graph;').length);
@@ -210,6 +213,52 @@ test('keeps canvas ancestry, current vendor state and the status SVG separate fo
     ['second', true, false, false, false, false, 'first', false],
     ['reference', null, false, false, false, true, null, null],
   ]);
+});
+
+test('confirms both visible inheritance lines from a shared output port to same-caption nodes', async () => {
+  const ui = fixture();
+  const base = ui.addNode('base', { type: 'GenericNode', label: 'Base' });
+  const a = ui.addNode('first', { label: 'Same', key: 'Same one' });
+  const b = ui.addNode('second', { label: 'Same', key: 'Same two' });
+  ui.line(base, a);
+  ui.line(base, b);
+  ui.button('btnShowDerivedNodes', { pressed: true });
+
+  const result = await ui.run(['second', 'first']);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.show_derived_nodes, true);
+  assert.deepEqual(result.output.nodes.map(n => [
+    n.node_id, n.label, n.canvas_base_node_id, n.inheritance_line_visible,
+  ]), [
+    ['second', 'Same', 'base', true],
+    ['first', 'Same', 'base', true],
+  ]);
+});
+
+test('leaves a visible inheritance line unconfirmed when native binding is ambiguous or inconsistent', async t => {
+  const cases = [
+    ['second incoming line', (ui, base, node) => { ui.line(base, node).style.display = 'none'; }],
+    ['source owner outside the diagram with the same cell', (ui, base) => {
+      ui.links[0].FSourcePort.FNode = { ...base };
+    }],
+    ['source port without a matching owner port', (ui, base) => { base.FInheritanceOutputPort = null; }],
+    ['target port without a matching owner port', (ui, base, node) => { node.FInheritanceInputPort = null; }],
+    ['edge terminal differs from the native port cell', (ui, base) => { ui.links[0].FCell.target = base.FCell; }],
+  ];
+  for (const [name, change] of cases) {
+    await t.test(name, async () => {
+      const ui = fixture();
+      const base = ui.addNode('base', { type: 'GenericNode', label: 'Base' });
+      const node = ui.addNode('derived', { label: 'Derived' });
+      ui.line(base, node);
+      change(ui, base, node);
+
+      const result = await ui.run(['derived']);
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.equal(result.output.nodes[0].canvas_base_node_id, null);
+      assert.equal(result.output.nodes[0].inheritance_line_visible, null);
+    });
+  }
 });
 
 test('leaves visual evidence unknown when two rendered node keys collide', async () => {

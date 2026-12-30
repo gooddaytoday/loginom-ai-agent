@@ -228,13 +228,16 @@ async function inspectSurface(rt, { idPattern, nodeIds }) {
       && link.FTargetPort?.constructor?.name === 'InheritancePort';
     const links = Array.isArray(diagram.FLinks?.FCollection) ? diagram.FLinks.FCollection.filter(isInheritance) : [];
     const sourceOf = node => {
-      const matches = links.filter(link => link.FTargetPort.FCell?.parent === node.FCell);
-      if (matches.length !== 1 || owners.size !== nodes.length) return null;
+      if (owners.size !== nodes.length || !node.FCell || owners.get(node.FCell) !== node) return null;
+      const matches = links.filter(link => link.FTargetPort.FNode === node);
+      if (matches.length !== 1) return null;
       const [link] = matches;
+      const base = link.FSourcePort.FNode;
+      if (!base?.FCell || owners.get(base.FCell) !== base
+        || base.FInheritanceOutputPort !== link.FSourcePort || node.FInheritanceInputPort !== link.FTargetPort) return null;
       const from = link.FSourcePort.FCell;
       const to = link.FTargetPort.FCell;
-      const base = owners.get(from?.parent);
-      return base && link.FCell?.source === from && link.FCell?.target === to ? { base, link } : null;
+      return from && to && link.FCell?.source === from && link.FCell?.target === to ? { base, link } : null;
     };
 
     return node => {
