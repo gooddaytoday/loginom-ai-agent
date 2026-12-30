@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+const file = '/Samples/methods.lgp';
+const globalId = '874f0000-0000-4000-8000-000000000001';
+const form = 'MF;TF-7;PublishedPackagesListForm';
+const commands = ['btnAdd', 'btnRefresh', 'btnEdit', 'btnUpdatePublication', 'btnFinish'];
+const selectionOfRoot = [{file_name: file, leaf: false, global_node_id: null}];
+
+function registryFixture({selectMethod = false, expanded = true, existingTab = false,
+  changeRegistry = false, selectWrongRoot = false} = {}) {
+  const f = createStudioFixture({readOnly: true});
+  f.globals.setTimeout = setTimeout;
+  const events = [];
+  const method = {data: {leaf: true, GlobalNodeID: globalId, Name: 'Method'}};
+  const sibling = {data: {leaf: true, GlobalNodeID: 'other-method', Name: 'Method'}};
+  const root = {
+    data: {leaf: false, FileName: file, Name: 'methods'},
+    childNodes: [sibling, method],
+    expanded,
+    isExpanded() { return this.expanded; },
+    expand() { this.expanded = true; leafRow.style.display = ''; },
+    collapse() { this.expanded = false; leafRow.style.display = 'none'; },
+  };
+  const other = {
+    data: {leaf: false, FileName: '/Other/methods.lgp', Name: 'methods'},
+    childNodes: [{data: {...method.data}}],
+    isExpanded: () => false,
+  };
+  const roots = [other, root];
+  const view = f.addElement(f.document.body, 'div', {tid: form});
+  const registry = {Controller: {FController: {FView: {el: {dom: view}}}}};
+  let active = f.card;
+  let selected = [root];
+  view.style.display = 'none';
+  const workspace = {
+    items: {items: existingTab ? [f.card, registry] : [f.card]},
+    getActiveTab: () => active,
+    setActiveTab(tab) {
+      active = tab;
+      view.style.display = tab === registry ? '' : 'none';
+      f.tab.classList[tab === f.card ? 'add' : 'remove']('x-tab-active');
+    },
+  };
+  f.main.Items.Workspace = workspace;
+  registry.Controller.Close = () => {
+    events.push('close_registry');
+    workspace.items.items.splice(workspace.items.items.indexOf(registry), 1);
+    view.remove();
+  };
+  const toolbar = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnWebService'});
+  toolbar.rect = {x: 400, y: 20, width: 100, height: 24};
+  toolbar.click = () => {
+    if (!workspace.items.items.includes(registry)) workspace.items.items.push(registry);
+    workspace.setActiveTab(registry);
+  };
+
+  const buttons = Object.fromEntries(commands.map(name => {
+    const element = f.addElement(view, 'button', {tid: form + ';' + name, ext: {}});
+    element.click = () => events.push(name);
+    return [name, element];
+  }));
+  const save = f.addElement(f.document.body, 'button', {tid: 'MF;btnSave'});
+  save.click = () => events.push('Save');
+  const saveAs = f.addElement(f.document.body, 'button', {tid: 'MF;btnSaveAs'});
+  saveAs.click = () => events.push('Save As');
+
+  const rows = new Map();
+  const tree = f.addElement(view, 'div', {tid: form + ';trpPublishedPackagesList;tree', ext: {
+    getStore: () => ({isLoading: () => false, getRoot: () => ({childNodes: roots})}),
+    getSelectionModel: () => ({getSelection: () => selected}),
+    getNode: record => rows.get(record),
+  }});
+  tree.rect = {x: 250, y: 100, width: 220, height: 160};
+  function row(record, tid, y, onClick) {
+    const item = f.addElement(tree, 'div');
+    const cell = f.addElement(item, 'td', {tid});
+    cell.rect = {x: 270, y, width: 120, height: 24};
+    cell.click = onClick;
+    rows.set(record, item);
+    return item;
+  }
+  row(other, 'colLabel_Root>0', 110, () => events.push('wrong_root'));
+  row(root, 'colLabel_Root>1', 140, () => {
+    events.push('root');
+    selected = [selectWrongRoot ? other : root];
+    f.components.get(buttons.btnEdit.id).disabled = true;
+  });
+  row(sibling, 'colLabel_Root>1>0', 170, () => events.push('wrong_method'));
+  const leafRow = row(method, 'colLabel_Root>1>1', 200, () => {
+    events.push('method');
+    if (selectMethod) selected = [method];
+    if (changeRegistry) other.data.Comment = 'Changed externally';
+  });
+  if (!expanded) leafRow.style.display = 'none';
+  return {...f, registry, workspace, root, method, roots, buttons, events};
+}
+
+async function run(fixture, verifyOnly = false) {
+  const op = findStudioOp('dock_web_method_selection');
+  assert.ok(op, 'WS-88 requires a registered method-selection operation');
+  const request = {operation_id: 'ws-88', document_id: 'doc-1', workflow_id: 'wf-1',
+    file_name: file, global_node_id: globalId};
+  validateActionParameters(op.tool.inputSchema, request);
+  const prepared = op.prepare(request, fixture.workspaceContext);
+  const task = {...prepared.browserTask, operationId: request.operation_id, deadline: Date.now() + 5000};
+  const page = {async evaluate(expression) {
+    return structuredClone(await runInNewContext(expression, fixture.globals));
+  }};
+  const code = verifyOnly ? op.verifyCode(task) : 'async page => ' + op.browserCode(task);
+  const result = structuredClone(await runInNewContext(code)(page));
+  if (result.status === 'SUCCEEDED') validateActionParameters(op.action.output_schema, result.output, 'output');
+  op.validateReceipt(prepared, result);
+  return result;
+}
+
+test('reads actual selection and five command states after each click, then restores the workflow', async () => {
+  const f = registryFixture();
+  f.buttons.btnFinish.style.display = 'none';
+  const result = await run(f);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  const output = result.output;
+  assert.equal(output.file_name, file);
+  assert.equal(output.global_node_id, globalId);
+  assert.deepEqual(output.after_method.selection, selectionOfRoot);
+  assert.deepEqual(output.after_root.selection, selectionOfRoot);
+  assert.deepEqual(output.after_method.buttons, {
+    btnAdd: {visible: true, disabled: false},
+    btnRefresh: {visible: true, disabled: false},
+    btnEdit: {visible: true, disabled: false},
+    btnUpdatePublication: {visible: true, disabled: false},
+    btnFinish: {visible: false, disabled: true},
+  });
+  assert.deepEqual(output.after_root.buttons, {...output.after_method.buttons, btnEdit: {visible: true, disabled: true}});
+  assert.equal(output.registry_unchanged, true);
+  assert.equal(output.workflow_restored, true);
+  assert.equal(output.package_saved, false);
+  assert.equal(result.effect_possible, false);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+  assert.deepEqual(f.workspace.items.items, [f.card]);
+  assert.deepEqual(await run(f, true), result);
+  assert.deepEqual(f.events, ['method', 'root', 'close_registry']);
+});
+
+test('reports the leaf when Studio selects it and restores a temporarily expanded publication', async () => {
+  const f = registryFixture({selectMethod: true, expanded: false, existingTab: true});
+  const result = await run(f);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.after_method.selection, [{file_name: file, leaf: true, global_node_id: globalId}]);
+  assert.deepEqual(result.output.after_root.selection, selectionOfRoot);
+  assert.equal(f.root.isExpanded(), false);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+  assert.deepEqual(f.workspace.items.items, [f.card, f.registry]);
+  assert.deepEqual(f.events, ['method', 'root']);
+});
+
+test('refuses duplicate publication paths and duplicate method IDs before either row click', async t => {
+  for (const [label, duplicate, error] of [
+    ['publication path', f => f.roots.push({...f.root, data: {...f.root.data}}), 'WEB_PUBLICATION_TARGET_NOT_UNIQUE'],
+    ['method ID', f => f.root.childNodes.push({data: {...f.method.data}}), 'WEB_METHOD_TARGET_NOT_UNIQUE'],
+  ]) {
+    await t.test(label, async () => {
+      const f = registryFixture();
+      duplicate(f);
+      const result = await run(f);
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.error.code, error);
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(f.workspace.getActiveTab(), f.card);
+      assert.deepEqual(f.events, ['close_registry']);
+    });
+  }
+});
+
+test('refuses a changed registry and a different selected publication root', async t => {
+  for (const [options, error, clicks] of [
+    [{changeRegistry: true}, 'WEB_PUBLICATION_REGISTRY_CHANGED', ['method']],
+    [{selectWrongRoot: true}, 'WEB_PUBLICATION_ROOT_NOT_SELECTED', ['method', 'root']],
+  ]) {
+    await t.test(error, async () => {
+      const f = registryFixture(options);
+      const result = await run(f);
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.error.code, error);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(f.workspace.getActiveTab(), f.card);
+      assert.deepEqual(f.events, [...clicks, 'close_registry']);
+    });
+  }
+});

@@ -11,4 +11,5 @@ Operations for REST, XSD, SOAP service cards, SOAP request nodes, Web Services p
 | SOAP service card | [Create, read, configure SOAP service cards (`dock_connection_soap`)](connections-soap.md) |
 | SOAP request node | [Configure SOAP request nodes (`dock_soap_request`)](soap-request.md) |
 | Web Services registry | [Inspect, publish, update, end Web Services (`dock_web_services`)](web-services.md) |
+| Web Services method selection | [Click a method and return to its publication root (`dock_web_method_selection`)](web-method-selection.md) |
 | Web Services modes | [Batch modes, deactivation, and RequestId (`dock_web_services_modes`)](web-services-modes.md) |

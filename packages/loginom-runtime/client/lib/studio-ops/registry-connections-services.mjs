@@ -6,6 +6,7 @@ import {connectionXsdWizardOp} from './connection-xsd-wizard.mjs';
 import {webServicesOp} from './web-services.mjs';
 import {webServicesModesOp} from './web-services-modes.mjs';
 import {soapRequestOp} from './soap-request.mjs';
+import {webMethodSelectionOp} from './web-method-selection.mjs';
 
 export const CONNECTIONS_SERVICES_STUDIO_OPS = Object.freeze([
   connectionRestWizardOp,
@@ -16,4 +17,5 @@ export const CONNECTIONS_SERVICES_STUDIO_OPS = Object.freeze([
   webServicesOp,
   webServicesModesOp,
   soapRequestOp,
+  webMethodSelectionOp,
 ]);
