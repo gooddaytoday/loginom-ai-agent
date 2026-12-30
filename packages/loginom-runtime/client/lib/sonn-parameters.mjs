@@ -1,3 +1,6 @@
+// Match the existing seed limit in the public Apply request.
+export const SONN_MAX_EXPLICIT_SEED = 2147483647;
+
 const trainParameters = new Set(['features', 'size_x', 'seed', 'normalization']);
 
 export function validateSonnParameters(parameters, mode, request) {
@@ -30,7 +33,8 @@ export function validateSonnParameters(parameters, mode, request) {
   if (creating || size_x !== undefined)
     requireSonn(Number.isSafeInteger(size_x) && size_x >= 2 && size_x <= 100, 'size_x must be an integer from 2 to 100');
   if (creating || seed !== undefined)
-    requireSonn(Number.isSafeInteger(seed) && seed > 0, 'seed must be a positive integer');
+    requireSonn(Number.isSafeInteger(seed) && seed > 0 && seed <= SONN_MAX_EXPLICIT_SEED,
+      'seed must be an integer from 1 to '+SONN_MAX_EXPLICIT_SEED);
   requireSonn(normalization === undefined || normalization === 'none', 'normalization must be none');
 }
 

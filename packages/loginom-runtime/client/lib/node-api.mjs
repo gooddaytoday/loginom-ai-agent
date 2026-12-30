@@ -4,6 +4,7 @@ import {loopParametersSchema} from './loop-parameters.mjs';
 import {supernodeParametersSchema} from './supernode-parameters.mjs';
 import {variableBindingsSchema} from './variable-binding-parameters.mjs';
 import {validateCoarseClassesParameters} from './coarse-classes-parameters.mjs';
+import {SONN_MAX_EXPLICIT_SEED} from './sonn-parameters.mjs';
 import {variablesReplaceParametersSchema} from './variables-replace-schema.mjs';
 import {conditionParametersSchema} from './control-condition-parameters.mjs';
 import {variablesColumnUnionParametersSchema} from './variables-coluniondatavar-parameters.mjs';
@@ -179,7 +180,7 @@ export const assnRulesParametersSchema={"type":"object","additionalProperties":f
 export const sonnParametersSchema=object({
  features:{...array(groupingFieldSchema,128,1),description:'Distinct continuous numeric input fields. Supply the complete selection before training so the source can be checked for constant features.'},
  size_x:{...integer(2,100),description:'Number of nodes along X in a 1D Kohonen network. Required for creation. Existing omission retains the saved size.'},
- seed:{...integer(1,Number.MAX_SAFE_INTEGER),description:'Positive random seed. Required for creation. Existing omission retains the saved seed.'},
+ seed:{...integer(1,SONN_MAX_EXPLICIT_SEED),description:'Random seed for the public training request. Required for creation. Existing omission retains the saved seed.'},
  normalization:{...choice('none'),description:'No normalization. For an existing node, omission requires the saved normalizers to be None.'},
 },[]);
 export const clusteringParametersSchema=object({features:{...array(groupingFieldSchema,128,1),description:'All continuous numeric features; retain/ignore unlisted fields/IDs.'},clusters:{...integer(2,1000),description:'Fixed count for k_means only; apply uses parameters:{} on an existing trained fixed-k/none node, inputs:[], mappings:[], finish:execute. Activate without Teach.'},min_clusters:{...integer(1,1000),description:'g_means minimum count; required for new or mode change.'},max_clusters:{...integer(1,1000),description:'g_means maximum count >= minimum; required for new or mode change.'},threshold:{type:'number',minimum:0.1,maximum:5,description:'g_means native split threshold 0.1..5; required for new or mode change.'},seed:{...integer(0,2147483647),description:'New default=42; existing omitted=preserve.'},normalization:{...choice('none','standardize','scale_minus_one_one','scale_zero_one','absolute_scale'),description:'All features: native [-1,1], [0,1], max-abs or sample SD. New default none; existing omission preserves uniform supported method. Centers: source units; Distance: normalized.'}},[]);

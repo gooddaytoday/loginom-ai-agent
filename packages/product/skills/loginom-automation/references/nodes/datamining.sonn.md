@@ -14,7 +14,8 @@ source.
 Use `mode:"kohonen"`, `finish:"execute"`, and
 `read:{ports:[0,1],sample_rows:100,require_exact_numbers:true}`.
 For creation supply `features:[{kind:"input_field",name:"X"}, …]`, `size_x`
-from 2 to 100 and a positive integer `seed`. Use `normalization:"none"`
+from 2 to 100 and an integer `seed` from 1 to 2147483647, inclusive.
+This range applies to explicit seeds in public training requests. Use `normalization:"none"`
 to set the normalizers explicitly. Leave mappings empty to retain the native
 output schemas. For retraining use the same existing node and pass the
 selected features again for preflight. Omit an unchanged X size or seed.

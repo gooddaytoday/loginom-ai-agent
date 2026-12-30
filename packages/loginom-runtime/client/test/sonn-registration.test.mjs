@@ -37,6 +37,24 @@ test('SONN accepts public Kohonen and saved-model Apply requests, refusing setti
   ]) await assert.rejects(dispatchNodeApi(runtime, 'dock_node_apply', request));
 });
 
+test('SONN advertises and enforces the public limit on explicit training seeds', async () => {
+  const support = createCandidateNodeSupport({targetOrigin:'https://example.test', targetBuild:'7.4.2'});
+  const runtime = {tools:nodeApiTools, startNodeApply(args) {
+    validateNodeApplyRequest(args, support.nodeApplyHandlers);
+    return args.parameters.seed;
+  }};
+  const training = seed=>({...train, parameters:{...train.parameters, seed}});
+  const limit = 2147483647;
+  for (const tool of ['dock_node_apply','dock_node_resume']) {
+    assert.equal(await dispatchNodeApi(runtime,tool,training(limit)),limit);
+    await assert.rejects(dispatchNodeApi(runtime,tool,training(limit+1)),/parameters.*seed/);
+  }
+  const seed = support.nodeApplyHandlers.get('datamining.sonn').parameter_schema.properties.seed;
+  assert.equal(seed.minimum,1);
+  assert.equal(seed.maximum,limit);
+  assert.throws(()=>validateNodeApplyRequest(training(limit+1),support.nodeApplyHandlers),/seed/);
+});
+
 test('SONN wizard transitions are admitted only from their observed pages', () => {
   const snapshot = (stage, sonn_page=true) => ({
     wizard:{status:'observed', stage, root_ref:'ui-root', sonn_page},

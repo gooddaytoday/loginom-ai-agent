@@ -71,16 +71,32 @@ const need = (condition, message) => {
 };
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
-function settingsControls(state) {
+async function refuseSavedSonn(channel, state, message) {
+  const closed = await closePreparedWizard(channel,{initialObservation:state});
+  const error = Error('SONN: '+message);
+  error.nodePhaseRefusal = {
+    phase:'configure', status:'FAILED', effect_possible:true, cleanup_complete:true, settings_unchanged:true,
+    verification:'sonn_apply_preserved', proof:{closed},
+  };
+  throw error;
+}
+
+const selectedSonnOption = element => element.check_state?.checked === true ? element.label
+  : element.role === 'combobox' ? element.signature?.value : undefined;
+
+function sonnPageControls(state) {
   need(state.wizard?.stage === 'sonn' && state.prepared_node_context?.verified === true &&
     state.prepared_node_context.surface === 'wizard', 'owned SONNWizard required');
   const prefix = state.wizard.root_tid+';SONNWizard;';
-  const controls = state.ui.elements.filter(element =>
+  return state.ui.elements.filter(element =>
     (element.tid ?? element.identity?.anchor_tid)?.startsWith(prefix));
-  const selected = element => element.check_state?.checked === true ? element.label
-    : element.role === 'combobox' ? element.signature?.value : undefined;
-  need(controls.filter(element => selected(element) === 'Сеть Кохонена').length === 1 &&
-    controls.filter(element => selected(element) === '1D').length === 1,
+}
+
+function settingsControls(state) {
+  const controls = sonnPageControls(state);
+  const choices = controls.map(selectedSonnOption);
+  need(choices.filter(value=>value === 'Сеть Кохонена').length === 1 &&
+    choices.filter(value=>value === '1D').length === 1,
   'only a verified 1D Kohonen network is supported');
   const field = (label, minimum, maximum) => {
     const matches = controls.filter(element => element.label === label && element.signature?.tag === 'input'
@@ -94,10 +110,18 @@ function settingsControls(state) {
   return {size_x:field('X',2,100), seed:field('Random seed',1,Number.MAX_SAFE_INTEGER)};
 }
 
-export async function configureSonnSettings(channel, parameters) {
+export async function configureSonnSettings(channel, parameters, applying=false) {
   const ready = state => state.wizard?.stage === 'sonn' && state.prepared_node_context?.verified === true;
   const observe = condition => channel.observe({condition, ready});
   let state = await observe('owned SONN network settings');
+  if (applying) {
+    const choices = sonnPageControls(state).map(selectedSonnOption);
+    const networks = choices.filter(value=>value==='Сеть Кохонена'||value==='Нейронный газ');
+    const topologies = choices.filter(value=>value==='1D'||value==='3D'||/^2D(?:$|[ (])/.test(value));
+    if (networks.length===1 && (networks[0]==='Нейронный газ' || topologies.length===1 && topologies[0]!=='1D'))
+      await refuseSavedSonn(channel,state,'saved model must be a 1D Kohonen network');
+    need(networks.length===1&&topologies.length===1,'saved network and topology selections are unverified');
+  }
   const previous = settingsControls(state);
   const desired = {size_x:parameters.size_x ?? previous.size_x.value, seed:parameters.seed ?? previous.seed.value};
   for (const [field, value] of Object.entries(desired)) {
@@ -140,13 +164,18 @@ async function advance(channel, stage, expected_stage) {
   });
 }
 
-async function normalizeSonn(channel, fields, change) {
+async function normalizeSonn(channel, fields, change, applying) {
   const ready = state => wizard('normalization')(state) && state.node_clustering?.verified === true
     && state.node_clustering.kind === 'normalization';
   const observe = condition => channel.observe({condition, readClustering:true, ready});
   let state = await observe('SONN normalizer inventory');
   const baseline = state.node_clustering.fields;
-  need(same(baseline.map(field=>field.name), fields.map(field=>field.name)), 'normalizers differ from selected features');
+  const aligned = same(baseline.map(field=>field.name),fields.map(field=>field.name));
+  const alignmentError = 'normalizers differ from selected features';
+  if (applying && !aligned) await refuseSavedSonn(channel,state,alignmentError);
+  need(aligned,alignmentError);
+  if (applying && baseline.some(field=>field.norm_type !== 0))
+    await refuseSavedSonn(channel,state,'saved model must use no normalization');
   if (change) for (const field of baseline.filter(entry=>entry.norm_type !== 0)) {
     const click = async (condition, tid, guard=ready) => channel.perform({
       condition, initialObservation:state, ready:guard, identity:current=>({node:current.prepared_node_context,field}),
@@ -184,22 +213,22 @@ async function normalizeSonn(channel, fields, change) {
 export async function configureSonn(channel, parameters, {request,inputMapping}) {
   const applying = request.mode === 'apply';
   const ready = state => wizard('input_mapping')(state) && state.node_clustering?.verified === true;
-  const roles = async () => {
-    const state = await channel.observe({condition:'owned SONN input roles', readClustering:true, ready});
-    return state.node_clustering;
-  };
+  const roles = () => channel.observe({condition:'owned SONN input roles', readClustering:true, ready});
   if (request.finish === 'close') {
     await roles();
     return {verified:true, cleanup_complete:true, effect_possible:false, draft_edits_skipped:true};
   }
-  const result = applying ? {configuration:await roles()} : await configureClusteringRoles(channel,parameters,inputMapping);
+  const saved = applying ? await roles() : null;
+  const result = saved ? {configuration:saved.node_clustering} : await configureClusteringRoles(channel,parameters,inputMapping);
   const fields = result.configuration.fields.filter(field=>field.usage_type===3);
-  need(fields.length>0&&fields.every(field=>['integer','real'].includes(field.type)&&field.data_kind==='Непрерывный'),
-    'selected features must be continuous numeric input fields');
+  const validFeatures = fields.length>0&&fields.every(field=>['integer','real'].includes(field.type)&&field.data_kind==='Непрерывный');
+  const roleError = 'selected features must be continuous numeric input fields';
+  if (saved && !validFeatures) await refuseSavedSonn(channel,saved,roleError);
+  need(validFeatures,roleError);
   await advance(channel,'input_mapping','normalization');
-  await normalizeSonn(channel,fields,!applying&&(request.target.kind==='new'||parameters.normalization==='none'));
+  await normalizeSonn(channel,fields,!applying&&(request.target.kind==='new'||parameters.normalization==='none'),applying);
   await advance(channel,'normalization','sonn');
-  const settings = await configureSonnSettings(channel,parameters);
+  const settings = await configureSonnSettings(channel,parameters,applying);
   await advance(channel,'sonn','done');
   const done = await channel.observe({condition:'SONN settings accepted by Next', ready:wizard('done')});
   return {

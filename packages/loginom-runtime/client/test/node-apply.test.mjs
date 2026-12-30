@@ -1078,3 +1078,126 @@ test('SONN Apply requires cancellation of the inspected settings and reports the
  assert.equal(result.configuration.readback.execution_id,'execution1');
  assert.match((await run(true)).result.error.message,/must discard/);
 });
+
+async function savedSonnFixture({normType=0,topology='1D',featureType='real',normalizedField='X',fault}={}) {
+ const {createSonnNodeSupport}=await import('../lib/sonn-node.mjs');
+ const {configureSonn}=await import('../lib/sonn-procedure.mjs');
+ const f=fixture(),p=request(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ p.target={kind:'existing',type:'datamining.sonn',ref:node};p.mode='apply';
+ f.handlers.set(p.target.type,createSonnNodeSupport({}).nodeApplyHandlers.get(p.target.type));
+ const root='MF;TF-1;WizrdMCF',dialog={ref:'ui-question',title:'Подтвердить',
+  text:'Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'};
+ const gestures=[];
+ let stage='input_mapping',confirming=false;
+ const snapshot=()=>{
+  const graph=stage==='graph';
+  return {
+   wizard:graph?{status:'absent'}:{status:'observed',stage,root_ref:'ui-wizard',root_tid:root,owner_context:{status:'observed'}},
+   prepared_node_context:{...node,
+    ...(graph&&fault==='wrong graph node'?{node_id:'other'}:{}),
+    surface:graph?'graph':'wizard',verified:true,locked:graph&&fault==='locked graph'},
+   node_clustering:stage==='input_mapping'?{verified:true,inventory_complete:true,fields:[
+    {name:'X',type:featureType,data_kind:featureType==='real'?'Непрерывный':'Дискретный',usage_type:3},
+   ]}:stage==='normalization'?{verified:true,inventory_complete:true,kind:'normalization',fields:[{name:normalizedField,norm_type:normType}]}:undefined,
+   ui:{dialogs:confirming?[dialog]:[],masks:[],elements:graph?[]:confirming?[
+    {tid:'msgbox;tlb;yes',ref:'ui-yes',label:'Да',signature:{dialog_ref:dialog.ref},allowed_actions:['click']},
+    {tid:'msgbox;tlb;no',ref:'ui-no',label:'Нет',signature:{dialog_ref:dialog.ref},allowed_actions:['click']},
+   ]:[
+    {tid:root+';btnNext',ref:'ui-next',allowed_actions:['wizard_step']},
+    {tid:root+';btnClose',ref:'ui-close',allowed_actions:['click']},
+    ...(stage==='sonn'?[
+     {tid:root+';SONNWizard;network',label:'Сеть Кохонена',check_state:{checked:true}},
+     {tid:root+';SONNWizard;topology',role:'combobox',signature:{value:topology}},
+    ]:[]),
+   ]},
+  };
+ };
+ const channel={
+  async observe({condition,ready}){
+   const state=snapshot();
+   if(!ready(state))throw Error('Observation unconfirmed: '+condition);
+   return state;
+  },
+  async perform({initialObservation,ready,resolve}){
+   const state=snapshot();
+   if(initialObservation)assert.deepEqual(state,initialObservation);
+   assert.ok(ready(state));
+   const action=resolve(state);
+   if(action.ref==='ui-close'&&fault==='lost wizard binding'){
+    state.wizard.root_ref='ui-foreign-wizard';
+    if(!ready(state))throw Error('Wizard binding changed before gesture');
+    assert.fail('Close remained available on a different wizard');
+   }
+   gestures.push(action);
+   if(action.verb==='wizard_step')stage=action.expected_stage;
+   else if(action.verb==='click'&&action.ref==='ui-close'){
+    confirming=true;
+    if(fault==='transport lost'){
+     f.operation.transportUncertain=true;
+     f.operation.cleanupConfirmed=false;
+     throw Error('Transport lost after Close');
+    }
+   }
+   else if(action.verb==='confirm_wizard_close'&&action.ref==='ui-yes'){
+    confirming=false;stage='graph';
+   }else assert.fail('Unexpected wizard gesture '+action.verb);
+  },
+ };
+ f.drivers.configureCalculator=async(_ctx,parameters)=>configureSonn(channel,parameters,{request:p});
+ f.drivers.finishGraph=async()=>{f.calls.push('graph execute');throw Error('Unexpected graph execute');};
+ return {...f,node,gestures,apply:()=>f.run(p)};
+}
+
+for(const [reason,model,message,steps] of [
+ ['saved normalization',{normType:1},/normaliz/i,1],
+ ['saved 3D topology',{topology:'3D'},/1D/,2],
+ ['saved discrete feature role',{featureType:'string'},/continuous numeric/,0],
+ ['saved normalization with inconsistent feature roles',{normalizedField:'Y'},/normalizers differ/,1],
+]) {
+ test('SONN Apply refuses '+reason+' after confirmed cancellation',async()=>{
+  const f=await savedSonnFixture(model);
+  const result=await f.apply();
+  assert.match(result.error.message,message);
+  assert.equal(result.status,'FAILED');
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.pending_phase,null);
+  assert.deepEqual(result.node,f.node);
+  const proof=f.records.find(entry=>entry.phase==='node_phase_refused')?.receipt.proof.closed;
+  assert.equal(proof?.draft_discarded,true);
+  assert.equal(proof.settings_applied,false);
+  assert.equal(proof.execution_started,false);
+  assert.equal(proof.node_context.node_id,f.node.node_id);
+  assert.deepEqual(f.gestures.map(({ref})=>ref),[
+   ...Array(steps).fill('ui-next'),'ui-close','ui-yes',
+  ]);
+  assert.ok(!f.calls.some(call=>['finish','graph execute','execute','read'].includes(call)));
+ });
+}
+
+for(const [fault,expected] of [
+ ['lost wizard binding',['ui-next']],
+ ['transport lost',['ui-next','ui-close']],
+ ['locked graph',['ui-next','ui-close','ui-yes']],
+ ['wrong graph node',['ui-next','ui-close','ui-yes']],
+]) {
+ test('SONN Apply remains unresolved after '+fault,async()=>{
+  const f=await savedSonnFixture({normType:1,fault});
+  const result=await f.apply();
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.equal(result.cleanup_complete,false);
+  assert.equal(result.pending_phase,'configure');
+  assert.ok(!f.records.some(entry=>entry.phase==='node_phase_refused'));
+  assert.deepEqual(f.gestures.map(({ref})=>ref),expected);
+  assert.ok(!f.calls.some(call=>['finish','graph execute','execute','read'].includes(call)));
+ });
+}
+
+test('SONN Apply leaves a missing topology selection unresolved',async()=>{
+ const f=await savedSonnFixture({topology:null});
+ const result=await f.apply();
+ assert.equal(result.status,'AMBIGUOUS');
+ assert.equal(result.cleanup_complete,false);
+ assert.equal(result.pending_phase,'configure');
+ assert.deepEqual(f.gestures.map(({ref})=>ref),['ui-next','ui-next']);
+ assert.ok(!f.calls.some(call=>['finish','graph execute','execute','read'].includes(call)));
+});
