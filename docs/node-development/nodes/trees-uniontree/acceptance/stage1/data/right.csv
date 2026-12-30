@@ -1,0 +1,4 @@
+Path,Type,Value,Present
+/client/tag,integer,100,true
+/client/details/mark/enabled,boolean,false,true
+/client/details/rank,integer,0,true
