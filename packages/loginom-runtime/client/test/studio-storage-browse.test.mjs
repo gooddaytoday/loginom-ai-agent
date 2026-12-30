@@ -386,6 +386,37 @@ test('reactivates the existing root Files tab from the prepared scenario', async
   assert.equal(f.workspaceContext.studioWorkspace.metadata.workflowRef, scenarioRef);
 });
 
+for (const reuse of [true, false]) test(
+  'open from the prepared scenario ' + (reuse ? 'reactivates the unique Files root alongside a subfolder'
+    : 'creates a new Files root when only a subfolder is open'), async () => {
+    const f = storageFixture(undefined, 3);
+    const {open, clicks, filesCard} = setupFilesOpen(f, {reuse});
+    const nested = addBrowseTab(f, '-2');
+    const form = filesCard.Controller.FController;
+    const nestedRoot = mountBrowseFiles(f, nested, directory, form);
+    nestedRoot.style.display = 'none';
+    const nestedForm = nested.Controller.FController;
+    const workspace = f.main.Items.Workspace;
+    const before = [...workspace.items.items];
+    const scenarioRef = f.workspaceContext.studioWorkspace.metadata.workflowRef;
+    f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+
+    const result = await open();
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.tab_tid, workspaceTabs + '-3');
+    assert.equal(result.output.directory, '/');
+    assert.equal(result.output.package_saved, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(clicks(), 1);
+    assert.deepEqual(workspace.items.items, reuse ? before : [...before, filesCard]);
+    assert.ok(before.every(card => card.tab.el.dom.isConnected));
+    assert.equal(workspace.getActiveTab(), filesCard);
+    assert.equal(filesCard.Controller.FController, form);
+    assert.equal(nested.Controller.FController, nestedForm);
+    assert.equal(nestedForm.FFileSenderManager.CurrentDirectory, directory);
+    assert.equal(f.workspaceContext.studioWorkspace.metadata.workflowRef, scenarioRef);
+  });
+
 test('opening the active Files root returns the same complete view without a gesture', async () => {
   const f = storageFixture();
   const {open, clicks} = setupFilesOpen(f, {reuse: true});
@@ -491,19 +522,29 @@ test('refuses late activation when no Files target was proved before the deadlin
   assert.equal(f.runtime.hasUnsettledWork(), true);
 });
 
-for (const mode of ['second Files card', 'hidden original tab', 'changed prepared scenario', 'closed export tab', 'non-root Files']) test(
+for (const mode of ['two existing Files roots', 'second Files root after the click', 'replaced neighboring Files form',
+  'hidden original tab', 'changed prepared scenario', 'closed export tab', 'non-root Files']) test(
   'refuses a reactivated Files target with ' + mode, async () => {
     const f = storageFixture();
     const {open, button, clicks, filesCard, filesTab} = setupFilesOpen(f, {reuse: true});
     const workspace = f.main.Items.Workspace;
     const extraTab = f.addElement(f.document.body, 'div', {tid: workspaceTabs + '-3'});
     const extraCard = {tab: {el: {dom: extraTab}}};
-    if (mode === 'second Files card') extraCard.Controller = filesCard.Controller;
+    if (['two existing Files roots', 'second Files root after the click', 'replaced neighboring Files form'].includes(mode)) {
+      extraCard.Controller = {};
+      const path = mode === 'two existing Files roots' ? '/' : directory;
+      mountBrowseFiles(f, extraCard, path, filesCard.Controller.FController).style.display = 'none';
+    }
     if (mode === 'hidden original tab') filesTab.style.display = 'none';
     workspace.items.items.push(extraCard);
     const activate = button.click;
     button.click = () => {
       activate();
+      if (mode === 'replaced neighboring Files form') {
+        const form = extraCard.Controller.FController;
+        extraCard.Controller.FController = Object.assign(new form.constructor(), form);
+      }
+      if (mode === 'second Files root after the click') extraCard.Controller.FController.FFileSenderManager.CurrentDirectory = '/';
       if (mode === 'hidden original tab') {
         const replacement = f.addElement(f.document.body, 'div', {tid: tabTid, className: 'x-tab-active'});
         workspace.getActiveTab = () => ({...filesCard, tab: {el: {dom: replacement}}});
