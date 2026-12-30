@@ -140,6 +140,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |Deductor Warehouse| [`imports.warehouse`](references/nodes/imports.warehouse.md) / process, dimension|
 |Loginom Data export| [`exports.lgd`](references/nodes/exports.lgd.md) / native|
 |Formulas, including Var.*| [`transform.calculator`](references/nodes/transform.calculator.md) / expression|
+|Tree formulas| [`trees.calculator`](references/nodes/trees.calculator.md) / javascript|
 |Field settings| [`transform.reform_columns`](references/nodes/transform.reform_columns.md) / scalar|
 |Row filter and variables| [`transform.filter_data`](references/nodes/transform.filter_data.md) / conditions, row_number|
 |Branch and Else («Иначе»)| [`control.condition`](references/nodes/control.condition.md) / ports, variable_branch|
