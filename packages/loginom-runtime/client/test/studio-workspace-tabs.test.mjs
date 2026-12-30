@@ -110,7 +110,7 @@ test('workspace tabs lists a fully clipped header and resolves the active packag
     [tab_tid, card_tid, package_path, visibility, active]), [[scenarioTid, 'MF;TF-1', '/analyst/demo.lgp', 'clipped', true]]);
 });
 
-test('workspace tabs tells callers which close and observation parameters to supply or omit', async t => {
+test('workspace tabs tells callers which command parameters to supply or omit', async t => {
   const op = findStudioOp('dock_workspace_tabs');
   const {workspaceContext} = workspaceFixture();
   const observed = {observation_id: 'obs-1'};
@@ -127,6 +127,13 @@ test('workspace tabs tells callers which close and observation parameters to sup
       'discard_package requires confirm_discard: true; omit confirm_discard otherwise.'],
     [{command: 'close', ...target, confirm_discard: true},
       'discard_package requires confirm_discard: true; omit confirm_discard otherwise.'],
+    [{command: 'packages', ...observed}, 'Supply modifier (plain | ctrl) for packages.'],
+    [{command: 'packages', ...observed, modifier: 'middle'}, 'Supply modifier (plain | ctrl) for packages.'],
+    [{command: 'inspect', modifier: 'plain'}, 'Omit modifier for inspect.'],
+    [{command: 'home_dialog_cancel', ...observed},
+      'Supply dialog ("create" | "open") for home_dialog_cancel; omit dialog otherwise.'],
+    [{command: 'inspect', dialog: 'open'},
+      'Supply dialog ("create" | "open") for home_dialog_cancel; omit dialog otherwise.'],
   ];
   for (const [parameters, message] of cases) {
     await t.test(JSON.stringify(parameters), () => {
@@ -1104,6 +1111,53 @@ test('a breadcrumb click follows the observed ancestor into its form in the same
   assert.equal(result.output.active_tab_tid, scenarioTid);
   assert.equal(result.output.tabs[0].form_tid, 'MF;TF-1;PackageListForm');
   assert.deepEqual(result.output.tabs[0].navigation_path, [{tid: crumbTid, label: 'demo'}]);
+});
+
+test('WTAB-52 breadcrumb deduplicates only to a unique open ancestor', async t => {
+  for (const target of ['unique ancestor', 'unrelated tab', 'two matching tabs']) {
+    await t.test(target, async () => {
+      const f = workspaceFixture();
+      const addCrumb = (card, label) => f.addElement(card.el.dom, 'button', {
+        tid: `${card.el.dom.getAttribute('data-tid')};cnrNaviMode;b.s_${label}`, text: label, ext: {},
+      });
+      const deduplicates = target === 'unique ancestor';
+      addCrumb(f.card, target === 'unrelated tab' ? 'Другая подмодель' : 'Подмодель');
+      if (target === 'unrelated tab') f.controller.Node.data.node = {ParentNode: f.pkg};
+      const child = f.addTab('-2', 'Дочерняя подмодель', 'workflow', {ParentNode: f.workflow});
+      addCrumb(child, 'Сценарий');
+      const crumb = addCrumb(child, 'Подмодель');
+      addCrumb(child, 'Дочерняя подмодель');
+      if (target === 'two matching tabs') {
+        const duplicate = f.addTab('-3', 'Подмодель', 'workflow', f.workflow);
+        addCrumb(duplicate, 'Сценарий');
+        addCrumb(duplicate, 'Подмодель');
+      }
+      f.activate(child);
+      crumb.click = () => {
+        f.activate(f.card);
+        if (deduplicates) {
+          f.globals.setTimeout = resume => {
+            removeWorkspaceTab(f, child);
+            queueMicrotask(resume);
+          };
+        } else {
+          removeWorkspaceTab(f, child);
+          f.globals.setTimeout = () => assert.fail('Unexpected wait after the child tab closed');
+        }
+      };
+
+      const result = await workspaceTransition(f, 'breadcrumb', {crumb_tid: crumb.getAttribute('data-tid')});
+      assert.equal(result.effect_possible, true);
+      if (deduplicates) {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+        assert.equal(result.output.active_tab_tid, scenarioTid);
+        assert.deepEqual(result.output.tabs.map(tab => tab.tab_tid), [scenarioTid]);
+      } else {
+        assert.equal(result.status, 'AMBIGUOUS');
+        assert.equal(result.error.code, 'WORKSPACE_HISTORY_SCOPE_CHANGED');
+      }
+    });
+  }
 });
 
 test('history and breadcrumbs wait for ModelForm to remount in the same card', async t => {

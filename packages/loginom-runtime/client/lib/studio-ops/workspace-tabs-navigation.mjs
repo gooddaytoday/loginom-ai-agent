@@ -188,7 +188,9 @@ export async function navigateWorkspaceTabs(ctx) {
     need(active && active.output.navigation_path.length, 'WORKSPACE_HISTORY_UNAVAILABLE');
     const card = active.card.el.dom;
     const prefix = active.output.card_tid;
+    const relativeCrumbs = (path, cardTid) => path.map(c => ({rel: c.tid.slice(cardTid.length), label: c.label}));
     let expectedPath;
+    let dedupTarget;
     let button;
     if (input.command === 'breadcrumb') {
       const path = active.output.navigation_path;
@@ -196,6 +198,11 @@ export async function navigateWorkspaceTabs(ctx) {
       need(index >= 0 && index < path.length - 1, 'WORKSPACE_BREADCRUMB_UNAVAILABLE');
       button = ui.control(card, input.crumb_tid);
       expectedPath = path.slice(0, index + 1);
+      const expectedRel = JSON.stringify(relativeCrumbs(expectedPath, prefix));
+      const matches = before.entries.filter(entry => entry !== active
+        && (entry.pkg === active.pkg || !entry.pkg && expectedPath.length <= 2)
+        && JSON.stringify(relativeCrumbs(entry.output.navigation_path, entry.output.card_tid)) === expectedRel);
+      dedupTarget = matches.length === 1 ? matches[0] : null;
     } else {
       const bar = ui.inside(card, prefix + ';NavigationBar');
       button = ui.inside(bar, prefix + ';' + input.direction);
@@ -204,20 +211,29 @@ export async function navigateWorkspaceTabs(ctx) {
         && !button.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]'),
       'WORKSPACE_HISTORY_UNAVAILABLE');
     }
+    const survivors = before.entries.filter(entry => entry !== active);
     dispatch(() => button.click());
     return wait(next => {
       const code = 'WORKSPACE_HISTORY_SCOPE_CHANGED';
-      need(next.root === before.root && state.sameCard(active, next.active)
+      const inPlace = state.sameCard(active, next.active)
         && (!next.active.pkg || !active.pkg || next.active.pkg === active.pkg)
-        && samePackages(before, next) && (next.hash === before.hash || !next.hash)
-        && sameList(before.entries, next.entries, (a, b) => a === active ? b === next.active : sameEntry(a, b)), code);
+        && sameList(before.entries, next.entries, (a, b) => a === active ? b === next.active : sameEntry(a, b));
+      const dedup = state.sameCard(dedupTarget, next.active);
+      const dedupClosed = dedup && sameList(survivors, next.entries, sameEntry);
+      const dedupClosing = dedup && sameList(before.entries, next.entries,
+        (a, b) => a === active ? state.sameCard(a, b) : sameEntry(a, b));
+      need(next.root === before.root && samePackages(before, next) && (next.hash === before.hash || !next.hash)
+        && (inPlace || dedupClosed || dedupClosing), code);
+      const targetPrefix = inPlace ? prefix : dedupTarget.output.card_tid;
       const formTid = next.active.output.form_tid;
-      const validForm = !!formTid && formTid.startsWith(prefix + ';') && !formTid.includes(';WizrdMCF');
+      const validForm = !!formTid && formTid.startsWith(targetPrefix + ';') && !formTid.includes(';WizrdMCF');
       const quiet = state.quiet(next, state.maskRoots(active, next.active), code);
       need(validForm || formTid === null && !quiet, code);
+      if (!quiet || !validForm) return false;
+      if (!inPlace) return dedupClosed && sameEntry(dedupTarget, next.active);
       const reached = expectedPath ? JSON.stringify(next.active.output.navigation_path) === JSON.stringify(expectedPath)
         : !sameEntry(active, {...next.active, form: active.form});
-      return quiet && validForm && reached;
+      return reached;
     }, 'WORKSPACE_HISTORY_UNCONFIRMED');
   }
   if (input.command === 'scroll') {

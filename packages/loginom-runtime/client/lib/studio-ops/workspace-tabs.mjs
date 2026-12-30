@@ -95,13 +95,17 @@ export const workspaceTabsOp = {
       tab_tid: {...tabId, description: 'Required only for select, close, and close_package; omit for all other commands including return_parent.'},
       close_mode: {enum: closeModes, description: 'Optional for close only (default keep_package); omit for close_package and all other commands.'},
       confirm_discard: {const: true, description: 'Required (true) only when close_mode is discard_package; omit otherwise.'},
-      direction: {enum: ['left', 'right', 'back', 'forward', 'up']},
-      crumb_tid: {type: 'string', maxLength: 2048},
-      dialog: {enum: ['create', 'open']},
-      modifier: {enum: ['plain', 'ctrl', 'middle', 'context']},
-      package_path: {type: 'string', maxLength: 1024},
-      row_id: {type: 'string', minLength: 1, maxLength: 1024},
-      gesture: {enum: packageGestures},
+      direction: {enum: ['left', 'right', 'back', 'forward', 'up'],
+        description: 'Required for scroll/tab_key ("left" | "right") and history ("back" | "forward" | "up"); omit otherwise.'},
+      crumb_tid: {type: 'string', maxLength: 2048,
+        description: 'Required for breadcrumb only (observed navigation_path tid); omit otherwise.'},
+      dialog: {enum: ['create', 'open'], description: 'Required for home_dialog_cancel only ("create" | "open"); omit otherwise.'},
+      modifier: {enum: ['plain', 'ctrl', 'middle', 'context'],
+        description: 'Required for home_dialog_cancel, home_create_draft, home_open_file, packages ("plain" | "ctrl") and recent_open ("plain" | "ctrl" | "middle" | "context"); omit otherwise.'},
+      package_path: {type: 'string', maxLength: 1024, description: 'Required for home_open_file, recent_open, and recent_remove; omit otherwise.'},
+      row_id: {type: 'string', minLength: 1, maxLength: 1024,
+        description: 'Required for recent_open, recent_remove, and package_list_activate; omit otherwise.'},
+      gesture: {enum: packageGestures, description: 'Required for package_list_activate only; omit otherwise.'},
     }, ['operation_id', 'document_id', 'command']),
     annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false},
   },
@@ -154,9 +158,14 @@ export const workspaceTabsOp = {
     const modifiesClick = cancelsPicker || opensRecent || opensFile || ['home_create_draft', 'packages'].includes(request.command);
     const modifiers = opensRecent ? ['plain', 'ctrl', 'middle', 'context'] : ['plain', 'ctrl'];
     if (cancelsPicker !== Object.hasOwn(request, 'dialog')
-      || (cancelsPicker && !['create', 'open'].includes(request.dialog))
-      || (modifiesClick ? !modifiers.includes(request.modifier) : Object.hasOwn(request, 'modifier'))) {
-      throw Error('Choose a click modifier, and a dialog for Home picker cancellation');
+      || (cancelsPicker && !['create', 'open'].includes(request.dialog))) {
+      throw Error('Supply dialog ("create" | "open") for home_dialog_cancel; omit dialog otherwise.');
+    }
+    if (modifiesClick && !modifiers.includes(request.modifier)) {
+      throw Error(`Supply modifier (${modifiers.join(' | ')}) for ${request.command}.`);
+    }
+    if (!modifiesClick && Object.hasOwn(request, 'modifier')) {
+      throw Error(`Omit modifier for ${request.command}.`);
     }
     if ((targetsRecent || opensFile) !== Boolean(request.package_path)
       || (targetsRecent || activatesPackage) !== Boolean(request.row_id)) {
