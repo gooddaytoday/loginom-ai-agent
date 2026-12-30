@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {dispatchNodeApi, nodeApiTools} from '../lib/node-api.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
+import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
 import {validateUiAction} from '../lib/workspace-ui.mjs';
 
 const node = {document_id:'doc', workflow_id:'wf', node_id:'sonn'};
@@ -70,4 +72,37 @@ test('SONN wizard transitions are admitted only from their observed pages', () =
   assert.throws(() => validateUiAction(next('sonn'), snapshot('normalization',false)));
   assert.throws(() => validateUiAction(next('sonn'), snapshot('clustering')));
   assert.throws(() => validateUiAction(next('output_mapping'), snapshot('sonn')));
+});
+
+test('SONN Apply and Resume reject an explicit incomplete read before launching a node job', async () => {
+  const support = createCandidateNodeSupport({targetOrigin:'https://example.test', targetBuild:'7.4.2'});
+  const jobs = createNodeOperationRunner({
+    validate:args=>validateNodeApplyRequest(args,support.nodeApplyHandlers).handler.revision,
+    progress:()=>null,
+    run:()=>assert.fail('Incomplete SONN reads must be refused before the node worker starts'),
+  });
+  const runtime = {tools:nodeApiTools,startNodeApply:jobs.start};
+  for (const tool of ['dock_node_apply','dock_node_resume']) {
+    for (const request of [train,{...train,mode:'apply',parameters:{}}]) {
+      for (const ports of [[],[0],[1]]) {
+        await assert.rejects(dispatchNodeApi(runtime,tool,{...request,read:{...request.read,ports}}), /requires both ports/);
+        assert.equal(jobs.has(request.operation_id),false);
+      }
+    }
+  }
+});
+
+test('SONN compact requests default to both ports and preserve explicit port lists', () => {
+  const support = createCandidateNodeSupport({targetOrigin:'https://example.test', targetBuild:'7.4.2'});
+  const bindings = createUserWorkflowBindings();
+  bindings.remember(train);
+  for (const request of [train,{...train,mode:'apply',parameters:{}}]) {
+    const expanded = bindings.expandNode({...request,read:undefined});
+    assert.deepEqual(expanded.read.ports,[0,1]);
+    assert.doesNotThrow(()=>validateNodeApplyRequest(expanded,support.nodeApplyHandlers));
+    assert.deepEqual(bindings.expandNode({...request,read:{ports:[0]}}).read.ports,[0]);
+    const reversed = bindings.expandNode({...request,read:{ports:[1,0]}});
+    assert.deepEqual(reversed.read.ports,[1,0]);
+    assert.doesNotThrow(()=>validateNodeApplyRequest(reversed,support.nodeApplyHandlers));
+  }
 });

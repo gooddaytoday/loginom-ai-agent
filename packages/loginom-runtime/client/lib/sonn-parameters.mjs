@@ -6,7 +6,10 @@ const trainParameters = new Set(['features', 'size_x', 'seed', 'normalization'])
 export function validateSonnParameters(parameters, mode, request) {
   requireSonn(mode === 'kohonen' || mode === 'apply', 'use mode kohonen to train or apply to execute an existing model');
   requireSonn(request.mappings.length === 0, 'use native output columns, without mappings');
-  requireSonn(request.read.ports.every(port => port === 0 || port === 1), 'read ports 0 and 1 only');
+  if (request.finish === 'execute') {
+    const {ports} = request.read;
+    requireSonn(ports.length === 2 && ports.includes(0) && ports.includes(1), 'execute requires both ports 0 and 1');
+  }
   requireSonn(parameters && typeof parameters === 'object' && !Array.isArray(parameters) &&
     Object.keys(parameters).every(key => trainParameters.has(key)),
   'unsupported parameter for 1D Kohonen training');

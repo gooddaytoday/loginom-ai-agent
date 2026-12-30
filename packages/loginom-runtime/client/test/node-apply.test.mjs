@@ -1059,6 +1059,7 @@ test('SONN Apply requires cancellation of the inspected settings and reports the
   const f=fixture(),p=request(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
   const source={node:{...node,node_id:'source'},input:0,output:0};
   p.target={kind:'existing',type:'datamining.sonn',ref:node};p.mode='apply';
+  p.read.ports=[0,1];
   f.handlers.set(p.target.type,createSonnNodeSupport({}).nodeApplyHandlers.get(p.target.type));
   f.drivers.configureCalculator=async()=>({verified:true,cleanup_complete:true,configuration:{
    verified:true,mode:'apply',node_context:node,fields:[{name:'X',usage_type:3}],size_x:3,seed:42,normalization:'none'},
@@ -1068,6 +1069,8 @@ test('SONN Apply requires cancellation of the inspected settings and reports the
   f.drivers.mapPorts=async()=>({verified:true,cleanup_complete:true,deferred_schema:true});
   f.drivers.finishGraph=async mode=>({verified:true,cleanup_complete:true,mode,settings_applied:false,execution_id:'execution1',
    sonn_source:source,sonn_source_execution_id:'source-execution'});
+  f.drivers.readOutput=async()=>({verified:true,cleanup_complete:true,status:'complete',evidence_ref:'evidence1',
+   execution_id:'execution1',ports:[0,1].map(port=>({port,fresh:true,row_count:0,schema:[],sample:[]}))});
   return {result:await f.run(p),source};
  };
  const {result,source}=await run(false);
@@ -1084,6 +1087,7 @@ async function savedSonnFixture({normType=0,topology='1D',featureType='real',nor
  const {configureSonn}=await import('../lib/sonn-procedure.mjs');
  const f=fixture(),p=request(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
  p.target={kind:'existing',type:'datamining.sonn',ref:node};p.mode='apply';
+ p.read.ports=[0,1];
  f.handlers.set(p.target.type,createSonnNodeSupport({}).nodeApplyHandlers.get(p.target.type));
  const root='MF;TF-1;WizrdMCF',dialog={ref:'ui-question',title:'Подтвердить',
   text:'Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'};

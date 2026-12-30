@@ -71,10 +71,10 @@ const need = (condition, message) => {
 };
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
-async function refuseSavedSonn(channel, state, message) {
+async function refuseSavedSonn(channel, state, message, applying = true) {
   const closed = await closePreparedWizard(channel,{initialObservation:state});
-  const error = Error('SONN: '+message);
-  error.nodePhaseRefusal = {
+  const error = Error('SONN: '+message+(applying?'':'. Wizard draft discarded after verified return to the same node'));
+  if (applying) error.nodePhaseRefusal = {
     phase:'configure', status:'FAILED', effect_possible:true, cleanup_complete:true, settings_unchanged:true,
     verification:'sonn_apply_preserved', proof:{closed},
   };
@@ -90,6 +90,13 @@ function sonnPageControls(state) {
   const prefix = state.wizard.root_tid+';SONNWizard;';
   return state.ui.elements.filter(element =>
     (element.tid ?? element.identity?.anchor_tid)?.startsWith(prefix));
+}
+
+function sonnNetworkSelection(state) {
+  const choices = sonnPageControls(state).map(selectedSonnOption);
+  const networks = choices.filter(value=>value==='Сеть Кохонена'||value==='Нейронный газ');
+  const topologies = choices.filter(value=>value==='1D'||value==='3D'||/^2D(?:$|[ (])/.test(value));
+  return {networks,topologies};
 }
 
 function settingsControls(state) {
@@ -115,9 +122,7 @@ export async function configureSonnSettings(channel, parameters, applying=false)
   const observe = condition => channel.observe({condition, ready});
   let state = await observe('owned SONN network settings');
   if (applying) {
-    const choices = sonnPageControls(state).map(selectedSonnOption);
-    const networks = choices.filter(value=>value==='Сеть Кохонена'||value==='Нейронный газ');
-    const topologies = choices.filter(value=>value==='1D'||value==='3D'||/^2D(?:$|[ (])/.test(value));
+    const {networks,topologies} = sonnNetworkSelection(state);
     if (networks.length===1 && (networks[0]==='Нейронный газ' || topologies.length===1 && topologies[0]!=='1D'))
       await refuseSavedSonn(channel,state,'saved model must be a 1D Kohonen network');
     need(networks.length===1&&topologies.length===1,'saved network and topology selections are unverified');
@@ -156,11 +161,11 @@ const actionControl = (state, tid, verb) => {
   need(elements.length === 1, 'unique '+verb+' control unavailable on '+state.wizard.stage);
   return elements[0].ref;
 };
-async function advance(channel, stage, expected_stage) {
+async function stepSonnWizard(channel, stage, expected_stage, button = 'btnNext') {
   await channel.perform({
     condition:'SONN '+stage+' to '+expected_stage, ready:wizard(stage),
     identity:state=>state.prepared_node_context,
-    resolve:state=>({verb:'wizard_step', ref:actionControl(state,state.wizard.root_tid+';btnNext','wizard_step'), expected_stage}),
+    resolve:state=>({verb:'wizard_step', ref:actionControl(state,state.wizard.root_tid+';'+button,'wizard_step'), expected_stage}),
   });
 }
 
@@ -218,6 +223,17 @@ export async function configureSonn(channel, parameters, {request,inputMapping})
     await roles();
     return {verified:true, cleanup_complete:true, effect_possible:false, draft_edits_skipped:true};
   }
+  if (!applying && request.target.kind === 'existing') {
+    // Inspect the saved topology before opening either draft editor.
+    await stepSonnWizard(channel,'input_mapping','normalization');
+    await stepSonnWizard(channel,'normalization','sonn');
+    const state = await channel.observe({condition:'saved SONN network before retraining edits', ready:wizard('sonn')});
+    const {networks,topologies} = sonnNetworkSelection(state);
+    if (!same(networks,['Сеть Кохонена']) || !same(topologies,['1D']))
+      await refuseSavedSonn(channel,state,'retraining requires a verified 1D Kohonen network',false);
+    await stepSonnWizard(channel,'sonn','normalization','btnPrev');
+    await stepSonnWizard(channel,'normalization','input_mapping','btnPrev');
+  }
   const saved = applying ? await roles() : null;
   const result = saved ? {configuration:saved.node_clustering} : await configureClusteringRoles(channel,parameters,inputMapping);
   const fields = result.configuration.fields.filter(field=>field.usage_type===3);
@@ -225,11 +241,11 @@ export async function configureSonn(channel, parameters, {request,inputMapping})
   const roleError = 'selected features must be continuous numeric input fields';
   if (saved && !validFeatures) await refuseSavedSonn(channel,saved,roleError);
   need(validFeatures,roleError);
-  await advance(channel,'input_mapping','normalization');
+  await stepSonnWizard(channel,'input_mapping','normalization');
   await normalizeSonn(channel,fields,!applying&&(request.target.kind==='new'||parameters.normalization==='none'),applying);
-  await advance(channel,'normalization','sonn');
+  await stepSonnWizard(channel,'normalization','sonn');
   const settings = await configureSonnSettings(channel,parameters,applying);
-  await advance(channel,'sonn','done');
+  await stepSonnWizard(channel,'sonn','done');
   const done = await channel.observe({condition:'SONN settings accepted by Next', ready:wizard('done')});
   return {
     ...result,
