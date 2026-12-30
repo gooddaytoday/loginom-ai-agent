@@ -39,7 +39,7 @@ Follow [file delivery](references/studio/index-storage.md#file-delivery). Report
 
 ## Studio Operations
 
-Copy paths literally. Resolve paths in `SKILL.md` and the resource list relative to the `Base directory for this skill`. Resolve links in a reference relative to that file's directory.
+Copy paths literally. Resolve skill paths from `Base directory for this skill` and reference links from their own directory.
 The resource list samples at most 10 files. Follow table paths even if unlisted.
 
 Read the matching domain index before calling Studio `dock_*` operations.
@@ -127,6 +127,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |REST GET| [`integration.rest_request`](references/nodes/integration.rest_request.md) / request|
 |Linear regression or prediction| [`datamining.lin_regression`](references/nodes/datamining.lin_regression.md) / enter, apply, forward|
 |Clustering/scaling| [`datamining.clustering`](references/nodes/datamining.clustering.md) / k_means|
+|CLOPE| [`datamining.clope`](references/nodes/datamining.clope.md) / clope, apply|
 |Association rules| [`datamining.assn_rules`](references/nodes/datamining.assn_rules.md) / fp_growth|
 |Crosstab| [`transform.cross_table`](references/nodes/transform.cross_table.md) / pivot|
 |Duplicates and conflicts| [`research.duplicates`](references/nodes/research.duplicates.md) / mark|

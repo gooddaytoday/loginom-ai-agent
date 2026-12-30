@@ -22,6 +22,7 @@ export async function readNodeMapping(page,binding,readNode=readPreparedNodeCont
   const nodeType=before.input_port?.direction!=='input'?undefined
     :before.input_port.port===0&&before.input_port.node_icon_class==='bg-vendor-icon-javascript'?'programming.javascript'
     :before.input_port.port===0&&before.input_port.node_icon_class==='bg-vendor-icon-assnrules'?'datamining.assn_rules'
+    :before.input_port.port===0&&before.input_port.node_icon_class==='bg-vendor-icon-clope'?'datamining.clope'
     :before.input_port.node_icon_class==='bg-vendor-icon-ungroupdata'?['transform.ungroup_data#totals','transform.ungroup_data'][before.input_port.port]:undefined;
   const result=await page.evaluate(readBrowser,editor||nodeType?{prefix:binding.workflow_ref.prefix,editor,node_type:nodeType}:binding.workflow_ref.prefix);
   const after=await readNode(page,binding);
@@ -39,8 +40,13 @@ export function readMappingBrowser(request) {
   // in ungroup-procedure.mjs, not here.
   const inputRolesByType={'datamining.assn_rules':[0,1,2,3,4,5,6,7,8,9],
     'transform.ungroup_data#totals':[0,1,2,3,4,5,6,7,8],'transform.ungroup_data':[0,1,2,3,4,5,6,7,8,9]};
-  const inputRoles=Object.hasOwn(inputRolesByType,request?.node_type)?inputRolesByType[request.node_type]:[0,1,2,3,4,5,6,7];
   const fail=reason=>({verified:false,reason,source_identity_verified:false});
+  if(request?.node_type==='datamining.clope'){
+    const {utTransaction,utItem}=globalThis.bg?.TBGUsageType??{};
+    if(![utTransaction,utItem].every(value=>Number.isSafeInteger(value)&&value>0)||utTransaction===utItem)return fail('mapping_input_usage');
+    inputRolesByType['datamining.clope']=[0,utTransaction,utItem];
+  }
+  const inputRoles=Object.hasOwn(inputRolesByType,request?.node_type)?inputRolesByType[request.node_type]:[0,1,2,3,4,5,6,7];
   const types={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string',6:'variant'};
   const exact=tid=>[...document.querySelectorAll('[data-tid]')].filter(e=>e.getAttribute('data-tid')===tid);
   const wizard=exact(prefix+';WizrdMCF');
