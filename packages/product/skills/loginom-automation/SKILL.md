@@ -39,7 +39,7 @@ Follow [file delivery](references/studio/index-storage.md#file-delivery). Report
 
 ## Studio Operations
 
-Copy paths literally. Resolve skill paths from `Base directory for this skill` and reference links from their own directory.
+Copy paths literally. Resolve paths in `SKILL.md` and the resource list relative to the `Base directory for this skill`. Resolve links in a reference relative to that file's directory.
 The resource list samples at most 10 files. Follow table paths even if unlisted.
 
 Read the matching domain index before calling Studio `dock_*` operations.
