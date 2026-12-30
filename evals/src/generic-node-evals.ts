@@ -811,7 +811,7 @@ function nativeCell(cell: Evidence, columnType: string, valueType: string, nullM
   if (valueType === "integer" && (Number.isSafeInteger(value) || typeof value === "string" && /^-?\d+$/.test(value))) return String(value)
   if (valueType === "real" && (Number.isFinite(value) || cell.precision === "exact_native" &&
     typeof value === "string" && value === cell.decimal && Number.isFinite(Number(value)))) return String(value)
-  if (valueType === "datetime" && typeof value === "string") return value.replace(/^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)$/, "$1 $2")
+  if (valueType === "datetime" && typeof value === "string") return value.replace(/^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)(?:\.000)?$/, "$1 $2")
   if (valueType === "string" && typeof value === "string") return value
   throw Error("invalid typed value")
 }
@@ -950,10 +950,18 @@ async function verifyCaseSettings(ctx: NativeContext) {
         oneEngineItem(target, "Expressions", item => item.Name === "NetAmount" && item.DataType === xmlTypes.real &&
           item.Replaced !== "true" && item.Intermediate !== "true" && formulaMatches(item.Expression, formula))
     }
-    case "transform-grouping-agg":
+    case "transform-grouping-agg": {
+      const savedFields = (usage: string) => target.columns.filter(col => col.UsageType === usage)
+        .map(col => col.InputColumnInfoName ?? col.Name)
+      const [amount, ...extraAmount] = (target.input_column_extensions ?? []).filter(ext =>
+        ext.field === "Amount" && ext.attributes[xsiType] === "TBGGroupDataColumnDefExtension")
+      const savedFunctions = amount?.attributes.GroupFunctions?.trim().split(/\s+/).sort()
       return rb.kind === "grouping" && sameList(rb.group_by?.map((field: Evidence) => field.name), ["Region"]) &&
         isDeepStrictEqual(rb.measures?.map((field: Evidence) => [field.name, field.functions]), [["Amount", 31]]) &&
-        rb.options?.pedSortResult?.value === true
+        rb.options?.pedSortResult?.value === true && target.engine.SortedResult === "true" &&
+        sameList(savedFields("utGroup"), ["Region"]) && sameList(savedFields("utValue"), ["Amount"]) &&
+        extraAmount.length === 0 && sameList(savedFunctions, ["gdAvg", "gdCount", "gdMax", "gdMin", "gdSum"])
+    }
     case "transform-join-left":
       return rb.kind === "join" && rb.mode === "left" && rb.case_sensitive === true && rb.include_joined_keys === false &&
         isDeepStrictEqual(rb.keys, [{ left: "LKey", right: "RKey" }]) &&

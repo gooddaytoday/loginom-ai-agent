@@ -161,7 +161,7 @@ def inspect(package, unpacked, *, settings=False):
                     # Regular nodes and links retain their legacy positions and scope IDs.
                     model_units.append({
                         "scope": scope, "parent_scope": parent_scope, "owner_node_id": owner,
-                        "service_nodes": [inspect_node(item, scope, current_unit, service=True)
+                        "service_nodes": [inspect_node(item, scope, current_unit, service=True, settings=settings)
                                           for item in workflow.findall("./ServiceNodes/Item")],
                         "service_links": list(inspect_links(workflow, "ServiceLinks", scope)),
                     })

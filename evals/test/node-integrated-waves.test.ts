@@ -109,6 +109,50 @@ async function writeNativePackage(artifact: string, xml: string) {
   if (zip.exitCode !== 0 || !await unzip(file, path.join(artifact, "unpacked"))) throw Error(zip.stderr.toString())
 }
 
+test.each(["control-supernode-vars", "control-loop-collect"])("%s accepts saved model boundary ports", async id => {
+  const dir = await mkdtemp(path.join(tmpdir(), "node-wave-model-"))
+  try {
+    const variables = id === "control-supernode-vars"
+    const input = variables ? "Params" : "DataSource"
+    const expression = variables ? 'Name="Skip" Expression="Var.Page*Var.Limit"' : 'Name="LastIndex" Expression="Skip+Limit-1"'
+    const boundary = (type: string, direction: string, name: string, guid: string) =>
+      `<Item Guid="${type}"><${direction}Ports><Item Name="${name}" Guid="${guid}"/></${direction}Ports>
+        <Component xsi:type="${type}"/></Item>`
+    const from = "TBGModelInputComponent", to = "TBGModelOutputComponent"
+    const model = `<ModelUnit><WorkFlow><Nodes>
+        ${variables ? packageNode("columns", "TBGVariablesToDataEngine", ["Variables"], ["DataSource"], 'ResultTableKind="vdtrColumns"') : ""}
+        ${packageNode("calc", "TBGCalcData", variables ? ["DataSource", "Variables"] : ["DataSource"], ["DataSource"], "",
+          `<Expressions><Item ${expression} DataType="dtInteger"/></Expressions>`)}
+      </Nodes><Links>${variables ? packageLink("columns", "calc") : ""}</Links>
+      <ServiceNodes>${boundary(from, "Output", input, "body-in")}${boundary(to, "Input", "Answers", "body-out")}</ServiceNodes>
+      <ServiceLinks>
+        ${packageLink(from, "calc", 0, variables ? 1 : 0).replace(`${from}-0`, "body-in")}
+        ${variables ? packageLink(from, "columns").replace(`${from}-0`, "body-in") : ""}
+        ${packageLink("calc", to).replace(`${to}-0`, "body-out")}
+      </ServiceLinks></WorkFlow></ModelUnit>`
+    const body = `<Item Guid="body"><InputPorts><Item Name="${input}" Guid="body-in"/></InputPorts>
+      <OutputPorts><Item Name="Answers" Guid="body-out"/></OutputPorts>
+      <Component><Engine xsi:type="TBGModelGenericComponentEngine">${model}</Engine></Component></Item>`
+    const loop = `<Item Guid="loop"><InputPorts><Item Name="DataSource" Guid="loop-0"/></InputPorts>
+      <OutputPorts><Item Name="DataSource" Guid="loop-0"/></OutputPorts>
+      <Component xsi:type="TBGLoopComponent" ReferencedVendorGuid="vendor" BaseNodeGuid="body"
+        LoopKind="lkGroupProcessing" GroupDataSourceSocketGuid="body-in"/></Item>`
+    const exporter = packageNode("export", "TBGExportTextFile", ["DataSource"], [])
+    const source = packageNode("source", "TBGImportTextFile", [], ["DataSource"], 'FileName="/user/pages.csv"')
+    await attemptMetadata(dir, id)
+    await writeNativePackage(path.join(dir, "artifact"), `<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <WorkFlow><Nodes>${body}${variables ? "" : source + loop}${exporter}</Nodes>
+        <Links>${variables ? packageLink("body", "export").replace("body-0", "body-out") :
+          packageLink("source", "body").replace("body-0", "body-in") + packageLink("source", "loop") + packageLink("loop", "export")}</Links>
+      </WorkFlow></Unit>`)
+    // Missing execution evidence is checked only after the saved graph passes.
+    const firstStage = variables ? "target (control.supernode)" : "source (imports.text)"
+    expect(await validateNodeAttempt(path.join(tasksDir, id), dir)).toEqual({
+      errors: [], failures: [`events: completed native ${firstStage} execution and settings required`],
+    })
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
 test.each(["TBGCalcVariables", "TBGVariablesCalcEngine"])(
   "variables-colunion-multi accepts %s stages without FileName", async engine => {
     const id = "variables-colunion-multi"
