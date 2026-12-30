@@ -1,0 +1,185 @@
+{
+  "columns": [
+    {
+      "name": "Id",
+      "label": "Id",
+      "type": "integer"
+    },
+    {
+      "name": "Partition",
+      "label": "Partition",
+      "type": "integer"
+    },
+    {
+      "name": "Key",
+      "label": "Key",
+      "type": "string"
+    },
+    {
+      "name": "Payload",
+      "label": "Payload",
+      "type": "string"
+    }
+  ],
+  "column_order": "exact",
+  "row_order": "within_partition",
+  "max_messages": 4,
+  "cases": [
+    {
+      "name": "limited",
+      "source": "messages.csv",
+      "row_count": 4,
+      "alternatives": [
+        {
+          "partition_prefixes": {
+            "0": 1,
+            "1": 3
+          },
+          "rows": [
+            {
+              "Id": 1,
+              "Partition": 0,
+              "Key": "0:0",
+              "Payload": "Привет:0:0"
+            },
+            {
+              "Id": 4,
+              "Partition": 1,
+              "Key": "1:0",
+              "Payload": "Привет:1:0"
+            },
+            {
+              "Id": 5,
+              "Partition": 1,
+              "Key": "1:1",
+              "Payload": "Привет:1:1"
+            },
+            {
+              "Id": 6,
+              "Partition": 1,
+              "Key": "1:2",
+              "Payload": "Привет:1:2"
+            }
+          ]
+        },
+        {
+          "partition_prefixes": {
+            "0": 2,
+            "1": 2
+          },
+          "rows": [
+            {
+              "Id": 1,
+              "Partition": 0,
+              "Key": "0:0",
+              "Payload": "Привет:0:0"
+            },
+            {
+              "Id": 2,
+              "Partition": 0,
+              "Key": "0:1",
+              "Payload": "Привет:0:1"
+            },
+            {
+              "Id": 4,
+              "Partition": 1,
+              "Key": "1:0",
+              "Payload": "Привет:1:0"
+            },
+            {
+              "Id": 5,
+              "Partition": 1,
+              "Key": "1:1",
+              "Payload": "Привет:1:1"
+            }
+          ]
+        },
+        {
+          "partition_prefixes": {
+            "0": 3,
+            "1": 1
+          },
+          "rows": [
+            {
+              "Id": 1,
+              "Partition": 0,
+              "Key": "0:0",
+              "Payload": "Привет:0:0"
+            },
+            {
+              "Id": 2,
+              "Partition": 0,
+              "Key": "0:1",
+              "Payload": "Привет:0:1"
+            },
+            {
+              "Id": 3,
+              "Partition": 0,
+              "Key": "0:2",
+              "Payload": "Привет:0:2"
+            },
+            {
+              "Id": 4,
+              "Partition": 1,
+              "Key": "1:0",
+              "Payload": "Привет:1:0"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "empty",
+      "source": "empty.csv",
+      "row_count": 0,
+      "alternatives": [
+        {
+          "partition_prefixes": {
+            "0": 0,
+            "1": 0
+          },
+          "rows": []
+        }
+      ]
+    },
+    {
+      "name": "replacement",
+      "source": "replace.csv",
+      "row_count": 4,
+      "alternatives": [
+        {
+          "partition_prefixes": {
+            "0": 2,
+            "1": 2
+          },
+          "rows": [
+            {
+              "Id": 7,
+              "Partition": 0,
+              "Key": "0:3",
+              "Payload": "Новые:0:3"
+            },
+            {
+              "Id": 8,
+              "Partition": 0,
+              "Key": "",
+              "Payload": "Новые:0:4"
+            },
+            {
+              "Id": 9,
+              "Partition": 1,
+              "Key": null,
+              "Payload": ""
+            },
+            {
+              "Id": 10,
+              "Partition": 1,
+              "Key": "1:4",
+              "Payload": "Новые:1:4"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
