@@ -161,15 +161,35 @@ def check_readback(actual, expected, manifest):
     require(isinstance(runs, dict) and set(runs) == {"initial", "retrained", "reopened"},
             "expected initial, retrained and reopened readbacks")
 
+    summary_counts = {"TotalSamples", "TotalSelectedSamples", "TrainSamples", "GTestDF_X", "GTestDF_Y"}
+    summary_metrics = {"TrainRMSError", "TrainClsErrorPercentage", "TrainAvgCE"} | {
+        f"{metric}_{field}" for field in ("X", "Y") for metric in ("GTest", "GTestPValue", "MutualInf")
+    }
     for name, run in runs.items():
         reference = profile["runs"]["retrained" if name == "reopened" else name]
         require(isinstance(run, dict), f"{name}: readback must be an object")
         require(run.get("fit_sha256") == reference["fit_sha256"], f"{name}: wrong training source")
         count = run.get("train_rows")
         require(type(count) is int and count == reference["train_rows"], f"{name}: wrong train count")
-        for key in ("node_id", "model_id_before_apply", "model_id"):
+        for key in ("node_id", "execution_id"):
             require(isinstance(run.get(key), str) and run[key].strip(), f"{name}: missing {key}")
-        require(run["model_id_before_apply"] == run["model_id"], f"{name}: model changed during Apply")
+        require(run["execution_id"] != run["node_id"], f"{name}: execution_id aliases node_id")
+        require(run.get("mode") == "apply", f"{name}: mode must be apply")
+        require(run.get("settings_applied") is False, f"{name}: settings must remain unapplied")
+        require(run.get("draft_discarded") is True, f"{name}: draft discard must be confirmed")
+        require(run.get("training") == {"status": "not_requested"}, f"{name}: training must be not_requested")
+        if name != "retrained":
+            require("retrain" not in run, f"{name}: unexpected retraining")
+
+        summary = run.get("summary")
+        require(isinstance(summary, dict), f"{name}: missing Summary")
+        require(summary.get("execution_id") == run["execution_id"], f"{name}: Summary belongs to a different execution")
+        values = summary.get("values")
+        require(isinstance(values, dict) and set(values) == summary_counts | summary_metrics
+                and all(type(values[key]) is int for key in summary_counts)
+                and all(type(values[key]) is int or (type(values[key]) is float and isfinite(values[key]))
+                        for key in summary_metrics),
+                f"{name}: invalid Summary values")
         rows = run.get("rows")
         require(isinstance(rows, list) and len(rows) == len(reference["rows"]), f"{name}: wrong row count")
         for row, exact in zip(rows, reference["rows"]):
@@ -182,7 +202,23 @@ def check_readback(actual, expected, manifest):
 
     first, retrained, reopened = (runs[name] for name in ("initial", "retrained", "reopened"))
     require(first["node_id"] == retrained["node_id"] == reopened["node_id"], "node replaced")
-    require(first["model_id"] != retrained["model_id"] == reopened["model_id"], "model identity mismatch")
+    apply_ids = {run["execution_id"] for run in runs.values()}
+    require(len(apply_ids) == len(runs), "Apply reused an execution")
+
+    # The normalized evidence lists the observed actions in order between the two warm Applies.
+    actions = retrained.get("retrain")
+    diagnostic = "retrained: expected explicit Deactivate then Teach"
+    require(isinstance(actions, list) and len(actions) == 2 and all(isinstance(step, dict) for step in actions),
+            diagnostic)
+    deactivation, teach = actions
+    teach_id = teach.get("execution_id")
+    require(deactivation.get("action") == "deactivate" and deactivation.get("node_id") == first["node_id"]
+            and deactivation.get("verified") is True
+            and teach.get("action") == "teach" and teach.get("node_id") == first["node_id"]
+            and teach.get("status") == "trained" and teach.get("fit_sha256") == retrained["fit_sha256"]
+            and isinstance(teach_id, str) and teach_id.strip() and teach_id not in apply_ids | {first["node_id"]},
+            diagnostic)
+    require(retrained["summary"]["values"] == reopened["summary"]["values"], "Summary changed after reopen")
     require(all(isclose(row[2], cold_row[2], rel_tol=0.0, abs_tol=posterior["reopen_atol"])
                 for row, cold_row in zip(retrained["rows"], reopened["rows"])),
             "posterior changed after reopen")
