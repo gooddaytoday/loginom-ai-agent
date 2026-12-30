@@ -2,21 +2,70 @@ export async function localLocaleCheckInStudio(api) {
   const {
     ui, task, context, entry, guard, wait, matching, ready, click, navigate, refuse, unavailable, readStoreRows,
   } = api;
-  const {pkg, controller, prefix} = context;
+  const {pkg, card, tab, controller, prefix, main} = context;
   const input = task.parameters;
-  const listTid = prefix + ';PackagesListForm';
+  const workspace = main.Items.Workspace;
+  const listNode = pkg.ParentNode;
+  const listView = target => {
+    const view = target?.FController?.FView?.el?.dom;
+    return /(?:^|;)PackagesListForm$/.test(view?.getAttribute('data-tid') ?? '') ? view : null;
+  };
+  const packagesView = target => target?.Node?.data?.node === listNode ? listView(target) : null;
+  const otherLists = (workspace.items?.items ?? []).filter(candidate => candidate !== card && listView(candidate.Controller));
+  const listCards = otherLists.filter(candidate => packagesView(candidate.Controller));
+  if (!listNode) refuse('ACCESS_LOCAL_LIST_UNAVAILABLE');
+  if (listCards.length > 1 || (otherLists.length && !listCards.length)) refuse('ACCESS_LOCAL_LIST_UNVERIFIED');
+  const [listCard] = listCards;
+  let cancelPending;
+  let restoreTab;
+  entry.restoreView = async () => {
+    if (cancelPending) await cancelPending();
+    if (restoreTab) await restoreTab();
+  };
 
-  await navigate(pkg.ParentNode);
+  if (listCard) {
+    const listTab = listCard.tab?.el?.dom;
+    const listController = listCard.Controller;
+    const originalRoutes = entry.routes;
+    guard();
+    if (!ready() || unavailable(listTab) || typeof workspace.setActiveTab !== 'function')
+      refuse('ACCESS_LOCAL_LIST_UNAVAILABLE');
+    const returnToScenario = async () => {
+      await wait(() => ready(), 'ACCESS_LOCAL_TAB_RESTORE_UNCONFIRMED');
+      guard();
+      if (!ready() || !workspace.items?.items?.includes(card) || card.Controller !== controller
+        || card.tab?.el?.dom !== tab || unavailable(tab) || controller.Node?.data?.node !== entry.returnTo)
+        refuse('ACCESS_LOCAL_TAB_RESTORE_UNCONFIRMED');
+      workspace.setActiveTab(card);
+      if (workspace.getActiveTab() !== card) refuse('ACCESS_LOCAL_TAB_RESTORE_UNCONFIRMED');
+      Object.assign(context, {card, tab, controller});
+      entry.routes = originalRoutes;
+      guard();
+    };
+    try {
+      workspace.setActiveTab(listCard);
+    } finally {
+      if (workspace.getActiveTab() === listCard) {
+        // Keep the access guard bound to the exact tab and route owned by this operation.
+        Object.assign(context, {card: listCard, tab: listTab, controller: listController});
+        entry.routes = new Set([listNode]);
+        restoreTab = returnToScenario;
+      }
+    }
+    if (!restoreTab) refuse('ACCESS_LOCAL_LIST_UNAVAILABLE');
+  } else {
+    await navigate(listNode);
+  }
   const root = await wait(() => {
-    const view = matching(listTid);
-    return view && controller.FController?.FView?.el?.dom === view && ready() ? view : null;
+    const view = packagesView(context.controller);
+    return ui.visible(view) && (listCard || matching(prefix + ';PackagesListForm') === view) && ready() ? view : null;
   }, 'ACCESS_LOCAL_LIST_UNAVAILABLE');
 
   const edit = () => matching('PackagesListForm;btnEdit', root);
   const normalizePath = path => '/' + path.replaceAll('\\', '/').replace(/^\/+/, '');
   const targetRow = async () => {
     const {grid, records} = await wait(() => {
-      if (controller.FController?.FView?.el?.dom !== root || !ready()) return null;
+      if (packagesView(context.controller) !== root || !ready()) return null;
       const grid = ui.native(matching('PackagesListForm;grdPackagesList', root));
       const rows = readStoreRows(grid?.getStore?.(), {maxItems: Number.MAX_SAFE_INTEGER});
       return rows.complete ? {grid, records: rows.items} : null;
@@ -75,7 +124,7 @@ export async function localLocaleCheckInStudio(api) {
     let ownedForm = null;
     let cancelStarted = false;
     const cancel = async () => {
-      if (!ownedForm && controller.FController?.FView?.el?.dom === root && selected(target)) ownedForm = form();
+      if (!ownedForm && packagesView(context.controller) === root && selected(target)) ownedForm = form();
       if (!ownedForm) return false;
       if (ui.visible(ownedForm) && !cancelStarted) {
         const cancelButton = await wait(() => {
@@ -90,8 +139,7 @@ export async function localLocaleCheckInStudio(api) {
       return cancelStarted;
     };
 
-    // Register recovery before opening. The generic access cleanup has no dialog to dismiss here.
-    entry.restoreView = cancel;
+    cancelPending = cancel;
     click(button);
     ownedForm = await wait(form, 'ACCESS_LOCAL_PROPERTIES_UNAVAILABLE');
     await wait(() => ready(ownedForm), 'ACCESS_LOCAL_PROPERTIES_UNAVAILABLE');
@@ -102,7 +150,7 @@ export async function localLocaleCheckInStudio(api) {
 
   const cancelEditor = async editor => {
     if (!await editor.cancel()) refuse('ACCESS_LOCAL_CANCEL_UNCONFIRMED');
-    delete entry.restoreView;
+    cancelPending = null;
   };
 
   const localeField = modal => ui.native(matching('PackageForm;cbxLocale', modal));

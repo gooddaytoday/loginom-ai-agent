@@ -19,6 +19,8 @@ const cell = studioObjectSchema({unset_style: bool, deferred: bool, current_loca
 const selection = studioObjectSchema({key: nullableText, label: text, disabled: bool, read_only: bool});
 const messages = {
   ACCESS_LOCAL_LIST_UNAVAILABLE: 'The prepared package list is unavailable. Reopen the package and prepare its scenario.',
+  ACCESS_LOCAL_LIST_UNVERIFIED: 'No unique open Packages tab matches the prepared package list. Verify the Packages tab and prepare the intended scenario again.',
+  ACCESS_LOCAL_TAB_RESTORE_UNCONFIRMED: 'Studio did not return to the prepared scenario. Check the open Properties form and return to the scenario manually.',
   ACCESS_LOCAL_LIST_INCOMPLETE: 'The open package list could not be read completely. Wait for Packages to finish loading and retry.',
   ACCESS_LOCAL_TARGET_MISSING: 'The exact package selector is absent from Packages. Check the name or path and open the intended package.',
   ACCESS_LOCAL_TARGET_AMBIGUOUS: 'The selector matches several open packages. Use the exact path of the intended package.',
@@ -41,6 +43,7 @@ const messages = {
   ACCESS_LOCAL_REVERT_UNVERIFIED: 'Studio did not restore the previous key and label after blur. Inspect the result of cancellation.',
   ACCESS_LOCAL_READBACK_CHANGED: 'After Cancel, the selected locale or its cell markers differ from the original. Inspect the package in Studio.',
   ACCESS_WORKSPACE_BUSY: 'The prepared scenario has a blocking Studio view or dialog. Return to the scenario and retry.',
+  ACCESS_WORKSPACE_CHANGED: 'The active tab, route, or Studio session changed. Check for an open Properties form and prepare the intended scenario again.',
 };
 
 export const localLocaleCheckOp = {

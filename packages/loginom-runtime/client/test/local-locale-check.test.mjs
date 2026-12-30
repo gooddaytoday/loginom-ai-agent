@@ -20,9 +20,10 @@ const savedPath = '/examples/receiver.lgp';
 
 function fixture({
   key = 'ru_RU', pending = false, packagePath = savedPath, readOnly = false, disabled = false,
-  rows, localeLabels = labels, totalCount = localeLabels.size, revertInput = true, onCancel,
+  rows, localeLabels = labels, totalCount = localeLabels.size, revertInput = true,
+  onOpen, onCancel, separateList = false,
 } = {}) {
-  const f = createStudioFixture({packagePath, readOnly});
+  const f = createStudioFixture({packagePath, readOnly, ...(separateList ? {prefix: 'MF;TF-4'} : {})});
   const scope = runInNewContext('globalThis', {...f.globals, setTimeout, Event, TextEncoder});
   f.page.evaluate = async code => structuredClone(await scope.eval(code));
   const {prefix} = f.workspaceContext.studioWorkspace.metadata.workflowRef;
@@ -31,13 +32,32 @@ function fixture({
   const canvas = f.addElement(body, 'div', {tid: prefix + ';ModelForm;cmpDiagram'});
   model.FDiagram = {FmxGraph: {container: canvas}};
   const packages = f.pkg.ParentNode = {};
-  const root = f.addElement(body, 'div', {tid: prefix + ';PackagesListForm'});
+  const listPrefix = separateList ? 'MF;TF-2' : prefix;
+  const root = f.addElement(body, 'div', {tid: listPrefix + ';PackagesListForm'});
   root.style.display = 'none';
+  const listModel = {FView: {el: {dom: root}}};
+  const workspace = f.main.Items.Workspace;
+  let listCard;
+  if (separateList) {
+    const listTab = f.addElement(body, 'div', {tid: 'MF;Workspace;t.br;tb-2', text: 'Пакеты', className: 'x-tab'});
+    listCard = {Controller: {Node: {data: {node: packages}}, FController: listModel}, tab: {el: {dom: listTab}}};
+    let active = f.card;
+    workspace.items = {items: [f.card, listCard]};
+    workspace.getActiveTab = () => active;
+    workspace.setActiveTab = card => {
+      active.tab.el.dom.classList.remove('x-tab-active');
+      card.tab.el.dom.classList.add('x-tab-active');
+      active = card;
+      root.style.display = card === listCard ? '' : 'none';
+      canvas.style.display = card === f.card ? '' : 'none';
+    };
+  }
   f.controller.FMapStore = {GetNodeByRef: node => ({data: {node}})};
   f.controller.DoShowNode = async record => {
-    f.controller.Node = record;
     const inList = record.data.node === packages;
-    f.controller.FController = inList ? {FView: {el: {dom: root}}} : model;
+    if (inList && listCard) return workspace.setActiveTab(listCard);
+    f.controller.Node = record;
+    f.controller.FController = inList ? listModel : model;
     root.style.display = inList ? '' : 'none';
     canvas.style.display = inList ? 'none' : '';
   };
@@ -47,11 +67,11 @@ function fixture({
   const records = (rows?.(original) ?? [original]).map(data => ({data}));
   const rowNodes = new Map();
   let selected = [];
-  const grid = f.addElement(root, 'div', {tid: prefix + ';PackagesListForm;grdPackagesList', ext: {
+  const grid = f.addElement(root, 'div', {tid: listPrefix + ';PackagesListForm;grdPackagesList', ext: {
     getStore: () => f.makeStore(records, {loaded: false, totalCount: 0}),
     getSelectionModel: () => ({getSelection: () => selected}),
   }});
-  const table = f.addElement(grid, 'div', {tid: prefix + ';PackagesListForm;grdPackagesList;tbl', ext: {
+  const table = f.addElement(grid, 'div', {tid: listPrefix + ';PackagesListForm;grdPackagesList;tbl', ext: {
     getNode: record => rowNodes.get(record),
   }});
   const button = (parent, tid, click, ext = {}) => {
@@ -123,6 +143,7 @@ function fixture({
       form.remove();
       onCancel?.(newKey => { key = newKey; });
     });
+    onOpen?.();
   }, {isDisabled: () => selected.length !== 1});
   for (const tid of ['btnSave', 'btnSaveAll', 'btnSaveAs']) button(root, tid, () => events.push(tid));
 
@@ -133,7 +154,7 @@ function fixture({
     assert.ok(op, 'Dock locale check is registered');
     return runtime.runStudioOp(op, input);
   };
-  return {...f, run, events};
+  return {...f, run, events, workspace, listCard};
 }
 
 test('LOC-03–05 reads the selected package locale and Properties availability with Cancel only', async () => {
@@ -145,6 +166,46 @@ test('LOC-03–05 reads the selected package locale and Properties availability 
   assert.equal(result.output.package_saved, false);
   assert.deepEqual(f.events, [['select package', 'Receiver'], 'open', 'cancel']);
   assert.equal(f.controller.Node.data.node, f.workflow);
+});
+
+test('LOC-05 and LOC-11 read root by exact path with Packages already in a different tab', async () => {
+  const f = fixture({key: 'root', separateList: true});
+  const {package_name, ...ids} = request;
+  const result = await f.run({...ids, package_path: savedPath});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(result.output.selection, {key: 'root', label: labels.get('root'), disabled: false, read_only: false});
+  assert.deepEqual(f.events, [['select package', 'Receiver'], 'open', 'cancel']);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.deepEqual(f.workspace.items.items, [f.card, f.listCard]);
+});
+
+test('refuses a Packages tab bound to a different list node before switching tabs', async () => {
+  const f = fixture({separateList: true});
+  f.listCard.Controller.Node = {data: {node: {}}};
+  const result = await f.run();
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ACCESS_LOCAL_LIST_UNVERIFIED');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+  assert.deepEqual(f.events, []);
+});
+
+test('leaves a manual switch to another tab in place during the locale check', async () => {
+  const f = fixture({separateList: true, onOpen: () => f.workspace.setActiveTab(other)});
+  const tab = f.addElement(f.document.body, 'div', {tid: 'MF;Workspace;t.br;tb-3', className: 'x-tab'});
+  const other = {tab: {el: {dom: tab}}};
+  f.workspace.items.items.push(other);
+  const result = await f.run({...request, action: 'probe', locale_key: 'ar_SA'});
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.error.code, 'ACCESS_WORKSPACE_CHANGED');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(f.workspace.getActiveTab(), other);
+  assert.deepEqual(f.workspace.items.items, [f.card, f.listCard, other]);
+  assert.deepEqual(f.events, [['select package', 'Receiver'], 'open']);
 });
 
 test('LOC-07 reads the complete native key and label catalog', async () => {
@@ -166,7 +227,7 @@ test('LOC-07 delivers all 625 native choices through the user MCP response budge
     ...[...labels].slice(0, -1), ...regionalLabels.slice(0, 619), ['zu_ZA', labels.get('zu_ZA')],
   ]);
   assert.equal(localeLabels.size, 625);
-  const f = fixture({localeLabels});
+  const f = fixture({localeLabels, separateList: true});
   const deliveredCatalog = [];
   let maxWireBytes = 0;
   let pages = 0;
@@ -179,6 +240,7 @@ test('LOC-07 delivers all 625 native choices through the user MCP response budge
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.equal(result.cleanup_complete, true);
     assert.equal(result.effect_possible, false);
+    assert.equal(f.workspace.getActiveTab(), f.card);
 
     const receipt = compactActionResult(result);
     const reply = {...actionReply(receipt, {userProfile: true}), structuredContent: receipt};
@@ -206,7 +268,7 @@ test('LOC-07 delivers all 625 native choices through the user MCP response budge
 });
 
 test('LOC-28 probes the exact locale and preserves a previously deferred choice', async () => {
-  const f = fixture({key: 'root', pending: true});
+  const f = fixture({key: 'root', pending: true, separateList: true});
   const result = await f.run({...request, action: 'probe', locale_key: 'ar_SA'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.probe, {outcome: 'selected', key: 'ar_SA', label: labels.get('ar_SA')});
@@ -216,6 +278,7 @@ test('LOC-28 probes the exact locale and preserves a previously deferred choice'
     cell: {unset_style: false, deferred: true, current_locale_hint: labels.get('en_US')},
   });
   assert.equal(result.effect_possible, false);
+  assert.equal(f.workspace.getActiveTab(), f.card);
   assert.deepEqual(f.events, [
     ['select package', 'Receiver'], 'open', ['select locale', 'ar_SA'], 'cancel', 'open', 'cancel',
   ]);
@@ -239,12 +302,13 @@ test('LOC-03 refuses absent, ambiguous and foreign rows before selecting any pac
     [{rows: own => [own, {...own, Path: '/examples/other.lgp', PackageNode: {}}]}, 'ACCESS_LOCAL_TARGET_AMBIGUOUS'],
     [{rows: own => [{...own, PackageNode: {}}]}, 'ACCESS_LOCAL_TARGET_FOREIGN'],
   ]) {
-    const f = fixture(options);
+    const f = fixture({...options, separateList: true});
     const result = await f.run();
     assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
     assert.equal(result.error.code, code);
     assert.notEqual(result.error.message, code);
     assert.deepEqual(f.events, []);
+    assert.equal(f.workspace.getActiveTab(), f.card);
     assert.equal(f.controller.Node.data.node, f.workflow);
   }
 });
@@ -274,7 +338,7 @@ test('LOC-07 refuses a partial native catalog and closes its Properties form', a
 });
 
 test('LOC-07 rejects invalid catalog offsets and closes Properties after an out-of-range request', async () => {
-  const f = fixture();
+  const f = fixture({separateList: true});
   await assert.rejects(() => f.run({...request, catalog_offset: 0}), /only with action catalog/);
   await assert.rejects(() => f.run({...request, action: 'catalog', catalog_offset: -1}), /catalog_offset/);
   assert.deepEqual(f.events, []);
@@ -284,6 +348,7 @@ test('LOC-07 rejects invalid catalog offsets and closes Properties after an out-
   assert.match(result.error.message, /offset 0.*catalog_page\.next_offset/);
   assert.equal(result.cleanup_complete, true);
   assert.deepEqual(f.events, [['select package', 'Receiver'], 'open', 'cancel']);
+  assert.equal(f.workspace.getActiveTab(), f.card);
   assert.equal(f.controller.Node.data.node, f.workflow);
 });
 
@@ -309,12 +374,13 @@ test('LOC-07 and LOC-10–12 keep empty key, root, explicit ru_RU and null disti
 });
 
 test('LOC-08 preserves the failed blur check and cancels its own editor', async () => {
-  const f = fixture({revertInput: false});
+  const f = fixture({revertInput: false, separateList: true});
   const unknown_label = 'Unknown Locale (Test)';
   const result = await f.run({...request, action: 'probe', unknown_label});
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
   assert.equal(result.error.code, 'ACCESS_LOCAL_REVERT_UNVERIFIED');
   assert.equal(result.cleanup_complete, true);
+  assert.equal(f.workspace.getActiveTab(), f.card);
   assert.deepEqual(f.events, [
     ['select package', 'Receiver'], 'open', ['input', unknown_label], 'blur', 'cancel',
   ]);
