@@ -6,9 +6,13 @@ Use these operations on the active Studio 7.4.2 scenario with one selected, inac
 - `dock_caching_fields_edit` takes 1–8 ordered `steps` in one wizard draft. A step is `{"mode":3}` or `{"fields":["group","amount"],"method":2,"editor":"apply"}`. Use exact technical names or `"fields":"all"` for the whole ready grid. The grid inventory is bounded to 200 rows.
 - A field step with `"editor":"cancel"` selects the requested value and cancels only the field editor. An edit with `"finish":"cancel"` discards the entire wizard draft. Use `"finish":"apply"` to apply the draft in memory and read it again from a new wizard. Both finishes return to the original graph and report `wizard_count:0` and `package_saved:false`.
 
-General modes are `0` («Отключено»), `1` («При активации»), `2` («При обращении») and `3` («Выбранные поля»). Modes 0–2 lock the field editor. Mode 3 allows field methods 0–2. `cell_editable:null` means the caching cell was not rendered during the observation.
+General modes are `0` («Отключено»), `1` («При активации»), `2` («При обращении») and `3` («Выбранные поля»). Modes 0–2 lock the field editor. Mode 3 allows field methods 0–2. Each character of `cell_editable` records one observed cell by position. `1` means editable, `0` means locked, and `?` means the cell was outside the rendered grid.
 
-Read `steps[].draft` for the draft after each step, and `current` for the reopened result. Check `method`, `required`, `usage_type` (Studio `UsageType`) and `is_derived` independently. With a clean three-field source in mode 3, `[1,2,0]` makes idx and group required with usage 3. After setting idx to 0, idx returns to usage 0 and becomes optional if its caching method was its only edit. Compare other existing field edits separately.
+Read `current.mode` and `current.field_names` for the observed mode and full field order. The same index in `current.methods`, `current.required`, `current.usage_type` (Studio `UsageType`), `current.is_derived` and `current.cell_editable` describes that field. In edit receipts, `current` comes from reopening the wizard. Start with `before.mode` and `before.methods`, then read `steps[].draft.mode` and `steps[].draft.methods` after each step. A draft returning `methods_unchanged:true` confirmed the whole previous method array, starting from `before.methods` for the first step. All method arrays use the same full field order. `steps[].editor` reports the initial editor observation for the selection.
+
+With a clean three-field source in mode 3, `[1,2,0]` makes idx and group required with usage 3. After setting idx to 0, idx returns to usage 0 and becomes optional if its caching method was its only edit. Compare other existing field edits separately.
+
+`CACHING_FIELDS_RESPONSE_BUDGET` means the complete report could not be delivered within the reply limit. The wizard was closed and no edit was applied. A shorter sequence can reduce the edit report. For a schema whose field names alone exceed the budget, inspect or configure the fields directly in Studio.
 
 ## Verification examples
 

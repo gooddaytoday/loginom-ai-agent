@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {actionReply} from '../lib/bridge.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {USER_PREVIEW_WIRE_BUDGET} from '../lib/user-preview-budget.mjs';
+import {boundedUserToolReply} from '../lib/user-response-budget.mjs';
+import {compactActionResult} from '../lib/user-results.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
 const labels = ['Отключено', 'При активации', 'При обращении', 'Выбранные поля'];
 
-function fixture({mode = 3, methods = [1, 0, 0], offscreen = false, deactivation = false, fromInput = false, ...options} = {}) {
+function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', 'amount'],
+  renderLimit = fieldNames.length, offscreen = false, deactivation = false, fromInput = false, ...options} = {}) {
   const studio = createStudioFixture(options);
   const {addElement, addWizard, showCloseConfirm, makeStore, components, controller, document,
     globals, workflow, page, workspaceContext} = studio;
@@ -91,7 +96,7 @@ function fixture({mode = 3, methods = [1, 0, 0], offscreen = false, deactivation
 
     const pageTid = base + ';ReformColumnsWizard';
     const fields = add(root, pageTid, {ext:{}});
-    const rows = ['idx', 'group', 'amount'].map((Name, ID) => {
+    const rows = fieldNames.map((Name, ID) => {
       const CachingMethod = saved.methods[ID];
       const Required = saved.mode === 3 && CachingMethod !== 0;
       return {isModel:true, internalId:'record-' + ID, data:{
@@ -117,7 +122,7 @@ function fixture({mode = 3, methods = [1, 0, 0], offscreen = false, deactivation
       },
       getSelectionModel:() => ({getSelection:() => selected}),
     }});
-    for (const row of rows) {
+    for (const [index, row] of rows.entries()) {
       const el = add(grid, null);
       rendered.set(row, el);
       const name = add(el, pageTid + ';colName_' + row.data.Name, {text:row.data.Name});
@@ -126,6 +131,7 @@ function fixture({mode = 3, methods = [1, 0, 0], offscreen = false, deactivation
       innerCells.push(add(cell, null, {
         className:mode === 3 ? 'x-grid-cell-inner' : 'x-grid-cell-inner bg-grid-cell-inner-disabled',
       }));
+      if (index >= renderLimit) el.remove();
     }
 
     if (offscreen) rendered.get(rows[2]).remove();
@@ -237,12 +243,108 @@ test('reads owned field methods and locked cells in a general mode, then cancels
   const result = await run('read');
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.current.mode, 1);
-  assert.deepEqual(result.output.current.fields.map(f => [f.name, f.method, f.cell_editable]),
-    [['idx', 1, false], ['group', 0, false], ['amount', 0, false]]);
+  assert.deepEqual(result.output.current.field_names, ['idx', 'group', 'amount']);
+  assert.deepEqual(result.output.current.methods, [1, 0, 0]);
+  assert.equal(result.output.current.cell_editable, '000');
   assert.equal(result.output.package_saved, false);
   assert.deepEqual(counters, {done:0, closes:1, wizard:0, save:0});
   assert.equal(clicks.at(-1), 'msgbox;tlb;yes');
 });
+
+function userReply(tool, outcome) {
+  const result = compactActionResult(outcome);
+  const reply = {...actionReply(result, {userProfile:true}), structuredContent:result};
+  return {
+    bytes:Buffer.byteLength(JSON.stringify(reply)),
+    delivered:boundedUserToolReply(reply, {tool:'dock_caching_fields_' + tool, operationId:result.operation_id}),
+  };
+}
+
+test('delivers the verified mode change to MCP for an 80-field schema', async t => {
+  const fieldNames = Array.from({length:80}, (_, i) => 'source_cache_column_' + i);
+  const {run, counters} = fixture({fieldNames, methods:fieldNames.map((_, i) => i % 3)});
+  const outcome = await run('edit', {steps:[{mode:1}], finish:'apply'});
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.deepEqual(counters, {done:1, closes:1, wizard:0, save:0});
+  const {bytes, delivered} = userReply('edit', outcome);
+  t.diagnostic('MCP wire bytes before the budget gate: ' + bytes);
+  assert.equal(delivered.isError, undefined, delivered.content[0].text);
+  assert.ok(bytes <= USER_PREVIEW_WIRE_BUDGET);
+  const result = JSON.parse(delivered.content[0].text);
+  assert.deepEqual(result, delivered.structuredContent);
+  const {before, current, steps} = result.output;
+  assert.equal(current.mode, 1);
+  assert.deepEqual(current.field_names, fieldNames);
+  assert.deepEqual(before, {mode:3, methods:fieldNames.map((_, i) => i % 3)});
+  assert.deepEqual(steps, [{draft:{mode:1, methods_unchanged:true}, editor:null}]);
+  assert.deepEqual(current.methods, before.methods);
+});
+
+test('delivers a complete 200-field Russian schema and eight verified edit steps', async t => {
+  const fieldNames = Array.from({length:200}, (_, i) => 'Поле_с_длинным_русским_именем_' + i);
+  const methods = fieldNames.map((_, i) => i % 3);
+  const {run, counters} = fixture({fieldNames, methods, renderLimit:3, offscreen:true});
+  const fields = [fieldNames[0], fieldNames[1]];
+  const read = userReply('read', await run('read', {fields}));
+  t.diagnostic('200-field read MCP wire bytes: ' + read.bytes);
+  assert.equal(read.delivered.isError, undefined, read.delivered.content[0].text);
+  const observed = read.delivered.structuredContent;
+  assert.equal(observed.status, 'SUCCEEDED');
+  assert.deepEqual(observed.output.current.field_names, fieldNames);
+  assert.deepEqual(observed.output.current.methods, methods);
+  assert.equal(observed.output.current.cell_editable, '11' + '?'.repeat(198));
+  assert.deepEqual(observed.output.editor, {value:null, text:'', disabled:false});
+
+  const edit = userReply('edit', await run('edit', {steps:[
+    {mode:0}, {mode:3}, {mode:1}, {mode:3}, {mode:2}, {mode:3},
+    {fields, method:1, editor:'cancel'}, {fields, method:2, editor:'apply'},
+  ], finish:'apply'}));
+  t.diagnostic('200-field, eight-step edit MCP wire bytes: ' + edit.bytes);
+  assert.equal(edit.delivered.isError, undefined, edit.delivered.content[0].text);
+  const result = edit.delivered.structuredContent;
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  const {before, current, steps} = result.output;
+  assert.deepEqual(before, {mode:3, methods});
+  assert.deepEqual(steps.map(step => step.draft.mode), [0, 3, 1, 3, 2, 3, 3, 3]);
+  for (const {draft} of steps.slice(0, -1)) assert.equal(draft.methods_unchanged, true);
+  assert.deepEqual(steps[6].editor, {value:null, text:'', disabled:false});
+  const reopened = [2, 2, ...methods.slice(2)];
+  assert.deepEqual(steps[7].draft.methods, reopened);
+  assert.deepEqual(current.field_names, fieldNames);
+  assert.deepEqual(current.methods, reopened);
+  assert.deepEqual(current.required, reopened.map(method => method !== 0));
+  assert.deepEqual(current.usage_type, reopened.map(method => method ? 3 : 0));
+  assert.deepEqual(current.is_derived, fieldNames.map(() => false));
+  assert.deepEqual(counters, {done:1, closes:2, wizard:0, save:0});
+});
+
+test('refuses oversized read and edit reports with confirmed cleanup and no Done', async () => {
+  const fieldNames = Array.from({length:200}, (_, i) => 'Я'.repeat(125) + String(i).padStart(3, '0'));
+  const {run, counters, clicks} = fixture({fieldNames, methods:fieldNames.map(() => 0), renderLimit:3});
+  for (const [tool, params] of [
+    ['read', {}],
+    ['edit', {steps:[{mode:1}], finish:'apply'}],
+    ['edit', {steps:[{mode:1}], finish:'cancel'}],
+  ]) {
+    const {delivered} = userReply(tool, await run(tool, params));
+    assert.equal(delivered.isError, undefined, delivered.content[0].text);
+    const result = delivered.structuredContent;
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'CACHING_FIELDS_RESPONSE_BUDGET');
+    assert.match(result.error.message, /directly in Studio/);
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(counters.wizard, 0);
+  }
+  assert.ok(!clicks.some(tid => tid?.endsWith(';btnDone')));
+  assert.deepEqual(counters, {done:0, closes:4, wizard:0, save:0});
+});
+
+function assertFlags(current, required, usageType, isDerived) {
+  assert.deepEqual(current.required, required);
+  assert.deepEqual(current.usage_type, usageType);
+  assert.deepEqual(current.is_derived, isDerived);
+}
 
 test('applies one Ctrl-selected group, preserves the other field, and reads actual usage after reopening', async () => {
   const {run, counters, clicks} = fixture();
@@ -251,21 +353,21 @@ test('applies one Ctrl-selected group, preserves the other field, and reads actu
   });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.steps[0].editor, {value:0, text:'Отключено', disabled:false});
-  assert.deepEqual(result.output.current.fields.map(f => [f.method, f.required, f.usage_type, f.is_derived]),
-    [[1, true, 3, false], [2, true, 3, false], [2, true, 3, false]]);
+  assert.deepEqual(result.output.current.methods, [1, 2, 2]);
+  assertFlags(result.output.current, [true, true, true], [3, 3, 3], [false, false, false]);
   assert.equal(clicks.filter(tid => tid === 'EditReformColumnDefForm;btnApply').length, 1);
   assert.deepEqual(counters, {done:1, closes:1, wizard:0, save:0});
 });
 
 test('keeps individual methods through draft mode changes and after applying general modes 0 and 1', async () => {
   const {run, counters} = fixture({methods:[1, 2, 0]});
-  const enumerate = snapshot => snapshot.fields.map(field => field.method);
   const draft = await run('edit', {
     steps:[{mode:0}, {mode:3}, {mode:1}, {mode:3}, {mode:2}, {mode:3}], finish:'cancel',
   });
   assert.equal(draft.status, 'SUCCEEDED', JSON.stringify(draft));
   assert.deepEqual(draft.output.steps.map(step => step.draft.mode), [0, 3, 1, 3, 2, 3]);
-  assert.ok(draft.output.steps.every(step => enumerate(step.draft).join() === '1,2,0'));
+  assert.deepEqual(draft.output.before.methods, [1, 2, 0]);
+  assert.ok(draft.output.steps.every(step => step.draft.methods_unchanged));
   assert.equal(counters.done, 0);
   for (const mode of [0, 1]) {
     const general = await run('edit', {steps:[{mode}], finish:'apply'});
@@ -273,7 +375,7 @@ test('keeps individual methods through draft mode changes and after applying gen
     assert.equal(general.output.current.mode, mode);
     const individual = await run('edit', {steps:[{mode:3}], finish:'apply'});
     assert.equal(individual.status, 'SUCCEEDED', JSON.stringify(individual));
-    assert.deepEqual(enumerate(individual.output.current), [1, 2, 0]);
+    assert.deepEqual(individual.output.current.methods, [1, 2, 0]);
   }
   assert.equal(counters.wizard, 0);
   assert.equal(counters.save, 0);
@@ -291,10 +393,12 @@ test('distinguishes mixed null from zero and cancels the real edit at the reques
   });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.steps[0].editor, {value:null, text:'', disabled:false});
-  assert.deepEqual(result.output.steps[0].draft.fields.map(f => f.method), [1, 2, 0]);
-  assert.deepEqual(result.output.steps[1].draft.fields.map(f => f.method), [0, 2, 0]);
+  assert.deepEqual(result.output.before.methods, [1, 2, 0]);
+  assert.equal(result.output.steps[0].draft.methods_unchanged, true);
+  assert.deepEqual(result.output.steps[1].draft.methods, [0, 2, 0]);
   assert.equal(result.output.steps[2].draft.mode, 2);
-  assert.deepEqual(result.output.current, result.output.before);
+  assert.equal(result.output.current.mode, result.output.before.mode);
+  assert.deepEqual(result.output.current.methods, result.output.before.methods);
   assert.equal(result.output.current.mode, 3);
   assert.equal(clicks.filter(tid => tid === 'EditReformColumnDefForm;btnCancel').length, 1);
   assert.equal(clicks.filter(tid => tid === 'msgbox;tlb;yes').length, 2);
@@ -305,18 +409,18 @@ test('applies all fields, then reads UsageType and Required independently of Def
   const {run, counters} = fixture({methods:[1, 2, 0]});
   const all = await run('edit', {steps:[{fields:'all', method:1, editor:'apply'}], finish:'apply'});
   assert.equal(all.status, 'SUCCEEDED', JSON.stringify(all));
-  assert.deepEqual(all.output.current.fields.map(f => f.method), [1, 1, 1]);
+  assert.deepEqual(all.output.current.methods, [1, 1, 1]);
   const result = await run('edit', {
     steps:[{fields:['group'], method:2, editor:'apply'}, {fields:['amount'], method:0, editor:'apply'}],
     finish:'apply',
   });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.deepEqual(result.output.current.fields.map(f => [f.method, f.usage_type, f.required, f.is_derived]),
-    [[1, 3, true, false], [2, 3, true, false], [0, 0, false, false]]);
+  assert.deepEqual(result.output.current.methods, [1, 2, 0]);
+  assertFlags(result.output.current, [true, true, false], [3, 3, 0], [false, false, false]);
   const cleared = await run('edit', {steps:[{fields:['idx'], method:0, editor:'apply'}], finish:'apply'});
   assert.equal(cleared.status, 'SUCCEEDED', JSON.stringify(cleared));
-  assert.deepEqual(cleared.output.current.fields.map(f => [f.method, f.usage_type, f.required, f.is_derived]),
-    [[0, 0, false, false], [2, 3, true, false], [0, 0, false, false]]);
+  assert.deepEqual(cleared.output.current.methods, [0, 2, 0]);
+  assertFlags(cleared.output.current, [false, true, false], [0, 3, 0], [false, false, false]);
   assert.deepEqual(counters, {done:3, closes:3, wizard:0, save:0});
 });
 
@@ -329,8 +433,7 @@ test('reads the disabled field combobox under each general mode and refuses a fi
     const rejected = await run('edit', {steps:[{fields:['idx'], method:2, editor:'apply'}], finish:'apply'});
     assert.equal(rejected.status, 'NOT_APPLIED', JSON.stringify(rejected));
     assert.match(rejected.error.message, /mode 3/);
-    assert.deepEqual(result.output.current.fields.map(f => [f.required, f.usage_type, f.is_derived]),
-      [[false, 0, false], [false, 0, false], [false, 0, false]]);
+    assertFlags(result.output.current, [false, false, false], [0, 0, 0], [false, false, false]);
     assert.deepEqual(counters, {done:0, closes:2, wizard:0, save:0});
   }
 });
@@ -341,7 +444,7 @@ test('reveals an offscreen field without changing the existing Ctrl selection', 
     steps:[{fields:['group', 'amount'], method:2, editor:'apply'}], finish:'apply',
   });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.deepEqual(result.output.current.fields.map(f => f.method), [1, 2, 2]);
+  assert.deepEqual(result.output.current.methods, [1, 2, 2]);
   assert.ok(clicks.some(tid => tid.endsWith(';colName_amount')));
 });
 

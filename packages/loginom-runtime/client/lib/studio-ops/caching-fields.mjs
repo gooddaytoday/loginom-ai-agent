@@ -1,5 +1,6 @@
 import {canvasSurface} from './canvas-nodes-browser.mjs';
 import {cachingFieldsSurface} from './caching-fields-browser.mjs';
+import {USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
 import {
   STUDIO_ID_SCHEMA, makeStudioBrowserCode, makeStudioReceipt, prepareStudioScenario, studioObjectSchema,
 } from './shared-browser.mjs';
@@ -20,13 +21,19 @@ const fieldTarget = {
 };
 const modes = {type:'integer', minimum:0, maximum:3};
 const methods = {type:'integer', minimum:0, maximum:2};
-const flags = {required:{type:'boolean'}, usage_type:{type:'integer'}, is_derived:{type:'boolean'}};
+const fieldColumn = items => ({type:'array', maxItems:200, items});
+const methodState = studioObjectSchema({mode:modes, methods:fieldColumn(methods)});
+const draftState = {oneOf:[methodState, studioObjectSchema({
+  mode:modes, methods_unchanged:{const:true},
+})]};
 const snapshot = studioObjectSchema({
   mode:modes,
-  fields:{type:'array', maxItems:200, items:studioObjectSchema({
-    name:{type:'string', maxLength:128}, method:methods, ...flags,
-    cell_editable:{enum:[true, false, null]},
-  })},
+  field_names:fieldColumn(names.items),
+  methods:fieldColumn(methods),
+  required:fieldColumn({type:'boolean'}),
+  usage_type:fieldColumn({type:'integer'}),
+  is_derived:fieldColumn({type:'boolean'}),
+  cell_editable:{type:'string', maxLength:200, pattern:'^[01?]+$'},
 });
 const editorState = studioObjectSchema({
   value:{enum:[null, 0, 1, 2]}, text:{type:'string'}, disabled:{type:'boolean'},
@@ -63,7 +70,7 @@ function cachingOperation(name, description, inputs, required, output, writable)
       return prepareStudioScenario(request, context, {extraTask:{key}});
     },
     browserCode: task => makeStudioBrowserCode(
-      runCachingFields, task, cachingFieldsSurface, canvasSurface, makeStudioReceipt, labels,
+      runCachingFields, task, cachingFieldsSurface, canvasSurface, makeStudioReceipt, labels, USER_PREVIEW_WIRE_BUDGET,
     ),
     validateReceipt({parameters}, {status, output}) {
       if (status === 'SUCCEEDED' && Object.keys(outputIdentity).some(key => output[key] !== parameters[key]))
@@ -83,13 +90,13 @@ export const cachingFieldsEditOp = cachingOperation('edit',
     steps:{type:'array', minItems:1, maxItems:8, items:step, description:'Ordered changes in one wizard draft.'},
     finish:{enum:['apply', 'cancel'], description:'Finish the wizard in memory or discard all its draft changes.'},
   }, ['steps', 'finish'], {
-    before:snapshot, current:snapshot, finish:{enum:['apply', 'cancel']},
+    before:methodState, current:snapshot, finish:{enum:['apply', 'cancel']},
     steps:{type:'array', maxItems:8, items:studioObjectSchema({
-      draft:snapshot, editor:{oneOf:[editorState, {const:null}]},
+      draft:draftState, editor:{oneOf:[editorState, {const:null}]},
     })},
   }, true);
 
-async function runCachingFields(page, task, runtime, poll, _evaluate, surface, canvas, receipt, captions) {
+async function runCachingFields(page, task, runtime, poll, _evaluate, surface, canvas, receipt, captions, budget) {
   const {document_id, workflow_id, node_id, fields, steps, finish} = task.parameters;
   let rootId = null;
   let inGraph = true;
@@ -108,10 +115,43 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
   const output = {document_id, workflow_id, node_id, wizard_count:0};
   const snapshot = () => wait('snapshot', 'complete caching records on the owned field page');
   const methodsOf = state => state.fields.map(row => row.method);
+  const methodState = state => ({mode:state.mode, methods:methodsOf(state)});
+  const fieldColumns = state => ({
+    ...methodState(state),
+    field_names:state.fields.map(row => row.name),
+    required:state.fields.map(row => row.required),
+    usage_type:state.fields.map(row => row.usage_type),
+    is_derived:state.fields.map(row => row.is_derived),
+    cell_editable:state.fields.map(row => row.cell_editable === null ? '?' : Number(row.cell_editable)).join(''),
+  });
   const valuesOf = state => ({mode:state.mode, fields:state.fields.map(({cell_editable, ...row}) => row)});
   const sameSet = (actual, expected) => actual.length === expected.length &&
     actual.every(name => expected.includes(name));
   let graph;
+
+  function fitsReply(success) {
+    // The Studio bridge removes trace and sends the receipt in both MCP representations.
+    const {trace, ...result} = success;
+    result.result_version = 'user-v1';
+    const text = JSON.stringify(result);
+    const wire = JSON.stringify({content:[{type:'text', text}], structuredContent:result});
+    // Playwright's code sandbox does not expose Buffer or TextEncoder.
+    let bytes = 0;
+    for (const char of wire) {
+      const point = char.codePointAt(0);
+      bytes += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+    }
+    return bytes <= budget;
+  }
+
+  function budgetRefusal() {
+    return emit('NOT_APPLIED', {
+      code:'CACHING_FIELDS_RESPONSE_BUDGET',
+      message:'The complete caching report cannot be guaranteed to fit the MCP reply budget. No changes were applied. ' +
+        (steps?.length > 1 ? 'Try fewer steps, or inspect and configure the fields directly in Studio.' :
+          'Inspect or configure the fields directly in Studio.'),
+    });
+  }
 
   async function returnToGraph(kind) {
     let returned = await wait(kind, 'the original graph or its wizard discard confirmation');
@@ -212,14 +252,16 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
           same(afterEditor.properties, before.properties), 'The read-only field editor changed the draft');
       }
       await close();
-      return emit('SUCCEEDED', {output:{...output, current:before.current, editor}});
+      const success = emit('SUCCEEDED', {output:{...output, current:fieldColumns(before.current), editor}});
+      return fitsReply(success) ? success : budgetRefusal();
     }
 
     let current = before.current;
     const results = [];
     for (const change of steps) {
       let editor = null;
-      let expected = methodsOf(current);
+      const previousMethods = methodsOf(current);
+      let expected = previousMethods;
       const mode = change.mode ?? current.mode;
       if (change.mode !== undefined && mode !== current.mode) await pick('mode', mode);
       if (change.fields) {
@@ -228,13 +270,27 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
           change.fields === 'all' || change.fields.includes(row.name) ? change.method : row.method);
       }
       const observed = await snapshot();
-      check(observed.current.mode === mode && same(methodsOf(observed.current), expected) &&
+      const observedMethods = methodsOf(observed.current);
+      check(observed.current.mode === mode && same(observedMethods, expected) &&
         same(observed.properties, before.properties), 'The draft differs from the requested mode, methods or unchanged field properties');
+      const draft = same(observedMethods, previousMethods)
+        ? {mode, methods_unchanged:true} : {mode, methods:observedMethods};
       current = observed.current;
-      results.push({draft:current, editor});
+      results.push({draft, editor});
     }
 
+    const editOutput = {...output, before:methodState(before.current), finish, steps:results};
     if (finish === 'apply') {
+      const projected = fieldColumns(current);
+      // Reopening can recalculate flags. Reserve their maximum JSON widths.
+      // The cell visibility string already has fixed width.
+      projected.required.fill(false);
+      projected.usage_type.fill(-Number.MAX_VALUE);
+      projected.is_derived.fill(false);
+      if (!fitsReply(emit('SUCCEEDED', {effectPossible:true, output:{...editOutput, current:projected}}))) {
+        await close();
+        return budgetRefusal();
+      }
       let state = await wait('advance', 'the owned wizard advancement controls');
       if (state.stage === 'fields') {
         await click(state.point);
@@ -260,9 +316,10 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
       same(reopened.properties, before.properties) &&
       (finish === 'apply' || same(valuesOf(reopened.current), valuesOf(before.current))),
     'Reopened field settings differ from the expected mode, methods or field properties');
-    return emit('SUCCEEDED', {
-      effectPossible:donePossible, output:{...output, before:before.current, current:reopened.current, finish, steps:results},
+    const success = emit('SUCCEEDED', {
+      effectPossible:donePossible, output:{...editOutput, current:fieldColumns(reopened.current)},
     });
+    return finish === 'apply' || fitsReply(success) ? success : budgetRefusal();
   } catch (error) {
     const uncertain = donePossible || !inGraph;
     return emit(uncertain ? 'AMBIGUOUS' : 'NOT_APPLIED', {
