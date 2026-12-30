@@ -314,6 +314,27 @@ test('delivers the verified mode change to MCP for an 80-field schema', async t 
   assert.deepEqual(current.methods, before.methods);
 });
 
+test('delivers the verified mode change for 200 fields with 82-character ASCII names', async t => {
+  const fieldNames = Array.from({length:200}, (_, i) => 'f'.repeat(79) + String(i).padStart(3, '0'));
+  const methods = fieldNames.map((_, i) => i % 3);
+  const {run, counters} = fixture({fieldNames, methods, renderLimit:3});
+  const {bytes, delivered} = userReply('edit', await run('edit', {steps:[{mode:1}], finish:'apply'}));
+  assert.equal(delivered.isError, undefined, delivered.content[0].text);
+  const result = JSON.parse(delivered.content[0].text);
+  assert.deepEqual(result, delivered.structuredContent);
+  assert.equal(result.status, 'SUCCEEDED', delivered.content[0].text);
+  t.diagnostic('200-field ASCII edit MCP wire bytes: ' + bytes);
+  assert.ok(bytes <= USER_PREVIEW_WIRE_BUDGET);
+  const {current, steps, package_saved} = result.output;
+  assert.equal(current.mode, 1);
+  assert.deepEqual(current.field_names, fieldNames);
+  assert.deepEqual(current.methods, methods);
+  assertFlags(current, fieldNames.map(() => false), fieldNames.map(() => 0), fieldNames.map(() => false));
+  assert.deepEqual(steps, [{draft:{mode:1, methods_unchanged:true}, editor:null}]);
+  assert.equal(package_saved, false);
+  assert.deepEqual(counters, {done:1, closes:1, wizard:0, save:0});
+});
+
 test('delivers a complete 200-field Russian schema and eight verified edit steps', async t => {
   const fieldNames = Array.from({length:200}, (_, i) => 'Поле_с_длинным_русским_именем_' + i);
   const methods = fieldNames.map((_, i) => i % 3);

@@ -6,6 +6,8 @@ import {
 } from './shared-browser.mjs';
 
 const labels = ['Отключено', 'При активации', 'При обращении', 'Выбранные поля'];
+// Studio field UsageType codes are single-digit integers (0–9).
+const maxUsageType = 9;
 const inputIdentity = {
   operation_id:{...STUDIO_ID_SCHEMA, description:'Unique Dock operation ID.'},
   document_id:{...STUDIO_ID_SCHEMA, description:'Prepared Studio document ID.'},
@@ -79,6 +81,7 @@ function cachingOperation(name, description, inputs, required, output, writable)
     },
     browserCode: task => makeStudioBrowserCode(
       runCachingFields, task, cachingFieldsSurface, canvasSurface, makeStudioReceipt, labels, USER_PREVIEW_WIRE_BUDGET,
+      maxUsageType,
     ),
     validateReceipt({parameters}, {status, output}) {
       if (status === 'SUCCEEDED' && Object.keys(outputIdentity).some(key => output[key] !== parameters[key]))
@@ -104,13 +107,13 @@ export const cachingFieldsEditOp = cachingOperation('edit',
     })},
   }, true);
 
-async function runCachingFields(page, task, runtime, poll, _evaluate, surface, canvas, receipt, captions, budget) {
+async function runCachingFields(page, task, runtime, poll, _evaluate, surface, canvas, receipt, captions, budget, maxUsageType) {
   const {document_id, workflow_id, node_id, fields, steps, finish} = task.parameters;
   let rootId = null;
   let inGraph = true;
   let donePossible = false;
   const read = (kind, args) => page.evaluate(
-    `(${surface})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({kind, nodeId:node_id, rootId, ...args})},${canvas},${JSON.stringify(captions)})`,
+    `(${surface})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({kind, nodeId:node_id, rootId, ...args})},${canvas},${JSON.stringify(captions)},${maxUsageType})`,
   );
   const wait = (kind, label, args, accept = () => true) => poll(page, task.deadline, async () => {
     const value = await read(kind, args);
@@ -293,7 +296,7 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
       // Reopening can recalculate flags. Reserve their maximum JSON widths.
       // The cell visibility string already has fixed width.
       projected.required.fill(false);
-      projected.usage_type.fill(-Number.MAX_VALUE);
+      projected.usage_type.fill(maxUsageType);
       projected.is_derived.fill(false);
       if (!fitsReply(emit('SUCCEEDED', {effectPossible:true, output:{...editOutput, current:projected}}))) {
         await close();

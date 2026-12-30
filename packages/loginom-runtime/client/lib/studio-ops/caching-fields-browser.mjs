@@ -1,4 +1,4 @@
-export async function cachingFieldsSurface(rt, q, canvasSurface, labels) {
+export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsageType) {
   const {prep, active, workflow, model, app, prefix} = rt.requireSession({writable:true, allowNested:true});
   const base = prefix + ';WizrdMCF';
   const wizards = rt.all('[data-tid]').filter(el => el.getAttribute('data-tid').endsWith(';WizrdMCF'));
@@ -148,7 +148,8 @@ export async function cachingFieldsSurface(rt, q, canvasSurface, labels) {
     const {Name, CachingMethod, Required, UsageType, IsDerived} = record.data ?? {};
     rt.need(record.isModel && typeof Name === 'string' && Name.trim() && Name.length <= 128 &&
       [0, 1, 2].includes(CachingMethod) && typeof Required === 'boolean' &&
-      Number.isInteger(UsageType) && typeof IsDerived === 'boolean', 'The field record is incomplete');
+      Number.isInteger(UsageType) && UsageType >= 0 && UsageType <= maxUsageType &&
+      typeof IsDerived === 'boolean', 'The field record is incomplete');
     const cell = rt.inside(fields, fieldTid + ';colCachingMethod_' + Name);
     const row = grid.getView?.()?.getNode?.(record);
     rt.need(!cell || row?.contains(cell) && cell.classList.contains('x-grid-cell-colCachingMethod'),
