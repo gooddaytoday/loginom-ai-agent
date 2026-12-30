@@ -314,7 +314,11 @@ async function runFirebird(page, task, runtime, poll, _evaluate, bind, receipt, 
   };
   const configure = async original => {
     const singleSession = patch.single_session ?? original.single_session;
-    if (singleSession && patch.clear_pool_on_deactivate === true) fail('POOL_MODE_REQUIRED');
+    const clearPool = patch.clear_pool_on_deactivate;
+    if (singleSession && (clearPool === true ||
+        (original.single_session && clearPool !== undefined && clearPool !== original.clear_pool_on_deactivate))) {
+      fail('POOL_MODE_REQUIRED');
+    }
     if (patch.connection_string !== undefined) await set('connection_string', patch.connection_string);
     if (p.connection_dialog) dialogState = await editPath(p.connection_dialog);
     if (patch.label_mode !== undefined || patch.title !== undefined) await set('label_mode', patch.label_mode ?? 'custom');
@@ -324,15 +328,16 @@ async function runFirebird(page, task, runtime, poll, _evaluate, bind, receipt, 
     const disableSingle = patch.single_session === false;
     if (disableSingle && patch.busy_timeout !== undefined) await set('busy_timeout', patch.busy_timeout);
     if (disableSingle) await set('single_session', false);
-    if (!singleSession && patch.clear_pool_on_deactivate !== undefined) {
-      await set('clear_pool_on_deactivate', patch.clear_pool_on_deactivate);
+    if (clearPool !== undefined && (!original.single_session || disableSingle)) {
+      await set('clear_pool_on_deactivate', clearPool);
     }
     if (patch.single_session === true) await set('single_session', true);
     if (!disableSingle && patch.busy_timeout !== undefined) await set('busy_timeout', patch.busy_timeout);
     const trial = await snapshot();
-    // Studio clears the disabled pool setting when it applies single-session mode.
-    if (trial.single_session) trial.clear_pool_on_deactivate = false;
-    if (Object.entries(patch).some(([name, value]) => trial[name] !== value)) fail('SETTINGS_UNCONFIRMED');
+    if (Object.entries(patch).some(([name, value]) => trial[name] !== value) ||
+        (clearPool === undefined && trial.clear_pool_on_deactivate !== original.clear_pool_on_deactivate)) {
+      fail('SETTINGS_UNCONFIRMED');
+    }
     return trial;
   };
 

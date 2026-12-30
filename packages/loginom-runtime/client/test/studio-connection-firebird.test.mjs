@@ -56,7 +56,7 @@ const sampleId = 'e0000000-0000-4000-8000-000000000001';
 const fixtureAddress = 'db.example.test/3050:db.fdb';
 
 function firebirdFixture({
-  connectionString = fixtureAddress, status = 0, icon = 'fbunidacdbconnection', testFailure, staleClearPoolDisplay = false,
+  connectionString = fixtureAddress, status = 0, icon = 'fbunidacdbconnection', testFailure,
 } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
@@ -71,7 +71,6 @@ function firebirdFixture({
   const connections = module.FConnectionsNode, scenario = controller.FController;
   const actions = new Map(), edits = new Map(), clicks = [], journal = [];
   let tick = Date.now(), chosen, sequence = 0;
-  let showStaleClearPool = staleClearPoolDisplay;
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   const tid = el => el.getAttribute('data-tid');
@@ -154,10 +153,6 @@ function firebirdFixture({
   const open = () => {
     const { settings, data } = chosen, model = data.Data;
     const wizard = el(document.body, W), form = el(wizard, F), values = { ...settings };
-    if (showStaleClearPool && values.single_session) {
-      values.clear_pool_on_deactivate = true;
-      showStaleClearPool = false;
-    }
     navigate({ ParentNode: model }, { FModelNode: model.FConnectionNode });
     const peds = {
       connection_string: 'DatabasePath', login: 'Login', password: 'Password', login_prompt: 'LoginPrompt',
@@ -233,7 +228,6 @@ function firebirdFixture({
     button(wizard, 'btnDone', () => {
       autoTitle();
       Object.assign(settings, values);
-      if (settings.single_session) settings.clear_pool_on_deactivate = false;
       Object.assign(data, { Title: values.title, GeneratedTitle: values.label_mode, ConnectionPath: values.connection_string });
       discard();
     });
@@ -346,7 +340,7 @@ test('editing Firebird settings uses the visible flags, validates dependencies a
   assert.equal(single.status, 'SUCCEEDED', JSON.stringify(single));
   assert.equal(single.output.settings.single_session, true);
   assert.equal(single.output.settings.busy_timeout, 2073600);
-  assert.equal(single.output.settings.clear_pool_on_deactivate, false);
+  assert.equal(single.output.settings.clear_pool_on_deactivate, true);
   assert.equal(single.output.settings.editable.clear_pool_on_deactivate, false);
   assert.equal(single.output.settings.character_set, 'WIN1251');
 
@@ -358,12 +352,35 @@ test('editing Firebird settings uses the visible flags, validates dependencies a
   assert.ok(!fixture.clicks.slice(clicksBefore).some(tid => /btnDone|pedQuotedObjectNames/.test(tid)));
 
   const changed = await fixture.run('update', {
-    settings: { single_session: false, busy_timeout: 0, clear_pool_on_deactivate: true },
+    settings: { single_session: false, busy_timeout: 0, clear_pool_on_deactivate: false },
   });
   assert.equal(changed.status, 'SUCCEEDED', JSON.stringify(changed));
   assert.equal(changed.output.settings.single_session, false);
   assert.equal(changed.output.settings.busy_timeout, 0);
-  assert.equal(changed.output.settings.clear_pool_on_deactivate, true);
+  assert.equal(changed.output.settings.clear_pool_on_deactivate, false);
+  assert.equal(changed.output.settings.editable.clear_pool_on_deactivate, true);
+});
+
+test('switching a Firebird pool with clearing disabled to a single session preserves that flag', async () => {
+  const fixture = firebirdFixture();
+  const out = await fixture.run('update', { settings: { single_session: true, busy_timeout: 9 } });
+  assert.equal(out.status, 'SUCCEEDED', JSON.stringify(out));
+  assert.equal(out.output.settings.single_session, true);
+  assert.equal(out.output.settings.busy_timeout, 9);
+  assert.equal(out.output.settings.clear_pool_on_deactivate, false);
+  assert.equal(out.output.settings.editable.clear_pool_on_deactivate, false);
+});
+
+test('a Firebird pool can explicitly disable clearing before switching to a single session', async () => {
+  const fixture = firebirdFixture();
+  fixture.settings.clear_pool_on_deactivate = true;
+  const out = await fixture.run('update', {
+    settings: { single_session: true, clear_pool_on_deactivate: false },
+  });
+  assert.equal(out.status, 'SUCCEEDED', JSON.stringify(out));
+  assert.equal(out.output.settings.single_session, true);
+  assert.equal(out.output.settings.clear_pool_on_deactivate, false);
+  assert.equal(out.output.settings.editable.clear_pool_on_deactivate, false);
 });
 
 test('explicitly incompatible Firebird flags are rejected before Studio actions', async () => {
@@ -379,8 +396,21 @@ test('explicitly incompatible Firebird flags are rejected before Studio actions'
   assert.equal(fixture.record.data.ConnectionStatus, 1);
 });
 
-test('disabling pool clearing in single-session mode leaves the locked control and mode untouched', async () => {
-  const fixture = firebirdFixture({ staleClearPoolDisplay: true });
+test('changing a locked Firebird clearing flag is rejected before editing the wizard', async () => {
+  const fixture = firebirdFixture();
+  fixture.settings.single_session = true;
+  fixture.settings.clear_pool_on_deactivate = true;
+  const out = await fixture.run('update', {
+    settings: { clear_pool_on_deactivate: false, quote_names: false },
+  });
+  assert.equal(out.status, 'NOT_APPLIED', JSON.stringify(out));
+  assert.equal(out.error.code, 'FIREBIRD_POOL_MODE_REQUIRED');
+  assert.equal(out.effect_possible, false);
+  assert.ok(!fixture.clicks.some(tid => /btnDone|pedClearPoolOnDeactivate|pedQuotedObjectNames/.test(tid)));
+});
+
+test('repeating false for the locked Firebird clearing flag requires no field edits', async () => {
+  const fixture = firebirdFixture();
   fixture.settings.single_session = true;
   const out = await fixture.run('update', {
     settings: { single_session: true, clear_pool_on_deactivate: false },
@@ -426,13 +456,23 @@ test('the Firebird address builder replaces stale values and proves the applied 
 
 test('the Firebird wizard test cancels the owned login prompt and reports that live verification did not occur', async () => {
   const fixture = firebirdFixture();
-  const out = await fixture.run('test', { settings: { connection_string: 'other.example.test:trial.fdb' } });
+  fixture.settings.clear_pool_on_deactivate = true;
+  const out = await fixture.run('test', {
+    settings: { connection_string: 'other.example.test:trial.fdb', single_session: true, busy_timeout: 9 },
+  });
   assert.equal(out.status, 'SUCCEEDED', JSON.stringify(out));
   assert.equal(out.output.test_passed, false);
   assert.equal(out.output.test_error_category, 'login_required');
   assert.equal(out.output.live_verified, false);
   assert.equal(out.output.settings.connection_string, fixtureAddress);
+  assert.equal(out.output.settings.single_session, false);
+  assert.equal(out.output.settings.clear_pool_on_deactivate, true);
+  assert.equal(out.output.settings.busy_timeout, 0);
   assert.equal(out.output.tested_settings.connection_string, 'other.example.test:trial.fdb');
+  assert.equal(out.output.tested_settings.single_session, true);
+  assert.equal(out.output.tested_settings.clear_pool_on_deactivate, true);
+  assert.equal(out.output.tested_settings.busy_timeout, 9);
+  assert.equal(out.output.tested_settings.editable.clear_pool_on_deactivate, false);
   assert.ok(fixture.clicks.includes('DBLoginPromptForm;btnCancel'));
   assert.ok(!fixture.clicks.includes('DBLoginPromptForm;btnApply'));
 });

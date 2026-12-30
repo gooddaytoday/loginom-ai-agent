@@ -19,8 +19,9 @@ Prepare a writable root scenario and pass its `document_id`, `workflow_id` and a
 - `label_mode` is `auto` or `custom`. Supplying `title` selects custom mode. Use a nonblank title of at most 5,000 characters. Studio updates automatic titles after address blur or «Готово».
 - `comment` accepts multiple lines. `login` can be set or cleared when editable. The wizard reports the login prompt and Without Client flags and reports password editability. Supply no passwords, password references, or connection secrets.
 - Set `system_tables`, `quote_names`, and `character_set` as needed. Choose a charset offered by Studio, such as `UTF8` or `WIN1251`.
-- `clear_pool_on_deactivate:true` requires pool mode (`single_session:false`). Dock rejects an explicit request to enable both flags before navigating to the card. When a partial patch omits `single_session`, Dock checks the current mode in the wizard before editing any fields.
-- Enabling `single_session` makes Studio clear `clear_pool_on_deactivate` when applying the settings. To enable clearing when returning to pool mode, pass both `single_session:false` and `clear_pool_on_deactivate:true`. `busy_timeout` takes integer seconds from 0 to 2073600. Set it in single-session mode or in the same patch that switches back to pool mode. Consult `settings.editable` for locks.
+- A request for `clear_pool_on_deactivate:true` requires pool mode (`single_session:false`). Dock rejects an explicit request to enable both flags before navigating to the card. With single-session mode already active, the clearing flag is locked. Dock rejects attempts to change it unless the patch switches back to pool mode.
+- Omitting `clear_pool_on_deactivate` preserves its current value when switching modes. To turn clearing off while switching from pool mode to one session, pass `clear_pool_on_deactivate:false` with `single_session:true`. Dock sets the flag before switching. When switching back to pool mode, Dock sets any requested clearing flag after unlocking it.
+- `busy_timeout` takes integer seconds from 0 to 2073600. Set it in single-session mode or in the same patch that switches back to pool mode. Consult `settings.editable` for locks.
 
 ## Address constructor
 
