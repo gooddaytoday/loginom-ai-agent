@@ -1,5 +1,6 @@
 """Exercise the normalized readback contract through oracle.py --actual."""
 
+from hashlib import sha256
 from itertools import combinations
 import json
 from pathlib import Path
@@ -10,8 +11,12 @@ import unittest
 
 
 HERE = Path(__file__).resolve().parent
-PROFILES = ("binary", "multiclass")
 STAGES = ("initial", "before_teach", "retrained", "reopened")
+# Synthetic readbacks for the groups described in discovery.md, in RowID order.
+PREDICTIONS = {
+    "binary": ("AAABBBAAA", "BBBAAAAAA"),
+    "multiclass": ("AAABBBCCC", "BBBAAACCC"),
+}
 SUMMARY = {
     "TotalSamples": 36, "TotalSelectedSamples": 36, "TrainSamples": 36,
     "TrainRMSError": 0.01, "TrainClsErrorPercentage": 0.0, "TrainAvgCE": 0.01,
@@ -21,39 +26,37 @@ SUMMARY = {
 
 
 class ReadbackTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.expected = json.loads((HERE / "expected.json").read_text(encoding="utf-8"))
-        manifest = HERE.parent / "fixtures" / "manifest.json"
-        cls.files = json.loads(manifest.read_text(encoding="utf-8"))["files"]
-
     def readback(self, profile):
-        reference = self.expected["profiles"][profile]
+        data_dir = HERE / "data"
+        if profile == "binary":
+            data_dir /= "binary"
+        digests = {name: sha256((data_dir / f"{name}.csv").read_bytes()).hexdigest()
+                   for name in ("train", "replace", "holdout")}
+        initial_labels, retrained_labels = PREDICTIONS[profile]
         runs = {}
         for stage in STAGES:
-            fit_stage = "initial" if stage in ("initial", "before_teach") else "retrained"
-            fit = reference["runs"][fit_stage]
+            original_model = stage in ("initial", "before_teach")
+            labels = initial_labels if original_model else retrained_labels
+            execution_id = f"execute-{stage}"
             runs[stage] = {
-                "fit_sha256": fit["fit_sha256"],
-                "train_rows": fit["train_rows"],
+                "fit_sha256": digests["train" if original_model else "replace"],
+                "train_rows": 36,
                 "node_id": "node-1",
-                "execution_id": f"execute-{stage}",
+                "execution_id": execution_id,
                 "mode": "apply",
                 "settings_applied": False,
                 "draft_discarded": True,
                 "training": {"status": "not_requested"},
                 "summary": {
-                    "execution_id": f"execute-{stage}",
-                    "values": {**SUMMARY, "TrainRMSError": 0.02 if stage in ("initial", "before_teach") else 0.01},
+                    "execution_id": execution_id,
+                    "values": {**SUMMARY, "TrainRMSError": 0.02 if original_model else 0.01},
                 },
-                "rows": [[row_id, label, 0.9] for row_id, label in fit["rows"]],
+                "rows_execution_id": execution_id,
+                "rows": [[row_id, label, 0.9] for row_id, label in enumerate(labels, start=101)],
             }
         for stage, event_index in (("initial", 10), ("before_teach", 30), ("retrained", 60)):
             runs[stage]["event_index"] = event_index
-        runs["before_teach"]["rows_execution_id"] = runs["before_teach"]["execution_id"]
-        runs["before_teach"]["source_replacement"] = {
-            "sha256": reference["runs"]["retrained"]["fit_sha256"], "event_index": 20,
-        }
+        runs["before_teach"]["source_replacement"] = {"sha256": digests["replace"], "event_index": 20}
         runs["retrained"]["retrain"] = [
             {"action": "deactivate", "node_id": "node-1", "verified": True, "event_index": 40},
             {"action": "teach", "node_id": "node-1", "status": "trained",
@@ -61,8 +64,10 @@ class ReadbackTest(unittest.TestCase):
         ]
         return {
             "profile": profile,
-            "columns": [*self.expected["columns"], {"name": "Posterior", "type": "real"}],
-            "holdout_sha256": self.files[reference["holdout"]["input"]]["sha256"],
+            "columns": [{"name": "RowID", "type": "integer"},
+                        {"name": "PredictedClass", "type": "string"},
+                        {"name": "Posterior", "type": "real"}],
+            "holdout_sha256": digests["holdout"],
             "runs": runs,
         }
 
@@ -82,7 +87,7 @@ class ReadbackTest(unittest.TestCase):
         self.assertIn(diagnostic, result.stderr)
 
     def test_accepts_stable_applies_with_retrain_and_reopen(self):
-        for profile in PROFILES:
+        for profile in PREDICTIONS:
             with self.subTest(profile=profile):
                 result = self.run_oracle(self.readback(profile))
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -136,16 +141,30 @@ class ReadbackTest(unittest.TestCase):
                     events[index]["event_index"] = value
                 self.assert_rejected(actual, "expected ordered source replacement, Apply, Deactivate and Teach")
 
-    def test_rejects_predictions_from_an_older_execution_before_teach(self):
-        for evidence in (None, "execute-initial"):
-            with self.subTest(evidence=evidence):
+    def test_requires_predictions_from_each_apply_execution(self):
+        for stage in STAGES:
+            for evidence in (None, "foreign-execution"):
+                with self.subTest(stage=stage, evidence=evidence):
+                    actual = self.readback("binary")
+                    run = actual["runs"][stage]
+                    if evidence is None:
+                        del run["rows_execution_id"]
+                    else:
+                        run["rows_execution_id"] = evidence
+                    self.assert_rejected(actual, f"{stage}: predictions belong to a different execution")
+
+        for previous, stage in (("initial", "before_teach"), ("before_teach", "retrained")):
+            with self.subTest(previous=previous, stage=stage):
                 actual = self.readback("binary")
-                before_teach = actual["runs"]["before_teach"]
-                if evidence is None:
-                    del before_teach["rows_execution_id"]
-                else:
-                    before_teach["rows_execution_id"] = evidence
-                self.assert_rejected(actual, "before_teach: predictions belong to a different execution")
+                runs = actual["runs"]
+                runs[stage]["rows_execution_id"] = runs[previous]["execution_id"]
+                self.assert_rejected(actual, f"{stage}: predictions belong to a different execution")
+
+    def test_rejects_warm_predictions_replayed_after_reopen(self):
+        actual = self.readback("binary")
+        runs = actual["runs"]
+        runs["reopened"]["rows_execution_id"] = runs["retrained"]["execution_id"]
+        self.assert_rejected(actual, "reopened: predictions belong to a different execution")
 
     def test_requires_each_apply_proof_without_model_id_substitutes(self):
         for stage in STAGES:
@@ -188,7 +207,8 @@ class ReadbackTest(unittest.TestCase):
             with self.subTest(old_stage=old_stage, stage=stage):
                 actual = self.readback("binary")
                 run = actual["runs"][stage]
-                run["execution_id"] = run["summary"]["execution_id"] = actual["runs"][old_stage]["execution_id"]
+                execution_id = actual["runs"][old_stage]["execution_id"]
+                run["execution_id"] = run["rows_execution_id"] = run["summary"]["execution_id"] = execution_id
                 self.assert_rejected(actual, "Apply reused an execution")
 
     def test_rejects_node_id_used_as_execution_id(self):
@@ -294,7 +314,7 @@ class ReadbackTest(unittest.TestCase):
 
     def test_preserves_frozen_sources_and_posterior_tolerance(self):
         actual = self.readback("binary")
-        actual["runs"]["reopened"]["rows"][0][2] += self.expected["posterior"]["reopen_atol"] / 2
+        actual["runs"]["reopened"]["rows"][0][2] += 5e-9
         result = self.run_oracle(actual)
         self.assertEqual(result.returncode, 0, result.stderr)
         actual["runs"]["retrained"]["fit_sha256"] = actual["runs"]["initial"]["fit_sha256"]

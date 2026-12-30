@@ -194,6 +194,8 @@ def check_readback(actual, expected, manifest):
                 f"{name}: invalid Summary values")
         for key in sample_counts:
             require(values[key] == reference["train_rows"], f"{name}: wrong Summary {key}")
+        require(run.get("rows_execution_id") == run["execution_id"],
+                f"{name}: predictions belong to a different execution")
         rows = run.get("rows")
         require(isinstance(rows, list) and len(rows) == len(reference["rows"]), f"{name}: wrong row count")
         for row, exact in zip(rows, reference["rows"]):
@@ -210,8 +212,6 @@ def check_readback(actual, expected, manifest):
     apply_ids = {run["execution_id"] for run in runs.values()}
     require(len(apply_ids) == len(runs), "Apply reused an execution")
 
-    require(before_teach.get("rows_execution_id") == before_teach["execution_id"],
-            "before_teach: predictions belong to a different execution")
     require(first["rows"] == before_teach["rows"], "predictions changed before Teach")
     require(first["summary"]["values"] == before_teach["summary"]["values"], "Summary changed before Teach")
 
