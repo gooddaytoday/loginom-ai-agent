@@ -264,13 +264,13 @@ test('extends one selection with Ctrl-click, marks both rows and moves focus', a
     [['Sub', true, true], [name, true, false]]);
 });
 
-for (const folderName of ['Sub', 'Отчёты #2']) test('enters only the exact child folder: ' + folderName, async () => {
-  const f = storageFixture();
+for (const [folderName, oneFile] of [['Sub', false], ['Отчёты #2', true]]) test(
+  'keeps native sorting across navigation to the exact child folder: ' + folderName, async () => {
+  const f = sortFixture('size', 'colSize', 'Size', 'DESC');
   const target = directory + '/' + folderName;
   Object.assign(f.folder.data, {FileName: folderName, FilePath: target + '/'});
   const child = f.render(f.folder);
   let opens = 0;
-  f.globals.MouseEvent = class { constructor(type) { this.type = type; } };
   child.dispatchEvent = event => {
     assert.equal(event.type, 'dblclick');
     opens++;
@@ -278,22 +278,33 @@ for (const folderName of ['Sub', 'Отчёты #2']) test('enters only the exact
     const button = f.addElement(f.bar, 'button', {tid: prefix + ';cnrNaviMode;b.s_Сервер>Файлы>test-user>inputs>' + folderName});
     f.addElement(button, 'span', {text: folderName, className: 'x-btn-inner-default-toolbar-small'});
     f.store.loadCount++;
-    for (const collection of [f.store.getData(), f.store.getData().getSource()]) {
-      collection.items.splice(0, collection.items.length, f.parent);
-    }
     f.parent.data.FilePath = directory + '/';
-    f.store.getCount = () => 1;
-    f.store.getTotalCount = () => 1;
+    f.item.data.FilePath = target + '/' + name;
+    const records = oneFile ? [f.parent, f.item] : [f.parent];
+    for (const collection of [f.store.getData(), f.store.getData().getSource()]) {
+      collection.items.splice(0, collection.items.length, ...records);
+    }
+    f.store.getCount = f.store.getTotalCount = () => records.length;
     for (const row of f.grid.children) row.style.display = 'none';
   };
   const denied = await f.run('navigate', {destination: f.item.data.FilePath});
   assert.equal(denied.status, 'NOT_APPLIED');
   await assert.rejects(() => f.run('navigate', {destination: '/common/' + folderName}), /outside the assigned/);
+  assert.equal((await f.run('sort', {column: 'size', direction: 'DESC'})).status, 'SUCCEEDED');
   const result = await f.run('navigate', {destination: target});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.directory, target);
   assert.equal(result.output.tab_tid, tabTid);
   assert.equal(opens, 1);
+  assert.deepEqual(result.output.columns, [{column: 'size', direction: 'DESC'}]);
+  const repeat = await f.run('sort', {directory: target, column: 'size', direction: 'DESC'});
+  assert.equal(repeat.status, 'SUCCEEDED');
+  assert.equal(repeat.effect_possible, false);
+  const sorted = await f.run('sort', {directory: target, column: 'size', direction: 'ASC'});
+  assert.equal(sorted.status, 'SUCCEEDED', JSON.stringify(sorted));
+  assert.deepEqual(sorted.output.sorters.at(-1), {property: 'Size', direction: 'ASC'});
+  assert.deepEqual(sorted.output.entries.map(entry => entry.name), oneFile ? ['..', name] : ['..']);
+  assert.equal(f.gestures(), 2);
 });
 
 function setupFilesOpen(f, {reuse = false} = {}) {
@@ -387,7 +398,7 @@ function holdTransition(f) {
 }
 
 test('opens a new Files tab without closing or rebinding the prepared scenario', async () => {
-  const f = storageFixture();
+  const f = sortFixture('name', 'colName', null, 'ASC');
   const {open} = setupFilesOpen(f);
   const scenarioRef = f.workspaceContext.studioWorkspace.metadata.workflowRef;
   const result = await open();
@@ -395,6 +406,11 @@ test('opens a new Files tab without closing or rebinding the prepared scenario',
   assert.equal(result.output.tab_tid, tabTid);
   assert.equal(f.tab.isConnected, true);
   assert.equal(f.workspaceContext.studioWorkspace.metadata.workflowRef, scenarioRef);
+  const inspected = await f.run('inspect', {directory: '/'});
+  assert.equal(inspected.status, 'SUCCEEDED', JSON.stringify(inspected));
+  assert.deepEqual(inspected.output.sorters, [{property: 'Type', direction: 'DESC'}, {property: null, direction: 'ASC'}]);
+  assert.deepEqual(inspected.output.columns, [{column: 'name', direction: null}]);
+  assert.equal(f.gestures(), 0);
 });
 
 test('reactivates the existing root Files tab from the prepared scenario', async () => {
@@ -1041,10 +1057,7 @@ for (const mode of ['offscreen target', 'recycled row', 'replaced model']) test(
   assert.equal(clicks, 1);
 });
 
-for (const [column, tid, property, first] of [
-  ['size', 'colSize', 'Size', 'DESC'], ['name', 'colName', null, 'ASC'],
-  ['checked', 'colCheck', 'Checked', 'DESC'],
-]) test('sorts ' + column + ' through the ExtJS header gesture', async () => {
+function sortFixture(column, tid, property, first) {
   const f = storageFixture();
   const smaller = {isModel: true, data: {...f.item.data, FileName: 'small.csv', FilePath: directory + '/small.csv', Size: 0}};
   f.item.data.Checked = column === 'checked';
@@ -1060,12 +1073,16 @@ for (const [column, tid, property, first] of [
   f.globals.MouseEvent = class { constructor(type, options) { Object.assign(this, {type}, options); } };
   let direction;
   const events = [];
+  let gestures = 0;
   let bareClicks = 0;
   f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
   f.store.getSorters = () => ({getRange: () => direction ? [
     {getProperty: () => 'Type', getDirection: () => 'DESC'},
     {getProperty: () => property, getId: () => property ?? 'FileName', getDirection: () => direction},
-  ] : []});
+  ] : [
+    {getProperty: () => 'Type', getDirection: () => 'DESC'},
+    {getProperty: () => null, getDirection: () => 'ASC'},
+  ]});
   label.click = () => { bareClicks++; };
   label.dispatchEvent = event => {
     assert.equal(event.bubbles && event.cancelable && !!event.view, true);
@@ -1073,23 +1090,144 @@ for (const [column, tid, property, first] of [
     events.push(event.type);
     if (event.type !== 'click') return;
     assert.deepEqual(events.splice(0), ['mousedown', 'mouseup', 'click']);
+    gestures++;
     header.classList.remove('x-column-header-sort-' + direction);
     direction = direction ? (direction === 'DESC' ? 'ASC' : 'DESC') : first;
     header.classList.add('x-column-header-sort-' + direction);
-    const smallerFirst = direction === smallerFirstDirection;
-    f.store.getRange().splice(2, 2, ...(smallerFirst ? [smaller, f.item] : [f.item, smaller]));
+    const records = f.store.getRange();
+    if (records.includes(smaller)) {
+      const smallerFirst = direction === smallerFirstDirection;
+      records.splice(2, 2, ...(smallerFirst ? [smaller, f.item] : [f.item, smaller]));
+    }
   };
+  return {...f, checkedPaths, smallerFirstDirection, header, label, gestures: () => gestures, bareClicks: () => bareClicks};
+}
+
+for (const [column, tid, property, first] of [
+  ['size', 'colSize', 'Size', 'DESC'], ['name', 'colName', null, 'ASC'],
+  ['checked', 'colCheck', 'Checked', 'DESC'], ['type', 'colFileType', 'FileType', 'ASC'],
+  ['path', 'colFilePath', 'FilePath', 'ASC'], ['modified', 'colLastChangeDate', 'Time', 'DESC'],
+  ['read_only', 'colReadOnly', 'ReadOnly', 'DESC'],
+]) test('sorts ' + column + ' through the ExtJS header gesture', async () => {
+  const f = sortFixture(column, tid, property, first);
   for (const direction of [first, first === 'ASC' ? 'DESC' : 'ASC', first]) {
     const result = await f.run('sort', {column});
-    assert.equal(bareClicks, 0);
+    assert.equal(f.bareClicks(), 0);
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.deepEqual(result.output.columns.find(header => header.column === column), {column, direction});
     assert.deepEqual(result.output.sorters.at(-1), {property, direction});
-    assert.deepEqual(result.output.entries.filter(entry => entry.checked).map(entry => entry.path), checkedPaths);
-    const smallerFirst = direction === smallerFirstDirection;
+    assert.deepEqual(result.output.entries.filter(entry => entry.checked).map(entry => entry.path), f.checkedPaths);
+    const smallerFirst = direction === f.smallerFirstDirection;
     assert.deepEqual(result.output.entries.filter(entry => entry.kind === 'file').map(entry => entry.size_bytes),
       smallerFirst ? [0, 27] : [27, 0]);
   }
+  assert.equal(f.gestures(), 3);
+});
+
+test('makes the default name order explicit once and repeats without a gesture', async () => {
+  const f = sortFixture('name', 'colName', null, 'ASC');
+  for (const effect of [true, false]) {
+    const result = await f.run('sort', {column: 'name', direction: 'ASC'});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.effect_possible, effect);
+    assert.deepEqual(result.output.columns, [{column: 'name', direction: 'ASC'}]);
+    assert.deepEqual(result.output.sorters, [{property: 'Type', direction: 'DESC'}, {property: null, direction: 'ASC'}]);
+    assert.equal(f.gestures(), 1);
+  }
+});
+
+test('waits for the first native size sort before advancing to the requested direction', async () => {
+  const f = sortFixture('size', 'colSize', 'Size', 'DESC');
+  f.selection.push(f.item);
+  f.position.record = f.item;
+  f.folder.data.Checked = true;
+  const getSorters = f.store.getSorters;
+  const baseline = getSorters().getRange();
+  let waited = false;
+  f.store.getSorters = () => f.gestures() === 1 && !waited ? {getRange: () => baseline} : getSorters();
+  f.page.waitForTimeout = () => {
+    if (f.gestures() === 2 && waited) return;
+    assert.equal(f.gestures(), 1);
+    assert.equal(waited, false);
+    waited = true;
+  };
+  const result = await f.run('sort', {column: 'size', direction: 'ASC'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(f.gestures(), 2);
+  assert.equal(waited, true);
+  assert.deepEqual(result.output.columns, [{column: 'size', direction: 'ASC'}]);
+  assert.deepEqual(result.output.sorters.at(-1), {property: 'Size', direction: 'ASC'});
+  assert.deepEqual(result.output.entries.map(entry => entry.name), ['..', 'Sub', 'small.csv', name]);
+  assert.deepEqual(result.output.entries.filter(entry => entry.selected).map(entry => entry.name), [name]);
+  assert.deepEqual(result.output.entries.filter(entry => entry.focused).map(entry => entry.name), [name]);
+  assert.deepEqual(result.output.entries.filter(entry => entry.checked).map(entry => entry.name), ['Sub']);
+});
+
+test('rejects invalid directions, mismatched arrows and hidden sort columns before a gesture', async () => {
+  const f = sortFixture('size', 'colSize', 'Size', 'DESC');
+  for (const direction of ['ascending', 'asc', null]) {
+    await assert.rejects(() => f.run('sort', {column: 'size', direction}), /Invalid parameters.*direction/);
+  }
+  await assert.rejects(() => f.run('inspect', {direction: 'ASC'}), /Direction is only supported by sort/);
+  f.header.classList.add('x-column-header-sort-DESC');
+  assert.equal((await f.run('sort', {column: 'size', direction: 'DESC'})).status, 'NOT_APPLIED');
+  f.header.style.display = 'none';
+  assert.equal((await f.run('sort', {column: 'size', direction: 'ASC'})).status, 'NOT_APPLIED');
+  assert.equal(f.gestures(), 0);
+});
+
+for (const [change, mutate] of [
+  ['a replacement store', f => { f.components.get(f.grid.id).getStore = () => ({...f.store}); }],
+  ['a new load', f => { f.store.loadCount++; }],
+  ['an incomplete model', f => { f.store.getTotalCount = () => 5; }],
+  ['a missing file', f => {
+    for (const collection of [f.store.getData(), f.store.getData().getSource()]) {
+      collection.items.splice(collection.items.findIndex(record => record.data.FileName === 'small.csv'), 1);
+    }
+    f.store.getCount = f.store.getTotalCount = () => 3;
+  }],
+  ['changed selection', f => { f.selection.push(f.item); }],
+  ['changed marks', f => { f.item.data.Checked = true; }],
+  ['a hidden header', f => { f.header.style.display = 'none'; }],
+]) test('does not advance an exact sort after ' + change, async () => {
+  const f = sortFixture('size', 'colSize', 'Size', 'DESC');
+  const dispatch = f.label.dispatchEvent;
+  f.label.dispatchEvent = event => {
+    dispatch(event);
+    if (event.type === 'click') mutate(f);
+  };
+  const result = await f.run('sort', {column: 'size', direction: 'ASC'});
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.error.code, 'STORAGE_BROWSE_UNCONFIRMED');
+  assert.equal(f.gestures(), 1);
+});
+
+test('recovery cannot advance an exact sort after the first direction was unconfirmed', async () => {
+  const f = sortFixture('size', 'colSize', 'Size', 'DESC');
+  const getSorters = f.store.getSorters;
+  const baseline = getSorters().getRange();
+  f.store.getSorters = () => ({getRange: () => baseline});
+  const result = await f.run('sort', {column: 'size', direction: 'ASC'});
+  const recover = await observeRecovery(f, result, tabTid);
+  f.store.getSorters = getSorters;
+  await assert.rejects(() => recover('recover-intermediate-sort'), /does not prove/);
+  await assert.rejects(() => f.run('sort', {column: 'size', direction: 'ASC'}), /pending Dock operation/);
+  assert.equal(f.gestures(), 1);
+});
+
+test('recovery reads late confirmation of a single sort gesture', async () => {
+  const f = sortFixture('size', 'colSize', 'Size', 'DESC');
+  const getSorters = f.store.getSorters;
+  f.store.getSorters = () => ({getRange: () => [{getProperty: () => 'Size', getDirection: () => 'ASC'}]});
+  const result = await f.run('sort', {column: 'size', direction: 'DESC'});
+  const recover = await observeRecovery(f, result, tabTid);
+  f.store.getSorters = getSorters;
+  const recovered = await recover('recover-final-sort');
+  assert.equal(recovered.status, 'SUCCEEDED');
+  assert.equal(recovered.operation_id, result.operation_id);
+  assert.deepEqual(recovered.output.sorters.at(-1), {property: 'Size', direction: 'DESC'});
+  assert.equal(f.runtime.hasUnsettledWork(), false);
+  assert.equal(f.gestures(), 1);
 });
 
 for (const [label, args, late] of [
