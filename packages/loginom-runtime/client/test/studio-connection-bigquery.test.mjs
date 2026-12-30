@@ -30,7 +30,8 @@ test('Dock refuses a CA reset combined with enabling system trust before a brows
 
 function bigQueryFixture({ systemTrust = false, reject = false, active = false, delayed = false, boundProject = false,
   derived = false, consumer = false, unlinked = false, empty = false, replaceable = false, deleteReference = false,
-  orphaned = false, importWorkflow = false, exportMapping, originMarker, paletteRoute = false } = {}) {
+  orphaned = false, importWorkflow = false, exportMapping, originMarker, paletteRoute = false,
+  sourceStatus = empty ? 0 : 2, sourceRunning = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const prefix = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
@@ -83,10 +84,10 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
     Group: 'BigQuery', IconCls: 'bg-vendor-icon-bigqueryodbcunidacdbconnection', ConnectionStatus: active ? 1 : 0,
     GeneratedTitle: true,
   };
-  const nodeData = { Vendor: { Guid: request.connection_id } };
+  const nodeData = { Vendor: { Guid: request.connection_id }, Status: sourceStatus };
   class ConnectionReference {}
   const derivedNode = Object.assign(deleteReference || originMarker === 'reference' ? new ConnectionReference() : {},
-    { FGuid: derivedId, FCell: {}, data: nodeData, FIconCls: data.IconCls, GetData: () => nodeData });
+    { FGuid: derivedId, FCell: {}, data: nodeData, FIconCls: data.IconCls, FRunning: sourceRunning, GetData: () => nodeData });
   const consumerNode = { FGuid: consumerId, FCell: {}, data: {},
     FIconCls: consumer === 'export' ? 'bg-vendor-icon-dbexport' : 'bg-vendor-icon-dbimport' };
   const record = { data };
@@ -158,7 +159,7 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
       const missing = !links.length || orphaned;
       Object.assign(native(connection), { disabled: true, readOnly: true,
         getValue: () => missing ? consumer === 'export' ? 'Нет подключения к базе данных' : ''
-          : importWorkflow ? 'Не активировано' : saved.project });
+          : empty ? 'Не активировано' : saved.project });
       const activate = add(importer, base + ';btnConnect', 'Подключить', () => assert.fail('Unexpected connection'));
       if (missing && consumer !== 'export') {
         native(activate).disabled = true;
@@ -578,6 +579,7 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
       };
     }
     globals.bg.IBGVendorInfo = {};
+    globals.bg.TBGModelNodeStatus = { mnsNotInitialized: 0, mnsInactive: 2, mnsActive: 4 };
     globals.safeCast = value => value;
     if (derived) {
       globals.bg.app.ModelForm.prototype.OnResetConfiguration = async function () {
@@ -771,7 +773,7 @@ test('import previews SQL mode on its linked BigQuery input and discards the wiz
 });
 
 test('import explicitly applies the synthetic SQL and ignore-errors flag, then reopens the same linked node', async () => {
-  const f = bigQueryFixture({ consumer: 'import', importWorkflow: true });
+  const f = bigQueryFixture({ consumer: 'import', importWorkflow: true, empty: true });
   const result = await f.run({ action: 'apply_import', node_id: consumerId, consumer: 'import',
     import_query: 'SELECT 1', import_ignore_errors: true });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify({ result, writes: f.writes }));
@@ -793,6 +795,42 @@ test('import explicitly applies the synthetic SQL and ignore-errors flag, then r
     import_query: 'SELECT 1', import_ignore_errors: false });
   assert.equal(updated.output.consumer_state.ignore_errors.value, false);
   assert.deepEqual(f.writes, ['sql-draft', 'ignore-draft', 'apply-import', 'ignore-draft', 'apply-import']);
+});
+
+test('import applies SQL and rereads it when the linked inactive BigQuery displays its configured address', async () => {
+  const f = bigQueryFixture({ consumer: 'import', importWorkflow: true });
+  const result = await f.run({ action: 'apply_import', node_id: consumerId, consumer: 'import',
+    import_query: 'SELECT 1', import_ignore_errors: true });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.consumer_state.import_mode, 'sql');
+  assert.equal(result.output.consumer_state.query_verified, true);
+  assert.equal(result.output.consumer_state.ignore_errors.value, true);
+  assert.equal(result.output.consumer_state.source_node_id, derivedId);
+  assert.equal(result.output.consumer_state.link_id, 'link-1');
+  assert.equal(result.output.package_saved, false);
+  assert.equal(f.openings(), 2);
+  assert.deepEqual(f.writes, ['sql-draft', 'ignore-draft', 'apply-import']);
+  assert.doesNotMatch(JSON.stringify([result, f.journal]), /demo-project|SELECT 1/);
+});
+
+test('import refuses to change settings until the linked BigQuery is confirmed inactive', async () => {
+  for (const [options, code, connection_id] of [
+    [{ sourceStatus: 4, empty: true }, 'BIGQUERY_INACTIVE_IMPORT_REQUIRED'],
+    [{ sourceRunning: true }, 'BIGQUERY_ACTIVE_CONNECTION'],
+    [{ sourceStatus: null }, 'BIGQUERY_INACTIVE_IMPORT_REQUIRED'],
+    [{ unlinked: true }, 'BIGQUERY_CONSUMER_SOURCE_MISMATCH'],
+    [{ orphaned: true }, 'BIGQUERY_CONSUMER_SOURCE_MISMATCH'],
+    [{}, 'BIGQUERY_CONSUMER_SOURCE_MISMATCH', sqliteConnectionId],
+  ]) {
+    const f = bigQueryFixture({ consumer: 'import', importWorkflow: true, ...options });
+    const result = await f.run({ action: 'apply_import', node_id: consumerId, consumer: 'import',
+      import_query: 'SELECT 1', import_ignore_errors: true, connection_id: connection_id ?? request.connection_id });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, code);
+    assert.equal(result.effect_possible, false);
+    assert.equal(f.openings(), 0);
+    assert.deepEqual(f.writes, []);
+  }
 });
 
 test('import rejects arbitrary SQL or a synthetic query passed to inspection before opening the wizard', async () => {

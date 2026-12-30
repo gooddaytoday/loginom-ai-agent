@@ -47,8 +47,6 @@ export function bigQueryConsumerControl(task, ui, selector, isolated, shell, bas
   const availability = name => !control(name) ? 'hidden' : enabled(name) ? 'available' : 'disabled';
   const connection = component('edtConnection');
   const address = connection?.getValue?.();
-  const inactive = address === 'Не активировано';
-  if (action === 'apply_import' && !inactive) throw Error('BIGQUERY_INACTIVE_IMPORT_REQUIRED');
   const queryPanel = consumer === 'import' && control('cmpQueryCM');
   const editorElement = action === 'apply_import' && queryPanel &&
     ui.one(ui.all('.CodeMirror', queryPanel), 'BigQuery query editor');
@@ -100,7 +98,7 @@ export function bigQueryConsumerControl(task, ui, selector, isolated, shell, bas
   const result = {
     missing_source: missing,
     activation_available: enabled('btnConnect'),
-    ...(expected_project === undefined ? {} : { matches_expected_project: !inactive && address === expected_project }),
+    ...(expected_project === undefined ? {} : { matches_expected_project: address !== 'Не активировано' && address === expected_project }),
   };
   if (consumer === 'import') {
     const table = value('rbTable'), sql = value('rbSQL');

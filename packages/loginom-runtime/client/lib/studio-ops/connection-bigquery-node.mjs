@@ -18,6 +18,8 @@ export async function bigQueryBindingId(source, guid, expected, kind) {
 
 export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindingId) {
   const { action, node_id, connection_id, consumer, missing_source, sqlite_connection_id, origin_marker } = task.parameters;
+  const applyImport = action === 'apply_import';
+  const applying = applyImport || action === 'apply_export';
   const original = ui.requireSession();
   const diagram = original.model.FDiagram;
   const rootTid = original.prefix + ';WizrdMCF';
@@ -32,18 +34,28 @@ export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindin
         link.FTargetPort?.parent?.FGuid, link.FTargetPort?.FGuid]).sort(),
     ]);
   };
-  let target, baseline, consumerLink, consumerEdge, reset;
+  let target, baseline, consumerLink, consumerEdge, consumerSource, reset;
   const portOn = (port, node, direction) => port?.parent === node && port.FCell?.parent === node.FCell &&
     port.FType === direction;
+  const importSourceInactive = async source => {
+    const statuses = globalThis.bg.TBGModelNodeStatus;
+    const status = await source?.data?.Status;
+    return Number.isInteger(status) && (status === statuses?.mnsInactive || status === statuses?.mnsNotInitialized) &&
+      source.FRunning === false && source.FStatus !== 1;
+  };
 
   return async (command, arg) => {
     const session = ui.requireSession({ allowNested: true });
     const { active, workflow, model, app } = session;
     if (command === 'consumerGraphStable') {
+      if (applyImport && !await importSourceInactive(consumerSource)) return false;
       const source = consumerEdge?.FSourcePort?.parent;
       return Boolean(consumerEdge && baseline === graphStamp() && diagram.FLinks.FCollection.includes(consumerEdge) &&
         diagram.FNodes.FCollection.includes(target) && consumerEdge.FTargetPort.parent === target &&
         diagram.FNodes.FCollection.includes(source) && !source.FRunning && source.FStatus !== 1 &&
+        (!applyImport || source === consumerSource && source.FIconCls === icon &&
+          portOn(consumerEdge.FSourcePort, source, 1) && consumerEdge.FSourcePort.FSubType === 6 &&
+          portOn(consumerEdge.FTargetPort, target, 0) && consumerEdge.FTargetPort.FSubType === 6) &&
         consumerEdge.FCell?.source === consumerEdge.FSourcePort.FCell && consumerEdge.FCell?.target === consumerEdge.FTargetPort.FCell);
     }
     if (active !== workflow) {
@@ -79,7 +91,7 @@ export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindin
         const provider = sqlite_connection_id ? 'bg-vendor-icon-sqliteunidacdbconnection' : icon;
         const expectedSource = sqlite_connection_id ?? connection_id;
         if (connected && source.FIconCls !== provider) throw Error('BIGQUERY_WRONG_PROVIDER');
-        if (['apply_import', 'apply_export'].includes(action) && (source?.FRunning || source?.FStatus === 1))
+        if (applying && (source?.FRunning || source?.FStatus === 1))
           throw Error('BIGQUERY_ACTIVE_CONNECTION');
         const id = connected && await bindingId(source, guid, expectedSource);
         const drawing = ownedSource && state.graph.view.getState(edge.FSourcePort.FCell)?.shape?.node;
@@ -89,9 +101,12 @@ export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindin
           throw Error('BIGQUERY_CONSUMER_SOURCE_MISMATCH');
         const sourceId = ownedSource && guid(source.FGuid);
         if (edge && (!sourceId || typeof edge.FGuid !== 'string')) throw Error('BIGQUERY_CONSUMER_SOURCE_MISMATCH');
-        if (['apply_import', 'apply_export'].includes(action) && consumerEdge && consumerEdge !== edge)
+        if (applying && consumerEdge && (consumerEdge !== edge || applyImport && consumerSource !== source))
           throw Error('BIGQUERY_CONSUMER_SOURCE_MISMATCH');
+        if (applyImport && !await importSourceInactive(source))
+          throw Error('BIGQUERY_INACTIVE_IMPORT_REQUIRED');
         consumerEdge = edge;
+        consumerSource = source;
         consumerLink = edge ? { source_node_id: sourceId, link_id: edge.FGuid } : {};
       } else {
         if (node.FIconCls !== icon) throw Error('BIGQUERY_WRONG_PROVIDER');
