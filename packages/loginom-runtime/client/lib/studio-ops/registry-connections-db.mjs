@@ -10,6 +10,7 @@ import {connectionPostgresManageOp} from './connection-postgres-manage.mjs';
 import {connectionWarehouseManageOp} from './connection-warehouse-manage.mjs';
 import {connectionWarehouseOp} from './connection-warehouse.mjs';
 import {connectionClickHouseOp} from './connection-clickhouse.mjs';
+import {connectionFirebirdOp} from './connection-firebird.mjs';
 
 export const CONNECTIONS_DB_STUDIO_OPS = Object.freeze([
   connectionCardOp,
@@ -24,4 +25,5 @@ export const CONNECTIONS_DB_STUDIO_OPS = Object.freeze([
   connectionWarehouseManageOp,
   connectionWarehouseOp,
   connectionClickHouseOp,
+  connectionFirebirdOp,
 ]);
