@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
+
+const menuTid = 'MF;MainMenuForm';
+const canvasTid = 'MF;TF-1;ModelForm;cmpDiagram';
+const tabTid = 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';
+
+function graphFixture(options = {}) {
+  const f = createStudioFixture({tabTid, ...options});
+  const body = f.document.body;
+  const form = f.addElement(body, 'div', {tid: 'MF;TF-1;ModelForm'});
+  const canvas = f.addElement(form, 'div', {tid: canvasTid});
+  const nodes = [];
+  const labels = new Map();
+  const events = [];
+  const model = f.controller.FController;
+  model.FView.el.dom = form;
+  model.FDiagram = {
+    FNodes: {FCollection: nodes},
+    FmxGraph: {container: canvas, view: {getState: cell => labels.get(cell)}},
+  };
+  const button = f.addElement(body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnPackagesMenu', ext: {}});
+  button.rect = {x: 300, y: 20, width: 120, height: 28};
+  const addControl = (root, name, disabled) => {
+    const control = f.addElement(root, 'button', {
+      tid: menuTid + ';' + name,
+      ext: {isDisabled: () => disabled},
+    });
+    control.click = () => assert.fail('Unexpected click on ' + name);
+    return control;
+  };
+  const openMenu = () => {
+    const menu = f.addElement(body, 'div', {tid: menuTid, className: 'x-menu', ext: {
+      hide() {
+        events.push('close menu');
+        menu.remove();
+      },
+    }});
+    addControl(menu, 'btnSavePackage', options.readOnly === true);
+    addControl(menu, 'btnSaveAsPackage', false);
+    return menu;
+  };
+  button.click = () => {
+    events.push('open menu');
+    return openMenu();
+  };
+  const addLabel = (label, {hidden = false, delayed = false} = {}) => {
+    const cell = {};
+    nodes.push({FLabel: {FRawValue: label, FCell: cell}});
+    const render = () => {
+      const drawing = f.addElement(canvas, 'g', {tid: 'MF;TF-1;Graph;' + label + ';Label;Label', text: label});
+      if (hidden) drawing.style.visibility = 'hidden';
+      labels.set(cell, {text: {node: drawing}});
+    };
+    if (!delayed) render();
+    return render;
+  };
+  const page = {
+    ...f.page,
+    evaluate: code => runInNewContext(code, {...f.globals, setTimeout}),
+  };
+  const runtime = createActionRuntime({
+    ...f.workspaceContext,
+    pinned: {actions: new Map(), selectors: new Map()},
+    execute: code => runInNewContext(code)(page),
+  });
+  const run = async (parameters = {}) => {
+    const operation = findStudioOp('dock_collaboration_graph_check');
+    assert.ok(operation, 'Dock must publish the collaboration graph check');
+    return runtime.runStudioOp(operation, {
+      document_id: 'doc-1', workflow_id: 'wf-1', operation_id: 'graph-check', ...parameters,
+    }).catch(error => runtime.requestFailure(error));
+  };
+  return {...f, body, canvas, button, events, addLabel, openMenu, run};
+}
+
+test('reads the active saved reader graph and both native menu states without clicking either write control', async () => {
+  const f = graphFixture({packagePath: '/team/flow.lgp', readOnly: true});
+  f.addLabel('Input data');
+  f.addLabel('Hidden', {hidden: true});
+  f.addElement(f.body, 'g', {tid: 'MF;TF-2;Graph;Foreign;Label;Label', text: 'Foreign'});
+  const result = await f.run();
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(result.output, {
+    document_id: 'doc-1', workflow_id: 'wf-1', active_tab_tid: tabTid, canvas_tid: canvasTid,
+    package_ref: {path: '/team/flow.lgp', persisted: true, read_only: true},
+    save_enabled: false, save_as_enabled: true, labels: ['Input data'], label_count: 1,
+    read_only_warning: null, comparison: null, package_saved: false,
+  });
+  assert.deepEqual(f.events, ['open menu', 'close menu']);
+});
+
+test('compares labels by multiplicity in any order and returns missing and extra copies as data', async () => {
+  const f = graphFixture({packagePath: '/team/flow.lgp'});
+  for (const label of ['B', 'A', 'B']) f.addLabel(label);
+
+  const same = await f.run({expected_labels: ['B', 'B', 'A']});
+  assert.equal(same.status, 'SUCCEEDED', same.error?.message);
+  assert.deepEqual(same.output.comparison, {matches: true, missing_labels: [], extra_labels: []});
+
+  const different = await f.run({operation_id: 'graph-check-2', expected_labels: ['A', 'A', 'B', 'C', 'C']});
+  assert.equal(different.status, 'SUCCEEDED', different.error?.message);
+  assert.deepEqual(different.output.comparison, {matches: false, missing_labels: ['A', 'C', 'C'], extra_labels: ['B']});
+
+  const empty = await f.run({operation_id: 'graph-check-3', expected_labels: []});
+  assert.equal(empty.status, 'SUCCEEDED', empty.error?.message);
+  assert.deepEqual(empty.output.comparison, {matches: false, missing_labels: [], extra_labels: ['A', 'B', 'B']});
+});
+
+test('waits for native labels to render after its menu closes and accepts a ready empty draft', async () => {
+  const f = graphFixture();
+  const render = f.addLabel('Late label', {delayed: true});
+  const click = f.button.click;
+  f.button.click = () => {
+    const menu = click();
+    const component = f.components.get(menu.id);
+    const hide = component.hide;
+    component.hide = () => {
+      hide();
+      setTimeout(render, 140);
+    };
+  };
+
+  const delayed = await f.run({expected_labels: ['Late label']});
+  assert.equal(delayed.status, 'SUCCEEDED', delayed.error?.message);
+  assert.deepEqual(delayed.output.labels, ['Late label']);
+  assert.equal(delayed.output.comparison.matches, true);
+
+  const draft = graphFixture();
+  const empty = await draft.run({expected_labels: []});
+  assert.equal(empty.status, 'SUCCEEDED', empty.error?.message);
+  assert.deepEqual(empty.output.package_ref, {path: null, persisted: false, read_only: false});
+  assert.equal(empty.output.label_count, 0);
+  assert.deepEqual(empty.output.comparison, {matches: true, missing_labels: [], extra_labels: []});
+});
+
+test('reports only a visible read-only warning for the exact package path from the toast root', async () => {
+  const path = '/team/flow.lgp';
+  const f = graphFixture({packagePath: path, readOnly: true});
+  const message = file => 'Пакет "' + file + '" открыт только на чтение, потому что он уже открыт другим пользователем, либо к файлу есть доступ только на чтение. Сохранение возможно только под другим именем.';
+  const toast = (id, file) => f.addElement(f.body, 'div', {
+    tid: id, text: 'Предупреждение\n' + message(file), className: 'x-window bg-notify-msg-color-warning',
+    ext: {$className: 'Ext.window.Toast'},
+  });
+  toast('toast', '/other/flow.lgp');
+  const matching = toast('toast-2', path);
+  f.addElement(matching, 'div', {tid: 'toast-2;cnt;cnt;cmp'});
+  const first = await f.run();
+  assert.equal(first.status, 'SUCCEEDED', first.error?.message);
+  assert.equal(first.output.read_only_warning, message(path));
+  assert.equal(matching.isConnected, true);
+
+  matching.style.display = 'none';
+  const second = await f.run({operation_id: 'after-toast'});
+  assert.equal(second.status, 'SUCCEEDED', second.error?.message);
+  assert.equal(second.output.read_only_warning, null);
+});
+
+test('refuses a tab change observed while the Packages menu opens and closes its own menu', async () => {
+  const f = graphFixture({packagePath: '/team/flow.lgp'});
+  f.addLabel('Original');
+  const workspace = f.main.Items.Workspace;
+  const click = f.button.click;
+  const foreignTab = f.addElement(f.body, 'div', {tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2', className: 'x-tab'});
+  f.button.click = () => {
+    f.tab.classList.remove('x-tab-active');
+    foreignTab.classList.add('x-tab-active');
+    workspace.getActiveTab = () => ({tab: {el: {dom: foreignTab}}});
+    setTimeout(() => {
+      foreignTab.classList.remove('x-tab-active');
+      f.tab.classList.add('x-tab-active');
+      workspace.getActiveTab = () => f.card;
+      click();
+    }, 140);
+  };
+
+  const result = await f.run();
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'COLLABORATION_GRAPH_TARGET_CHANGED');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(result.output, {});
+  assert.deepEqual(f.events, ['open menu', 'close menu']);
+});
+
+test('rejects invalid input and a different prepared workflow before touching Studio', async () => {
+  const f = graphFixture();
+  const invalid = await f.run({expected_labels: ['A', 1]});
+  assert.equal(invalid.error.code, 'REQUEST_REJECTED');
+  assert.match(invalid.error.message, /expected_labels/);
+  const wrongWorkflow = await f.run({workflow_id: 'wf-other'});
+  assert.equal(wrongWorkflow.error.code, 'REQUEST_REJECTED');
+  assert.match(wrongWorkflow.error.message, /Prepare the intended Studio 7\.4\.2 scenario/);
+  assert.deepEqual(f.events, []);
+});
+
+test('refuses a pre-existing dialog or Packages menu without interacting with it', async () => {
+  const f = graphFixture();
+  const dialog = f.showErrorDialog();
+  const blocked = await f.run();
+  assert.equal(blocked.status, 'NOT_APPLIED');
+  assert.equal(blocked.error.code, 'COLLABORATION_GRAPH_UI_BLOCKED');
+  assert.equal(dialog.isConnected, true);
+
+  dialog.remove();
+  const menu = f.openMenu();
+  const preExisting = await f.run({operation_id: 'menu-blocked'});
+  assert.equal(preExisting.status, 'NOT_APPLIED');
+  assert.equal(preExisting.error.code, 'COLLABORATION_GRAPH_UI_BLOCKED');
+  assert.equal(menu.isConnected, true);
+  assert.deepEqual(f.events, []);
+});
+
+test('allows a new observation after the Packages button fails to open a menu', async () => {
+  const f = graphFixture();
+  const click = f.button.click;
+  f.button.click = () => f.events.push('attempt to open menu');
+  const absent = await f.run();
+  assert.equal(absent.status, 'NOT_APPLIED');
+  assert.equal(absent.error.code, 'COLLABORATION_GRAPH_MENU_UNAVAILABLE');
+  assert.equal(absent.cleanup_complete, true);
+  assert.equal(absent.effect_possible, false);
+
+  f.button.click = click;
+  const next = await f.run({operation_id: 'menu-available'});
+  assert.equal(next.status, 'SUCCEEDED', next.error?.message);
+  assert.deepEqual(f.events, ['attempt to open menu', 'open menu', 'close menu']);
+});
+
+test('waits for the original canvas to become visible again after the owned menu closes', async () => {
+  const f = graphFixture();
+  f.addLabel('Original');
+  const click = f.button.click;
+  f.button.click = () => {
+    const menu = click();
+    f.canvas.style.visibility = 'hidden';
+    const component = f.components.get(menu.id);
+    const hide = component.hide;
+    component.hide = () => {
+      hide();
+      setTimeout(() => { f.canvas.style.visibility = ''; }, 120);
+    };
+  };
+  const result = await f.run();
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.labels, ['Original']);
+  assert.deepEqual(f.events, ['open menu', 'close menu']);
+});
