@@ -75,3 +75,55 @@ test('omitted ceiling keeps existing save behavior', async () => {
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(page.storage.has(parameters.path), true);
 });
+
+for (const timing of ['unchanged', 'after-preflight', 'before-overwrite']) test('quit Save is bound to the native package: ' + timing, async () => {
+  const page = linkPage();
+  page.packagePath = parameters.path;
+  await page.execute('async () => ({})');
+  const tab = { classList: { contains: name => name === 'x-tab-active' } };
+  const document = { ...page.dom, querySelectorAll: selector => {
+    if (selector.includes(page.tabTid)) return [tab];
+    if (selector.includes(';ModelForm;cmpDiagram')) return [page.model.FDiagram.FmxGraph.container];
+    if (selector.includes(';cnrNaviMode;b.s_')) return [{}, {}, {}];
+    return [];
+  } };
+  const original = new page.app.PackageTreeNode();
+  page.context.document = document;
+  page.context.__loginomDockPreparationV1 = { document, id: 'quit-document', receipts: new Map(),
+    packageStateIdentity: { id: 1, node: original } };
+  const workspace = page.app.Application.FInstance.FMainForm.Items.Workspace;
+  const getActiveTab = workspace.getActiveTab;
+  let activePackage = original;
+  workspace.getActiveTab = () => {
+    const tab = getActiveTab();
+    tab.Controller.Node.data.node.ParentNode = activePackage;
+    return tab;
+  };
+  const persisted = { nodes: [], edges: [] };
+  if (timing === 'before-overwrite') {
+    page.storage.set(parameters.path, persisted);
+    const click = page.click.bind(page);
+    page.click = async item => {
+      await click(item);
+      if (item.symbol === 'file_dialog.confirm') activePackage = new page.app.PackageTreeNode();
+    };
+  }
+  const engine = runtime(page, { onRecord: async row => {
+    if (timing === 'after-preflight' && row.phase === 'prepared') activePackage = new page.app.PackageTreeNode();
+  } });
+  const result = await engine.run('package.save_checkpoint', { ...parameters, conflict_policy: 'replace' }, {
+    quitPackage: { documentId: 'quit-document', packageId: 1, path: parameters.path },
+  });
+  if (timing === 'after-preflight') {
+    assert.equal(result.effect_possible, false);
+    assert.equal(page.storage.size, 0);
+    assert.equal(page.dialog, null);
+  } else if (timing === 'before-overwrite') {
+    assert.ok(result.trace.some(event => event.event === 'save_conflict_observed'));
+    assert.notEqual(result.status, 'SUCCEEDED');
+    assert.deepEqual(page.storage.get(parameters.path), persisted);
+  } else {
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.ok(page.storage.has(parameters.path));
+  }
+});

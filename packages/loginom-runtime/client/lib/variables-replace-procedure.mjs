@@ -66,11 +66,19 @@ export async function configureVariablesReplace(page,task,readNode=readPreparedN
    }
    if(input){const inputs=[...e.querySelectorAll('input,textarea')].filter(visible);need(inputs.length===1,'unique input');e=inputs[0];}
    const box=e.getBoundingClientRect(),x=box.x+box.width/2,y=box.y+box.height/2,hit=document.elementFromPoint(x,y);
-   need(visible(e)&&box.width>0&&box.height>0&&!e.disabled&&!e.closest('.x-item-disabled')&&x>=0&&y>=0&&x<innerWidth&&y<innerHeight&&(hit===e||e.contains(hit)),'enabled hit target');return {x,y};
+   const ok=visible(e)&&box.width>0&&box.height>0&&!e.disabled&&!e.closest('.x-item-disabled')&&x>=0&&y>=0&&x<innerWidth&&y<innerHeight&&(hit===e||e.contains(hit));
+   // Name what is under the point (diagnostics only; the retry keys on the prefix).
+   const under=ok?'':hit?hit.closest('[data-tid]')?.getAttribute('data-tid')??hit.tagName+'.'+String(hit.className?.baseVal??hit.className):'nothing';
+   need(ok,'enabled hit target '+tid+' under '+under.slice(0,80));return {x,y};
   },{tid,grid,row,dialog,input,root,base,origin:task.origin,build:task.build});
  };
- const click=async(tid,options={},double=false)=>{lastAction=tid;await owned();await reveal(page,tid,locate,remaining());const p=await inspect(tid,options);effect=true;await page.mouse.click(p.x,p.y,{clickCount:double?2:1});};
- const fill=async(tid,text,options={})=>{lastAction=tid;await inspect(tid,{...options,input:true});const input=at(tid).locator('input:visible,textarea:visible');need(await input.count()===1,'unique input');effect=true;await input.fill(text,{timeout:remaining()});await input.press('Tab',{timeout:remaining()});};
+ // A transient overlay (floating buttons, tooltip) may cover a control: wait for it before the gesture only; never after.
+ const point=async(tid,options)=>{
+  const ceiling=Math.min(task.deadline,Date.now()+15000);
+  for(;;){try{return await inspect(tid,options);}catch(error){if(!error.message.includes('enabled hit target '+tid)||Date.now()+100>=ceiling)throw error;await page.waitForTimeout(100);}}
+ };
+ const click=async(tid,options={},double=false)=>{lastAction=tid;await owned();await reveal(page,tid,locate,remaining());const p=await point(tid,options);effect=true;await page.mouse.click(p.x,p.y,{clickCount:double?2:1});};
+ const fill=async(tid,text,options={})=>{lastAction=tid;await point(tid,{...options,input:true});const input=at(tid).locator('input:visible,textarea:visible');need(await input.count()===1,'unique input');effect=true;await input.fill(text,{timeout:remaining()});await input.press('Tab',{timeout:remaining()});};
  const mode=task.mode??'exact';
  const normalize=r=>({variable:{kind:'input_variable',name:r.selected},type:r.input_fields.find(f=>f.name===r.selected).type,pairs:r.pairs.filter(p=>p.collection_id!==1).map(p=>({from:p.from.value,to:p.to.value})),...(r.pairs.some(p=>p.collection_id===1)?{regex_pairs:r.pairs.filter(p=>p.collection_id===1).map(p=>({pattern:p.from.value,replacement:p.to.value}))}:{}),other:r.other.mode,
   ...(r.input_fields.find(f=>f.name===r.selected).type==='string'?{case_sensitive:r.case_sensitive}:['integer','real'].includes(r.input_fields.find(f=>f.name===r.selected).type)?{precision:r.precision}:{})});
@@ -86,7 +94,8 @@ export async function configureVariablesReplace(page,task,readNode=readPreparedN
   const saved=[];
   for(const f of fields.filter(f=>f.mode==='manual'))saved.push(normalize(await select(f.name)));
   need(!task.new_node||saved.length===0,'new node has unexpected saved rules');
-  for(const r of saved)need(['integer','real','string','boolean'].includes(r.type)&&(mode==='exact'?r.other==='keep'&&!r.regex_pairs&&(r.type==='string'?r.case_sensitive===true:['integer','real'].includes(r.type)?r.precision===0:true):['keep','null'].includes(r.other)&&(!r.regex_pairs||r.type==='string'&&r.pairs.length===0))&&new Set(r.pairs.map(p=>JSON.stringify(r.type==='string'&&!r.case_sensitive&&typeof p.from==='string'?p.from.toLowerCase():p.from))).size===r.pairs.length,'unsupported or duplicate saved rules');
+  // Saved settings belong to the node, not to this request's mode: requested rules are validated by mode, unlisted ones are only preserved.
+  for(const r of saved)need(['integer','real','string','boolean'].includes(r.type)&&['keep','null'].includes(r.other)&&(!r.regex_pairs||r.type==='string'&&r.pairs.length===0)&&new Set(r.pairs.map(p=>JSON.stringify(r.type==='string'&&!r.case_sensitive&&typeof p.from==='string'?p.from.toLowerCase():p.from))).size===r.pairs.length,'unsupported or duplicate saved rules');
   const effective=[...saved.map(r=>requested.find(p=>p.variable.name===r.variable.name)??r),...requested.filter(r=>!saved.some(s=>s.variable.name===r.variable.name))];
   for(const r of requested){
    phase='rules_'+r.variable.name;let state=await select(r.variable.name),field=state.input_fields.find(f=>f.name===r.variable.name);

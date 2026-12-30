@@ -10,6 +10,13 @@ export function supernodeConfigurationReadback({node,phases,operation_id}){
  need(c?.verified===true&&c.inventory_complete===true&&['tabular_boundary','variable_boundary'].includes(c.mode)
   &&['document_id','workflow_id','node_id'].every(k=>c.node_context?.[k]===node[k]),'configuration owner differs');
  need(configured.value.validation?.status==='accepted_by_loginom_next'&&committed.value.settings_applied===true,'native Next and Done required');
+ const receipt_ids=[configured,committed,mapped,finished].map(p=>p.receipt_id);
+ if(c.ports){
+  need(c.ports.some(p=>p.direction==='output')&&c.ports.every(p=>['input','output'].includes(p.direction)&&['table','variables'].includes(p.kind)
+   &&typeof p.record_id==='string'&&p.record_id&&typeof p.name==='string'&&typeof p.label==='string'),'complete observed ports required');
+  return {kind:'supernode',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node:structuredClone(node),
+   receipt_ids,mode:c.mode,ports:c.ports.map(({direction,kind,name,label})=>({direction,kind,name,label})),package_persistence_verified:false};
+ }
  const boundary=Object.fromEntries(['input','output'].map(direction=>{
   const p=c.boundary?.[direction];
   const variable=direction==='input'&&c.mode==='variable_boundary';
@@ -24,5 +31,5 @@ export function supernodeConfigurationReadback({node,phases,operation_id}){
   return [direction,{kind:p.kind,name:p.name,label:p.label,...(direction==='input'?{requirement:p.requirement}:{})}];
  }));
  return {kind:'supernode',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node:structuredClone(node),
-  receipt_ids:[configured,committed,mapped,finished].map(p=>p.receipt_id),mode:c.mode,boundary,package_persistence_verified:false};
+  receipt_ids,mode:c.mode,boundary,package_persistence_verified:false};
 }

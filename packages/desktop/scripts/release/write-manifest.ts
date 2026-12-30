@@ -3,14 +3,22 @@ import { dirname, join, resolve } from "node:path"
 import { readdir, writeFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { $ } from "bun"
-import { Product, productName, productSlug } from "@loginom-ai-agent/product"
-import { decodeManifest, fileHash, hash } from "./manifest"
+import { Schema } from "effect"
+import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-agent/product"
+import { decodeManifest, fileHash, hash, WindowsSigning } from "./manifest"
+import { macSigning } from "./mac-signing"
+import { verifyDesktopMetadata } from "./verify-identity"
 import pins from "../../../product/loginom-release.json"
+// Loginom AI Agent (Desktop browser recovery)
+import { resolveBrowserRecovery } from "../../script/utils"
 
 const args = parseArgs({
   args: process.argv.slice(2),
   options: Object.fromEntries(
-    ["target", "version", "channel", "dist", "resources", "output"].map((key) => [key, { type: "string" as const }]),
+    ["target", "version", "channel", "dist", "resources", "output", "windows-signing"].map((key) => [
+      key,
+      { type: "string" as const },
+    ]),
   ),
   strict: true,
 }).values
@@ -25,7 +33,15 @@ if (
   throw Error(
     "Required: --target linux-x64|win32-x64|darwin-arm64 --version <version> --channel dev|beta|prod --dist <directory> --resources <directory> --output <file>",
   )
-const mac = args.target === "darwin-arm64"
+const platform = args.target === "darwin-arm64" ? "darwin" : args.target === "linux-x64" ? "linux" : "win32"
+const mac = platform === "darwin"
+const policyFile = args["windows-signing"]
+if ((platform === "win32") !== !!policyFile) throw Error("Windows manifests require --windows-signing <file>")
+const signing = policyFile
+  ? Schema.decodeUnknownSync(WindowsSigning, { onExcessProperty: "error" })(await Bun.file(policyFile).json())
+  : mac
+    ? macSigning()
+    : { status: "unsigned", identity: null, notarized: false }
 const channel = args.channel as "dev" | "beta" | "prod"
 const target = args.target as "linux-x64" | "win32-x64" | "darwin-arm64"
 const root = resolve(import.meta.dir, "../../../..")
@@ -35,6 +51,8 @@ if (dirty) throw Error("Commit the complete build inputs before writing the rele
 const resources = resolve(args.resources)
 const staged = await Bun.file(join(resources, "resource-manifest.json")).json()
 if (staged.target !== target) throw Error("RELEASE_RESOURCES_TARGET_MISMATCH")
+const application = dirname(resources)
+await verifyDesktopMetadata(join(application, "app.asar"), { channel, version: args.version, platform })
 const catalog = await Bun.file(join(resources, "runtime/client/node_modules/playwright-core/browsers.json")).json()
 const electron = resolve(
   dirname(fileURLToPath(import.meta.resolve("electron"))),
@@ -52,6 +70,7 @@ const artifacts = await Promise.all(
     .filter(
       (name) =>
         name.endsWith("-source.tar.gz") ||
+        name.endsWith(".blockmap") ||
         (mac
           ? name.endsWith(".dmg") || name.endsWith(".zip")
           : target === "linux-x64"
@@ -61,7 +80,9 @@ const artifacts = await Promise.all(
     .sort()
     .map(async (file) => ({
       file,
-      kind: file.endsWith(".deb")
+      kind: file.endsWith(".blockmap")
+        ? "updater-metadata"
+        : file.endsWith(".deb")
         ? "deb"
         : file.endsWith(".AppImage")
           ? "appimage"
@@ -94,7 +115,7 @@ const manifest = decodeManifest({
   schemaVersion: 1,
   version: args.version,
   channel,
-  browserRecovery: process.env.LOGINOM_AI_AGENT_BROWSER_RECOVERY === "1",
+  browserRecovery: resolveBrowserRecovery(channel),
   builtAt: new Date().toISOString(),
   source: {
     commit: (await $`git rev-parse HEAD`.cwd(root).text()).trim(),
@@ -110,7 +131,7 @@ const manifest = decodeManifest({
     importSha256: source,
   },
   target: {
-    platform: mac ? "darwin" : target === "linux-x64" ? "linux" : "win32",
+    platform,
     arch: mac ? "arm64" : "x64",
     minimumOS: mac ? "14.0" : target === "linux-x64" ? "Ubuntu 22.04; Debian 12" : "Windows 11 x64",
     backend: "v1",
@@ -136,7 +157,7 @@ const manifest = decodeManifest({
     name: productName(channel),
     appId: Product.channels[channel],
     executable: productSlug(channel),
-    uriScheme: Product.scheme,
+    uriScheme: desktopScheme(channel),
   },
   paths: mac
     ? {
@@ -155,8 +176,8 @@ const manifest = decodeManifest({
     : target === "linux-x64"
       ? {
           executor: "resources/loginom/runtime/src/managed-entry.mjs",
-          node: "resources/loginom/bin/node",
-          chromium: `resources/loginom/browsers/chromium-${pins.chromiumRevision}/chrome-linux64/chrome`,
+          node: `resources/loginom/${staged.node}`,
+          chromium: `resources/loginom/${staged.browser}`,
           config: `${"${XDG_CONFIG_HOME:-~/.config}"}/${Product.channels[channel]}`,
           data: "${XDG_DATA_HOME:-~/.local/share}/" + productSlug(channel),
           cache: "${XDG_CACHE_HOME:-~/.cache}/" + productSlug(channel),
@@ -171,8 +192,8 @@ const manifest = decodeManifest({
         }
       : {
           executor: "resources/loginom/runtime/src/managed-entry.mjs",
-          node: "resources/loginom/bin/node.exe",
-          chromium: `resources/loginom/browsers/chromium-${pins.chromiumRevision}/chrome-win64/chrome.exe`,
+          node: `resources/loginom/${staged.node}`,
+          chromium: `resources/loginom/${staged.browser}`,
           config: `%APPDATA%/${Product.channels[channel]}`,
           data: `%APPDATA%/${Product.channels[channel]}`,
           cache: `%APPDATA%/${Product.channels[channel]}/Cache`,
@@ -182,8 +203,8 @@ const manifest = decodeManifest({
           secretStore: "electron-safeStorage-dpapi-current-user",
         },
   connection: { schemaVersion: 1, generationProtocol: 1 },
-  updater: { feed: Product.updateFeed, channel, previousVersion: null },
-  signing: { status: mac ? "ad-hoc" : "unsigned", identity: mac ? "-" : null, notarized: false },
+  updater: { feed: Product.updateFeed, channel, previousVersion: channel === "prod" ? "0.4.5" : null },
+  signing,
   installation: {
     scope: target === "linux-x64" ? "machine" : "user",
     uninstallPolicy: mac
@@ -209,8 +230,8 @@ const manifest = decodeManifest({
     reportFiles: mac
       ? ["static-dmg.json", "static-zip.json"]
       : target === "linux-x64"
-        ? ["static-deb.json", "static-appimage.json", "linux-matrix/linux-matrix.json"]
-        : ["static-nsis.json", "windows-native.json"],
+        ? ["static-deb.json", "static-appimage.json"]
+        : ["static-nsis.json"],
   },
   provenance: {
     licensesSha256: await fileHash(join(resources, "THIRD_PARTY_NOTICES.md")),
@@ -221,4 +242,6 @@ const manifest = decodeManifest({
 const body = JSON.stringify(manifest, null, 2) + "\n"
 await writeFile(args.output, body)
 await writeFile(args.output + ".sha256", hash(body) + "\n")
-console.log(`Wrote ${args.output}: ${artifacts.length} hashed artifacts; ${manifest.signing.status}`)
+const signingReport = manifest.signing.status === "none" ? manifest.signing.note : `signing: ${manifest.signing.status}`
+console.log(`Wrote ${args.output}: ${artifacts.length} hashed artifacts; ${signingReport}`)
+if (mac && process.env.GITHUB_STEP_SUMMARY) await Bun.write(process.env.GITHUB_STEP_SUMMARY, signingReport + "\n")

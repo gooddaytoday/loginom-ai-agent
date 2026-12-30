@@ -1008,6 +1008,26 @@ test('graph scope scan-limit fallback reads roots once and keeps the UI_SCAN_LIM
   assert.deepEqual(fallbacks,[{event:'observation_scope_fallback',requested_scope:'graph',delivered_scope:'roots',reason:'UI_SCAN_LIMIT'}]);
 });
 
+// Live r03: after a chain executed, a 36-node graph observation exhausted the scan budget on table cells
+// it never delivers and fell back to roots, so the agent could not find the graph again.
+test('graph observations skip table cells on every page and other scopes keep them',async()=>{
+  for(const scope of ['graph','all']) {
+    const page=linkPage(),evaluate=page.evaluate,flags=[];
+    page.evaluate=async function(fn,arg) {
+      if(arg && 'discoverRoots' in arg && !arg.discoverRoots)flags.push(arg.omitTableCells===true);
+      const result=await evaluate.call(this,fn,arg);
+      if(result?.ui && !arg?.discoverRoots)result.ui.elements=Array.from({length:45},(_,i)=>({ref:'ui-control-'+i,tid:'Control-'+i,
+        identity:{anchor_tid:'Control-'+i,path:[]},kind:'button',scope:'graph',label:'Control '+i,allowed_actions:['click']}));
+      return result;
+    };
+    const engine=runtime(page,{onRecord:async()=>{}}),first=await engine.observe({scope});
+    assert.equal(first.status,'SUCCEEDED');assert.ok(first.output.page.next_cursor,scope);
+    const next=await engine.observe({cursor:first.output.page.next_cursor});
+    assert.equal(next.status,'SUCCEEDED',JSON.stringify(next.error));
+    assert.deepEqual(flags,scope==='graph'?[true,true]:[false,false]);
+  }
+});
+
 test('root discovery failures never trigger recursive scan retries',async()=>{
   const page=linkPage(),evaluate=page.evaluate;let attempts=0;
   page.evaluate=async function(fn,arg){

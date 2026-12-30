@@ -5,7 +5,6 @@ export function acceptanceTurns(testcase: {
   fixture?: string
   expected: { profile: string; result: unknown }
   setup?: unknown
-  followup?: unknown
 }): {
   prompt: string
   input: string
@@ -17,4 +16,4 @@ export function acceptanceTurns(testcase: {
 
 export function prepareAcceptanceInputs(turns: ReturnType<typeof acceptanceTurns>, fixtures: Record<string, string>, paths: Record<string, string>): Promise<void>
 export function acceptanceInputPath(turn: { input: string }, paths: Record<string, string>): string
-export function acceptanceCliPermission(testcase: { id: string }, turn: { scenario: boolean }, path: string): { permission?: { external_directory: Record<string, "allow"> } }
+export function acceptanceCliPermission(testcase: { id: string }, path: string): { permission?: { external_directory: Record<string, "allow"> } }

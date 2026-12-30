@@ -168,6 +168,15 @@ test('concurrent exact context retries join the one owned read',async()=>{
   release();assert.deepEqual(await first,await retry);assert.equal(f.state.opens,2);
 });
 
+// Live j03 (P2a, 4242 bytes): each 4096-byte chunk reopened the JavaScript wizard, so one context
+// read took four openings. Each snapshot must take the whole source from one opening.
+test('multi-chunk source context opens the wizard once per snapshot',async()=>{
+  const f=fixture({source:'//'+'.'.repeat(5000)});
+  const result=await f.registry.read(initial);
+  assert.equal(result.isError,undefined);assert.equal(f.state.opens,2);
+  assert.equal(f.calls.filter(call=>call==='source.open').length,2);
+});
+
 test('full source secret spanning chunks refuses after Close before any mapping delivery',async()=>{
   const secret='CROSSCHUNKSECRET',f=fixture({source:'//'+'.'.repeat(4090)+secret,secret});
   await assert.rejects(f.registry.read(initial),/redaction refused/);
@@ -183,13 +192,27 @@ test('secret in necessary field metadata refuses the whole exact context after c
 
 test('escaped 32KiB source falls back explicitly while all fields and semantic digest remain complete',async()=>{
   const f=fixture(),small=await f.registry.read(initial);
-  for(const source of ['"'.repeat(32768),'\u0001'.repeat(32768),'//'+Array(1024).fill('x'.repeat(16)).join('\n')]){
+  // Source bounds (32 KiB, 1024 lines) keep one copy under 2000 lines; escaped tabs still exceed its bytes.
+  for(const source of ['"'.repeat(32768),'\u0001'.repeat(32768),Array(1024).fill('\t'.repeat(31)).join('\n')]){
     const reply=javascriptContextReply({owner:small.owner,source,settings:{generation:true},ports:small.ports,redactor:createRedactor()});
     assert.equal(reply.source.delivery,'separate_read_required');assert.equal(reply.source.text,undefined);
     assert.equal(reply.source.reason,'context_response_budget');assert.deepEqual(reply.ports,small.ports);
     assert.equal(new AjvJsonSchemaValidator().getValidator(javascriptContextReceiptSchema)(reply).valid,true);
     assert.ok(Buffer.byteLength(JSON.stringify(nodeResultReply(reply)))<=46000);
   }
+});
+
+// Live r03 (P2a): the model reads one text copy, but the reply was sized with its structuredContent
+// copy too, so a 22 KB schema plus a 4 KB source was refused. One model-visible copy is the budget.
+test('context fits by its model-visible copy while structuredContent stays complete',async()=>{
+  const f=fixture(),small=await f.registry.read(initial),source='// '+'x'.repeat(26000);
+  const reply=javascriptContextReply({owner:small.owner,source,settings:{generation:true},ports:small.ports,redactor:createRedactor()});
+  assert.equal(reply.source.delivery,'complete');assert.equal(reply.source.text,source);
+  const delivered=nodeResultReply(reply,{userProfile:true,tool:'dock_node_read'});
+  assert.notEqual(delivered.isError,true);assert.deepEqual(delivered.structuredContent,reply);
+  assert.equal(new AjvJsonSchemaValidator().getValidator(javascriptContextReceiptSchema)(delivered.structuredContent).valid,true);
+  assert.ok(Buffer.byteLength(JSON.stringify({content:delivered.content}))<=46000);
+  assert.ok(Buffer.byteLength(JSON.stringify(delivered))>46000);
 });
 
 test('oversized necessary schema is refused rather than silently dropping fields',async()=>{
@@ -326,7 +349,7 @@ for(const [label,change] of Object.entries({
   bad_kind:m=>{m.target_fields[0].data_kind='unknown';},autosync:m=>{m.autosync='false';}
 }))test('configured output rejects '+label+' after its owned Close',async()=>{
   const f=fixture({pending:true,request:optIn,alterMapping:(m,d)=>{if(d==='output')change(m);}});
-  await assert.rejects(f.registry.read(optIn),/port owner.schema|configured output/);
+  await assert.rejects(f.registry.read(optIn),/port owner.schema|configured output|exceeds 64 fields/);
   assert.equal(f.calls.at(-1),'output.Close');assert.equal(f.registry.unsettled,false);
   assert.equal(f.events.some(e=>e.phase==='javascript_context_delivery_verified'),false);
 });
@@ -486,4 +509,36 @@ test('JavaScript graph preservation matches node refs regardless of key order',a
  assert.equal(verifyJavascriptUnconnectedInput(graph,reordered),true);
  assert.throws(()=>verifyJavascriptMappingGraph(graph,graph,{...reordered,node_id:'other'}),/node disappeared/);
  assert.throws(()=>verifyJavascriptMappingGraph(graph,{...graph,nodes:[]},reordered),/node disappeared/);
+});
+
+// Live j03 (P2a): on a freshly opened copy the JavaScript ports had no materialized schema, and the
+// generic rejection told the model to correct its request. It stopped instead of running the node.
+test('unmaterialized context rejection tells the model to execute the node unchanged first',async()=>{
+  const {compactNodeRequestFailure}=await import('../lib/user-results.mjs');
+  const result=compactNodeRequestFailure({status:'NOT_APPLIED',effect_possible:false,action_key:'request.validate',
+    error:{code:'REQUEST_REJECTED',message:'JavaScript context: complete materialized port owner/schema unavailable'}},
+    {operation_id:'js-context-1',kind:'context'});
+  assert.match(result.error.message,/Execute this existing JavaScript node unchanged first/);
+  assert.match(result.next_step.instruction,/mode "script", parameters \{\}, finish "execute"/);
+  assert.match(result.next_step.instruction,/NEW operation_id/);
+  // The bridge passes the called tool; this hint still points at dock_node_apply.
+  const viaRead=compactNodeRequestFailure({status:'NOT_APPLIED',effect_possible:false,action_key:'request.validate',
+    error:{code:'REQUEST_REJECTED',message:'JavaScript context: complete materialized port owner/schema unavailable'}},
+    {operation_id:'js-context-1',kind:'context'},{tool:'dock_node_read'});
+  assert.equal(viaRead.next_step.tool,'dock_node_apply');
+  const generic=compactNodeRequestFailure({status:'NOT_APPLIED',effect_possible:false,action_key:'request.validate',
+    error:{code:'REQUEST_REJECTED',message:'Invalid parameters.kind: expected context'}},{operation_id:'read-1'},{tool:'dock_node_read'});
+  assert.equal(generic.next_step.tool,'dock_node_read');
+  const resumed=compactNodeRequestFailure({status:'NOT_APPLIED',effect_possible:false,action_key:'request.validate',
+    error:{code:'REQUEST_REJECTED',message:'Invalid parameters.kind: expected context'}},{operation_id:'read-1'},{tool:'dock_node_resume'});
+  assert.equal(resumed.next_step.tool,'dock_node_apply');
+});
+
+test('a port wider than 64 fields is refused without the execute-first hint',async()=>{
+  const wide=Array.from({length:65},(_,index)=>({record_id:'r'+index,field_id:String(index),index,name:'F'+index,label:'F'+index,type:'integer'}));
+  const f=fixture({alterMapping:(m,d)=>{if(d==='input')m.source_fields=wide;}});
+  const reply=await f.registry.read(initial).catch(error=>error);
+  const text=JSON.stringify(reply?.message??reply);
+  assert.match(text,/port schema exceeds 64 fields/);
+  assert.doesNotMatch(text,/complete materialized port owner\/schema unavailable/);
 });

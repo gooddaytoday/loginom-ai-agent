@@ -1,0 +1,98 @@
+{
+  "read": {
+    "v": 1,
+    "operationId": "read-sales",
+    "state": "settled",
+    "attempt": 1,
+    "status": "SUCCEEDED",
+    "phase": "node_ready",
+    "node": {
+      "guid": "sales-node",
+      "label": "Продажи",
+      "type": "transform.filter_data"
+    },
+    "executionId": "sales-execution",
+    "executionStatus": "completed",
+    "effectPossible": true,
+    "cleanupComplete": true,
+    "limitations": [],
+    "kind": "read",
+    "ports": [
+      {
+        "index": 0,
+        "guid": "sales-output",
+        "rowCount": 0,
+        "columnCount": 1,
+        "preview": {
+          "schema": [
+            {
+              "index": 0,
+              "name": "Value",
+              "type": "string"
+            }
+          ],
+          "sample": [],
+          "sampleComplete": true
+        },
+        "details": {
+          "delivered": {
+            "kind": "preview"
+          }
+        }
+      }
+    ],
+    "evidence": [
+      {
+        "kind": "tableRead",
+        "port": 0,
+        "portGuid": "sales-output",
+        "rowsRead": 0,
+        "rowCount": 0,
+        "executionId": "sales-execution"
+      }
+    ],
+    "outputConfiguration": {
+      "kind": "unavailable",
+      "reason": "configuration_not_confirmed"
+    }
+  },
+  "export": {
+    "v": 1,
+    "operationId": "export-sales",
+    "state": "settled",
+    "attempt": 1,
+    "status": "SUCCEEDED",
+    "phase": "node_ready",
+    "executionId": "sales-execution",
+    "executionStatus": "completed",
+    "effectPossible": true,
+    "cleanupComplete": true,
+    "limitations": [],
+    "files": [
+      {
+        "artifactId": "report-artifact",
+        "name": "ABC-анализ.csv",
+        "bytes": 256
+      }
+    ],
+    "kind": "export"
+  },
+  "running": {
+    "v": 1,
+    "operationId": "pending-sales",
+    "state": "running",
+    "kind": "read"
+  },
+  "regions": {
+    "v": 1,
+    "operationId": "read-regions",
+    "state": "settled",
+    "status": "SUCCEEDED",
+    "node": {
+      "guid": "regions-node",
+      "label": "Регионы",
+      "type": "transform.filter_data"
+    },
+    "kind": "read"
+  }
+}

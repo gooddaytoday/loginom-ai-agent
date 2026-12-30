@@ -2,10 +2,12 @@ import {managedJavascriptPreviewAdmission} from './javascript-output-preview.mjs
 import {makeJavascriptManagedSelectionReadCode,dispatchManagedJavascriptBody} from './javascript-managed-selection.mjs';
 import {alignReadSchema} from './node-read-contract.mjs';
 import {openNodeSchemaPreview,closeNodeSchemaPreview} from './grouping-preflight.mjs';
+import {selectSourcePort,showCutSource} from './node-graph-selection.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {resolveSortingParameters} from './sorting-parameters.mjs';
 import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
+import {journalCopy} from './execution-journal.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 // Cancel discards the port draft, but Loginom keeps the source inactive.
 // Restore only activity lost by this inspection, through the ordinary owned
@@ -43,14 +45,24 @@ export async function preflightTabularSource(options,ctx,config,{required,resolv
  const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,preparedNodeContext:binding,
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
  const graph=s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent';
- let s=await channel.observe({condition:'upstream graph before '+label+' validation',readOutputs:true,ready:s=>graph(s)&&s.node_outputs?.verified===true});
- const ports=s.node_outputs.ports.filter(p=>p.index===input.output);need(ports.length===1,'Exact upstream '+label+' port required');const port=ports[0];
+ const upstream=()=>channel.observe({condition:'upstream graph before '+label+' validation',readOutputs:true,ready:s=>graph(s)&&s.node_outputs?.verified===true});
+ let s=await showCutSource(channel,await upstream(),upstream);
+ const ports=s.node_outputs.ports.filter(p=>p.index===input.output);
+ if(ports.length!==1){
+  const priorEffect=operation.nodeApply?.target_preflight_effect_possible===true;
+  const error=Error('Exact upstream '+label+' port required: output '+input.output+' is not uniquely confirmed. '
+   +(priorEffect?'Inspect the pending operation before retrying.'
+    :'Verify the output of the same upstream node and retry with a NEW operation_id.'));
+  if(!priorEffect)error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+  throw error;
+ }
+ const port=ports[0];
  if(scriptSource&&s.ui.elements.filter(e=>e.tid===port.tid&&e.signature?.native_graph?.status==='script'
   &&e.signature.native_graph.icon==='bg-vendor-icon-javascript').length===1)return scriptSource({channel,binding,port,state:s});
  if(port.active===false&&inactiveSource)return inactiveSource({channel,binding,port,state:s});
  if(port.active!==true){const error=Error(label+' preflight requires an active source output');error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
  const script=s.ui.elements.filter(e=>e.tid===port.tid&&e.signature?.native_graph?.status==='script');
- const admission=(['sorting','calculator','filter','join_input_0','join_input_1'].includes(label)||/^enrich_input_(?:0|[1-9][0-9]?)$/.test(label))&&script.length===1?managedJavascriptPreviewAdmission(options.nodeHistory?.(),binding,port):null;
+ const admission=(['sorting','calculator','filter','join_input_0','join_input_1'].includes(label)||/^enrich_input_(?:0|[1-9][0-9]?)$/.test(label))&&script.length===1?managedJavascriptPreviewAdmission(options.nodeHistory?.(),binding,port,operation.scriptsRun):null;
  let preview;
  if(admission){
   // Join input 0's preview can leave its source selected. Select the owned JS
@@ -87,8 +99,7 @@ export async function preflightTabularSource(options,ctx,config,{required,resolv
    const error=Error('Upstream port is not interactable. No node or link was created; verify the source output and use a NEW operation_id.');
    error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
   }
-  await channel.perform({condition:'select upstream output for schema preview',initialObservation:s,ready:s=>graph(s)&&portControl(s).length===1,identity:()=>({node:input.source,port_guid:port.port_guid}),resolve:s=>({verb:'click',ref:portControl(s)[0].ref})});
-  s=await channel.observe({condition:'selected upstream output preview command',ready:s=>graph(s)&&s.ui.elements.some(e=>e.tid===port.tid&&e.allowed_actions.includes('press'))});
+  s=await selectSourcePort(channel,s,port,input.source);
   preview=await openNodeSchemaPreview(options,ctx,config,channel,binding,port,s);
  }
 
@@ -107,8 +118,9 @@ export async function preflightTabularSource(options,ctx,config,{required,resolv
  const proof={verified:true,cleanup_complete:true,settings_changed:false,source:input.source,port:input.output,schema:fields,preview:preview.node_preview_schema,node_context:returned.prepared_node_context,parameters_valid:!error,
   source_activity:{before:port.active,after:after[0].active,changed:false},
   ...(admission?{managed_javascript_source:{source_operation_id:admission.source_operation_id,execution_id:admission.execution_id}}:{})};
- const completed=label+'_preflight_completed',saved=await onRecord({phase:completed,operation_id:operation.id,proof});
- need(saved?.phase===completed&&JSON.stringify(saved.proof)===JSON.stringify(proof),label+' preflight was not durably acknowledged');
+ const event={phase:label+'_preflight_completed',operation_id:operation.id,proof};
+ const saved=await onRecord(event),expected=journalCopy(event,saved);
+ need(saved?.phase===expected.phase&&JSON.stringify(saved.proof)===JSON.stringify(expected.proof),label+' preflight was not durably acknowledged');
  delete operation.groupingPreview;
  if(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
  return proof;

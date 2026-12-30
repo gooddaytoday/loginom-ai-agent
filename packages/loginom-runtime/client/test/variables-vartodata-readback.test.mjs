@@ -51,6 +51,15 @@ test('the real committed readback fits its public result schema without claiming
  }
 });
 
+test('the reply names the columns that came and went with the variables of the source',()=>{
+ const f=fixture(),validate=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema),followed_source={added:['Balance_1','TurnoverN'],removed:['Balance_Sum','Balance_Null']};
+ const reply=()=>({operation_id:'op',status:'SUCCEEDED',effect_possible:true,phases:[],node:f.node,execution:{status:'not_requested',execution_id:null},
+  output:{status:'not_refreshed',evidence_ref:null},package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:'applied',readback:f.run()}});
+ assert.equal(Object.hasOwn(reply().configuration.readback.output_mapping,'followed_source'),false);
+ f.values.output_mapping.followed_source=followed_source;
+ assert.deepEqual(reply().configuration.readback.output_mapping.followed_source,followed_source);assert.equal(validate(reply()).valid,true);
+});
+
 test('committed rows readback retains the native Variant schema and fits the result contract',()=>{
  const f=fixture();f.values.configure.configuration.mode='rows';
  f.mapping.source_fields=[['Name','Имя','string'],['DisplayName','Метка','string'],['Value','Значение','variant']].map(([name,label,type],index)=>({name,label,type,index,record_id:'s'+index,data_kind:'discrete'}));

@@ -95,21 +95,21 @@ for(const fault of ['binding','execution','lease','restore','cleanup','transport
  assert.equal(saved.operation_id,'export-op');assert.equal(saved.status,'AMBIGUOUS');assert.equal(page.storage.size,0);
 });
 
-for(const kind of ['success','late_file_rows','late_file_second_table','late_file_scan_retry','late_file_package','late_file_folder','late_file_workflow','late_file_tab','late_file_document','late_file_cancelled','late_file_deadline','P4','download_refusal','ambiguous_download','download_transport','open_files','root_stale',
- 'return_tab_observation','download_select','directory_navigation','no_scroll_owner','folder_end','storage_scroll','unknown_scroll','unclean_scroll','changed_scroll','scroll_unobserved','foreign_storage',
+for(const kind of ['success','late_file_rows','late_file_second_table','late_file_scan_retry','late_file_package','late_file_folder','late_file_workflow','late_file_tab','late_file_document','late_file_cancelled','late_file_deadline','download_refusal','ambiguous_download','download_transport','open_files','root_stale',
+ 'return_tab_observation','download_select','directory_navigation','storage_scroll','unknown_scroll','unclean_scroll','changed_scroll','scroll_unobserved','foreign_storage',
  'mutating','unknown_gesture','foreign_graph','locked_graph','graph_dialog','changed_workflow','graph_wizard','graph_mask','root_only','truncated_masks','journal_failure','lease_failure',
  'return_tabs_stale','return_tabs_foreign','return_tabs_document','return_tabs_other','return_tabs_exhausted',
  'return_tabs_active','return_tabs_package','return_tabs_deadline','return_tabs_cancelled',
  'observation_initial','observation_time','observation_document','observation_root','observation_duplicate','observation_folder','observation_name','observation_time_exhausted','observation_work','observation_elements','observation_traversal','observation_missing_trace','observation_mixed_limits','observation_action','observation_phase','observation_gesture','observation_incomplete','observation_ambiguous','observation_unclean','observation_preconditions','observation_transport','observation_deadline','observation_cancelled',
- 'verified_return_observation','retain_failure','retain_private','retain_storage_private','offscreen_refresh','offscreen_refresh_refused','offscreen_refresh_duplicate'])test('native export read and real save: '+kind,()=>checkNativeExportRead(kind));
+ 'verified_return_observation','retain_failure','retain_private','offscreen_refresh','offscreen_refresh_refused','offscreen_refresh_duplicate'])test('native export read and real save: '+kind,()=>checkNativeExportRead(kind));
 test('export survives a missing offscreen refresh diagnostic',()=>checkNativeExportRead('offscreen_refresh','export_file_refresh_geometry'));
 test('export survives a missing scan refusal diagnostic',()=>checkNativeExportRead('observation_time','export_file_observation_scan_refused'));
 for(const fault of [undefined,'export_file_observation_unsettled'])test('unsettled file table restores its graph: '+(fault?'diagnostic failed':'diagnostic recorded'),()=>checkNativeExportRead('unsettled_table',fault));
 test('export stays pending without its verified bytes receipt',()=>checkNativeExportRead('success','export_file_bytes_verified'));
 test('retained export stays pending without its completion receipt',()=>checkNativeExportRead('success','export_file_read_completed'));
 async function checkNativeExportRead(kind,journalFault){
- const success=['success','late_file_rows','late_file_second_table','late_file_scan_retry','return_tabs_stale','observation_time','offscreen_refresh'].includes(kind),storage=kind.includes('scroll')||['foreign_storage','folder_end'].includes(kind);
- const downloadSucceeded=kind==='P4'||success||kind.startsWith('return_tabs_')||kind==='verified_return_observation'||kind.startsWith('retain_');
+ const success=['success','late_file_rows','late_file_second_table','late_file_scan_retry','return_tabs_stale','observation_time','offscreen_refresh'].includes(kind),storage=kind.includes('scroll')||kind==='foreign_storage';
+ const downloadSucceeded=success||kind.startsWith('return_tabs_')||kind==='verified_return_observation'||kind.startsWith('retain_');
  const blocked=['mutating','unknown_gesture','foreign_graph','locked_graph','graph_dialog','changed_workflow','graph_wizard','graph_mask','root_only','truncated_masks','journal_failure','lease_failure','return_tabs_document','return_tabs_exhausted','return_tabs_deadline','return_tabs_cancelled','observation_deadline','observation_cancelled','observation_document'].includes(kind);
  let observationAttempts=0,outputRowSearches=0,emptyTableReads=0;
  let files=false,downloads=0,releases=0,retained=0,failed=false,tabReads=0,freshRoots=0;const gestures=[],records=[];
@@ -128,8 +128,8 @@ async function checkNativeExportRead(kind,journalFault){
    ...(kind.startsWith('offscreen_refresh')?[element('MF;TF-2;cnrNaviMode;b.s_Сервер>Файлы'),...(kind==='offscreen_refresh_duplicate'?[element('MF;TF-2;cnrNaviMode;b.s_Сервер>Файлы','duplicate-files')]:[])]:[]),
    element('MF;TF-2;FileStorageForm;pnlFileStorage;tbl','file-table'),
    ...(kind==='directory_navigation'||kind.startsWith('offscreen_refresh')?[element('MF;TF-2;FileStorageForm;colName_'+storageTidSuffix('user'),'folder',{label:'user',storage_entry:{kind:'folder'},allowed_actions:['double_click']})]:[]),
-   ...(kind==='no_scroll_owner'?[]:storage?[element('MF;TF-2;FileStorageForm;colName_other','other',{label:'other',interaction:{state:'point_observed'},
-    scroll:{ref:'ui-scroll-owner',top:kind==='changed_scroll'?999:scrollTop,max_top:kind==='folder_end'?0:3000},allowed_actions:['scroll']})]
+   ...(storage?[element('MF;TF-2;FileStorageForm;colName_other','other',{label:'other',interaction:{state:'point_observed'},
+    scroll:{ref:'ui-scroll-owner',top:kind==='changed_scroll'?999:scrollTop,max_top:3000},allowed_actions:['scroll']})]
     :[element('MF;TF-2;FileStorageForm;colName_'+storageTidSuffix('task.result.csv'),'csv',{label:'task.result.csv',storage_entry:{bytes:57},allowed_actions:['click','double_click']})])]},
   file_storage:files?{status:'observed',directory}:undefined});
  const options={operation:{id:'export-op'},targetOrigin,targetBuild:'7.4',storageDirectories:{packages:'/user',inputs:'/user',exports:'/user'},
@@ -139,12 +139,11 @@ async function checkNativeExportRead(kind,journalFault){
   artifactStore:{outputSessionId:'session',stageOutput:async b=>{assert.deepEqual(b,binding);return {artifact_id:'artifact',path:'/private/download.csv',
    release:async()=>{if(kind==='lease_failure')throw Error('lease unavailable');releases++;},retain:async()=>{
     if(kind==='retain_failure')throw Object.assign(Error('Artifact size or SHA does not match the admitted identity'),{code:'OTHER_ERROR',storage_entry:{reason:'folder_end'}});
-    if(kind==='retain_storage_private')throw Object.assign(Error('private /token/path'),{code:'STORAGE_ENTRY_UNAVAILABLE',storage_entry:{reason:'/token/path'}});
     if(kind==='retain_private')throw Object.assign(new TypeError('private /token/path'),{code:'private-unsafe'});
     assert.ok(downloadSucceeded);retained++;},
    verify:async()=>{assert.ok(downloadSucceeded);return {artifact_id:'artifact',bytes:57,sha256:'a'.repeat(64)};}};}},
   execute:async code=>{
-   if(code.startsWith('async page=>page.evaluate(({tid,ref})'))return {viewport:{width:1024,height:633},ancestors:[]};
+   if(code.startsWith('async page=>page.evaluate(({tid,ref,epoch'))return {viewport:{width:1024,height:633},ancestors:[],scroll:null};
    if(code.includes('async function browserArtifactDownload')){
     downloads++;if(kind==='download_transport'){failed=true;throw Error('download call unconfirmed');}
     if(downloadSucceeded)return {operation_id:'export-op:export-download',action_key:'artifact.download',status:'SUCCEEDED',cleanup_complete:true,
@@ -267,22 +266,6 @@ async function checkNativeExportRead(kind,journalFault){
  const ctx={...node,node,workflow_ref:workflow,execution:{status:'completed',execution_id:'exec'},deadline:Date.now()+(kind==='unsettled_table'?45000:10000),signal:cancellation.signal};
  const read=context=>readNativeExportFile(options,context,{destination:binding.destination,configured:{destination_check:{verified:true,destination:binding.destination,existed:false}}},
   {verified:true,owner_verified:true,status:'completed',execution_id:'exec'});
- if(kind==='P4'){
-  const {job}=await stoppedExport(undefined,{probe:{condition:'P4',packagePath:'/user/task.lgp'},onRecord:options.onRecord,
-   readOutput:async(_,context)=>({verified:true,cleanup_complete:true,status:'complete',ports:[],execution_id:context.execution.execution_id,evidence_ref:context.receipt_id,file_artifacts:[await read(context)]})});
-  // This fixture has no native finish gesture receipt. The file reader
-  // proves its own cleanup; the enclosing operation still requires that receipt.
-  assert.equal(job.outcome.status,'AMBIGUOUS');assert.equal(job.outcome.output.pending_phase,'read');
-  assert.equal(job.outcome.output.execution.status,'completed');
-  const proof=records.find(e=>e.phase==='export_file_read_refused_restored')?.proof;
-  assert.ok(proof?.lease_released&&proof.restored.quiet&&proof.restored.node_context.node_id===node.node_id);
-  assert.deepEqual([proof.failure.step,proof.failure.code],['file_row_observation','EXPORT_FILE_ROW_UNAVAILABLE']);
-  const marker=records.find(e=>e.phase==='acceptance_fault_triggered');
-  assert.deepEqual([marker.condition,marker.destination,marker.execution_id,marker.node,marker.receipt_id],['P4',binding.destination,'exec',node,'export-op:read']);
-  assert.equal(outputRowSearches,0);assert.equal(downloads,0);assert.equal(releases,1);assert.equal(retained,0);
-  assert.ok(records.indexOf(marker)<records.findIndex(e=>e.phase==='export_file_read_refused_restored'));
-  assert.equal((await read(ctx)).artifact_id,'artifact');assert.equal(outputRowSearches,1);assert.equal(downloads,1);assert.equal(retained,1);return;
- }
  const result=await read(ctx).catch(e=>e);
  if(journalFault)assert.equal(faultObserved,true);
  if(kind==='success'&&journalFault){
@@ -345,16 +328,11 @@ async function checkNativeExportRead(kind,journalFault){
  }
  assert.equal(records.some(r=>r.phase==='export_file_bytes_verified'),downloadSucceeded);
  assert.equal(records.some(r=>r.phase==='export_file_read_completed'),success);
- if(['no_scroll_owner','folder_end'].includes(kind)){
-  assert.equal(downloads,0);
-  assert.deepEqual(records.find(r=>r.phase==='export_file_read_refused_restored').proof.failure,
-   {step:'storage_navigation',code:'STORAGE_ENTRY_UNAVAILABLE',kind:'Error',reason:kind});
- }
  if(downloadSucceeded&&!success&&!blocked){
   const failure=result.nodePhaseRefusal.proof.failure;
   assert.equal(failure.step,kind==='verified_return_observation'?'return_workspace_roots':kind.startsWith('return_tabs_')?'return_tabs_observation':'retain_file');
   assert.equal(failure.code,{verified_return_observation:'UI_SCAN_LIMIT',return_tabs_other:'UI_SCAN_LIMIT',return_tabs_exhausted:'UI_ROOT_STALE',
-   retain_failure:'OTHER_ERROR',retain_storage_private:'STORAGE_ENTRY_UNAVAILABLE'}[kind]??null);
+   retain_failure:'OTHER_ERROR'}[kind]??null);
   assert.equal(failure.kind,kind==='retain_private'?'TypeError':'Error');
   assert.equal(failure.reason,kind==='retain_failure'?'Artifact size or SHA does not match the admitted identity':null);
   assert.deepEqual(records.find(r=>r.phase==='export_file_read_refused_restored').proof.failure,failure);

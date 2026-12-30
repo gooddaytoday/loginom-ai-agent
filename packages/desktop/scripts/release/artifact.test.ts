@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import { $ } from "bun"
+import { createPackage } from "@electron/asar"
+import { Product } from "@loginom-ai-agent/product"
 import { verifyMacArtifact, verifyMacBrowserSignature } from "./verify-macos"
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -22,8 +24,13 @@ test("Desktop artifact verification rejects a complete manifest without Product 
     executable[4] = 2
     executable.writeUInt16LE(62, 18)
     for (const path of ["node", "chrome"]) await writeFile(join(directory, path), executable, { mode: 0o755 })
-    const manifest = JSON.stringify({ protocol: 1, target: "linux-x64", node: "node", browser: "chrome",
-      files: ["node", "chrome"].map((path) => ({ path, sha256: hash(executable) })) })
+    const manifest = JSON.stringify({
+      protocol: 1,
+      target: "linux-x64",
+      node: "node",
+      browser: "chrome",
+      files: ["node", "chrome"].map((path) => ({ path, sha256: hash(executable) })),
+    })
     await writeFile(join(directory, "resource-manifest.json"), manifest)
     await expect(verifyResourceTree(directory, hash(manifest))).rejects.toThrow("LOGINOM_PRODUCT_SKILLS_INCOMPLETE")
   } finally {
@@ -45,27 +52,33 @@ test("static extraction validation detects missing, altered, escaped and foreign
     files: ["node", "chrome"].map((path) => ({ path, sha256: hash(executable) })),
   }
   try {
-    resource.files.push(...await copyProductSkillsFixture(directory))
+    resource.files.push(...(await copyProductSkillsFixture(directory)))
     const manifest = JSON.stringify(resource)
     await writeFile(join(directory, "resource-manifest.json"), manifest)
     for (const file of ["node", "chrome"]) {
       await writeFile(join(directory, file), executable)
       await chmod(join(directory, file), 0o755)
     }
+    await Bun.write(join(directory, "host/node-host.mjs"), "export {}")
     expect((await verifyResourceTree(directory, hash(manifest))).files).toBe(resource.files.length)
-    for (const path of ["skills/package-docs/scripts/package-docs.mjs", "skills/package-docs/assets/fonts/GolosText-Regular.ttf"]) {
+    for (const path of [
+      "skills/loginom-automation/references/workflow.md",
+      "skills/loginom-automation/references/sources.md",
+    ]) {
       const content = await readFile(join(directory, path))
       const files = resource.files
       await unlink(join(directory, path))
       resource.files = files.filter((file) => file.path !== path)
       const incomplete = JSON.stringify(resource)
       await writeFile(join(directory, "resource-manifest.json"), incomplete)
-      await expect(verifyResourceTree(directory, hash(incomplete))).rejects.toThrow("LOGINOM_SKILL_REQUIRED_RESOURCE_MISSING")
+      await expect(verifyResourceTree(directory, hash(incomplete))).rejects.toThrow(
+        "LOGINOM_SKILL_REQUIRED_RESOURCE_MISSING",
+      )
       await writeFile(join(directory, path), content)
       resource.files = files
       await writeFile(join(directory, "resource-manifest.json"), manifest)
     }
-    const unlisted = join(directory, "skills/package-docs/unlisted.mjs")
+    const unlisted = join(directory, "skills/loginom-automation/unlisted.mjs")
     await writeFile(unlisted, "unlisted")
     await expect(verifyResourceTree(directory, hash(manifest))).rejects.toThrow("LOGINOM_SKILL_UNMANIFESTED_FILE")
     await unlink(unlisted)
@@ -126,6 +139,7 @@ test("validates win32-x64 PE resources and unpacked application payload", async 
     await writeFile(join(directory, "LICENSE.electron.txt"), "electron")
     await writeFile(join(directory, "LICENSES.chromium.html"), "chromium")
 
+    await Bun.write(join(directory, "resources/loginom/host/node-host.mjs"), "export {}")
     expect((await verifyWindowsApplication(directory, "loginom-ai-agent", hash(manifest))).target).toBe("win32-x64")
     executable.writeUInt16LE(0x014c, executable.readUInt32LE(0x3c) + 4)
     await writeFile(join(directory, "resources/loginom", paths.browser), executable)
@@ -165,6 +179,7 @@ test.skipIf(process.platform === "win32")(
       }
       const manifest = JSON.stringify(resource)
       await writeFile(join(directory, "resource-manifest.json"), manifest)
+      await Bun.write(join(directory, "host/node-host.mjs"), "export {}")
       expect((await verifyResourceTree(directory, hash(manifest), "darwin-arm64")).files).toBe(3)
       await chmod(join(directory, "node"), 0o644)
       await expect(verifyResourceTree(directory, hash(manifest), "darwin-arm64")).rejects.toThrow(
@@ -303,6 +318,20 @@ test("schema version 1 reads the released Linux manifest and accepts the macOS e
     })),
   }
   expect(decodeManifest(mac).target.platform).toBe("darwin")
+  const unsigned = { status: "none", identity: "-", notarized: false, note: "signing: none (как 0.4.5)" }
+  expect(decodeManifest({ ...mac, signing: unsigned }).signing).toEqual(unsigned)
+  const developerId = {
+    status: "developer-id",
+    identity: "Developer ID Application: Fixture (FIXTURE123)",
+    teamId: "FIXTURE123",
+    notarized: true,
+  }
+  expect(decodeManifest({ ...mac, signing: developerId }).signing).toEqual(developerId)
+  expect(() => decodeManifest({ ...mac, signing: { ...developerId, notarized: false } })).toThrow()
+  expect(() => decodeManifest({ ...mac, signing: { ...developerId, teamId: "FOREIGN123" } })).toThrow(
+    "RELEASE_MAC_POLICY_INVALID",
+  )
+  expect(() => decodeManifest({ ...linux, signing: developerId })).toThrow("RELEASE_MAC_POLICY_INVALID")
   expect(() => decodeManifest({ ...mac, signing: linux.signing })).toThrow("RELEASE_MAC_POLICY_INVALID")
   expect(() => decodeManifest({ ...mac, target: { ...mac.target, arch: "x64" } })).toThrow("RELEASE_TARGET_INVALID")
   expect(() => decodeManifest({ ...mac, artifacts: linux.artifacts })).toThrow("RELEASE_MANIFEST_INVALID")
@@ -319,6 +348,64 @@ test("native executable validation rejects another platform's binary", () => {
   expect(() => verifyExecutable(mac, "win32-x64")).toThrow("RELEASE_EXECUTABLE_INVALID")
   expect(() => verifyExecutable(pe(), "darwin-arm64")).toThrow("RELEASE_EXECUTABLE_INVALID")
   expect(() => verifyExecutable(mac, "linux-x64")).toThrow("RELEASE_EXECUTABLE_INVALID")
+})
+
+test.each(["dmg", "zip"] as const)("a release tag requires the configured Developer ID for %s", async (kind) => {
+  const credentials = {
+    CSC_LINK: "fixture.p12",
+    CSC_KEY_PASSWORD: "fixture",
+    LOGINOM_MAC_SIGNING_IDENTITY: "Developer ID Application: Fixture (FIXTURE123)",
+    APPLE_TEAM_ID: "FIXTURE123",
+    APPLE_ID: "fixture@example.invalid",
+    APPLE_APP_SPECIFIC_PASSWORD: "fixture",
+  }
+  const keys = ["GITHUB_REF_TYPE", ...Object.keys(credentials)]
+  const previous = keys.map((key) => [key, process.env[key]] as const)
+  const directory = await mkdtemp(join(tmpdir(), "loginom-mac-release-signing-"))
+  const release = releaseManifest("linux")
+  const verify = (signing: ReturnType<typeof decodeManifest>["signing"]) =>
+    verifyMacArtifact({
+      manifest: decodeManifest({
+        ...release,
+        target: { platform: "darwin", arch: "arm64", minimumOS: "14.0", backend: "v1" },
+        installation: { ...release.installation, scope: "user" },
+        signing,
+        artifacts: [{ file: `agent.${kind}`, kind, bytes: 1, sha256: "8".repeat(64) }],
+      }),
+      artifact: join(directory, `agent.${kind}`),
+      kind,
+      directory: join(directory, "missing"),
+    })
+  const unsigned = { status: "none", identity: "-", notarized: false, note: "signing: none (как 0.4.5)" } as const
+  const signed = {
+    status: "developer-id",
+    identity: credentials.LOGINOM_MAC_SIGNING_IDENTITY,
+    teamId: credentials.APPLE_TEAM_ID,
+    notarized: true,
+  } as const
+  // The missing extraction directory stops native verification once the signing policy accepts the manifest.
+  const artifactError = process.platform === "darwin" ? "ENOENT" : "RELEASE_MAC_VERIFICATION_REQUIRES_MACOS"
+  try {
+    process.env.GITHUB_REF_TYPE = "tag"
+    Object.assign(process.env, credentials)
+    for (const signing of [
+      unsigned,
+      { ...signed, identity: "Developer ID Application: Foreign (FIXTURE123)" },
+      { ...signed, identity: "Developer ID Application: Fixture (FOREIGN123)", teamId: "FOREIGN123" },
+    ]) {
+      await expect(verify(signing)).rejects.toThrow("RELEASE_MAC_SIGNING_MISMATCH")
+    }
+    await expect(verify(signed)).rejects.toThrow(artifactError)
+
+    for (const key of Object.keys(credentials)) process.env[key] = ""
+    await expect(verify(unsigned)).rejects.toThrow(artifactError)
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test.skipIf(process.platform !== "darwin")(
@@ -354,8 +441,10 @@ test.skipIf(process.platform !== "darwin")(
         files: ["node", "chrome"].map((path) => ({ path, sha256: hash(code) })),
       })
       await writeFile(join(resources, "resource-manifest.json"), inventory)
+      await Bun.write(join(resources, "host/node-host.mjs"), "export {}")
       const marker = join(bundle, "Contents/Resources/marker.txt")
       await writeFile(marker, "sealed resource")
+      await writeVersionFixture(directory, join(bundle, "Contents/Resources"), "1.0.0", "darwin")
       await $`codesign --force --sign - ${bundle}`.quiet()
       const manifest = decodeManifest({
         ...releaseManifest("linux"),
@@ -428,3 +517,104 @@ test.skipIf(process.platform !== "darwin")(
     }
   },
 )
+
+test("verify-artifact accepts the installer listed in the manifest and rejects altered, unlisted, missing or foreign ones", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "loginom-verify-artifact-"))
+  const executable = pe()
+  const resources = join(directory, "app/resources/loginom")
+  const resource = {
+    protocol: 1,
+    target: "win32-x64",
+    node: "bin/node.exe",
+    browser: "browsers/chromium-1243/chrome-win64/chrome.exe",
+    files: ["bin/node.exe", "browsers/chromium-1243/chrome-win64/chrome.exe"].map((path) => ({
+      path,
+      sha256: hash(executable),
+    })),
+  }
+  const inventory = JSON.stringify(resource)
+  const installer = Buffer.alloc(128, 1)
+  installer.write("MZ")
+  const base = releaseManifest("win32")
+  const write = (name: string, value: Buffer | string) => writeFile(join(directory, name), value)
+  const verify = (manifest: string, artifact: string) =>
+    $`${process.execPath} ${join(import.meta.dir, "verify-artifact.ts")} --manifest ${join(directory, manifest)} --artifact ${join(directory, artifact)} --unpacked ${join(directory, "app")} --report ${join(directory, "report.json")}`
+      .quiet()
+      .nothrow()
+  try {
+    for (const path of [resource.node, resource.browser]) {
+      await mkdir(join(resources, path, ".."), { recursive: true })
+      await writeFile(join(resources, path), executable)
+    }
+    await writeFile(join(resources, "resource-manifest.json"), inventory)
+    const host = join(resources, "host/node-host.mjs")
+    await Bun.write(host, "export {}")
+    await mkdir(join(directory, "app/resources/icons"), { recursive: true })
+    for (const path of ["loginom-ai-agent.exe", "LICENSE.electron.txt", "LICENSES.chromium.html"])
+      await writeFile(join(directory, "app", path), path.endsWith(".exe") ? executable : path)
+    await write("app/resources/icons/icon.ico", "icon.ico")
+    await writeVersionFixture(directory, join(directory, "app/resources"), base.version, "win32")
+    const artifact = {
+      file: "loginom-ai-agent-win-x64.exe",
+      kind: "nsis",
+      bytes: installer.length,
+      sha256: hash(installer),
+    }
+    const manifest = { ...base, runtime: { ...base.runtime, resourcesSha256: hash(inventory) }, artifacts: [artifact] }
+    await write(artifact.file, installer)
+    await write("manifest.json", JSON.stringify(manifest))
+    expect((await verify("manifest.json", artifact.file)).exitCode).toBe(0)
+    expect((await Bun.file(join(directory, "report.json")).json()).sha256).toBe(artifact.sha256)
+
+    const failure = async (manifestName: string, file: string, code: string) => {
+      const result = await verify(manifestName, file)
+      expect(result.exitCode).not.toBe(0)
+      expect(result.stderr.toString()).toContain(code)
+    }
+    await write("app/resources/loginom-ai-agent-cli.version", "2.3.0")
+    await failure("manifest.json", artifact.file, "RELEASE_SERVICE_VERSION_MISMATCH")
+    await write("app/resources/loginom-ai-agent-cli.version", manifest.version)
+    await Bun.write(host, 'export const marker = "con08-fault"')
+    await failure("manifest.json", artifact.file, "RELEASE_CON08_FIXTURE_PRESENT")
+    await Bun.write(host, "export {}")
+
+    const altered = Buffer.from(installer)
+    altered[100] ^= 1
+    await write("altered.exe", altered)
+    await write(
+      "manifest-altered.json",
+      JSON.stringify({ ...manifest, artifacts: [{ ...artifact, file: "altered.exe" }] }),
+    )
+    await failure("manifest-altered.json", "altered.exe", "RELEASE_ARTIFACT_HASH_MISMATCH")
+    await write("extra.exe", installer)
+    await failure("manifest.json", "extra.exe", "RELEASE_ARTIFACT_HASH_MISMATCH")
+    await rm(join(directory, artifact.file))
+    await failure("manifest.json", artifact.file, "RELEASE_ARTIFACT_HASH_MISMATCH")
+    await write(artifact.file, installer)
+    await write(
+      "manifest-foreign.json",
+      JSON.stringify({ ...manifest, product: { ...manifest.product, appId: "com.example.foreign" } }),
+    )
+    await failure("manifest-foreign.json", artifact.file, "RELEASE_IDENTITY_INVALID")
+    await write(
+      "manifest-resources.json",
+      JSON.stringify({ ...manifest, runtime: { ...manifest.runtime, resourcesSha256: "0".repeat(64) } }),
+    )
+    await failure("manifest-resources.json", artifact.file, "RELEASE_RESOURCES_MANIFEST_MISMATCH")
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 30_000)
+
+async function writeVersionFixture(directory: string, resources: string, version: string, platform: "win32" | "darwin") {
+  const app = join(directory, "asar-source")
+  await Bun.write(join(app, "package.json"), JSON.stringify({
+    name: Product.namespace + "/desktop",
+    version,
+    productName: "Loginom AI Agent",
+    desktopName: "com.loginom.aiagent.desktop",
+    ...(platform === "win32" && { updaterCacheDirName: "@loginom-ai-agentdesktop-updater" }),
+  }))
+  await createPackage(app, join(resources, "app.asar"))
+  await Bun.write(join(resources, "loginom-ai-agent-cli.version"), version)
+}

@@ -1,3 +1,10 @@
+export function findSaveOutcome(result) {
+ const key=result?.action_key;
+ const outcome=key==='operation.inspect'?result.output?.outcome
+  :key==='operation.recover'?result.output?.original_outcome:result;
+ return ['package.save_as','package.save_checkpoint'].includes(outcome?.action_key)?outcome:undefined;
+}
+
 // Read-only follow-up to a confirmed save. Never alters the save receipt or
 // discards changes; a reopened package can already be dirty in Loginom.
 export function makeSavedPackageStateCode(options) {
@@ -15,25 +22,53 @@ export function readSavedPackageState(o) {
   const snapshot=()=>{
    const app=globalThis.bg?.app,f=app?.Application?.FInstance?.FMainForm,m=f?.FMapTree,prep=globalThis.__loginomDockPreparationV1;
    need(location.origin===o.origin&&app?.Version===o.loginomBuild&&prep?.document===document&&prep.id===o.documentId,'Saved package document changed');
+   const connection=m?.FServerConnection;
+   need(connection?.Connected===true&&connection.UserName===o.account,'Saved package account changed');
+   const session=connection.Session;
+   if(o.saveOwnerId!==undefined||o.checkSaveOwnerOnly){
+    const pinned=prep.saveConnectionGuard,owner=pinned?.owner;
+    need(typeof o.saveOwnerId==='string'&&pinned?.key===o.sessionId+'/'+o.saveOwnerId&&owner?.document===document&&owner.connection===connection
+     &&owner.remote===connection.FRemoteSession&&owner.session===connection.FSession
+     &&session&&session===pinned.readSession&&f.FReconnecting!==true,'Original Save native session changed');
+   }
+   if(o.checkSaveOwnerOnly)return;
    need(prep.receipts instanceof Map&&[...prep.receipts.values()].some(r=>{try{return JSON.parse(r.request).session===o.sessionId;}catch{return false;}}),'Saved package session changed');
-   need(m?.FServerConnection?.Connected===true&&m.FServerConnection.UserName===o.account,'Saved package account changed');
    const card=f.Items.Workspace.getActiveTab();let n=card?.Controller?.Node?.data?.node,pack;const seen=new Set();
    for(let i=0;n&&i<32&&!seen.has(n);i++,n=n.ParentNode){seen.add(n);if(n instanceof app.PackageTreeNode){pack=n;break;}}
    const reload=o.reloadOperationId!==undefined;
    need(pack&&normalize(pack.PackageFileName)===o.packagePath
      &&pack.ReadOnly===(reload?o.expectedReadOnly:false),'Active saved package changed');
    if(reload){
-    const receipt=prep.receipts.get(o.reloadOperationId), connection=m.FServerConnection;
+    const receipt=prep.receipts.get(o.reloadOperationId);
     need(typeof o.expectedReadOnly==='boolean'&&f.FReconnecting!==true&&m.PackageNodes.Count===1
       &&receipt?.phase==='verified'&&JSON.parse(receipt.request).session===o.sessionId
       &&receipt.packageNode===pack&&pack.Package&&receipt.openConnection===connection
-      &&receipt.openServerSession===connection.Session,'Reopened saved package identity changed');
+      &&receipt.openServerSession===session,'Reopened saved package identity changed');
+   }
+   let checkpointOwner;
+   if(o.checkpointOwner){
+    const {tabTid,workflowIds}=o.checkpointOwner;
+    const tabs=document.querySelectorAll('[data-tid='+JSON.stringify(tabTid)+']');
+    const tab=tabs[0];
+    need(f.FReconnecting!==true&&tabs.length===1&&tab.isConnected&&tab.classList.contains('x-tab-active'),
+      'Prepared checkpoint tab changed');
+    checkpointOwner=[...prep.receipts.values()].find(r=>r.phase==='verified'&&workflowIds.includes(r.workflowId)
+      &&r.packageNode===pack&&r.tab===tab&&r.nodeTargetWorkflowNode===card?.Controller?.Node?.data?.node
+      &&r.stepSession?.connection===connection&&r.stepSession.nativeSession===session
+      &&JSON.parse(r.request).session===o.sessionId);
+    need(checkpointOwner,'Prepared checkpoint owner changed');
    }
    const matches=Array.from({length:m.PackageNodes.Count},(_,i)=>m.PackageNodes.Items(i)).filter(p=>p===pack);
    need(matches.length===1&&pack.HasRunningNodes()===false,'Saved package inventory or execution changed');
-   return {prep,card,pack,proxy:pack.Package,connection:m.FServerConnection,session:m.FServerConnection.Session,count:m.PackageNodes.Count};
+   return {prep,card,pack,proxy:pack.Package,connection,session,count:m.PackageNodes.Count,checkpointOwner};
   };
   const before=snapshot();
+  if(o.checkSaveOwnerOnly)return;
+  if(o.restNormalization){
+   const saved=before.prep.savedPackageReopen;
+   need(saved?.path===o.packagePath&&saved.packageNode===before.pack&&saved.connection===before.connection
+    &&saved.serverSession===before.session,'Saved reopen native owner changed');
+  }
   const checkOwner=()=>{
    const after=snapshot();
    need(Object.keys(before).every(k=>before[k]===after[k]),'Saved package changed during read');
@@ -51,6 +86,19 @@ export function readSavedPackageState(o) {
    if(Date.now()>=o.cleanDeadline)break;
    checkOwner();
    modified=await read();
+  }
+  // Confirm once after polling, while the original native owner can still be checked.
+  if(modified&&o.cleanDeadline!==undefined&&Date.now()<o.confirmationDeadline){
+   checkOwner();
+   const remaining=o.confirmationDeadline-Date.now();
+   if(remaining>0){
+    let timer;
+    try{
+     const expired=new Promise(resolve=>{timer=setTimeout(()=>resolve(true),remaining);});
+     const confirmed=await Promise.race([read(),expired]);
+     if(Date.now()<o.confirmationDeadline)modified=confirmed;
+    }finally{clearTimeout(timer);}
+   }
   }
   return {version:1,session_id:o.sessionId,document_id:o.documentId,account:o.account,package_path:o.packagePath,
    modified,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
@@ -74,5 +122,5 @@ export function savedPackageStateAdvice(state,outcome) {
   persisted_content_verified:false,
   ...(state.modified?{next_step:{tool:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'}},
    instruction:'Loginom reports unsaved changes after this completed save/reopen. Before finishing, save this same owned package using the checkpoint operation with a NEW operation_id. Do not discard the changes or repeat save_as. This read does not audit persisted calculations.'}}
-   :{instruction:'The saved package is clean. If the analysis is complete, report from the verified outcome receipts and exports. Reopening can clear active outputs. Execute again only for a requested fresh calculation.'})};
+   :{instruction:'The saved package is clean. A save does not end the work: if steps of the request or the plan remain, continue with the next one in this workflow now. When all of them are done, report from the verified outcome receipts and exports. Reopening can clear active outputs. Execute again only for a requested fresh calculation.'})};
 }

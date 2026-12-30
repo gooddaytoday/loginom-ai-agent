@@ -16,7 +16,7 @@ await mkdir(root, { mode: 0o700 })
 await mkdir(other, { mode: 0o700 })
 const codec = cliCredentials("darwin", { root, resources })
 const value = { apiKey: "keychain-acceptance-ключ", password: "test-password\nwith spaces" }
-await rejects(() => cliKeychain(root, resources, false), "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
+await rejects(() => cliKeychain(root, resources, false), "LOGINOM_CREDENTIAL_KEY_MISSING")
 const first = await codec.encode(value)
 const second = await codec.encode(value)
 if (!("format" in first) || first.protection !== "keychain") throw Error("KEYCHAIN_ENVELOPE_MISSING")
@@ -33,7 +33,7 @@ if (
   throw Error("KEYCHAIN_ALIAS_FAILED")
 await rejects(
   () => cliCredentials("darwin", { root: other, resources }).decode(first),
-  "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE",
+  "LOGINOM_CREDENTIAL_KEY_MISSING",
 )
 const otherCodec = cliCredentials("darwin", { root: other, resources })
 await otherCodec.encode(value)

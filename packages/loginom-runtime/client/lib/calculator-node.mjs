@@ -1,19 +1,23 @@
+import {journalCopy} from './execution-journal.mjs';
 import {outputMappingOrigin,outputMappingState,outputRecoveryCalculatorState,verifyOutputMappingFinish,outputRecoveryBoundary,sameOutputRecovery} from './node-output-mapping-recovery.mjs';
 import {readCalculatorOutputMapping} from './calculator-output-source.mjs';
+import {openCalculatorOutput} from './derived-output-page.mjs';
 import {selectPreparedGraphNode} from './node-graph-selection.mjs';
 import {inputMappingOrigin,inputMappingState,inputMappingGraph,verifyInputMappingFinish,inputRecoveryBoundary,sameInputRecovery} from './node-input-mapping-recovery.mjs';
 import {verifyCalculatorInlineSync} from './calculator-inline-mapping.mjs';
 import {releaseNodeSchemaPreview} from './grouping-preflight.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
+import {controlVariableMapping} from './variable-binding-parameters.mjs';
 import {validateCalculatorParameters} from './calculator-parameters.mjs';
 import {preflightCalculatorSource} from './calculator-preflight.mjs';
-import {configureCalculator,previewCalculator} from './calculator-procedure.mjs';
-import {rejectUnchangedCalculatorDraft,verifiedCalculatorSyntaxFailure} from './calculator-request-refusal.mjs';
+import {configureCalculator,previewCalculator,advanceCalculatorInputColumns} from './calculator-procedure.mjs';
+import {rejectUnchangedCalculatorDraft,verifiedCalculatorSyntaxFailure,unknownFunctionHint} from './calculator-request-refusal.mjs';
 import {calculatorConfigurationReadback} from './calculator-readback.mjs';
 import {calculatorParametersSchema} from './node-api.mjs';
 import {openPreparedWizard,inspectPendingWizardOpen} from './node-wizard-open.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
+import {unaskedBefore} from './source-activation.mjs';
 import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
 import {configureOutputFields,configureOutputAutosync,configureRequestedOutputAutosync,reorderOutputFields,resolveConfiguredOutputMapping} from './port-mapping-procedure.mjs';
 import {readOutputDefinitionPages} from './import-definition-pages.mjs';
@@ -53,7 +57,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
   validate:implementation.validate,configure:(ctx,p,drivers)=>drivers.configureCalculator(ctx,p)});}
  const nodeApplyDriverFactory=options=>{
   const {operation,execute,onRecord,now,receiptOptions}=options;
-  let channel,activeSignal,configured,mapping,columns,executionDriver,executionReceipt,multipleOutputs,preconfiguration,inputCheckpoint,outputCheckpoint,configurationGraph,openCheckpoint,finishStart,targetPreflight;
+  let channel,activeSignal,configured,mapping,columns,executionDriver,executionReceipt,multipleOutputs,preconfiguration,inputCheckpoint,outputCheckpoint,configurationGraph,openCheckpoint,finishStart,targetPreflight,processesChanged=false;
   const graphForRejection=async()=>{
    const g=await operation.nodeTargetAdapter.observe({document_id:operation.nodeApply.request.document_id,workflow_ref:operation.nodeApply.request.workflow_ref},operation.deadline);
    requireValue(g.complete===true&&g.document_id===operation.nodeApply.node.document_id&&g.workflow_ref.workflow_id===operation.nodeApply.node.workflow_id,'Complete calculator rollback graph required');
@@ -64,7 +68,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
    workflow_ref:operation.nodeApply.request.workflow_ref},operation.deadline),operation.nodeApply.node);
   const recordInput=async(phase,details)=>{
    const e={operation_id:operation.id,action_key:'node.apply',action_revision:operation.nodeApply.request.contract_revision,phase,...details};
-   const ack=await onRecord(e);requireValue(ack&&sameInputRecovery(e,Object.fromEntries(Object.keys(e).map(k=>[k,ack[k]]))),'Input recovery journal acknowledgement differs');
+   const ack=await onRecord(e);requireValue(ack&&sameInputRecovery(journalCopy(e,ack),Object.fromEntries(Object.keys(e).map(k=>[k,ack[k]]))),'Input recovery journal acknowledgement differs');
   };
   const enter=ctx=>{activeSignal=ctx.signal;operation.deadline=ctx.deadline;
    channel??=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,targetOrigin,targetBuild,
@@ -118,17 +122,20 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
    async openWizard(ctx) {
     enter(ctx);
     if(implementation?.openRecovery)openCheckpoint={graph:await graphForRejection(),step:operation.nodeStepSequence??0};
-    executionDriver=createNodeExecutionProcedure(channel,ctx.node);await executionDriver.prepare();
+    // The generic Calculator takes its baseline in finishGraph, after its own preview. One before the wizard would only be thrown away.
+    if(implementation){executionDriver=createNodeExecutionProcedure(channel,ctx.node);await executionDriver.prepare();}
     if(!implementation)configurationGraph=await graphForRejection();
     if(implementation?.beforeOpen){
      const before=await channel.observe({condition:'select owned node before internal preparation',ready:s=>s.prepared_node_context?.surface==='graph'});
      await selectPreparedGraphNode(channel,before,'select node before internal preparation',{refreshReplacedBody:true});
-     preconfiguration=await implementation.beforeOpen(channel,operation.nodeApply.request);
+     preconfiguration=await implementation.beforeOpen(channel,operation.nodeApply.request,ctx.node);
     }
-    await openPreparedWizard(channel);
+    const opening=await openPreparedWizard(channel);
     if(implementation?.afterOpen)await implementation.afterOpen(channel,operation.nodeApply.request);
+    else if(!implementation)await advanceCalculatorInputColumns(channel,operation.nodeApply.request);
     const opened=await channel.observe(implementation?.configurationObservation??{condition:'calculator expression page',readCalculator:true,ready:s=>s.wizard?.stage==='calculator'&&s.node_calculator?.verified===true});
-    return verified({effect_possible:true,node_context:opened.prepared_node_context,...(preconfiguration?{preconfiguration}: {})});
+    return verified({effect_possible:true,node_context:opened.prepared_node_context,...(preconfiguration?{preconfiguration}: {}),
+     ...(['trees.to_table','control.condition'].includes(implementation?.type)?{node_was_inactive:opening.node_was_inactive,deactivation_required:opening.deactivation_required}:{})});
    },
    async configureCalculator(ctx,p) {
     enter(ctx);
@@ -136,9 +143,9 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      if(implementation.inspectConfigure){configureProgress.signature??=operation.nodeApply.signature;configureProgress.node??=structuredClone(operation.nodeApply.node);}
      try{
       const changed=await implementation.configure(channel,p,{request:operation.nodeApply.request,inputMapping:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.native_mapping,preconfiguration,
-       ...(implementation.bindingSchema?{bindingSource:operation.variableBindingSource,bindingMapping:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.variable_mappings?.find(m=>m.kind==='control')??operation.variableBindingMapping}:{}),
+       ...(implementation.bindingSchema?{bindingSource:operation.variableBindingSource,bindingMapping:controlVariableMapping(operation)}:{}),
        ...(implementation.type==='transform.col_union_data'?{inputMappings:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.ports}:{}),
-       ...(implementation.inspectConfigure?{progress:configureProgress}:{})});configured=changed.configuration;return changed;
+       ...(implementation.inspectConfigure?{progress:configureProgress}:{})});configured=changed.configuration;processesChanged=changed.processes_changed===true;return changed;
      }catch(error){
       if(implementation.inspectConfigure&&configureProgress.pending){
        configureProgress.step=channel.lastPreparedStep;configureProgress.reference=structuredClone(operation.lastReceipt);
@@ -162,7 +169,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      resolve:s=>({verb:'wizard_step',ref:control(s,'btnNext','wizard_step').ref,expected_stage:['output_mapping','done']})});}
     catch(error){
      if(!operation.transportUncertain&&operation.cleanupConfirmed===true&&verifiedCalculatorSyntaxFailure(error,baseline)) {
-      error.message='Calculator formula error; computed fields: '+configured.expressions.map(e=>e.name).join(', ')+'. '+error.message;
+      error.message='Calculator formula error; computed fields: '+configured.expressions.map(e=>e.name).join(', ')+'. '+unknownFunctionHint(error.receipt.error.message)+error.receipt.error.message;
       await rejectUnchangedCalculatorDraft(channel,baseline,error,{syntax:true,graphBefore:configurationGraph,readGraph:graphForRejection});
      }
      throw error;
@@ -203,22 +210,132 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      }
      enter(ctx);
      const request=operation.nodeApply.request;
-     if(implementation?.skipInputMapping&&request.inputs.length===0&&mappings.length===0){
-      const graph=await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline);
-      if(implementation.skipInputMapping(graph,ctx.node))return verified({not_applicable:true,mappings:[]});
+     // The graph is read on the scenario surface, before the input wizard opens.
+     let inputGraph=null;
+     if(implementation?.skipInputMapping&&(request.target.kind==='existing'||request.inputs.length===0&&mappings.length===0)){
+      const graph=inputGraph=await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline);
+      if(request.inputs.length===0&&mappings.length===0&&implementation.skipInputMapping(graph,ctx.node))return verified({not_applicable:true,mappings:[]});
      }
      if(implementation?.beforeInput)await implementation.beforeInput(options,ctx,{targetOrigin,targetBuild,channel,finishWizard});
      if(implementation?.configureInputs)return implementation.configureInputs(channel,mappings,ctx,operation.nodeApply.request,finishWizard,
-      {inputCount:operation.colUnionInputCount,preflight:targetPreflight});
-     const recoveryGraph=(!implementation||implementation.inputMappingRecovery)?await graphForInput():null;
+      {inputCount:operation.colUnionInputCount,preflight:targetPreflight,replaced:(operation.targetPhase?.replacements??[]).map(r=>r.created.input)});
+     let recoveryGraph=(!implementation||implementation.inputMappingRecovery)?await graphForInput():null;
      await channel.openInputPort(0);
      const ready=s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.verified===true;
-     let s=await channel.observe({condition:'calculator incoming port schema',readMappings:true,ready});
+     let s;
+     try{s=await channel.observe({condition:'calculator incoming port schema',readMappings:true,ready});}
+     catch(error){
+      // D47: after an upstream type change and its restoration Loginom keeps the saved field and the twin it added
+      // both bound to one source; the input never reads as a complete mapping. Refuse that exact state with a route.
+      // The twin comes from the retyped check above: opening this port while the type differs lets Loginom autosync
+      // add it, and the Cancel that discards the draft does not remove it (a side effect of that probe).
+      if(request.target.kind!=='existing'||error?.name!=='NodeReadinessTimeout'||error.condition!=='calculator incoming port schema')throw error;
+      const stuck=await channel.observe({condition:'calculator incoming port duplicate source',readMappings:true,
+       ready:s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.reason==='mapping_duplicate_source'&&s.node_mapping.duplicates?.length>0}).catch(()=>null);
+      if(!stuck)throw error;
+      const duplicates=stuck.node_mapping.duplicates,closed=await closePreparedWizard(channel);
+      requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
+       'Duplicate input refusal: the untouched input draft was not discarded');
+      const phase='tabular_input_duplicate_source_refused',proof={verified:true,settings_unchanged:true,cleanup_complete:true,duplicates,closed};
+      const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase,node:ctx.node,proof});
+      requireValue(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Input refusal was not durably acknowledged');
+      const refusal=Error('Saved input '+duplicates.map(d=>'field '+d.name+' and the field '+d.twin+' that Loginom added for it are both bound to upstream '+d.source).join('; ')
+       +'. Loginom keeps both after the upstream type is restored, so this input cannot be read or committed, and this request cannot remove the added field. The input draft was closed unchanged.');
+      refusal.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:phase,proof:{duplicates}};
+      throw refusal;
+     }
+     // A saved input field the node still uses is orphaned when its upstream
+     // field changes type (A13 №2: region_code string -> integer). Loginom
+     // keeps it unbound with the old type and binds the retyped source to a
+     // new autosynced field (COL10). Neither an Execute (it fails: port not
+     // configured), input Done nor this request can bind it again, so close
+     // the untouched draft and refuse before any commit or launch. Only that
+     // exact signature refuses: every unbound field has such a twin. Other
+     // unbound fields keep the materialization below.
+     if(request.target.kind==='existing'){
+      const {source_fields:sources,target_fields:targets}=s.node_mapping,unbound=targets.filter(t=>!t.source);
+      const retyped=unbound.flatMap(t=>{
+       const source=sources.find(f=>f.name===t.name);if(!source||source.type===t.type)return [];
+       const twins=targets.filter(o=>o.source&&o.source.record_id===source.record_id&&o.source.field_id===source.field_id);
+       return twins.length===1&&twins[0].name!==source.name&&twins[0].type===source.type
+        ?[{name:t.name,type:t.type,source_type:source.type,bound_as:twins[0].name}]:[];
+      });
+      if(retyped.length&&retyped.length===unbound.length){
+       const closed=await closePreparedWizard(channel);
+       requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
+        'Retyped input refusal: the untouched input draft was not discarded');
+       const phase='tabular_input_retyped_refused',proof={verified:true,settings_unchanged:true,cleanup_complete:true,retyped,closed};
+       const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase,node:ctx.node,proof});
+       requireValue(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Input refusal was not durably acknowledged');
+       const error=Error('Saved input '+retyped.map(f=>'field '+f.name+' ('+f.type+') lost its source: upstream '+f.name+' is now '+f.source_type
+        +' and Loginom bound it as new input field '+f.bound_as).join('; ')
+        +'. Loginom cannot execute this node until that field is bound ("port not configured"), and this request cannot rebind or retype a saved input field. The input draft was closed unchanged.');
+       error.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:phase,proof:{retyped}};
+       throw error;
+      }
+     }
+     // Until the chain through this node has run in this session, Loginom may
+     // know only part of the upstream schema (a Join exposes just its key), so
+     // saved input fields show no connected source. Committing or comparing that
+     // partial state misreports links as lost and the output schema as changed.
+     // Discard the untouched input draft, run the saved configuration once
+     // (Loginom executes the chain first) and read the input again.
+     let materialization=null;
+     const unconnected=s.node_mapping.target_fields.filter(f=>!f.source).length;
+     // A reopened, unexecuted package shows a linked input with no fields at all (D5b). Only a Python node may
+     // have no link here; any other node without one is refused by its own failed run below.
+     // A requested input column edit needs the same whole schema, so it does not skip the run.
+     const empty=request.target.kind==='existing'&&!unconnected
+      &&!s.node_mapping.source_fields.length&&!s.node_mapping.target_fields.length
+      &&(implementation?.type!=='programming.python'||inputGraph?.links?.filter(l=>l.target===ctx.node.node_id&&l.input===0).length===1);
+     // A source that has run shows all its fields here, so a field that is not among them is gone and the saved settings can only fail.
+     const {source_fields:present,target_fields:used}=s.node_mapping;
+     const gone=implementation?.lostInput&&present.length&&operation.activatedSources?.has(request.inputs.find(i=>i.input===0)?.source.node_id)?used.filter(f=>!f.source&&!present.some(p=>p.name===f.name)).map(f=>f.name):[];
+     const kept=gone.length?implementation.lostInput(request,gone,present):null;
+     // A REST whose URL encoder was just replaced lost these columns for good: the saved run would only fail on them.
+     if(request.target.kind==='existing'&&(unconnected>0&&(!gone.length||kept)||empty)&&!operation.restQueryInput){
+      const closed=await closePreparedWizard(channel);
+      requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
+       'Input materialization: the untouched input draft was not discarded');
+      const refuse=async(message,extra)=>{
+       const phase='tabular_input_materialization_failed',proof={verified:true,settings_unchanged:true,cleanup_complete:true,closed,...extra};
+       const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase,node:ctx.node,proof});
+       requireValue(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Input materialization refusal was not durably acknowledged');
+       const error=Error((extra.gone?'':'Input materialization: ')+message);
+       error.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:phase,proof};
+       throw error;
+      };
+      if(kept)await refuse(kept,{gone});
+      if(request.finish==='done'&&(operation.skippedSource||unaskedBefore(await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline),ctx.node.node_id)))
+       await refuse('this node has to run once before its input fields can be read, and Loginom would first run what stands before it, which may send data or run a program. '
+        +'finish:"done" does not start that, so nothing was changed. Repeat this request with finish:"execute" and a NEW operation_id. The application asks the user about exports itself; REST, SOAP, database and program nodes run without a question.',{run_unasked:true});
+      const driver=createNodeExecutionProcedure(channel,ctx.node);await driver.prepare();
+      const launched=await finishConfiguredGraph(channel,driver,'execute',ctx.node);
+      const execution=await driver.waitCompleted();
+      // D46: Loginom ran the saved configuration and reported a verified failure (for example a node on an inactive
+      // Condition branch). The untouched input draft was discarded before the run, so the settings are unchanged:
+      // refuse with a route instead of leaving an unknown effect.
+      if(execution?.verified===true&&execution.status==='failed'&&execution.failure_verified===true&&execution.cleanup_complete===true)
+       await refuse('Loginom could not run the saved configuration of this node ('+(execution.error?.message||'failed')+'), so its input fields were not read and its settings are unchanged. If the node is on a Condition branch that the current variable value leaves inactive, set the variable value that activates this branch, execute the Condition, then repeat this request with a NEW operation_id. Otherwise fix the failing upstream node first.',
+        {execution:{execution_id:execution.execution_id,error:execution.error??null}});
+      requireValue(execution?.verified===true&&execution.owner_verified===true&&execution.status==='completed',
+       'Input materialization: the saved configuration did not execute successfully (status '+String(execution?.status)+')');
+      materialization={reason:empty?'empty_input_fields':'unconnected_input_fields',unconnected_before:unconnected,
+       sources_before:s.node_mapping.source_fields.length,execution_id:launched.execution_id};
+      await onRecord({operation_id:operation.id,action_key:'node.apply',phase:'node_input_materialized',node:ctx.node,...materialization});
+      if(recoveryGraph)recoveryGraph=await graphForInput();
+      await channel.openInputPort(0);
+      s=await channel.observe({condition:'incoming port schema after input materialization',readMappings:true,ready});
+      requireValue(!empty||s.node_mapping.target_fields.length>0,'Input materialization: the input still has no fields after the run');
+     }
      const requested=mappings[0]??{direction:'input',port:0},sources=s.node_mapping.source_fields.map(f=>({...f,used:true}));
-     const resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping),changes=[];
+     let resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping);const changes=[];
      await implementation?.validateInput?.(operation.nodeApply.request.parameters,resolved,s.node_mapping,
        {channel,record:onRecord,operationId:operation.id,request:operation.nodeApply.request});
-     if(requested.fields||requested.changes)changes.push(await configureOutputFields(channel,requested,sources));
+     if(requested.fields||requested.changes){
+      const edited=await configureOutputFields(channel,requested,sources);changes.push(edited);
+      if(edited.edits?.some(e=>e.added))resolved=resolveConfiguredOutputMapping(requested,sources,edited.definition);
+     }
      if(resolved.fields)changes.push(await reorderOutputFields(channel,resolved.fields.map(f=>f.current.record_id)));
      if(requested.autosync!==undefined)changes.push(await configureOutputAutosync(channel,requested.autosync));
      s=await channel.observe({condition:'configured incoming port readback',readMappings:true,ready});
@@ -227,7 +344,8 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      if(recoveryGraph)inputCheckpoint={node:structuredClone(ctx.node),origin:inputMappingOrigin(targetOrigin),build:targetBuild,graph:recoveryGraph,
       mapping:inputMappingState(native_mapping,ctx.node),value:structuredClone({native_mapping,definition,changes,source_identity_verified:true}),attempts:0};
      const finish=await finishWizard('done',true,definition,inputCheckpoint);
-     return verified({effect_possible:true,native_mapping,definition,changes,finish,source_identity_verified:true});
+     return verified({effect_possible:true,native_mapping,definition,changes,finish,source_identity_verified:true,
+      ...(materialization?{input_materialization:materialization}:{})});
     }
     enter(ctx);requireValue(configured,'Configured calculator missing');
     if(implementation?.configureAllOutputs){multipleOutputs=await implementation.configureAllOutputs(channel,configured,operation.nodeApply.request.parameters,mappings,finishWizard);return multipleOutputs;}
@@ -236,6 +354,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
     if(implementation?.type==='transform.cross_table'&&implementation.materializedSchema){
      if(mappings.length||operation.nodeApply.request.target.kind==='existing'&&operation.nodeApply.request.finish==='execute'){
       requireValue(operation.nodeApply.request.finish==='execute','CrossTable output edits require fresh execution');
+      if(processesChanged){executionDriver=createNodeExecutionProcedure(channel,ctx.node);await executionDriver.prepare();}
       const firstFinish=await finishConfiguredGraph(channel,executionDriver,'execute',ctx.node);
       const firstExecution=await executionDriver.waitCompleted();
       requireValue(firstExecution.verified===true&&firstExecution.owner_verified===true,'Owned initial materialization required');
@@ -283,9 +402,8 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      const finish=await finishWizard('done',true,definition);return verified({...result,effect_possible:true,definition,finish,source_identity_verified:true});
     }
     const sources=calculatorOutputSources(configured);
-    let s=await readCalculatorOutputMapping(channel);
+    const opened=await openCalculatorOutput(channel,sources),changes=opened.changes;let s=opened.state;
     resolveConfiguredOutputMapping({direction:'output',port:0},sources,s.node_mapping);
-    const changes=[];
     if(mappings.length) {
      const requested=mappings[0],resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
      if(requested.fields||requested.changes)changes.push(await configureOutputFields(channel,requested,sources));
@@ -366,8 +484,9 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       selection:selection(s).map(({ref,signature,bounding_box,interaction})=>({ref,signature,bounding_box,interaction}))})}:{})});
     // Loginom can leave a visible port without an SVG shape after port Done.
     // The normal node selection redraws it before the next graph checkpoint.
-    await selectPreparedGraphNode(channel,graph,'select configured calculator after port commit',{
-     refreshReplacedBody:implementation?.refreshGraphBodyAfterPortCommit===true||implementation?.type==='research.factor_analysis'&&operation.nodeApply.request.mode==='apply'});
+    // D53: Loginom can also replace the settled SVG body after Done (Variables calculator, Grouping, Variables union):
+    // every type reselects a proved replacement of this same prepared body, once.
+    await selectPreparedGraphNode(channel,graph,'select configured calculator after port commit',{refreshReplacedBody:true});
     const finish=await finishConfiguredGraph(channel,executionDriver,mode,ctx.node);
     if(training)finish.training=training;
     if(mode==='execute')finish.continuation_surface=finishedImportSurface(await channel.observe({
@@ -384,7 +503,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       execution:structuredClone(ctx.execution),node:structuredClone(ctx.node)});
      requireValue(saved?.phase==='node_server_stop_requested'&&saved.operation_id===operation.id
       &&saved.execution?.execution_id===ctx.execution.execution_id,'Calculator stop request was not durably acknowledged');
-     return executionDriver.stop();
+     return executionReceipt=await executionDriver.stop();
     }
     return executionReceipt;
    },
@@ -493,13 +612,14 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
     finishStart=undefined;
     return proof;
    }}:{}),
-   async releasePending(state,{signal,deadline=now()+NODE_RELEASE_BUDGET_MS}={}){
+   async releasePending(state,{signal}={}){
+    const deadline=now()+NODE_RELEASE_BUDGET_MS;
     enter({signal,deadline,document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node});
     signal?.throwIfAborted();
     return releasePendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});
    },
-   recoveryChannel:enter,
-   async recoveryReleasePending(state,{signal,deadline=now()+NODE_RELEASE_BUDGET_MS}={}){
+   async recoveryReleasePending(state,{signal}={}){
+    const deadline=now()+NODE_RELEASE_BUDGET_MS;
     enter({signal,deadline,document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node});
     signal?.throwIfAborted();
     return verifyRecoveredPendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});

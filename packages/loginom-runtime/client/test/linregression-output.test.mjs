@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {linRegressionOutputColumns,configureLinRegressionOutputs,readLinRegressionOutputs} from '../lib/linregression-output.mjs';
+import {linRegressionOutputColumns,configureLinRegressionOutputs,readLinRegressionOutputs,refuseReducedCoefficients} from '../lib/linregression-output.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {describeNodeTypes} from '../lib/node-contracts.mjs';
 import {releaseNodeApply,validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {createLinRegressionNodeSupport} from '../lib/linregression-node.mjs';
+import vm from 'node:vm';
 const configuration={fields:[{name:'RowID',label:'RowID',type:'integer',usage_type:0},{name:'Factor',label:'Фактор',type:'real',usage_type:3},{name:'Response',label:'Цель',type:'real',usage_type:4}]};
 
 test('saved-model application defers intrinsic output schemas until execution without opening a wizard',async()=>{
@@ -226,4 +228,74 @@ test('apply reads a saved full coefficient table or the two-column table without
  const two={port:1,port_guid:'p1',sample_complete:true,schema:linRegressionOutputColumns(configuration,1).map((f,index)=>({...f,index}))};
  assert.deepEqual((await read(two)).ports[0].schema.map(f=>f.name),['Name','Response_coefficients']);
  const eight=fullOutput();eight.schema.pop();await assert.rejects(read(eight),/unexpected coefficient/);
+});
+
+test('full statistics on a node reduced to coefficients is refused before its settings open',async()=>{
+ const request={mode:'enter',finish:'execute',target:{kind:'existing'},parameters:{linear_regression:{statistics:'full'}}};
+ const state=stage=>({prepared_node_context:{verified:true,document_id:'doc',workflow_id:'wf',node_id:'n',surface:stage?'wizard':'graph',locked:false,
+   ...(stage?{output_port:{direction:'output',port:1,native_index:1,port_guid:'p1',opening_operation_id:'o'}}:{})},
+  wizard:stage?{status:'observed',stage:'output_mapping',root_ref:'w',root_tid:'W',port_context:{status:'observed',kind:'output_data',node:{ref:'n'},port:{ref:'p'}}}:{status:'absent'},
+  ui:{dialogs:[],masks:[],elements:stage?[{tid:'W;btnClose',ref:'close',allowed_actions:['click']}]:[]}});
+ const run=async(mapping,r=request)=>{
+  let open=false;const events=[];
+  const channel={async openOutputPort(port){events.push('open '+port);open=true;},
+   async observe({ready}){const s={...state(open),node_mapping:mapping};assert.equal(ready(s),true);return s;},
+   async perform({ready,resolve}){const s=state(open);assert.equal(ready(s),true);events.push(resolve(s).ref);open=false;}};
+  try{await refuseReducedCoefficients(channel,r);}catch(error){return {events,error};}
+  return {events};
+ };
+ const reduced=await run(configuredCoefficients());
+ assert.match(reduced.error.message,/statistics:"full".*nothing was changed/);
+ assert.deepEqual(reduced.events,['open 1','close']);
+ const full=configuredCoefficients();full.target_fields=full.target_fields.map(f=>({...f,excluded:false}));
+ assert.deepEqual(await run(full),{events:['open 1','close']});
+ for(const other of [{...request,target:{kind:'new'}},{...request,finish:'close'},{...request,parameters:{}},{...request,mode:'apply'}])
+  assert.deepEqual(await run(configuredCoefficients(),other),{events:[]});
+});
+
+// Why the refusal has to come first: the full output path touches no port, so a
+// reduced node passes configuration and the two columns show up only when read.
+test('full statistics configure a reduced node without gestures and fail only on reading port 1',async()=>{
+ const full={...configuration,statistics:'full'},untouched={openOutputPort:()=>assert.fail('no port'),observe:()=>assert.fail('no wizard'),perform:()=>assert.fail('no gestures')};
+ const mapped=await configureLinRegressionOutputs(untouched,full,{},[],()=>assert.fail('no commit'));
+ const output={port:1,port_guid:'p1',sample_complete:true,schema:linRegressionOutputColumns(configuration,1).map((f,index)=>({...f,index}))};
+ await assert.rejects(readLinRegressionOutputs({readOutputPort:async()=>({output})},{ports:[1],sample_rows:10,require_exact_numbers:true},
+  {portExecution:{},execution:{execution_id:'x'},receipt_id:'r'},mapped),/statistics:"full" needs all nine/);
+});
+test('the linear regression handler runs that check, then drops the old result, before it opens the settings',async()=>{
+ let implementation;const calls=[];
+ vm.runInNewContext('('+createLinRegressionNodeSupport.toString()+')',{refuseReducedCoefficients:async()=>{calls.push('check');},deactivateBeforeEdit:async(_,node)=>{calls.push('inactive '+node);},
+  createTabularTransformNodeSupport:(_,value)=>{implementation=value;return {};},linRegressionParametersSchema:{},validateLinRegressionParameters:null,
+  linRegressionConfigurationReadback:null,configureLinRegressionOutputs:null,readLinRegressionOutputs:null})({});
+ const run=async(change={})=>{calls.length=0;await implementation.beforeOpen({},{mode:'enter',finish:'execute',target:{kind:'existing'},...change},'node');return [...calls];};
+ assert.deepEqual(await run(),['check','inactive node']);
+ for(const change of [{mode:'apply'},{finish:'close'},{target:{kind:'new'}}])assert.deepEqual(await run(change),['check']);
+});
+
+// Live 2026-12-24: Response -> Factor and back. Loginom keeps the excluded columns of the earlier target without a source,
+// and lists the table of the new one after its own «get source columns».
+const retargeted=()=>{
+ const m=configuredCoefficients(),left=['Factor_stdError','Factor_TStat'].map((name,i)=>({record_id:'left-'+i,field_id:'9'+i,index:m.target_fields.length+i,name,label:name,type:'real',required:false,inherited:false,excluded:true,source:null,exclusion_source:null}));
+ return {...m,verified:false,source_identity_verified:false,reason:'mapping_excluded_source_absent',target_fields:[...m.target_fields,...left]};
+};
+test('the coefficient table of a changed target is read past the excluded columns of the earlier one',async()=>{
+ const mapping=retargeted(),before=structuredClone(mapping),result=await configureExisting(mapping);
+ assert.equal(result.verified,true);assert.deepEqual(mapping,before);
+ assert.deepEqual(result.ports[1].schema.map(f=>f.name),['Name','Response_coefficients']);
+ for(const change of [m=>m.reason='mapping_source_pending',m=>m.inventory_complete=false,m=>m.target_fields[1].source=null,m=>m.target_fields.at(-1).excluded=false]){
+  const broken=retargeted();change(broken);await assert.rejects(configureExisting(broken));
+ }
+});
+test('a saved table of another target is read again with the native button before it is judged',async()=>{
+ const stale=configuredCoefficients();stale.source_fields=[];stale.target_fields=stale.target_fields.map(f=>({...f,name:f.name.replace('Response','Factor'),source:null,exclusion_source:null}));
+ stale.node_context={node_id:'regression'};const fresh={...retargeted(),node_context:stale.node_context};let mapping=stale;const clicks=[];
+ const form='W;DerivedDataSourceOutputSocketWizard;',button=key=>({tid:form+key,ref:key,allowed_actions:['click']});
+ const channel={async openOutputPort(){},async observe(options){
+   const offset=options.outputColumnPage?.offset??0,fields=mapping.target_fields.slice(offset,offset+8).map(f=>({...f,status:'observed'})),end=offset+fields.length;
+   const s={node_mapping:structuredClone(mapping),prepared_node_context:stale.node_context,ui:{elements:['rbLinks;DisplayEl','btnGetSourceColumns','rbTable;DisplayEl'].map(button)},
+    wizard:{stage:'output_mapping',root_ref:'w',root_tid:'W',output_columns:{fields,page:{status:'complete_definition_page',schema_id:'x',offset,limit:8,total_columns:mapping.target_fields.length,returned:fields.length,next_offset:end===mapping.target_fields.length?null:end}}}};
+   assert.equal(options.ready(s),true,options.condition);return s;},
+  async perform({resolve}){const s={ui:{elements:['rbLinks;DisplayEl','btnGetSourceColumns','rbTable;DisplayEl'].map(button)},wizard:{root_tid:'W'}},action=resolve(s);clicks.push(action.ref);if(action.ref==='btnGetSourceColumns')mapping=fresh;}};
+ const result=await configureLinRegressionOutputs(channel,configuration,{},[],async()=>{});
+ assert.equal(result.verified,true);assert.deepEqual(clicks,['rbLinks;DisplayEl','btnGetSourceColumns','rbTable;DisplayEl']);
 });

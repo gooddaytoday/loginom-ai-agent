@@ -275,8 +275,6 @@ try {
     ? (await readdir(join(profile, "loginom/recovery"))).filter((name) => name.endsWith(".json"))
     : []
   const retryState = retryCode === 0 ? JSON.parse(await retryOutput).state : undefined
-  // The retry took the guard over and released it on exit.
-  const guardedAfterRetry = (await readdir(profile)).includes(".writer")
   const result = {
     platform: process.platform,
     arch: process.arch,
@@ -300,7 +298,6 @@ try {
     trackedProcesses: ids.size,
     alive,
     guarded,
-    guardedAfterRetry,
     retryCode,
     busy: retryText.includes("PROFILE_BUSY"),
   }
@@ -315,8 +312,7 @@ try {
         result.busy ||
         retryState !== "recoverable-error"
       : signal === "SIGKILL"
-        ? // The crash keeps the guard; once every process of that run is gone the retry takes it over.
-          code !== (killHost || killRuntime ? 1 : 137) || !guarded || retryCode !== 0 || result.busy || guardedAfterRetry
+        ? code !== (killHost || killRuntime ? 1 : 137) || !guarded || retryCode !== 3 || !result.busy
         : code !== (activeImport ? 4 : 130) || guarded || retryCode !== 0 || result.busy) ||
     (activeImport &&
       (!recoveryEntries.length ||

@@ -10,7 +10,9 @@ export function validateEnrichParameters(p,mode,r){
  need(r.finish!=='close'||r.mappings.every(m=>m.direction!=='input'),'Close cannot commit input mappings');
  if(!Object.hasOwn(p,'enrichment')){
   need(r.target.kind==='existing'&&r.inputs.length===0&&r.mappings.every(m=>m.direction==='output'),
-   'Complete enrichment required for a new node or declared input changes');
+   r.target.kind==='existing'?'Complete enrichment required for declared input changes: an input and the keys that use it change in one request. Send the same inputs again with the complete parameters.enrichment:'
+    +' every table with its keys, and prefixes; repeat the present ones where they stay. The keys of an input that gets another source are checked against that source before the link is replaced'
+    :'Complete enrichment required for a new node: parameters.enrichment with every table, its keys, and prefixes');
  }else{
   const e=p.enrichment;
   need(object(e,['tables','prefixes']),'Complete enrichment tables and prefixes required');
@@ -56,7 +58,7 @@ export function resolveEnrichTables(p,schemas){
   const input=schemas[t.port];need(input&&t.keys.length>0,'Enrich lookup schema and nonempty keys required');
   const pairs=t.keys.map(k=>{
    const main=schemas[0].filter(f=>f.name===k.main),lookup=input.filter(f=>f.name===k.lookup);
-   need(main.length===1&&lookup.length===1,'Exact enrichment key field is missing or ambiguous');
+   need(main.length===1&&lookup.length===1,'Exact enrichment key field is missing or ambiguous: input '+(main.length===1?t.port+' has no single field '+JSON.stringify(k.lookup.slice(0,100)):'0 has no single field '+JSON.stringify(k.main.slice(0,100))));
    need(main[0].type===lookup[0].type,'Enrich key types differ; convert upstream explicitly');
    return {main:k.main,source:k.lookup};
   });

@@ -32,6 +32,25 @@ test('completed actual managed JS receipt admits a fresh native preview under th
  assert.deepEqual(f,before);
 });
 
+// Live 28.12: in a package just opened the runtime itself runs the script before the edit below it. Its output is as fresh as that
+// of the script's own step, yet the edit was refused with «Managed JavaScript history is ambiguous».
+const ranByRuntime=f=>{const node=f.history.outcome.output;return {node:structuredClone(f.binding.node),operation_id:'edit',
+ execution_id:node.execution.execution_id,output:structuredClone(node.output.ports[0])};};
+test('a script run by the runtime as the source of the edit admits the preview of that run',()=>{
+ const f=fixture(),proof=managedJavascriptPreviewAdmission([],f.binding,f.port,[ranByRuntime(f)]);
+ assert.deepEqual([proof.source_operation_id,proof.execution_id],['edit',f.history.outcome.output.execution.execution_id]);
+ assert.deepEqual(proof.schema,f.history.outcome.output.output.ports[0].schema);
+});
+for(const [name,change] of Object.entries({
+ 'another run':(f,r)=>r.output.execution_id='other','an old output':(f,r)=>r.output.fresh=false,'another port':(f,r)=>r.output.port_guid='other',
+ 'an inactive port':f=>f.port.active=false,'another node':(f,r)=>r.node.node_id='other'}))
+test('a script run by the runtime admits nothing for '+name,()=>{
+ const f=fixture(),r=ranByRuntime(f);change(f,r);assert.throws(()=>managedJavascriptPreviewAdmission([],f.binding,f.port,[r]));
+});
+test('a script nobody has run in this session is named with the step that runs it',()=>{
+ const f=fixture();assert.throws(()=>managedJavascriptPreviewAdmission([],f.binding,f.port),/has not been run in this session.*dock_node_apply.*mode:"script"/);
+});
+
 function rereadFixture(){
  const f=fixture(),request=buildNodeReadRequest({operation_id:'compact-preview',source_operation_id:f.history.request.operation_id,execution:'execute',
   read:{ports:[0],sample_rows:5,require_exact_numbers:true}},{parameters:f.history.request,outcome:f.history.outcome});
@@ -224,7 +243,7 @@ test('Calculator after managed JS uses owned preview while generic port actions 
 });
 test('Calculator cannot preview an unsettled or foreign managed JavaScript source',async()=>{
  for(const change of [f=>f.history.cleanup_confirmed=false,f=>f.history.outcome.output.node={...f.history.outcome.output.node,node_id:'foreign'}]){
-  const f=preflightFixture('transform.calculator');change(f);await assert.rejects(f.run(),/not settled|ambiguous/);
+  const f=preflightFixture('transform.calculator');change(f);await assert.rejects(f.run(),/not settled|ambiguous|has not been run/);
   assert.equal(f.calls.filter(code=>code.includes('runJavascriptOutputPreview')).length,0);
  }
 });
@@ -237,7 +256,7 @@ test('Filter refuses unconfirmed, stale or foreign managed JS before preview',as
  for(const change of [f=>f.history.cleanup_confirmed=false,
   f=>f.history.outcome.output.output.ports[0].fresh=false,
   f=>f.history.outcome.output.node={...f.history.outcome.output.node,node_id:'foreign'}]){
-  const f=preflightFixture('transform.filter_data');change(f);await assert.rejects(f.run(),/not settled|ambiguous|freshly executed/);
+  const f=preflightFixture('transform.filter_data');change(f);await assert.rejects(f.run(),/not settled|ambiguous|has not been run|freshly executed/);
   assert.equal(f.calls.filter(code=>code.includes('runJavascriptOutputPreview')).length,0);
  }
 });
@@ -321,7 +340,7 @@ for(const type of ['enrich_input_0','enrich_input_1','enrich_input_2','enrich_in
  for(const change of [f=>f.history.cleanup_confirmed=false,
   f=>f.history.outcome.output.output.ports[0].fresh=false,
   f=>f.history.outcome.output.node={...f.history.outcome.output.node,node_id:'foreign'}]){
-  const f=preflightFixture(type);change(f);await assert.rejects(f.run(),/not settled|ambiguous|freshly executed/);
+  const f=preflightFixture(type);change(f);await assert.rejects(f.run(),/not settled|ambiguous|has not been run|freshly executed/);
   assert.equal(f.calls.filter(code=>code.includes('runJavascriptOutputPreview')).length,0);
  }
 });
@@ -628,13 +647,15 @@ for(const disposeLost of [false,true])test('node.apply Group after a blocked JS 
  const graph={complete:true,interaction_ready:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:'document',
   nodes:[{ref:f.binding.node,type:'programming.javascript',label:'JS',locked:false,position:{x:100,y:100},inputs:[],outputs:[0]}],links:[],foreign_links:[]};
  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,
-  execute,onRecord:async e=>structuredClone(e),
+  // The driver works over the transport of the runtime, which is what notices a lost reply.
+  execute:async code=>({status:'SUCCEEDED',action_key:'node.apply.transport',action_revision:'1',phase:'transport',effect_possible:true,error:null,trace:[],
+   output:{value:await execute(code)}}),onRecord:async e=>structuredClone(e),
   nodeTargetAdapterFactory:()=>({observe:async()=>structuredClone(graph),preflight:async()=>{},
    activateWorkflow:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),
    verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,
     document_id:request.document_id,workflow_ref:request.workflow_ref})}),
   nodeApplyHandlers:new Map([['transform.group_data',{revision:'1',modes:['aggregate'],validate:()=>{},configure:()=>assert.fail('No target configuration')}]]),
-  nodeApplyDriverFactory:({operation})=>({
+  nodeApplyDriverFactory:({operation,execute})=>({
    ...createGroupingNodeSupport(config).nodeApplyDriverFactory({...f.options,operation,execute,now:Date.now,
     readReceipt:async()=>assert.fail('no receipt read')}),
    verifySource:async()=>({verified:true,cleanup_complete:true,effect_possible:false})})});

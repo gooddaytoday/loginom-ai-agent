@@ -60,7 +60,7 @@ function fixture({hidden=true,vendor='crosstab',fault,longPath=false}={}) {
  const capability=vm.runInContext('('+workspaceUiCapability.toString()+')',page.context);
  const execute=options=>capability(page,{expected_build:build,expected_origin:origin,prepared_node_context:binding,...options},async()=>structuredClone(owner));
  const observe=()=>execute({mode:'observe'});
- return {page,node,owner,crumb,crumbs,execute,observe};
+ return {page,node,owner,binding,crumb,crumbs,execute,observe};
 }
 
 for(const options of [{hidden:true},{hidden:false},{hidden:true,vendor:'javascript'}]) {
@@ -101,6 +101,56 @@ for(const fault of ['tid','label','graph','document_id','workflow_id','node_id',
    assert.equal(ready,false);assert.notEqual(result.output.navigation_context.status,'observed');
   }
   assert.deepEqual(f.page.events,[]);
+ });
+}
+
+test('execution navigation retains an owned package caption containing an access-mode name',async()=>{
+ const f=fixture({hidden:false,vendor:'wsdlclient'});
+ const previous=f.crumbs[2].ownText.trim(),caption='SOAP_access_username_password';
+ for(const crumb of f.crumbs.slice(2))crumb.attrs['data-tid']=crumb.attrs['data-tid'].replace(previous,caption);
+ f.crumbs[2].ownText=caption;
+ f.binding.workflow_ref.navigation_path=f.crumbs.slice(0,5).map(e=>({tid:e.attrs['data-tid'],label:e.ownText.trim()}));
+ f.owner.navigation_node.tid=f.crumb.attrs['data-tid'];
+ const input=f.page.add('input','MF;TF-5;Connection;Password','',f.crumb.box,f.crumb.parentElement);
+ input.attrs.type='password';
+ const observed=await f.observe();
+ assert.equal(observed.output.node_context.status,'observed');
+ assert.equal(observed.output.node_context.path[2].label,caption);
+ const workflow=observed.output.node_context.path.at(-2);
+ assert.ok(observed.output.ui.elements.some(e=>e.tid===workflow.tid&&e.allowed_actions.includes('click')));
+ assert.equal(observed.output.ui.elements.some(e=>e.tid===input.attrs['data-tid']),false);
+ f.crumb.attrs['aria-label']='password';
+ const unsafe=await f.observe();
+ assert.equal(unsafe.output.node_context.status,'unobserved');
+ assert.deepEqual(f.page.events,[]);
+});
+
+for(const caption of ['SOAP_access_username_password','SOAP_access_oauth_token','Пакет_пароль_токен']) {
+ test('Table return retains the prepared scenario for '+caption,async()=>{
+  const f=fixture({hidden:false,vendor:'wsdlclient'});
+  const panel=f.crumb.parentElement;
+  f.crumb.remove();
+  const previous=f.crumbs[2].ownText.trim();
+  for(const crumb of f.crumbs.slice(2,5))crumb.attrs['data-tid']=crumb.attrs['data-tid'].replace(previous,caption);
+  f.crumbs[2].ownText=caption;
+  const path=f.crumbs.slice(0,5).map(e=>({tid:e.attrs['data-tid'],label:e.ownText.trim()}));
+  f.binding.workflow_ref.navigation_path=path;
+  Object.assign(f.owner,{surface:'views',tid:'MF;TF-5;ViewsForm'});
+  const scenario=path.at(-1);
+  f.page.add('div','MF;TF-5;ViewsForm;BrowseView','Таблица',{x:48,y:100,width:900,height:600});
+  const input=f.page.add('input',scenario.tid+'>Authentication','',{x:48,y:72,width:120,height:24},panel);
+  input.attrs.name='access_token';
+  input.value='fixture-credential-value';
+  const observed=await f.observe();
+  assert.equal(observed.status,'SUCCEEDED');
+  assert.equal(observed.output.workflow_navigation.status,'observed');
+  assert.equal(observed.output.workflow_navigation.control_tid,scenario.tid);
+  assert.ok(observed.output.ui.elements.some(e=>e.tid===scenario.tid&&e.allowed_actions.includes('click')));
+  assert.equal(observed.output.ui.elements.some(e=>e.tid===input.attrs['data-tid']),false);
+  assert.doesNotMatch(JSON.stringify(observed.output),/fixture-credential-value/);
+  f.crumbs[4].attrs['aria-label']='Пароль';
+  const unsafe=await f.observe();
+  assert.equal(unsafe.output.workflow_navigation.status,'unobserved');
  });
 }
 
@@ -166,3 +216,25 @@ for(const fault of ['disabled','duplicate','foreign_component','hidden','cover',
   assert.deepEqual(f.page.events,[]);
  });
 }
+
+// Live 2026-12-27: after No to the deactivation question a deep path keeps «node > Настройка», and the crumb of the scenario itself is
+// cut off. Back of the path bar leads to the scenario that is still open; it is offered only when its history says exactly that.
+for(const fault of [null,'other_history','no_history','foreign_bar','no_pending','disabled','wrong_button','window'])
+test('Back is offered only as the way from the unopened settings to the open scenario: '+fault,async()=>{
+ const f=fixture({longPath:true,vendor:'joindata'}),{page,owner,crumb}=f,base='MF;TF-5;',bar=page.document.querySelectorAll('[data-tid="'+base+'NavigationBar"]')[0];
+ const scenario={},settings={},native=page.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.Node.data.node,read=page.context.Ext.getCmp;
+ page.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab=()=>({Controller:{Node:{data:{node:scenario}}}});
+ if(fault!=='no_pending')owner.pending_wizard_node=owner.navigation_node;delete owner.navigation_node;native.ParentNode=scenario;
+ const last=page.add('a',crumb.attrs['data-tid']+'>Настройка','Настройка',{x:0,y:0,width:0,height:0},crumb.parentElement);last.style.display='none';
+ page.add('span',null,'',last.box,last).attrs.class='maptree-icon-wizard';
+ const back=page.add('a',base+'back','',{x:34,y:41,width:24,height:24},bar);back.id='native-back';back.attrs['data-qtip']=fault==='wrong_button'?'Вперед':'Назад';bar.id='native-bar';
+ page.add('span',null,'',{x:36,y:43,width:18,height:18},back).attrs.class='navigation-icon-back';
+ const items=[{data:{node:fault==='other_history'?{}:scenario}},{data:{node:settings}}];
+ page.context.Ext.getCmp=id=>id===back.id?{el:{dom:back},disabled:fault==='disabled'}
+  :id===bar.id?{el:{dom:fault==='foreign_bar'?{}:bar},FHistoryItems:fault==='no_history'?undefined:items,FHistoryIndex:1}:read(id);
+ if(fault==='window')page.add('div','msgbox','Вопрос',{x:400,y:300,width:300,height:150}).attrs.class='x-window';
+ const roots=await f.execute({mode:'observe',discover_roots:true}),root=roots.output.ui.elements.find(e=>e.tid===base+'NavigationBar;NavigationPanel');
+ const r=await f.execute({mode:'observe',root_ref:root.ref});assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));
+ const control=r.output.ui.elements.find(e=>e.tid===base+'back'&&e.allowed_actions.includes('click'));
+ assert.equal(!!control,fault===null,String(fault));
+});

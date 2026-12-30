@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {verifyTableNumericFormat} from '../lib/node-output-procedure.mjs';
+import {edges,graphEdgeFixture} from './support/graph-edge-fixture.mjs';
 const integer={index:0,key:'Id',type:'integer'},real={index:2,key:'Amount',type:'real'};
 const f=(target,custom=true)=>({source_index:target.index,name_key:target.key,...Object.fromEntries(Object.entries({formatting:true,custom,decimal_digits:'0',currency:'',thousands:false,scientific:false,format_string:target.type==='real'?'0.################E+00':'0'}).map(([k,value])=>[k,{status:'observed',value}]))});
 test('numeric format readback accepts the native canonical integer representation',()=>{
@@ -81,6 +82,18 @@ test('new output tables reveal offscreen cards within their exact port before ad
   }};
   if(['none','already_selected','selected_without_controls'].includes(fault)){const r=await openNewOutputTable(channel,0);assert.equal(r.table.view_guid,'new');assert.equal(actions.filter(a=>a.verb==='scroll').length,2);assert.equal(actions.filter(a=>a.ref==='node').length,fault==='already_selected'?0:1);}
   else {await assert.rejects(openNewOutputTable(channel,0),/scroll/);assert.equal(added,false);assert.equal(active,false);}
+ }
+});
+
+// Hunt run 01a: like the settings button, the visualizers of a node cut by the edge are past the window or under the splitter.
+test('the visualizers of a node cut by the edge are opened after the whole node is shown',async()=>{
+ const {openNewOutputTable}=await import('../lib/node-output-procedure.mjs');
+ for(const [edge,place] of Object.entries({...edges,middle:{x:700}}))for(const extra of [{},{selected:true},{without:[';Input_Data-0',';Output_Data-0']}]){
+  const f=graphEdgeFixture({...place,...extra}),opened=Error('visualizers opened');
+  const channel={...f.channel,observe:async o=>{const s=f.state();s.node_outputs.ports=[{index:0,port_guid:'port',active:true}];
+   if(f.calls.at(-1)==='open_node_views ;Visualizers')throw opened;if(o.ready(s)!==true)throw Error('Not observed: '+o.condition);return s;}};
+  await assert.rejects(openNewOutputTable(channel,0),e=>e===opened,edge);
+  if(edge==='middle')assert.ok(!f.calls.includes('reveal'));
  }
 });
 

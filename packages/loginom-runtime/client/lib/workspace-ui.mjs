@@ -1,6 +1,7 @@
 import {readPreparedNodeContext, validatePreparedNodeContext} from './node-context.mjs';
 import {captureProcessNodeFocus,restoreProcessNodeFocus} from './process-node-focus.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
+import {schemaRowCountEvent} from './schema-row-counts.mjs';
 
 const nodeTypesByIcon=Object.fromEntries(Object.values(NODE_TYPES).map(node=>[node.icon_class,node.type]));
 
@@ -17,6 +18,18 @@ function readBlockingWindows({refs,origin,build}) {
   if(state?.document!==document)return {status:'document_changed'};
   const roots=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')];
   const short=v=>typeof v==='string'?v.slice(0,512):null;
+  const shown=e=>{const box=e.getBoundingClientRect();return box.width>0&&box.height>0&&getComputedStyle(e).visibility!=='hidden';};
+  const words=text=>(text??'').replace(/\s+/g,' ').trim();
+  // What a person sees in the window. Only a message box gives its text: other dialogs can list files or data.
+  const face=(root,component)=>{
+    const title=words([...root.querySelectorAll('[role="heading"],.x-title-text')].find(shown)?.textContent).slice(0,120);
+    const buttons=[...new Set([...root.querySelectorAll('[data-tid*=";tlb;"],.x-btn')].filter(shown).map(e=>words(e.textContent).slice(0,60)).filter(Boolean))].slice(0,6);
+    if(component?.xtype!=='messagebox')return {title,buttons};
+    let text=words(root.innerText??root.textContent);
+    if(title&&text.startsWith(title))text=text.slice(title.length).trim();
+    for(const label of [...buttons].reverse())if(text.endsWith(label))text=text.slice(0,-label.length).trim();
+    return {title,text:text.slice(0,400),buttons};
+  };
   return {status:'observed',viewport:{width:innerWidth,height:innerHeight,scroll_x:globalThis.scrollX??null,scroll_y:globalThis.scrollY??null,
     visual_offset_top:globalThis.visualViewport?.offsetTop??null,visual_offset_left:globalThis.visualViewport?.offsetLeft??null},
     windows:refs.map(ref=>{
@@ -25,7 +38,7 @@ function readBlockingWindows({refs,origin,build}) {
       const root=found[0],box=root.getBoundingClientRect(),style=getComputedStyle(root);
       const component=globalThis.Ext?.getCmp?.(root.id??root.getAttribute('id')),prep=globalThis.__loginomDockPreparationV1;
       return {ref,status:'observed',tid:short(root.getAttribute('data-tid')),id:short(root.id??root.getAttribute('id')),
-        class_name:short(root.getAttribute('class')),bounding_box:{x:box.x,y:box.y,width:box.width,height:box.height},
+        ...face(root,component),class_name:short(root.getAttribute('class')),bounding_box:{x:box.x,y:box.y,width:box.width,height:box.height},
         style:Object.fromEntries(['display','visibility','opacity','position','top','left','width','height','transform','zIndex'].map(k=>[k,short(style[k])])),
         native_owner:{class_name:short(component?.$className),xtype:short(component?.xtype),exact_dom:component?.el?.dom===root,
           hidden:typeof component?.hidden==='boolean'?component.hidden:null,
@@ -127,12 +140,22 @@ export function validateNodeUiAction(action, snapshot, preparedNodeContext) {
   return action;
 }
 
-export function workspaceUiCapability(page, task, readNodeContext, captureProcessFocus, restoreProcessFocus) {
+export function workspaceUiCapability(page, task, readNodeContext, captureProcessFocus, restoreProcessFocus, schemaEvent) {
   // Dispatch time consumes the bound node budget; it cannot restart in the browser.
   const started = Date.now(), deadline = Math.min(task.deadline??Infinity,task.deadline_at??Infinity,
     started + (task.output_settlement_read?.timeout_ms??task.settlement_timeout_ms??task.opening_timeout_ms??15000));
   const trace = [], handles = [];
+  const wizardMessageObservations = new WeakSet();
+  let schemaLaunch;
   let postActionRoot;
+  let wizardReadback;
+  const wizardReadbackErrors={
+    select_wizard_option:'WIZARD_OPTION_NOT_CONFIRMED',set_wizard_field:'WIZARD_FIELD_NOT_CONFIRMED',
+    set_wizard_fields:'WIZARD_CONTEXT_CHANGED',wizard_step:'WIZARD_STEP_NOT_CONFIRMED',
+    apply_output_column:'OUTPUT_COLUMN_NOT_CONFIRMED',cancel_output_column:'OUTPUT_COLUMN_NOT_CONFIRMED',
+    apply_reform_column:'OUTPUT_COLUMN_NOT_CONFIRMED',cancel_reform_column:'OUTPUT_COLUMN_NOT_CONFIRMED',
+    apply_expression_parameters:'EXPRESSION_PARAMETERS_NOT_CONFIRMED',cancel_expression_parameters:'EXPRESSION_CANCEL_NOT_CONFIRMED',
+  };
   let calculatorDialogFailure;
   let cancellationSurfaceReads=0;
   let finishSurfaceReads=0;
@@ -142,10 +165,27 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
   let graphLockReads=0;
   let phase = 'observing', effectPossible = false, mouseHeld = false, mouseButton = 'left';
   const record = (event, details = {}) => trace.push({ at_ms: Date.now() - started, event, ...details });
+  // A failure without its own code is reported as UI_BROWSER_CALL_FAILED. The trace keeps only a known class of it plus the
+  // Playwright method: raw exception text can carry page data, URLs or paths and never leaves this function.
+  const uncodedFailure = error => {
+    const text = String(error?.message ?? error).split('\n')[0].slice(0, 400);
+    const method = /^([A-Za-z]+\.[A-Za-z]+): /.exec(text)?.[1];
+    const kind = [/Element is not attached to the DOM/, /Timeout \d+ms exceeded/, /strict mode violation/, /Execution context was destroyed/,
+      /Target (?:page, context or browser )?(?:has been )?closed/, /Protocol error/, /Cannot read properties of (?:null|undefined) \(reading '[\w$]{1,40}'\)/,
+      /[\w$.]{1,40} is not (?:a function|defined|iterable)/].map(pattern => pattern.exec(text)?.[0]).find(Boolean);
+    return ((method ? method + ': ' : '') + (kind ?? (/^[A-Za-z]{1,40}Error$/.test(error?.name) ? error.name + ' (unclassified)' : 'unclassified'))).slice(0, 200);
+  };
   const result = (status, output = {}, error = null) => ({ status, action_key: task.mode === 'observe' ? 'workspace.observe' : 'ui.act',
     action_revision: '1', operation_id: task.operation_id ?? null, phase, effect_possible: effectPossible, output, error, trace });
   const fail = (code, message) => { const error = new Error(message); error.code = code; throw error; };
-  const timeout = () => { const left = deadline - Date.now(); if (left <= 0) fail('UI_DEADLINE_EXCEEDED', 'Observed UI action deadline exceeded'); return left; };
+  const timeout = () => {
+    const now=Date.now(), gestureDeadline=wizardReadback?.deadline??Infinity;
+    const remaining=Math.min(deadline,gestureDeadline)-now;
+    if(remaining>0)return remaining;
+    if(gestureDeadline<deadline || wizardReadback?.waitingForDialog)
+      fail(wizardReadbackErrors[task.action.verb],'The wizard gesture readback deadline elapsed; inspect before retry');
+    fail('UI_DEADLINE_EXCEEDED','Observed UI action deadline exceeded');
+  };
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const ownedLoadingMask = fresh => {
     const before=task.snapshot,node=before?.prepared_node_context,after=fresh.prepared_node_context;
@@ -223,15 +263,21 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&['document_id','workflow_id','node_id'].every(k=>typeof previousNode[k]==='string'&&previousNode[k]===nodeContext[k])
       &&typeof previousPort?.port_guid==='string'&&previousPort.port_guid.length>0
       &&typeof previousPort?.opening_operation_id==='string'&&previousPort.opening_operation_id.length>0;
-    const observed = await page.evaluate(({rootRef,discoverRoots,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
+    if(wizardReadback)wizardReadback.reads++;
+    const observed = await page.evaluate(({rootRef,discoverRoots,omitTableCells,classifyWizardDialog,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedViewsTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
     try {
-    const scanStarted = Date.now(), maxElements = 6000, maxWork = 250000;
-    let maxMs = 500;
+    // A graph-only observation of a 36-node graph renders ~4 700 elements and over 7 000 after
+    // its chain executes, about 300 ms on the stand Mac and several times that on a weaker
+    // device. Other reads keep 6 000 elements and 500 ms; work stays bounded for every read.
+    const scanStarted = Date.now(), maxElements = omitTableCells===true ? 15000 : 6000, maxWork = 250000;
+    let maxMs = omitTableCells===true ? 2000 : 500;
     let work = 0,scanStage='collect';
+    const scanLimitError = (kind, message) => Object.assign(new Error(message), {
+      code: 'UI_SCAN_LIMIT', limit_kind: kind, scan_stage: scanStage
+    });
     const charge = () => {
       if (++work > maxWork || Date.now() - scanStarted > maxMs) {
-        const error = new Error('Workspace scan budget exceeded; no complete observation or action references were issued');
-        error.code = 'UI_SCAN_LIMIT'; error.limit_kind=work>maxWork?'work':'time'; error.scan_stage=scanStage; throw error;
+        throw scanLimitError(work>maxWork?'work':'time','Workspace scan budget exceeded; no complete observation or action references were issued');
       }
     };
     const stateKey = Symbol.for('loginom-dock.workspace-ui.identity.v1');
@@ -299,10 +345,10 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const dom = [], seenElements = new Set();
     const include = element => {
       charge(); if (seenElements.has(element)) return;
-      if (dom.length >= maxElements) { const error=new Error('Selected region or global guards exceed the scan budget');error.code='UI_SCAN_LIMIT';error.limit_kind='elements';throw error; }
+      if (dom.length >= maxElements) throw scanLimitError('elements','Selected region or global guards exceed the scan budget');
       seenElements.add(element);dom.push(element);
     };
-    const regionSelector='[data-tid$=";FileStorageForm;btnRefresh"],[data-tid$=";btnProduceType;mn"],[data-tid$=";ReplaceColumnsWizard;btnTypeChange;mn"],[data-tid$=";CalcDataWizard;btnCalcMode;mn"],[data-tid="mn"],[data-tid="mnUnionGrid"],[data-tid="mnContextData"],[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"],[data-tid$=";FileStorageForm;pnlFileStorage;tbl"],[data-tid$=";PreviewForm;DataSetForm"],[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid="MF;cntMain;tlbMainToolbar"],[data-tid="MF;MainMenuForm"],[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br"],[role="dialog"],.x-window,.bg-dialog,[role="grid"],table,[role="form"],[data-tid$=";WizrdMCF"],[data-tid$=";boundlist"],[data-tid*=";WizrdMCF;ReformColumnsWizard;pedDataSourceCachingMethod;ValueControl;boundlist-"],[data-tid$=";MapTreeForm;tree"],[data-tid$=";cmpDiagram"],[data-tid$=";pnlWorkarea"],[data-tid$="NavigationBar;NavigationPanel"]';
+    const regionSelector='[data-tid$=";FileStorageForm;btnRefresh"],[data-tid$=";btnProduceType;mn"],[data-tid$=";ReplaceColumnsWizard;btnTypeChange;mn"],[data-tid$=";CalcDataWizard;btnCalcMode;mn"],[data-tid="mn"],[data-tid="mnUnionGrid"],[data-tid="mnContextData"],[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"],[data-tid$=";FileStorageForm;pnlFileStorage;tbl"],[data-tid$=";PreviewForm;DataSetForm"],[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid="MF;cntMain;tlbMainToolbar"],[data-tid="MF;MainMenuForm"],[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br"],[role="dialog"],.x-window,.bg-dialog,[role="grid"],table,[role="form"],[data-tid$=";WizrdMCF"],[data-tid$=";WizrdMCF;btnClose"],[data-tid$=";boundlist"],[data-tid*=";WizrdMCF;ReformColumnsWizard;pedDataSourceCachingMethod;ValueControl;boundlist-"],[data-tid$=";MapTreeForm;tree"],[data-tid$=";cmpDiagram"],[data-tid$=";pnlWorkarea"],[data-tid$="NavigationBar;NavigationPanel"]';
     // E2E utils/selectors.Format: whitespace -> underscore, comma removed.
     // This finds candidates, not filesystem identity or absence. CSS hex escapes
     // keep arbitrary filename characters data rather than selector syntax.
@@ -320,7 +366,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       && processMenuCandidates[0].querySelectorAll('[data-tid="mnContextMenu;mniShowNodeToProcess"]').length===1
       && processMenuCandidates[0].querySelectorAll('[data-tid="mnContextMenu;mniShowCompletedProcesses"]').length===1
       ? [processMenuCandidates[0]]:[];charge();
-    const regionElements=discoverRoots ? [...new Set([...document.querySelectorAll(storageSelector ?? regionSelector),...indexedViews,...(storageSelector===null?processMenuRegions:[])])] : [];
+    // Every row of the process console is two tables. A step reads the console as one region, and its list only grows in a chat.
+    const processRow=element=>!!definitionPrefix&&element.matches('table.x-grid-item')&&!!element.closest('[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"]');
+    const regionElements=discoverRoots ? [...new Set([...[...document.querySelectorAll(storageSelector ?? regionSelector)].filter(element=>!processRow(element)),...indexedViews,...(storageSelector===null?processMenuRegions:[])])] : [];
     charge();
     if (discoverRoots) for (const element of regionElements) include(element);
     const omittedRegions=new Set();
@@ -337,7 +385,11 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       const index=Number(match[1]),offset=columnPage?.offset??0;
       return index>=offset&&index<offset+(columnPage?.limit??8);
     };
-    const definitionFilter=definitionPrefix?{acceptNode:element=>{
+    // Rows and column headers of a preview are data, not controls: the schema and the messages are read from the client's own
+    // stores. A formula preview draws every field the formulas use in all its rows, and a header of a node preview is 28
+    // elements: formulas over 24 fields, or 210 columns, filled the budget of a step.
+    const previewData=/^MF;TF(?:-\d+)?;(?:ModelForm;PreviewWindow;PreviewForm;DataSetForm;(?:grdDataTable|normalHeaderCt)|WizrdMCF;CalcPreviewForm;(?:grdPreview|grdVars|CodeConsole))$/;
+    const definitionFilter=definitionPrefix||omitTableCells===true?{acceptNode:element=>{
       charge();const tid=element.getAttribute('data-tid')??'',base=definitionPrefix+';WizrdMCF;';
       // Reopened logistic wizards retain thousands of nodes in prior cards.
       // Keep the active page and fixed global guards within the same budget.
@@ -352,11 +404,11 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       if(new RegExp('^'+definitionPrefix+';ViewsForm;BrowseView(?:-[0-9]+)?;grdData$').test(tid)) {
         omittedRegions.add('table_data_cells');return 2;
       }
-      if(tid===definitionPrefix+';ModelForm;PreviewWindow;PreviewForm;DataSetForm;grdDataTable') {
-        // Prepared node procedures read the preview schema through its owned
-        // native column store. Data rows are not controls or schema evidence;
-        // their size must not prevent closing this temporary preview.
+      if(previewData.test(tid)) {
         omittedRegions.add('preview_data_cells');return 2;
+      }
+      if(tid===base+'CalcDataWizard;grdFields;tbl') {
+        omittedRegions.add('calculator_field_rows');return 2; // Its native store gives the fields.
       }
       if(tid===base+'ImportTextFileParamsWizard;ColumnDefsTuning;grdData') {
         omittedRegions.add('import_data_preview');return 2; // FILTER_REJECT: subtree is not configuration.
@@ -375,7 +427,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const walker=discoverRoots ? null : document.createTreeWalker(requestedRoot ?? document.documentElement,1,definitionFilter);
     if (requestedRoot) include(requestedRoot);
     let next, traversed=0;while (walker && (next=walker.nextNode())) {
-      if (++traversed>maxElements) { const error=new Error('DOM traversal exceeds the scan budget');error.code='UI_SCAN_LIMIT';error.limit_kind='traversal';throw error; }
+      if (++traversed>maxElements) throw scanLimitError('traversal','DOM traversal exceeds the scan budget');
       include(next);
     }
     const detailElements=dom.length;
@@ -393,7 +445,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const wizardButtons=['btnPrev','btnNext','btnDone','btnExecute','btnClose','btnError'];
     // Breadcrumb labels are fixed global context even for a narrow file row;
     // including buttons without their labels loses the observed directory.
-    const wizardSelectors=['[data-tid*=";WizrdMCF;PythonColumnsWizard;BooleanPropEdit;"]','[data-tid$=";WizrdMCF;PythonCodeWizard;cmpCodeCM"]','[data-tid*=";WizrdMCF;ColUnionDataWizard;"]','[data-tid*=";WizrdMCF;VariablesToDataWizard;"]','[data-tid*=";WizrdMCF;CoarseClassesWizard-1;"]','[data-tid*=";WizrdMCF;CoarseClassesWizard-2;"]','[data-tid="EditDataTreeNodeDefForm"] input','[data-tid*=";WizrdMCF;DataToTreeWizard;"]','[data-tid*=";WizrdMCF;TreeToJSONWizard;"]','[data-tid^="EditDataTreeNodeDefForm"]','[data-tid*=";WizrdMCF;AssnRulesWizard;"]','[data-tid*=";WizrdMCF;UngroupDataWizard;"]','[data-tid*=";WizrdMCF;UngroupDataWizard-1;"]','[data-tid*=";WizrdMCF;SmoothingWizard;"]','[data-tid*=";WizrdMCF;MethodSettingsWizard-1;"]','[data-tid^="MethodSettingFrame;"]','[data-tid*=";WizrdMCF;AutoCorrelationWizard;"]','[data-tid*=";WizrdMCF;JSONToTreeWizard;"]','[data-tid*=";WizrdMCF;TreeToDataWizard;"]','[data-tid*=";WizrdMCF;SlidingWindowWizard;"]','[data-tid$=";WizrdMCF;ColumnsEditForm"]','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType"]','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType"] input','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType;trg_picker"]','[data-tid$=";WizrdMCF;ColumnsEditForm;btnApply"]','[data-tid$=";WizrdMCF;ColumnsEditForm;btnCancel"]',...(definitionPrefix?['[data-tid='+JSON.stringify(definitionPrefix+';ModelForm;btnToggleActivateCurrent')+']','[data-tid='+JSON.stringify(definitionPrefix+';up')+']']:[]),'[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;edtFileName"] .x-form-error-msg', '[data-tid$=";ModelForm;cmpDiagram"]','[data-tid$=";NavigationBar;NavigationPanel"]','[data-tid*=";cnrNaviMode;b.s_"]','[data-tid*=";cnrNaviMode;b.s"] .x-btn-inner-default-toolbar-small','[data-tid$=";WizrdMCF"]','[data-tid$=";WizrdMCF;cardWizardPanel;p.h;p.t"]',
+    const wizardSelectors=['[data-tid*=";WizrdMCF;PythonColumnsWizard;BooleanPropEdit;"]','[data-tid$=";WizrdMCF;PythonCodeWizard;cmpCodeCM"]','[data-tid*=";WizrdMCF;ColUnionDataWizard;"]','[data-tid*=";WizrdMCF;VariablesToDataWizard;"]','[data-tid*=";WizrdMCF;CoarseClassesWizard-1;"]','[data-tid*=";WizrdMCF;CoarseClassesWizard-2;"]','[data-tid="EditDataTreeNodeDefForm"] input','[data-tid*=";WizrdMCF;DataToTreeWizard;"]','[data-tid*=";WizrdMCF;TreeToJSONWizard;"]','[data-tid^="EditDataTreeNodeDefForm"]','[data-tid*=";WizrdMCF;AssnRulesWizard;"]','[data-tid*=";WizrdMCF;UngroupDataWizard;"]','[data-tid*=";WizrdMCF;UngroupDataWizard-1;"]','[data-tid*=";WizrdMCF;SmoothingWizard;"]','[data-tid*=";WizrdMCF;MethodSettingsWizard-1;"]','[data-tid^="MethodSettingFrame;"]','[data-tid*=";WizrdMCF;AutoCorrelationWizard;"]','[data-tid*=";WizrdMCF;JSONToTreeWizard;"]','[data-tid*=";WizrdMCF;TreeToDataWizard;"]','[data-tid*=";WizrdMCF;SlidingWindowWizard;"]','[data-tid$=";WizrdMCF;ColumnsEditForm"]','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType"]','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType"] input','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType;trg_picker"]','[data-tid$=";WizrdMCF;ColumnsEditForm;btnApply"]','[data-tid$=";WizrdMCF;ColumnsEditForm;btnCancel"]',...(definitionPrefix?['[data-tid='+JSON.stringify(definitionPrefix+';ModelForm;btnToggleActivateCurrent')+']','[data-tid='+JSON.stringify(definitionPrefix+';up')+']','[data-tid='+JSON.stringify(definitionPrefix+';back')+']']:[]),'[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;edtFileName"] .x-form-error-msg', '[data-tid$=";ModelForm;cmpDiagram"]','[data-tid$=";NavigationBar;NavigationPanel"]','[data-tid*=";cnrNaviMode;b.s_"]','[data-tid*=";cnrNaviMode;b.s"] .x-btn-inner-default-toolbar-small','[data-tid$=";WizrdMCF"]','[data-tid$=";WizrdMCF;cardWizardPanel;p.h;p.t"]',
       ...Object.values(wizardMarkers).flat().map(suffix=>'[data-tid$=";WizrdMCF'+suffix+'"]'),
       '[data-tid$=";WizrdMCF;ReplaceColumnsWizard;btnTypeChange"]','[data-tid$=";WizrdMCF;ReplaceColumnsWizard;grdDataList"]',
       // Its grid identifies the stage; this separate guard identifies the
@@ -524,6 +576,16 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const select = selector => dom.filter(element => { charge(); return element.matches(selector); });
     const all = select('[data-tid]'), tids = new Map();
     for (const element of all) { const tid = element.getAttribute('data-tid'); const list = tids.get(tid) ?? []; list.push(element); tids.set(tid, list); }
+    // A '|' in a node caption is data (D12: «Замена (перем.): limit|Единственный»).
+    // A link TID splits only where both ends are a known node caption and its own
+    // port, and exactly one such split exists. '|'-free TIDs keep the plain form.
+    const linkEnds=(body,known)=>{const parts=body.split('|');
+      if(parts.length===4)return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body)?parts:null;
+      const found=[];
+      for(let i=body.indexOf('|Output_');i>0;i=body.indexOf('|Output_',i+1))for(let j=body.indexOf('|Input_',i+1);j>0;j=body.indexOf('|Input_',j+1)){
+        const out=/^(Output_[^;|]+)\|(.+)$/.exec(body.slice(i+1,j)),input=body.slice(j+1);
+        if(out&&/^Input_[^;|]+$/.test(input)&&known(body.slice(0,i),out[1])&&known(out[2],input))found.push([body.slice(0,i),out[1],out[2],input]);}
+      return found.length===1?found[0]:null;};
     const getTid = element => element?.getAttribute?.('data-tid') ?? null;
     const boxOf = element => { const b = element.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; };
     // Independent DOM/SVG reads contain float32 noise at fractional DPI. All
@@ -601,7 +663,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const visible = memoRead(element => {
       if (!element?.isConnected) return false;
       const box = boxOf(element);
-      const graphLink = /^MF;TF(?:-\d+)?;Graph;[^;|]+\|[^;|]+\|[^;|]+\|[^;|]+$/.test(getTid(element) ?? '');
+      const graphTid = /^(MF;TF(?:-\d+)?;Graph;)(.+)$/.exec(getTid(element) ?? '');
+      const graphLink = !!graphTid && (/^[^;|]+\|[^;|]+\|[^;|]+\|[^;|]+$/.test(graphTid[2])
+        || graphTid[2].split('|').length > 4 && !!linkEnds(graphTid[2], (label, port) => tids.has(graphTid[1] + label + ';' + port)));
       if (!(box.width > 0 && box.height > 0) && !(graphLink && box.width >= 0 && box.height >= 0 && (box.width > 0 || box.height > 0))) return false;
       return visibleAncestors(element);
     });
@@ -630,46 +694,55 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       if(icons.length!==1)return null;
       return ['importtextfile','joindata','exporttextfile'].map(n=>'bg-vendor-icon-'+n).find(n=>icons[0].classList.contains(n))??null;
     })();
+    // Owner decision 22.12: a name never marks a credential. The caption inside a graph data-tid belongs to the one
+    // native node of this canvas that draws that body; exempt only it, so every other attribute is still checked.
+    let graphCanvas,captionTids;
+    const nativeCaptionTids=()=>{
+      if(captionTids)return captionTids;
+      const app=globalThis.bg?.app,model=app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController;
+      const diagram=app?.ModelForm&&model instanceof app.ModelForm?model.FDiagram:null,graph=diagram?.FmxGraph,nodes=diagram?.FNodes?.FCollection;
+      graphCanvas=graph?.container;captionTids=[];
+      if(!graphCanvas||!Array.isArray(nodes)||nodes.length>200)return captionTids;
+      const guids=new Map();for(const node of nodes){charge();guids.set(node.FGuid,(guids.get(node.FGuid)??0)+1);}
+      for(const node of nodes) {
+        charge();const body=graph.view?.getState?.(node.FCell)?.shape?.node,tid=getTid(body);
+        if(typeof node.FGuid==='string'&&node.FGuid&&guids.get(node.FGuid)===1&&/^MF;TF(?:-\d+)?;Graph;./.test(tid??'')&&graphCanvas.contains(body)
+          &&(tids.get(tid)??[]).filter(e=>graphCanvas.contains(e)).length===1)captionTids.push(tid);
+      }
+      // A caption can itself contain ';': the longest one owns the element.
+      return captionTids.sort((a,b)=>b.length-a.length);
+    };
+    // A breadcrumb data-tid is the captions of the package, its submodels, the opened node and its port. It is navigation,
+    // not a field, once every step is bound: the ancestors to the prepared path, the node to its GUID (a port wizard also
+    // to its opening receipt), the rest to its own rendered caption. The first unbound step stays checked with all below it.
+    let breadcrumbs;
+    const boundBreadcrumb=element=>{
+      if(breadcrumbs)return breadcrumbs.has(element);
+      breadcrumbs=new Set();
+      const panels=tids.get(definitionPrefix+';NavigationBar;NavigationPanel')??[],stem=definitionPrefix+';cnrNaviMode;b.s_';
+      const path=preparedWorkflowPath??[],port=preparedInputPort??preparedOutputPort,nodeClass=globalThis.bg?.app?.ModelNodeTreeNode;
+      if(!path.length||!preparedNodeId||preparedNativeNodeId!==preparedNodeId||panels.length!==1)return false;
+      const crumbs=all.filter(e=>{charge();return panels[0].contains(e)&&getTid(e)?.startsWith(stem);});
+      for(const [i,crumb] of crumbs.entries()) {
+        const tid=getTid(crumb),label=crumb.textContent.trim(),component=globalThis.Ext?.getCmp?.(crumb.id),native=component?._node?.data?.node;
+        if(tids.get(tid).length!==1||!crumb.matches('a,button')||crumb.isContentEditable||crumb.closest('[contenteditable="true"],a[href]'))break;
+        if(i<path.length?path[i].tid!==tid||path[i].label!==label
+          :!tid.startsWith(getTid(crumbs[i-1])+'>'+label.replace(/\s/g,'_').replace(/,/g,'')))break;
+        // On the graph the native reader has already named this node's breadcrumb.
+        if(i===path.length&&!(preparedGraphTid?preparedNavigationNode?.tid===tid&&preparedNavigationNode.label===label
+          :nodeClass&&native instanceof nodeClass&&native.FGuid===preparedNodeId&&component.el?.dom===crumb&&(!port||port.port_guid&&port.opening_operation_id)))break;
+        breadcrumbs.add(crumb);
+      }
+      return breadcrumbs.has(element);
+    };
     const definitionMetadataTid=memoRead(element=>{
       const tid=getTid(element)??'';
-      // Input Done returns to the graph. Its caption remains node metadata,
-      // bound to the prepared GUID and native Calculator shape after repaint.
-      if(preparedNodeId&&preparedGraphTid?.startsWith(definitionPrefix+';Graph;')
-        &&/token|токен/i.test(preparedGraphTid)
-        &&(tid===preparedGraphTid||tid.startsWith(preparedGraphTid+';')
-          &&/^(?:Label;Label|Setting|Visualizers|(?:Input|Output)_(?:Data|Var)-[0-9]+)$/.test(tid.slice(preparedGraphTid.length+1)))) {
-        const app=globalThis.bg?.app,model=app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController;
-        const diagram=model?.FDiagram,graph=diagram?.FmxGraph,nodes=diagram?.FNodes?.FCollection;
-        const owners=Array.isArray(nodes)&&nodes.length<=200?nodes.filter(n=>n.FGuid===preparedNodeId):[];
-        const owner=owners.length===1?owners[0]:null,body=owner&&graph?.view?.getState?.(owner.FCell)?.shape?.node;
-        if(app?.ModelForm&&model instanceof app.ModelForm&&owner?.FIconCls==='bg-vendor-icon-calcdata'
-          &&body&&getTid(body)===preparedGraphTid&&(tids.get(preparedGraphTid)??[]).length===1
-          &&graph.container?.contains(body)&&graph.container.contains(element)&&(tids.get(tid)??[]).length===1
-          &&!element.isContentEditable&&!element.closest('[contenteditable="true"],a[href]'))
-          return definitionPrefix+';Graph;'+preparedGraphTid.slice((definitionPrefix+';Graph;').length).replace(/token|токен/gi,'caption')+tid.slice(preparedGraphTid.length);
-      }
-      // D84: "Точные токены товаров" is a node caption in data-tid, not
-      // an authentication control. Exempt only its token word, with the exact
-      // native Calculator and its opened port/settings still bound.
-      const stem=definitionPrefix+';cnrNaviMode;b.s_',parts=tid.startsWith(stem)?tid.slice(stem.length).split('>'):[];
-      if(preparedNodeId&&parts.length>=6&&parts.length<=9&&/token|токен/i.test(parts[5])) {
-        const nodeTid=stem+parts.slice(0,6).join('>'),nodes=tids.get(nodeTid)??[];
-        const node=nodes.length===1?nodes[0]:null,component=node&&globalThis.Ext?.getCmp?.(node.id);
-        const native=component?._node?.data?.node,app=globalThis.bg?.app,suffix=parts.slice(6).join('>');
-        const port=preparedInputPort??preparedOutputPort;
-        const portPaths=port?.direction==='input'?['Входные_порты>Входной_источник_данных']
-          :['Выходные_порты>Результат','Выходные_порты>Выходной_набор_данных'];
-        const bound=port?port.port===0&&port.native_index===0&&port.node_icon_class==='bg-vendor-icon-calcdata'
-          &&typeof port.port_guid==='string'&&!!port.port_guid&&typeof port.opening_operation_id==='string'&&!!port.opening_operation_id
-          &&portPaths.some(path=>[path.split('>')[0],path,path+'>Настройка',''].includes(suffix))
-          &&(port.direction!=='input'||preparedNavigationNode?.tid===nodeTid&&preparedNavigationNode.label===node?.textContent.trim())
-          :preparedNodeWizard&&['','Настройка'].includes(suffix);
-        if(bound&&app?.ModelNodeTreeNode&&native instanceof app.ModelNodeTreeNode&&native.FGuid===preparedNodeId
-          &&component.el?.dom===node&&node.querySelectorAll('.bg-vendor-icon-calcdata').length===1
-          &&parts[5]===node.textContent.trim().replace(/\s/g,'_').replace(/,/g,'')
-          &&!node.isContentEditable&&!node.closest('[contenteditable="true"],a[href]'))
-          return stem+[...parts.slice(0,5),parts[5].replace(/token|токен/gi,'caption'),...parts.slice(6)].join('>');
-      }
+      if(definitionPrefix&&tid.startsWith(definitionPrefix+';cnrNaviMode;b.s_')&&sensitivePattern.test(tid)&&boundBreadcrumb(element))
+        return definitionPrefix+';cnrNaviMode;b.s_';
+      const captioned=sensitivePattern.test(tid)&&nativeCaptionTids().find(own=>(tid===own||tid.startsWith(own+';'))&&graphCanvas.contains(element));
+      if(captioned&&!element.isContentEditable&&!element.closest('[contenteditable="true"],a[href]')
+        &&(tids.get(tid)??[]).filter(e=>graphCanvas.contains(e)).length===1)
+        return captioned.slice(0,captioned.indexOf(';Graph;')+7)+tid.slice(captioned.length);
       const match=/^(MF;TF(?:-\d+)?);WizrdMCF;(CalcDataWizard|ColumnsMappingEngineOutputPortWizard|DerivedDataSourceOutputSocketWizard|TuneDataSourceMappingWizard);(colExpressionName_|colExpressionDisplayName_|colName_|colDisplayName_|colDataKind_|colDefaultUsageType_|colUsageType_|colSourceDisplayName_)([A-Za-z_][A-Za-z0-9_]{0,127})$/.exec(tid);
       if(!match || element.tagName!=='TD' || !sensitivePattern.test(tid))return tid;
       const input=match[2]==='TuneDataSourceMappingWizard',output=match[2]!=='CalcDataWizard';
@@ -738,7 +811,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&!(getTid(parent)??'').startsWith('LoginForm;'),document.body);
     const sensitive = memoRead(element => !safeAncestors(element));
     const short = (value, limit = 240) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
-    const textOf = (element, fixedContext=false, separator=' ') => {
+    const textOf = (element, fixedContext=false, separator=' ', exclude=null) => {
       if (sensitive(element)) return '[REDACTED]';
       if (discoverRoots && !fixedContext) return short(element.getAttribute('aria-label') || element.getAttribute('title') || '');
       if (!fixedContext && requestedRoot && element!==requestedRoot && !requestedRoot.contains(element)
@@ -748,12 +821,30 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       while ((textNode = walker.nextNode()) && length < 2000) {
         charge();
         if (textNode.parentElement && !sensitive(textNode.parentElement) && visible(textNode.parentElement)
-          && !textNode.parentElement.closest('script,style,noscript,textarea')) {
+          && !textNode.parentElement.closest('script,style,noscript,textarea') && !(exclude && textNode.parentElement.closest(exclude))) {
           const value = textNode.textContent ?? ''; parts.push(value); length += value.length;
         }
       }
       return short(parts.join(separator));
     };
+    // D38b: HTML collapses repeated whitespace on screen, but a field label cell keeps the native DisplayName in its
+    // DOM text. The rendered definition must equal the native mapping («2026|Итог  двойной   пробел»), so read it verbatim.
+    const verbatimTextOf = element => {
+      if (sensitive(element)) return '[REDACTED]';
+      const parts = [], walker = document.createTreeWalker(element, 4);
+      let textNode, length = 0;
+      while ((textNode = walker.nextNode()) && length < 2000) {
+        charge();
+        if (textNode.parentElement && !sensitive(textNode.parentElement) && visible(textNode.parentElement)
+          && !textNode.parentElement.closest('script,style,noscript,textarea')) {
+          const value = textNode.textContent ?? ''; parts.push(value); length += value.length;
+        }
+      }
+      return parts.join('').trim().slice(0, 240);
+    };
+    // D28: Ext shows the closable tab's «Закрыть эту вкладку» tool only while
+    // hovered; it is not part of the tab identity compared before gestures.
+    const tabCloseTool='.x-tab-close-btn';
     const identityOf = element => {
       const path = [];
       for (let parent = element, depth = 0; parent && depth < 64; depth++, parent = parent.parentElement) {
@@ -793,12 +884,16 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       }
       return storageInventories.get(grid);
     };
+    // A script node is closed to every ordinary gesture, so its code is reached through its own procedure only. The node of
+    // the running step still has to be selected before its launch: one click on its body, which opens nothing.
+    const ownScriptBody = element => { const native=nativeGraphControl(element);
+      return native?.status==='script'&&!!preparedNodeId&&native.node_id===preparedNodeId&&graphNodeOf(element)?.part==='body'; };
     const controlCodeIdentity = element => {
       const tid=getTid(element),stem=workflow?.prefix+';FileStorageForm;colName_';
       let controlTid=tid??'';
       // Native graph types own this permission; the caption embedded in a
       // verified non-script node's tid is data. Keep name/id and editor guards.
-      if(nativeGraphControl(element)?.status==='non_script')controlTid=graphPrefix;
+      if(nativeGraphControl(element)?.status==='non_script'||ownScriptBody(element))controlTid=graphPrefix;
       // colName_<filename> is data in a readonly storage cell, not an editor
       // identity. Keep name/id and all other dangerous-control guards intact.
       if(workflow&&element.tagName==='TD'&&!element.isContentEditable&&!element.closest('[contenteditable="true"]')&&tid?.startsWith(stem)){
@@ -824,7 +919,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       // submission belongs to dock_artifact_upload and its pinned grant.
       || !!element.closest('[data-tid$=";FileStorageForm;btnUpload"]')
       || element.matches('input[type="url"],input[type="file"],input[type="hidden"]')
-      || nativeGraphControl(element)?.status!=='non_script' && nativeGraphControl(element)!==null
+      || nativeGraphControl(element)?.status!=='non_script' && nativeGraphControl(element)!==null && !ownScriptBody(element)
       // A native-bound Python node body/label/settings control is named
       // "Python" by Loginom; its code editor stays behind the owned wizard.
       || /(?:^|[;_ -])(?:script|javascript|python|codeeditor)(?:[;_ -]|$)/i.test(controlCodeIdentity(element))
@@ -850,14 +945,22 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
         error_list:items.length===1&&items[0].parentElement?.classList.contains('bg-error-list')===true,
         close_icon:closes.length===1&&!!closes[0].querySelector('.x-tool-close')});
       if(Object.values(checks).some(ok=>!ok))return finish();
-      const caption=captions[0].textContent.trim(),message=items[0].textContent.trim();
-      Object.assign(checks,{caption_nonempty:!!caption,caption_bounded:caption.length<=241,message_nonempty:!!message,message_bounded:message.length<=1000});
+      const caption=captions[0].textContent.trim(),message=items[0].textContent;
+      Object.assign(checks,{caption_nonempty:!!caption,caption_bounded:caption.length<=241,message_nonempty:!!message.trim(),message_bounded:message.length<=4096});
       return finish(Object.values(checks).every(Boolean)?{kind:'error',caption,message}:null);
     };
+    // Loginom reports its own errors in the box of ErrorMsg. Questions live in other boxes.
+    const nativeError=element=>{
+      const own=(o,k)=>o&&Object.getOwnPropertyDescriptor(o,k)?.value;
+      const box=/^msgbox(?:-\d+)?$/.test(getTid(element)??'')?own(own(globalThis.bg?.ext?.errormessage?.ErrorMsg,'FInstance'),'FMessageBox'):null;
+      return !!box&&own(own(box,'el'),'dom')===element&&globalThis.Ext?.getCmp?.(element.id)===box;
+    };
     const dialogs = dialogElements.map(element => ({ ref: refOf(element), title: short(element.getAttribute('aria-label') ?? select('[role="heading"],.x-title-text').find(item => element.contains(item))?.textContent),
-        text: textOf(element, downloadToastObservation&&getTid(element)==='toast'),
+        text: getTid(element)==='toast'&&element.classList.contains('bg-notify-msg-color-error')?''
+          :textOf(element, downloadToastObservation&&getTid(element)==='toast'),
         ...(downloadToastObservation&&getTid(element)==='toast'?{class_name:short(element.getAttribute('class'),512)}:{}),
         ...(errorToast(element)?{error_toast:errorToast(element)}:{}),
+        ...(nativeError(element)?{native_error:true}:{}),
         ...(nodeErrorToastObservation&&getTid(element)==='toast'?{error_toast_diagnostic:errorToastDiagnostics.get(element)}:{}),
         bounding_box: boxOf(element), z_index: Number(getComputedStyle(element).zIndex) || 0, identity: identityOf(element) }));
     const dialogRef = element => {
@@ -937,9 +1040,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
               y:box.y+(geometry.y+translate.y)*scale-(graphContainer.scrollTop??0),
               width:geometry.width*scale,height:geometry.height*scale,
             }:null;
-            if(connected||!shape&&typeof caption==='string'&&caption&&!sensitivePattern.test(caption))
+            if(connected||!shape&&typeof caption==='string'&&caption)
               nativeInventory.set(guid,{key:connected?tid.slice(graphPrefix.length):null,
-                caption:typeof caption==='string'&&!sensitivePattern.test(caption)?caption.slice(0,240):null,bounds,icon});
+                caption:typeof caption==='string'?caption.slice(0,240):null,bounds,icon});
           }
           if(!unique(shape)||!tid?.startsWith(graphPrefix))continue;
           const identity=[model,diagram,graph,view,node,cell];
@@ -948,7 +1051,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const label=value(node,'FLabel'),labelCell=value(label,'FCell');
           if(value(label,'parent')===node&&labelCell&&value(labelCell,'parent')===cell){
             const text=value(value(getState.call(view,labelCell),'text'),'node');
-            if(getTid(text)===tid+';Label;Label')retain(text,[...identity,label,labelCell],icon);
+            if(getTid(text)===tid+';Label;Label')retain(text,[...identity,label,labelCell],icon,guid);
           }
           for(const suffix of [';Setting',';Visualizers']){
             charge();const elements=scoped.get(tid+suffix);if(elements?.length===1)retain(elements[0],identity,icon);
@@ -958,7 +1061,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const ports=collections.flat();
           const boundaryRole=value(diagram,'FIsSubmodel')===true&&(value(diagram,'GenericInputNode')===node?'input':value(diagram,'GenericOutputNode')===node?'output':null);
           if(boundaryRole&&icon==='bg-vendor-icon-nullvendor'&&data&&ports.every(p=>value(p,'parent')===node&&value(value(p,'FCell'),'parent')===cell&&value(p,'FType')===(boundaryRole==='input'?1:0)))nativeBoundaryRoles.set(guid,boundaryRole);
-          const portCells=new Map(),portGuids=new Map();
+          let portDrawings;const portCells=new Map(),portGuids=new Map();
           for(const p of ports){charge();const c=value(p,'FCell'),g=value(p,'FGuid');portCells.set(c,(portCells.get(c)??0)+1);portGuids.set(g,(portGuids.get(g)??0)+1);}
           for(const port of ports){
             charge();const portCell=value(port,'FCell'),portGuid=value(port,'FGuid'),type=value(port,'FType'),subtype=value(port,'FSubType');
@@ -968,7 +1071,21 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
             if(value(port,'parent')!==node||!portCell||typeof portCell!=='object'||value(portCell,'parent')!==cell
               ||portCells.get(portCell)!==1||typeof portGuid!=='string'||!portGuid||portGuid.length>128||portGuids.get(portGuid)!==1
               ||![0,1].includes(type)||!Number.isInteger(subtype)||subtype<1||subtype>9)continue;
-            const element=value(value(getState.call(view,portCell),'shape'),'node'),portTid=getTid(element);
+            const drawn=getState.call(view,portCell);
+            let element=value(value(drawn,'shape'),'node');
+            if(element&&!getTid(element)){
+              // Loginom draws a port anew and leaves its name with another drawing. That one stands where the port does beside the
+              // body of its node: the same distance on the page and in the diagram, give or take the rounding.
+              const body=boxOf(shape),centre=(b,at,size)=>value(b,at)+value(b,size)/2;
+              if(!portDrawings){
+                const taken=new Set(ports.map(p=>value(value(getState.call(view,value(p,'FCell')),'shape'),'node')));
+                portDrawings=nativeGraphElements.filter(e=>{charge();return /;(?:Input|Output)_[^;]+$/.test(getTid(e))&&getTid(e).startsWith(tid+';')&&unique(e)&&visible(e)&&!taken.has(e);});
+              }
+              const named=portDrawings.filter(e=>getTid(e).startsWith(tid+';'+(type===0?'Input_':'Output_'))
+                &&[['x','width'],['y','height']].every(([at,size])=>Math.abs(centre(boxOf(e),at,size)-centre(body,at,size)-centre(drawn,at,size)+centre(rendered,at,size))<=2));
+              element=named.length===1?named[0]:null;
+            }
+            const portTid=getTid(element);
             if(!portTid?.startsWith(tid+';'+(type===0?'Input_':'Output_')))continue;
             const portData=value(port,'data');retain(element,[...identity,port,portCell,...(portData&&typeof portData==='object'?[portData]:[])],icon);
             const suffix=portTid.slice(tid.length+1),variable=/^(Input|Output)_Var-(\d+)$/.exec(suffix),control=suffix==='Input_ControlVar';
@@ -990,7 +1107,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const element=value(value(getState.call(view,cell),'shape'),'node');
           if(unique(element)&&!nativeGraphControls.has(element))nativeGraphLinks.add(element);
           const from=nativeInventoryPorts.get(source),to=nativeInventoryPorts.get(target);
-          if(from?.type===1&&to?.type===0&&!from.key.includes('|')&&!to.key.includes('|')
+          if(from?.type===1&&to?.type===0
             &&/^Output_[^;|]+$/.test(from.suffix)&&/^Input_[^;|]+$/.test(to.suffix))
             nativeInventoryLinks.add(graphPrefix+from.key+'|'+from.suffix+'|'+to.key+'|'+to.suffix);
         }
@@ -1065,7 +1182,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       // components to this graph GUID; verify that exact component still
       // belongs to the active workflow before retaining its overflow caption.
       const pending=component?._node?.data?.node;
-      if(wizard.status==='absent'&&['bg-vendor-icon-calcvariables','bg-vendor-icon-importtextfile','bg-vendor-icon-importexcelfile'].some(c=>icons[0].classList.contains(c))
+      // Any node can be cut off, the deeper its workflow the sooner: its crumb carries the icon of the same node on the scheme.
+      const drawn=(app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController?.FDiagram?.FNodes?.FCollection??[]).filter(n=>n.FGuid===preparedNodeId);
+      if(wizard.status==='absent'&&drawn.length===1&&!!drawn[0].FIconCls&&icons[0].classList.contains(drawn[0].FIconCls)
         &&preparedPendingWizardNode?.tid===getTid(element)&&preparedPendingWizardNode.label===element.textContent.trim()
         &&app?.ModelNodeTreeNode&&pending instanceof app.ModelNodeTreeNode&&pending.FGuid===preparedNodeId
         &&component?.el?.dom===element&&node&&pending.ParentNode===node)return true;
@@ -1175,8 +1294,13 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           &&(tids.get(getTid(e)+'>Настройка')??[]).filter(child=>panels[0].contains(child)
             &&child.querySelectorAll('.maptree-icon-wizard').length===1).length===1;
         const overflowOutputFolder=e=>boundOutputOverflow&&(preparedOutputPort.port===0||preparedOutputPort.node_icon_class==='bg-vendor-icon-filterdata'&&preparedOutputPort.port===1
-          ||['bg-vendor-icon-partition','bg-vendor-icon-coarseclasses'].includes(preparedOutputPort.node_icon_class)&&[1,2].includes(preparedOutputPort.port))
-          &&['bg-vendor-icon-variablestodata','bg-vendor-icon-ungroupdata','bg-vendor-icon-groupdata','bg-vendor-icon-sorting','bg-vendor-icon-uniondata','bg-vendor-icon-coluniondata','bg-vendor-icon-enrichdata','bg-vendor-icon-crosstab','bg-vendor-icon-calcdata','bg-vendor-icon-reformcolumns','bg-vendor-icon-filterdata','bg-vendor-icon-javascript','bg-vendor-icon-joindata','bg-vendor-icon-importtextfile','bg-vendor-icon-importnative','bg-vendor-icon-importexcelfile','bg-vendor-icon-sampling','bg-vendor-icon-partition','bg-vendor-icon-coarseclasses'].includes(preparedOutputPort.node_icon_class)
+          ||['bg-vendor-icon-partition','bg-vendor-icon-coarseclasses'].includes(preparedOutputPort.node_icon_class)&&[1,2].includes(preparedOutputPort.port)
+          // D32b: Ungroup has a second output (computed/seasonal); reopened «Разгруппировка: budget» overflowed its folder.
+          ||preparedOutputPort.node_icon_class==='bg-vendor-icon-ungroupdata'&&preparedOutputPort.port===1)
+          // D20c: the native opening binds this icon to the node whose output wizard this operation opened (node,
+          // port GUID, opening operation). Accept that node's own icon instead of a fixed list of types: reopened
+          // Date/time (datereform) and Collapse (columnflipping) with long captions overflowed outside the list.
+          &&typeof preparedOutputPort.node_icon_class==='string'&&/^bg-vendor-icon-[a-z0-9_-]{1,128}$/.test(preparedOutputPort.node_icon_class)
           &&getComputedStyle(e).display==='none'&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).opacity!=='0'&&!e.hasAttribute('hidden')
           &&e.textContent.trim()==='Выходные порты'&&(getTid(e)??'').endsWith('>Выходные_порты')
           &&e.querySelectorAll('.maptree-icon-modeloutputports').length===1
@@ -1242,8 +1366,11 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           else if(last.wizard_icon && items.filter(i=>i.wizard_icon).length===1 && node?.vendor_icon && node.label && items.at(-3)?.workflow_icon
             &&(preparedWorkflowPath?.length!==5||preparedWorkflowPath.length===items.length-2
               &&preparedWorkflowPath.every((c,i)=>c.tid===items[i].tid&&c.label===items[i].label))) {
+            // The node type lets Done recognise Loginom's automatic Join caption.
+            const icons=String(crumbs.at(-2).querySelectorAll('[class*="bg-vendor-icon-"]')[0].getAttribute('class')).split(/\s+/)
+              .filter(c=>/^bg-vendor-icon-[a-z0-9_-]{1,128}$/.test(c));
             ownerContext={status:'observed',opening_verified:false,panel_ref:refOf(panels[0]),
-              node:{ref:node.ref,tid:node.tid,label:node.label},
+              node:{ref:node.ref,tid:node.tid,label:node.label,icon:icons.length===1?icons[0]:null},
               path:items.map(({ref,tid,label})=>({ref,tid,label}))};
           }
         }
@@ -1305,10 +1432,15 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       if(panels.length>1)context.status='ambiguous';
       else if(panels.length===1&&inside(panels[0],panels[0])) {
         const panel=panels[0],crumbs=all.filter(e=>{charge();return panel.contains(e)&&/;cnrNaviMode;b\.s_/.test(getTid(e)??'');});
-        const singleInputOverflow=preparedInputPort?.direction==='input'&&preparedInputPort.port===0&&preparedInputPort.native_index===0
-          &&['bg-vendor-icon-ungroupdata','bg-vendor-icon-groupdata','bg-vendor-icon-sorting','bg-vendor-icon-crosstab','bg-vendor-icon-calcdata','bg-vendor-icon-columnflipping','bg-vendor-icon-reformcolumns','bg-vendor-icon-filterdata','bg-vendor-icon-javascript','bg-vendor-icon-clusterization','bg-vendor-icon-linregression','bg-vendor-icon-corranalysis','bg-vendor-icon-logregression','bg-vendor-icon-coarseclasses','bg-vendor-icon-assnrules',
-            'bg-vendor-icon-exporttextfile','bg-vendor-icon-exportexcelfile','bg-vendor-icon-exportnative'].includes(preparedInputPort.node_icon_class)
-          &&crumbs.length===workflowDepth+4&&crumbs[workflowDepth].querySelectorAll('.'+preparedInputPort.node_icon_class).length===1;
+        // D20b: the native opening binds this icon class to the node whose input wizard this operation opened
+        // (node GUID, port GUID, opening operation). Accept that node's own icon for every single-input type
+        // instead of a list of known types; a crumb with any other icon still leaves the context unobserved.
+        const openedInputIcon=preparedInputPort?.direction==='input'&&typeof preparedInputPort.node_icon_class==='string'
+          &&/^bg-vendor-icon-[a-z0-9_-]{1,128}$/.test(preparedInputPort.node_icon_class)?preparedInputPort.node_icon_class:null;
+        const singleInputOverflow=!!openedInputIcon&&preparedInputPort.port===0&&preparedInputPort.native_index===0
+          &&typeof preparedInputPort.port_guid==='string'&&preparedInputPort.port_guid.length>0
+          &&typeof preparedInputPort.opening_operation_id==='string'&&preparedInputPort.opening_operation_id.length>0
+          &&crumbs.length===workflowDepth+4&&crumbs[workflowDepth].querySelectorAll('.'+openedInputIcon).length===1;
         const hiddenInputNode=e=>singleInputOverflow&&inputOverflowOwner(e)
           &&(!globalThis.bg?.app?.ModelNodeTreeNode||nativeOverflowNode(e))
           &&getComputedStyle(e).display==='none'&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).opacity!=='0'
@@ -1597,7 +1729,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           wizard[columnsKey].fields=cells.map((cell,index)=>{
             const key=keys[index],row=cell.closest('table');
             const labels=(tids.get(base+'colDisplayName_'+key)??[]).filter(e=>row && e.closest('table')===row && !e.closest('.x-grid-row-summary') && visible(e) && !sensitive(e));
-            const name=textOf(cell,true),label=labels.length===1?textOf(labels[0],true):'';
+            const name=textOf(cell,true),label=labels.length===1?verbatimTextOf(labels[0]):'';
             const icons=labels.length===1?[...labels[0].querySelectorAll('[class*="bg-TBGDataType-dt"]')]:[];
             const types=Object.entries({String:'string',Integer:'integer',Float:'real',Boolean:'boolean',DateTime:'datetime',Variant:'variant'})
               .filter(([kind])=>icons.length===1 && icons[0].classList.contains('bg-TBGDataType-dt'+kind));
@@ -1914,12 +2046,22 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           &&own(controller,'FWizardForm')===model&&controller?.constructor?.name==='CalcDataWizard'
           &&previewView?.el?.dom===previews[0]&&previewView.Controller===form
           &&globalThis.Ext?.getCmp?.(previews[0].id)===previewView&&!sensitive(previews[0])
-          &&Array.isArray(records)&&records.length<=128&&!store.isLoading?.()&&store.getCount?.()===records.length
+          &&Array.isArray(records)&&records.length<=10000&&!store.isLoading?.()&&store.getCount?.()===records.length
           &&Number.isInteger(globalThis.bg?.TBGCodeConsoleMessageType?.cmtError)
-          &&records.every(r=>r?.isModel&&typeof r.data?.Text==='string'&&r.data.Text.length<=4096&&Number.isInteger(r.data.MessageType))
-          &&records.reduce((n,r)=>n+r.data.Text.length,0)<=4096)
-          wizard.calculator_preview={status:'observed',root_ref:refOf(previews[0]),root_tid:getTid(previews[0]),
-            errors:records.filter(r=>r.data.MessageType===globalThis.bg?.TBGCodeConsoleMessageType?.cmtError).map(r=>r.data.Text)};
+          &&records.every(r=>r?.isModel&&typeof r.data?.Text==='string'&&r.data.Text.length<=4096&&Number.isInteger(r.data.MessageType))) {
+          // Loginom warns on every preview row about a regex pattern it cannot compile (sp1: 117 warnings, 46 KB).
+          // That is a formula error; one message per expression and cause, within 4096 characters, names it.
+          const errors=[],seen=new Set();let size=0;
+          for(const r of records) {
+            const text=r.data.Text,key=text.replace(/, строка \d+ входного набора/,'');
+            if(r.data.MessageType!==globalThis.bg.TBGCodeConsoleMessageType.cmtError
+              &&!/^Ошибка вычисления выражения .*\(Regular expression compile error\b/.test(text)||seen.has(key))continue;
+            seen.add(key);
+            if(size+text.length+1>4096)break;
+            size+=text.length+1;errors.push(text);
+          }
+          wizard.calculator_preview={status:'observed',root_ref:refOf(previews[0]),root_tid:getTid(previews[0]),errors};
+        }
         if(wizard.calculator_preview.status==='observed'&&wizard.calculator_preview.errors.length)
           wizard.calculator_validation={status:'observed',root_ref:wizard.root_ref,
             message:wizard.calculator_preview.errors.join('\n'),source:'loginom_calculator_preview_console'};
@@ -2495,10 +2637,10 @@ function readRenderedInputMapping(observation) {
       scanStage='import_definitions';
       const columnBase=base+'ColumnDefsTuning;grdSettings;grd-1;normalHeaderCt;';
       const definitionElements=importFieldBase===columnBase
-        ? [...document.querySelectorAll('[data-tid^='+JSON.stringify(columnBase)+']')].filter(e=>{
+        ? [...wizardForms[0].querySelectorAll('[data-tid^='+JSON.stringify(columnBase)+']')].filter(e=>{
           charge();return /^\d{1,4}(?:_[0-4])?$/.test(getTid(e).slice(columnBase.length));}) : all;
       if(importFieldBase===columnBase&&definitionElements.length>6000) {
-        const error=new Error('Import definition inventory exceeds 1000 fields');error.code='UI_SCAN_LIMIT';error.limit_kind='elements';throw error;
+        throw scanLimitError('elements','Import definition inventory exceeds 1000 fields');
       }
       // Native hit-testing also scales with the rendered preview. Allow up
       // to 4 ms per field; generic time and the element/work limits stay fixed.
@@ -2703,13 +2845,14 @@ function readRenderedInputMapping(observation) {
     if (discoverRoots) {
       const regions=regionElements.filter(element=>visible(element) && !sensitive(element) && scopeOf(element)!=='inactive_workflow')
         // Deliver the current wizard root before its tables, so a changing form
-        // can be read narrowly without paging through those tables first.
-        .sort((a,b)=>{const rank=e=>getTid(e)===workflow?.prefix+';WizrdMCF'?0:wizardCombos.has((getTid(e)??'').replace(/;boundlist$/,'')) && (getTid(e)??'').endsWith(';boundlist')?1:getTid(e)===workflow?.prefix+';FileStorageForm;pnlFileStorage;tbl'?2:(getTid(e)??'').endsWith(';MapTreeForm;tree')?3:4;return rank(a)-rank(b);});
+        // can be read narrowly without paging through those tables first. Its Close button
+        // and an open window follow: every row of a long list is a table and would push them past the end.
+        .sort((a,b)=>{const rank=e=>getTid(e)===workflow?.prefix+';WizrdMCF'?0:e.matches('[data-tid$=";WizrdMCF;btnClose"],[role="dialog"],.x-window,.bg-dialog')?1:wizardCombos.has((getTid(e)??'').replace(/;boundlist$/,'')) && (getTid(e)??'').endsWith(';boundlist')?1:getTid(e)===workflow?.prefix+';FileStorageForm;pnlFileStorage;tbl'?2:(getTid(e)??'').endsWith(';MapTreeForm;tree')?3:4;return rank(a)-rank(b);});
       const elements=regions.slice(0,240).map(element=>({ref:refOf(element),tid:getTid(element),identity:identityOf(element),
         kind:'region',label:textOf(element),scope:scopeOf(element),visible:true,enabled:enabled(element),allowed_actions:[],
         signature:{tag:element.tagName.toLowerCase()},bounding_box:boxOf(element)}));
       return {origin:location.origin,authenticated:!!tids.get('MF;cntMain;tlbMainToolbar;btnAvatar')?.some(visible),
-        loginom_build:globalThis.bg?.app?.Version ?? null,workflow_ref:workflow,graph_identity:graphIdentity,active_identity:active ? textOf(active) : null,
+        loginom_build:globalThis.bg?.app?.Version ?? null,workflow_ref:workflow,graph_identity:graphIdentity,active_identity:active ? textOf(active,false,' ',tabCloseTool) : null,
         dom_epoch:{document:state.epoch,revision:state.revision},observation_kind:'roots',wizard,geometry,
         ...(storageName===null?{}:{observation_filter:{storage_name:storageName}}),
         scan:{complete:true,mutation_counts:{...state.mutations},visited_elements:dom.length,detail_elements:0,max_elements:maxElements,max_work:maxWork,max_ms:maxMs,
@@ -2878,13 +3021,21 @@ function readRenderedInputMapping(observation) {
         else valid=false;
         const row=selectedProcesses[0],record=records.get(row.record_id),d=record?.data;
         const selected=[...grid.querySelectorAll('table.x-grid-item')].filter(e=>e.classList.contains('x-grid-item-selected'));
-        const states=typeof d?.ProgressBarCls==='string'?d.ProgressBarCls.split(/\s+/).filter(t=>t.startsWith('bg-progress-ptps')):[];
-        if(valid&&owners.length===1&&owners[0].data&&d?.ModelNode===owners[0].data
+        const statesOf=d=>typeof d?.ProgressBarCls==='string'?d.ProgressBarCls.split(/\s+/).filter(t=>t.startsWith('bg-progress-ptps')):[];
+        const states=statesOf(d);
+        if(valid&&owners.length===1&&owners[0].data
           &&selected.length===1&&selected[0].getAttribute('data-recordid')===row.record_id
-          &&String(d.id).includes('.')&&d.CanCancelProcess===true&&d.Status!==3
-          &&states.length===1&&['bg-progress-ptpsProcessing','bg-progress-ptpsNotResponding'].includes(states[0]))
-          cancellation={root_id:String(root.internalId),record_id:row.record_id,process_id:String(d.id),node_id:preparedNodeId,
-            owner_verified:true,can_cancel:true,source:'native_process_model_identity'};
+          &&d?.CanCancelProcess===true&&d.Status!==3
+          &&states.length===1&&['bg-progress-ptpsProcessing','bg-progress-ptpsNotResponding'].includes(states[0])) {
+          // A running group is offered only through the one child of the prepared node that still waits in it.
+          const own=(record.childNodes??[]).filter(r=>r.data?.ModelNode===owners[0].data);
+          const waiting=!String(d.id).includes('.')&&d.loaded===true&&own.length===1&&own[0].data.CanCancelProcess===false
+            &&statesOf(own[0].data).join()==='bg-progress-ptpsNotStarted'?own[0]:null;
+          if(String(d.id).includes('.')?d.ModelNode===owners[0].data:waiting)
+            cancellation={root_id:String(root.internalId),record_id:row.record_id,process_id:String(d.id),node_id:preparedNodeId,
+              owner_verified:true,can_cancel:true,source:'native_process_model_identity',
+              ...(waiting?{waiting_process_id:String(waiting.data.id),waiting_record_id:String(waiting.internalId)}:{})};
+        }
       }
       for(const action of ['mniShowNodeToProcess','mniShowCompletedProcesses',...(cancellation?['mniCancel']:[])]) {
         const tid='mnContextMenu;'+action,items=tids.get(tid)??[];
@@ -3344,7 +3495,8 @@ function readRenderedInputMapping(observation) {
       }
     }
     // Expose only native-bound source cells for exact manual output creation.
-    if(!discoverRoots&&wizard.stage==='output_mapping')for(const form of ['DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard']){
+    if(!discoverRoots&&['output_mapping','input_mapping'].includes(wizard.stage))for(const form of wizard.stage==='input_mapping'?['TuneDataSourceMappingWizard']
+      :['DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard']){
       const base=wizard.root_tid+';'+form+';',modes=tids.get(base+'rbLinks')??[],grids=tids.get(base+'grdSourceColumns;tbl')??[];
       if(modes.length!==1||!modes[0].classList.contains('x-form-cb-checked')||grids.length!==1)continue;
       const grid=grids[0],view=globalThis.Ext?.getCmp?.(grid.id),store=view?.getStore?.(),records=store?.getData?.()?.items;
@@ -3452,6 +3604,16 @@ function readRenderedInputMapping(observation) {
           &&e.closest('[data-tid='+JSON.stringify(workflow.prefix+';NavigationBar')+']')
           &&e.querySelectorAll('.navigation-icon-up').length===1&&visible(e)&&!sensitive(e);
       }):[];
+    // The path still names settings that were not opened, while its scenario is on the screen (No to the deactivation question).
+    // Back is that way only when the previous step of this very path bar is the scenario that is open.
+    const navigationBack=wizard.status==='absent'&&!dialogs.length&&preparedPendingWizardNode&&preparedNativeNodeId===preparedNodeId
+      &&(tids.get(workflow?.prefix+';back')??[]).length===1?tids.get(workflow.prefix+';back').filter(e=>{
+        const component=globalThis.Ext?.getCmp?.(e.id),owner=e.closest('[data-tid='+JSON.stringify(workflow.prefix+';NavigationBar')+']');
+        const bar=owner&&globalThis.Ext?.getCmp?.(owner.id),open=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.Node?.data?.node;
+        return component?.el?.dom===e&&component.disabled!==true&&e.getAttribute('data-qtip')==='Назад'
+          &&bar?.el?.dom===owner&&!!open&&bar.FHistoryItems?.[bar.FHistoryIndex-1]?.data?.node===open
+          &&e.querySelectorAll('.navigation-icon-back').length===1&&visible(e)&&!sensitive(e);
+      }):[];
     const slidingWindowControl=element=>{
       if(wizard.stage!=='sliding_window')return false;
       const tid=getTid(element)??'',base=wizard.root_tid+';SlidingWindowWizard;';
@@ -3469,7 +3631,7 @@ function readRenderedInputMapping(observation) {
       &&(/;(?:pedSamplingMethod|pedTestPriorityPosition);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'')
         || /;(?:StratifiedMethodForm;grdStratifiedGrid;headercontainer;UsageFlag_[^;]+|BiasedMethodForm;colDisplayName_[^;]+|BiasedMethodForm;colBiasedValue_[^;]+)$/.test(getTid(element)??'')
         || /;SizeGridForm;col(?:SizeType|AbsoluteSize)_[^;]+$|;SequenceMethodForm;col[^;]+$/.test(getTid(element)??''))
-      || wizard.stage==='col_union'&&/;ColUnionDataWizard;colDisplayText_[012]$/.test(getTid(element)??'') || wizard.stage==='auto_correlation'&&/;AutoCorrelationWizard;pedDomainCalc;ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || wizard.stage==='corr_analysis'&&/;CorrAnalysisWizard;colChk(?:First|Second)Set_[^;]+$/.test(getTid(element)??'') || slidingWindowControl(element) || navigationUp.length===1&&element===navigationUp[0] || wizard.stage==='lin_regression'&&(getTid(element)??'')===wizard.root_tid+';LinRegressionWizard;pedRegressionMethod;ValueControl;trg_picker' || wizard.stage==='normalization'&&((getTid(element)??'').startsWith(wizard.root_tid+';NormTuneWizard;colDisplayName_')||getTid(element)===wizard.root_tid+';ColumnsEditForm;cbxNormType;trg_picker'||(getTid(element)??'').startsWith(wizard.root_tid+';NormTuneWizard;NormSettingsForm;DiscreteNormParamsForm;cbxReferenceType;')&&/;(?:trg_picker|boundlist;Первое_в_списке)$/.test(getTid(element)??'')) || /;WizrdMCF;CrossTabWizard;pedDisplayNameSeparator;ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || crossTableCells.has(state.ids.get(element)) || collapseCells.has(state.ids.get(element)) || missingValuesCells.has(state.ids.get(element)) || dateTimeCells.has(state.ids.get(element)) || smoothingCells.has(state.ids.get(element)) || elimOutlierCells.has(state.ids.get(element)) || !!graphNodeOf(element) || /;btnProduceType;mn;dpt(?:Default|Supplement|Replace)$/.test(getTid(element)??'') || replacementCells.has(state.ids.get(element)) || enrichCells.has(state.ids.get(element)) || unionCells.has(state.ids.get(element)) || ungroupCells.has(state.ids.get(element)) || joinCells.has(state.ids.get(element)) || /^MF;TF(?:-\d+)?;ModelForm;PreviewWindow;p\.h;close$/.test(getTid(element)??'') || element===storageRoot || filterCells.has(state.ids.get(element)) || reformColumnCells.has(state.ids.get(element)) || outputColumnCells.has(state.ids.get(element)) || tableScrollers.has(state.ids.get(element)) || viewerControls.has(state.ids.get(element)) || /;ViewsForm;colVendors_Визуализаторы>[^;]+;TreeText$/.test(getTid(element)??'') || processGridControls.has(state.ids.get(element)) || processExpanders.has(state.ids.get(element)) || outputScroller(element) || importScroller(element) || processCells.has(state.ids.get(element)) || processMenuControls.has(state.ids.get(element)) || sortingCells.has(state.ids.get(element)) || groupingCells.has(state.ids.get(element)) || datatovarCells.has(state.ids.get(element)) || !!comboPart(element) || importColumnCellRefs.has(state.ids.get(element)) || element.matches('button,input,textarea,select,[contenteditable="true"],[role="button"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[role="tab"],[role="treeitem"],[role="option"],[role="spinbutton"]')
+      || wizard.stage==='col_union'&&/;ColUnionDataWizard;colDisplayText_[012]$/.test(getTid(element)??'') || wizard.stage==='auto_correlation'&&/;AutoCorrelationWizard;pedDomainCalc;ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || wizard.stage==='corr_analysis'&&/;CorrAnalysisWizard;colChk(?:First|Second)Set_[^;]+$/.test(getTid(element)??'') || slidingWindowControl(element) || [navigationUp,navigationBack].some(way=>way.length===1&&element===way[0]) || wizard.stage==='lin_regression'&&(getTid(element)??'')===wizard.root_tid+';LinRegressionWizard;pedRegressionMethod;ValueControl;trg_picker' || wizard.stage==='normalization'&&((getTid(element)??'').startsWith(wizard.root_tid+';NormTuneWizard;colDisplayName_')||getTid(element)===wizard.root_tid+';ColumnsEditForm;cbxNormType;trg_picker'||(getTid(element)??'').startsWith(wizard.root_tid+';NormTuneWizard;NormSettingsForm;DiscreteNormParamsForm;cbxReferenceType;')&&/;(?:trg_picker|boundlist;Первое_в_списке)$/.test(getTid(element)??'')) || /;WizrdMCF;CrossTabWizard;pedDisplayNameSeparator;ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || crossTableCells.has(state.ids.get(element)) || collapseCells.has(state.ids.get(element)) || missingValuesCells.has(state.ids.get(element)) || dateTimeCells.has(state.ids.get(element)) || smoothingCells.has(state.ids.get(element)) || elimOutlierCells.has(state.ids.get(element)) || !!graphNodeOf(element) || /;btnProduceType;mn;dpt(?:Default|Supplement|Replace)$/.test(getTid(element)??'') || replacementCells.has(state.ids.get(element)) || enrichCells.has(state.ids.get(element)) || unionCells.has(state.ids.get(element)) || ungroupCells.has(state.ids.get(element)) || joinCells.has(state.ids.get(element)) || /^MF;TF(?:-\d+)?;ModelForm;PreviewWindow;p\.h;close$/.test(getTid(element)??'') || element===storageRoot || filterCells.has(state.ids.get(element)) || reformColumnCells.has(state.ids.get(element)) || outputColumnCells.has(state.ids.get(element)) || tableScrollers.has(state.ids.get(element)) || viewerControls.has(state.ids.get(element)) || /;ViewsForm;colVendors_Визуализаторы>[^;]+;TreeText$/.test(getTid(element)??'') || processGridControls.has(state.ids.get(element)) || processExpanders.has(state.ids.get(element)) || outputScroller(element) || importScroller(element) || processCells.has(state.ids.get(element)) || processMenuControls.has(state.ids.get(element)) || sortingCells.has(state.ids.get(element)) || groupingCells.has(state.ids.get(element)) || datatovarCells.has(state.ids.get(element)) || !!comboPart(element) || importColumnCellRefs.has(state.ids.get(element)) || element.matches('button,input,textarea,select,[contenteditable="true"],[role="button"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[role="tab"],[role="treeitem"],[role="option"],[role="spinbutton"]')
       || wizard.calculator_preview?.status==='observed'&&getTid(element)===wizard.calculator_preview.root_tid+';p.h;close'
       || /;(?:Input|Output)_[^;]+$|;Label;Label$|;Graph;[^;]+$|;btn[^;]+$|;edt[^;]+$|;mi[^;]+$|;tb(?:-\d+)?$|;CalcDataWizard;btnCalcMode;mn;cm(?:Expression|JavaScript)$/.test(getTid(element) ?? '')
       // Pinned E2E bg/selectors.ts:272,279,286: palette tree labels and
@@ -3560,8 +3722,12 @@ function readRenderedInputMapping(observation) {
       // tids even in an empty draft. It is not a node or an actionable target.
       // Preserve a real uniquely labelled node whose actual name is Vertex.
       .filter(element=>!ownedGraph(element) || getTid(element)!==graphPrefix+'Vertex' || graphNodeOf(element))
+      // The Stop and Delete icons of the process rows, also below the window: no step presses them, and they were most of a reading
+      // in a long chat. A run is stopped through the menu of its proved row.
+      .filter(element=>!definitionPrefix || !processBase || element.tagName.toLowerCase()!=='img' || getTid(element)!==null
+        || !['ActionStop','ActionDelete'].some(name=>(getTid(element.closest('td[data-tid]'))??'').startsWith(processBase+'col'+name+'_')))
       .filter(element=>!element.closest('[data-tid="mnContextMenu"]') || processMenuControls.has(state.ids.get(element))).filter(element=>!selectedRoot || selectedRoot===element || selectedRoot.contains(element)
-        ||navigationUp.length===1&&element===navigationUp[0]&&getTid(selectedRoot)===definitionPrefix+';NavigationBar;NavigationPanel'
+        ||[navigationUp,navigationBack].some(way=>way.length===1&&element===way[0])&&getTid(selectedRoot)===definitionPrefix+';NavigationBar;NavigationPanel'
         ||preparedNodeId&&getTid(selectedRoot)===definitionPrefix+';ModelForm;cmpDiagram'&&getTid(element)===definitionPrefix+';ModelForm;btnToggleActivateCurrent')
       .sort((left, right) => controlPriority(left) - controlPriority(right));
     const checkStateOf = element => {
@@ -3573,8 +3739,9 @@ function readRenderedInputMapping(observation) {
       // x-form-cb-checked are Loginom's Ext checkbox state, not input.value.
       const tid=getTid(element),ownerTid=tid?.replace(/;(?:Display|Input)El$/,'');
       if (ownerTid!==tid && element.matches('.x-form-checkbox,.x-form-radio')) {
-        const owners=tids.get(ownerTid)??[];
-        if (owners.length===1 && owners[0].contains(element)) return {kind:element.matches('.x-form-radio')?'radio':'checkbox',
+        // A hidden twin of the panel can carry the same tid: the owner is the one around this element.
+        const owners=(tids.get(ownerTid)??[]).filter(owner=>owner.contains(element));
+        if (owners.length===1) return {kind:element.matches('.x-form-radio')?'radio':'checkbox',
           checked:owners[0].classList.contains('x-form-cb-checked'),indeterminate:false,source:'loginom_ext',owner_ref:refOf(owners[0])};
       }
       const value=element.getAttribute('aria-checked');
@@ -3724,9 +3891,12 @@ function readRenderedInputMapping(observation) {
       const deactivate=native.tooltip==='Выполнить узел'&&element.getAttribute('data-qtip')==='Деактивировать узел'
         &&element.querySelectorAll('.bg-icon-stop').length===1;
       if(!execute&&!deactivate)return null;
+      // A graph redrawn as a whole after a wizard closes gives its nodes their new status and leaves this caption as it
+      // was. The press follows the status: under «Деактивировать узел» of an inactive node it would launch the node.
+      const status=matches[0].GetStatus?.(),active=Number.isInteger(status)?status===1:deactivate;
       const dom=d.FmxGraph.view?.getState?.(matches[0].FCell)?.shape?.node;
       if(!dom||!d.FmxGraph.container.contains(dom)||getTid(dom)!==workflow.prefix+';Graph;'+getTid(dom)?.split(';Graph;')[1])return null;
-      return {node_id:preparedNodeId,node_ref:refOf(dom),mode:execute?'execute':'deactivate',source:'native_selected_graph_node'};
+      return {node_id:preparedNodeId,node_ref:refOf(dom),mode:active?'deactivate':'execute',source:'native_selected_graph_node'};
     };
     // Large graphs can fill the compact page before its workflow toolbar or
     // the prepared predecessor's ports. Reserve their exact bound controls,
@@ -3757,11 +3927,20 @@ function readRenderedInputMapping(observation) {
       const centerOnly=(wideImport&&!importCell||wideTextOutputGrid&&!wideOutputCell)&&wizardForms[0].contains(element);
       const interaction = interactionOf(element, dateTimeCells.get(state.ids.get(element))?.role==='format_cell' ? hit=>!hit.closest('img.x-grid-checkcolumn') : undefined,
         importCell||wideOutputCell?scrollHitBounds(element.parentElement):undefined,centerOnly);
+      // A graph part under a panel beside the diagram, unlike one under a tooltip, is reached by moving the view.
+      if(interaction.state==='point_not_observed'&&ownedGraph(element)){
+        const area=boxOf(graphContainer),box=boxOf(element),x=box.x+box.width/2-area.x,y=box.y+box.height/2-area.y;
+        if(x<0||y<0||x>=area.width||y>=area.height)interaction.beyond_diagram=true;
+      }
       const checkState=checkStateOf(element);
       const calculatorEditor=calculatorEditorOf(element);
       const combo=comboPart(element);
       const filterCell=filterCells.get(state.ids.get(element)),outputColumn=outputColumnCells.get(state.ids.get(element)),reformColumnField=reformColumnCells.get(state.ids.get(element)),importDefinitionCell=importDefinitionCells.get(state.ids.get(element));
       const smoothingCell=smoothingCells.get(state.ids.get(element));
+      // A binning wizard keeps the settings panel of the field it showed before: the same tids exist twice, so an input is
+      // no longer anchored to its own control. Name that control: only the panel in sight has visible inputs.
+      const binningOwner=wizard.stage==='binning'&&tid===null&&element.tagName.toLowerCase()==='input'?getTid(element.parentElement?.closest('[data-tid]')):null;
+      const binningInput=binningOwner?.startsWith('MethodSettingFrame;')?binningOwner:null;
       const elimOutlierCell=elimOutlierCells.get(state.ids.get(element));
       const dateTimeCell=dateTimeCells.get(state.ids.get(element));
       const crossTableField=crossTableCells.get(state.ids.get(element));
@@ -3818,7 +3997,7 @@ function readRenderedInputMapping(observation) {
         && dialogs[0].text==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'
         ? {root_ref:wizard.root_ref,root_tid:wizard.root_tid,stage:wizard.stage,
           owner:inputCloseOwner??outputCloseOwner??wizard.owner_context,...(inputCloseOwner?{input_port:preparedInputPort}:outputCloseOwner?{output_port:preparedOutputPort}:{}),dialog_ref:dialogs[0].ref}:null;
-      const deactivationConfirmation=tid==='msgbox;tlb;yes' && wizard.status==='absent' && pendingWizardOwner.status==='observed'
+      const deactivationConfirmation=/^msgbox(?:-\d+)?;tlb;yes$/.test(tid??'') && wizard.status==='absent' && pendingWizardOwner.status==='observed'
         && dialogs.length===1 && dialogs[0].ref===dialogRef(element)
         && dialogs[0].title==='Loginom '+(globalThis.bg?.app?.Version??'')
         && dialogs[0].text==='Loginom '+(globalThis.bg?.app?.Version??'')+' Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет'
@@ -3896,7 +4075,7 @@ function readRenderedInputMapping(observation) {
         ? 'Открыть список: '+(combo.field.name==='type'?'Тип данных':'Вид данных'):''), scope: scopeOf(element), ...fieldValue,
         ...(viewToggle?{view_toggle:viewToggle}:{}),...(viewerVendor?{viewer_vendor:viewerVendor}:{}),...(viewerControl?{viewer_card:viewerControl}:{}),...(tableScroller?{table_scroller:tableScroller}:{}),...(processGrid?{process_grid:processGrid}:{}),...(processExpander?{process_expander:processExpander}:{}),...(processRow?{process_row:processRow}:{}),...(processMenu?{process_menu:processMenu}:{}),
         ...(outputColumn?{output_column:outputColumn}:{}),...(reformColumnField?{reform_column:reformColumnField}:{}),...(importDefinitionCell?{import_definition_cell:importDefinitionCell}:{}),
-        ...(collapseField?{collapse_field:collapseField}:{}),...(missingValuesField?{missing_values_field:missingValuesField}:{}),...(dateTimeCell?{date_time_cell:dateTimeCell}:{}),...(smoothingCell?{smoothing_cell:smoothingCell}:{}),...(elimOutlierCell?{elim_outlier_cell:elimOutlierCell}:{}),...(replacementField?{replacement_field:replacementField}:{}), ...(crossTableField?{crosstable_field:crossTableField}:{}), ...(groupingField ? {grouping_field:groupingField} : {}), ...(datatovarField?{datatovar_field:datatovarField}:{}), ...(sortingField?{sorting_field:sortingField}:{}),
+        ...(collapseField?{collapse_field:collapseField}:{}),...(missingValuesField?{missing_values_field:missingValuesField}:{}),...(dateTimeCell?{date_time_cell:dateTimeCell}:{}),...(smoothingCell?{smoothing_cell:smoothingCell}:{}),...(binningInput?{binning_input:binningInput}:{}),...(elimOutlierCell?{elim_outlier_cell:elimOutlierCell}:{}),...(replacementField?{replacement_field:replacementField}:{}), ...(crossTableField?{crosstable_field:crossTableField}:{}), ...(groupingField ? {grouping_field:groupingField} : {}), ...(datatovarField?{datatovar_field:datatovarField}:{}), ...(sortingField?{sorting_field:sortingField}:{}),
         ...(storageEntry ? {storage_entry:storageEntry} : {}),
         ...(graphNodeOf(element) ? {graph_node:graphNodeOf(element)} : {}),
         ...(scroll ? { scroll } : {}),
@@ -3919,7 +4098,7 @@ function readRenderedInputMapping(observation) {
         enabled: isEnabled, visible: true, interaction, bounding_box: boxOf(element),
         // A bounded prefix is not a sufficient value precondition. A dedicated
         // large-field driver must establish its own complete read/write contract.
-        allowed_actions: datatovarField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : ungroupField ? (allowed&&interaction.state==='point_observed'?['click','double_click','right_click','drag','press',...(scroll?['scroll']:[])]:[]) : smoothingCell ? (allowed && interaction.state==='point_observed' ? ['click',...(smoothingCell.part==='algorithm'?['double_click','press']:[]),...(scroll?['scroll']:[])] : []) : elimOutlierCell ? (allowed&&interaction.state==='point_observed'?['click',...(scroll?['scroll']:[])]:[]) : crossTableField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : collapseField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[])]:[]) : missingValuesField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[])]:[]) : dateTimeCell ? (allowed&&interaction.state==='point_observed'?['click',...(dateTimeCell.role==='format_editor'?['fill','press']:[]),...(scroll?['scroll']:[])]:[]) : replacementField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : enrichField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[]),...(horizontalScroll?['scroll_horizontal']:[])]:[]) : unionField ? (allowed&&interaction.state==='point_observed'?['click','right_click','press',...(scroll?['scroll']:[]),...(horizontalScroll?['scroll_horizontal']:[])]:[]) : joinField ? (allowed&&interaction.state==='point_observed'?['click','right_click','drag','press',...(scroll?['scroll']:[])]:[]) : filterCell ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(editable?['fill']:[]),...(scroll?['scroll']:[])]:[]) : tid===workflow?.prefix+';ModelForm;btnToggleActivateCurrent' ? (allowed&&graphExecution&&interaction.state==='point_observed'?[graphExecution.mode==='execute'?'execute_graph_node':'deactivate_graph_node']:[]) : element===storageRoot ? (allowed && interaction.state==='point_observed'?['click']:[]) : reformColumnField ? (allowed && interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : outputColumn ? (allowed && interaction.state==='point_observed'?['click','double_click','press']:[]) : tableScroller ? (allowed && interaction.state==='point_observed'?[...(scroll?.ref===refOf(element)?['scroll']:[]),...(horizontalScroll?.ref===refOf(element)?['scroll_horizontal']:[])]:[]) : viewerControl ? (allowed && interaction.state==='point_observed' ? [viewerControl.kind==='enter'?'enter_table':'click'] : []) : processGrid || processExpander ? (allowed && interaction.state==='point_observed' ? (processGrid?['right_click','press',...(scroll?.ref===refOf(element)?['scroll']:[])]:['click']) : []) : outputScroller(element) ? (allowed && scroll && scroll.ref===refOf(element) && interaction.state==='point_observed'?['scroll']:[]) : importScroller(element) ? (allowed && horizontalScroll && interaction.state==='point_observed'?['scroll_horizontal']:[]) : processRow || processMenu ? (allowed && interaction.state==='point_observed' ? (processRow?['click','right_click','press']:processMenu.action==='mniCancel'?['cancel_process']:['click','press',...(processMenu.action==='mniShowNodeToProcess'?['show_process_node']:[])]) : []) : sortingField ? (allowed && interaction.state==='point_observed' ? ['click',...(sortingField.part==='field'?['double_click','press']:[]),...(scroll?['scroll']:[])] : []) : groupingField ? (allowed && interaction.state==='point_observed' ? ['click','double_click','press',...(scroll?['scroll']:[])] : []) : expressionWritable ? ['replace_expression'] : allowed && !valueTruncated ? ['click', 'double_click', 'right_click', 'press', 'drag', ...(editable ? ['fill',...(wizardFields.has(element)?['set_wizard_field']:[])] : []), ...(checkState ? ['set_checked'] : []), ...(wizardStep?['wizard_step']:[]), ...(closeConfirmation?['confirm_wizard_close']:[]), ...(deactivationConfirmation?['confirm_wizard_deactivation']:[]), ...(openWizard?['open_wizard','begin_wizard']:[]),...(openNodeViews?['open_node_views']:[]),...(graphExecution?[graphExecution.mode==='execute'?'execute_graph_node':'deactivate_graph_node']:[]), ...(finishWizard?[finishWizard.mode==='execute'?'execute_wizard':'finish_wizard']:[]), ...(columnClose?[columnClose.mode+'_'+columnClose.scope+'_column']:[]), ...(expressionApply?['apply_expression_parameters']:[]), ...(expressionCancel?['cancel_expression_parameters']:[]), ...(combo?.kind==='option'?['select_wizard_option']:[]), ...(scroll && interaction.state === 'point_observed' ? ['scroll'] : []), ...(horizontalScroll && interaction.state==='point_observed'?['scroll_horizontal']:[])] : [] };
+        allowed_actions: ownScriptBody(element) ? (allowed&&interaction.state==='point_observed'?['click']:[]) : datatovarField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : ungroupField ? (allowed&&interaction.state==='point_observed'?['click','double_click','right_click','drag','press',...(scroll?['scroll']:[])]:[]) : smoothingCell ? (allowed && interaction.state==='point_observed' ? ['click',...(smoothingCell.part==='algorithm'?['double_click','press']:[]),...(scroll?['scroll']:[])] : []) : elimOutlierCell ? (allowed&&interaction.state==='point_observed'?['click',...(scroll?['scroll']:[])]:[]) : crossTableField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : collapseField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[])]:[]) : missingValuesField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[])]:[]) : dateTimeCell ? (allowed&&interaction.state==='point_observed'?['click',...(dateTimeCell.role==='format_editor'?['fill','press']:[]),...(scroll?['scroll']:[])]:[]) : replacementField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : enrichField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[]),...(horizontalScroll?['scroll_horizontal']:[])]:[]) : unionField ? (allowed&&interaction.state==='point_observed'?['click','right_click','press',...(scroll?['scroll']:[]),...(horizontalScroll?['scroll_horizontal']:[])]:[]) : joinField ? (allowed&&interaction.state==='point_observed'?['click','right_click','drag','press',...(scroll?['scroll']:[])]:[]) : filterCell ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(editable?['fill']:[]),...(scroll?['scroll']:[])]:[]) : tid===workflow?.prefix+';ModelForm;btnToggleActivateCurrent' ? (allowed&&graphExecution&&interaction.state==='point_observed'?[graphExecution.mode==='execute'?'execute_graph_node':'deactivate_graph_node']:[]) : element===storageRoot ? (allowed && interaction.state==='point_observed'?['click']:[]) : reformColumnField ? (allowed && interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : outputColumn ? (allowed && interaction.state==='point_observed'?['click','double_click','press']:[]) : tableScroller ? (allowed && interaction.state==='point_observed'?[...(scroll?.ref===refOf(element)?['scroll']:[]),...(horizontalScroll?.ref===refOf(element)?['scroll_horizontal']:[])]:[]) : viewerControl ? (allowed && interaction.state==='point_observed' ? [viewerControl.kind==='enter'?'enter_table':'click'] : []) : processGrid || processExpander ? (allowed && interaction.state==='point_observed' ? (processGrid?['right_click','press',...(scroll?.ref===refOf(element)?['scroll']:[])]:['click']) : []) : outputScroller(element) ? (allowed && scroll && scroll.ref===refOf(element) && interaction.state==='point_observed'?['scroll']:[]) : importScroller(element) ? (allowed && horizontalScroll && interaction.state==='point_observed'?['scroll_horizontal']:[]) : processRow || processMenu ? (allowed && interaction.state==='point_observed' ? (processRow?['click','right_click','press']:processMenu.action==='mniCancel'?['cancel_process']:['click','press',...(processMenu.action==='mniShowNodeToProcess'?['show_process_node']:[])]) : []) : sortingField ? (allowed && interaction.state==='point_observed' ? ['click',...(sortingField.part==='field'?['double_click','press']:[]),...(scroll?['scroll']:[])] : []) : groupingField ? (allowed && interaction.state==='point_observed' ? ['click','double_click','press',...(scroll?['scroll']:[])] : []) : expressionWritable ? ['replace_expression'] : allowed && !valueTruncated ? ['click', 'double_click', 'right_click', 'press', 'drag', ...(editable ? ['fill',...(wizardFields.has(element)?['set_wizard_field']:[])] : []), ...(checkState ? ['set_checked'] : []), ...(wizardStep?['wizard_step']:[]), ...(closeConfirmation?['confirm_wizard_close']:[]), ...(deactivationConfirmation?['confirm_wizard_deactivation']:[]), ...(openWizard?['open_wizard','begin_wizard']:[]),...(openNodeViews?['open_node_views']:[]),...(graphExecution?[graphExecution.mode==='execute'?'execute_graph_node':'deactivate_graph_node']:[]), ...(finishWizard?[finishWizard.mode==='execute'?'execute_wizard':'finish_wizard']:[]), ...(columnClose?[columnClose.mode+'_'+columnClose.scope+'_column']:[]), ...(expressionApply?['apply_expression_parameters']:[]), ...(expressionCancel?['cancel_expression_parameters']:[]), ...(combo?.kind==='option'?['select_wizard_option']:[]), ...(scroll && interaction.state === 'point_observed' ? ['scroll'] : []), ...(horizontalScroll && interaction.state==='point_observed'?['scroll_horizontal']:[])] : [] };
     });
     scanStage='data_views';
     // VariablesNode has no visible Label cell and cannot be selected like a
@@ -3954,7 +4133,8 @@ function readRenderedInputMapping(observation) {
       bounding_box:entry.bounds,type:nativeBoundaryRoles.get(id)==='output'?'control.supernode_output':inventoryTypes[entry.icon]??entry.icon,
       ports:[],
     });
-    const links = [...new Set([...graphElements.map(getTid).filter(tid => { const body = tid.slice(graphPrefix.length); return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body); }),
+    const graphTids=new Set(graphElements.map(getTid));
+    const links = [...new Set([...graphElements.map(getTid).filter(tid => { const body = tid.slice(graphPrefix.length); return !!linkEnds(body,(label,port)=>graphTids.has(graphPrefix+label+';'+port)); }),
       ...nativeInventoryLinks])].sort();
     let packageIdentity = null;
     try {
@@ -3970,7 +4150,6 @@ function readRenderedInputMapping(observation) {
         }
       }
     } catch { /* A dialog or non-workflow tab may have no cached package node. */ }
-    const readTexts = selector => select(selector).filter(visible).map(element => ({ ref: refOf(element), text: textOf(element), bounding_box: boxOf(element) }));
     const foregroundDialog = dialogs.reduce((top, dialog) => !top || dialog.z_index >= top.z_index ? dialog : top, null);
     const foregroundElement = foregroundDialog ? dialogElements.find(element => refOf(element) === foregroundDialog.ref) : null;
     const masks = select('.bg-mask-message,.x-mask-msg').filter(visible).map(element => {
@@ -4027,8 +4206,13 @@ function readRenderedInputMapping(observation) {
         ...(containedLoading?{wizard_loading_owner_ref:wizard.root_ref}:{}),
         ...(graphLoading?{graph_loading_owner_ref:refOf(graphs.find(g=>visible(g)&&element.contains(g)))}:{}) };
     });
-    const messages = readTexts('[role="alert"],[role="status"],.bg-message,.x-message-box,.x-form-invalid-under');
-    const definitionOnly=!!definitionPrefix && wizard.status==='observed';
+    const messageElements = select('[role="alert"],[role="status"],.bg-message,.x-message-box,.x-form-invalid-under').filter(visible);
+    const messages = messageElements.map(element => ({ ref: refOf(element), text: textOf(element), bounding_box: boxOf(element) }));
+    const wizardMessageDialog = classifyWizardDialog && dialogElements.length===1
+      && messageElements.some(element=>element===dialogElements[0] || dialogElements[0].contains(element));
+    // A graph observation never delivers table cells. After a chain executes, its data
+    // views can hold thousands of cells whose ancestor walk alone exhausted the work budget.
+    const definitionOnly=!!definitionPrefix && wizard.status==='observed' || omitTableCells===true;
     if(definitionOnly)omittedRegions.add('generic_table_cells');
     const allCells = definitionOnly?[]:select('td,th,[role="gridcell"],[role="columnheader"],.x-column-header[data-tid],.x-grid-cell-inner');
     // Identify nested cell wrappers by walking ancestors once per candidate.
@@ -4115,6 +4299,18 @@ function readRenderedInputMapping(observation) {
         fileStorage.segment_counts={buttons:buttons.length,labels:labels.length};
         const segments=[];let valid=labels.length>0 && labels.length<=32 && labels.length===buttons.length
           && buttons.every(button => labels.filter(label => {charge();return button.contains(label);}).length===1);
+        // A narrow window moves trailing crumbs into the toolbar overflow, which
+        // hides their buttons with display:none, as for node breadcrumbs. Only
+        // that native hiding of a trailing run keeps the caption as a segment.
+        const shown=e=>{const s=getComputedStyle(e);return s.display!=='none'&&s.visibility==='visible'&&s.opacity!=='0'&&!e.hasAttribute('hidden');};
+        const overflowCrumb=label=>{
+          const button=buttons.find(b=>b.contains(label)),s=getComputedStyle(button);
+          if(s.display!=='none'||s.visibility!=='visible'||s.opacity==='0'||button.hasAttribute('hidden'))return false;
+          for(let e=label;e!==button;e=e.parentElement){charge();if(!shown(e))return false;}
+          for(let e=button.parentElement;e!==bar;e=e.parentElement){charge();if(!shown(e))return false;}
+          return true;
+        };
+        let overflowSegments=0;
         for (const label of labels.slice(0,32)) {
           if (sensitive(label)) {fileStorage.reason='navigation_segment_sensitive';valid=false;break;}
           const reader=document.createTreeWalker(label,4);let node,value='';
@@ -4125,7 +4321,10 @@ function readRenderedInputMapping(observation) {
           // GetCurrentPath skips empty breadcrumb labels (navigation controls
           // without a directory name). An empty path itself is never accepted.
           if (!value.trim()) continue;
-          if (!visible(label)) {fileStorage.reason='navigation_segment_hidden';valid=false;break;}
+          const isVisible=visible(label);
+          const overflow=!isVisible && overflowCrumb(label);
+          if (!overflow && (!isVisible || overflowSegments>0)) {fileStorage.reason='navigation_segment_hidden';valid=false;break;}
+          if (overflow) overflowSegments++;
           if (value.length>200 || value!==value.trim() || /[\\/\x00-\x1f\x7f]/.test(value) || value==='.' || value==='..') {fileStorage.reason='navigation_segment_invalid';valid=false;break;}
           segments.push(value);
         }
@@ -4134,7 +4333,8 @@ function readRenderedInputMapping(observation) {
           // Remove only the first known root, never a same-named real directory.
           if (segments[0]==='Файлы') fileStorage={status:'observed',directory:'/'+segments.slice(1).join('/'),
             display_path:'/'+segments.join('/'),navigation_root:segments[0],
-            navigation_identity:identityOf(bar),source:'visible_breadcrumbs',listing_complete:false};
+            navigation_identity:identityOf(bar),source:'visible_breadcrumbs',listing_complete:false,
+            ...(overflowSegments?{overflow_segments:overflowSegments}:{})};
           else fileStorage.reason='navigation_root_unrecognized';
         }
       }
@@ -4422,9 +4622,10 @@ function readRenderedInputMapping(observation) {
       }
     }
     return { origin: location.origin, authenticated: !!tids.get('MF;cntMain;tlbMainToolbar;btnAvatar')?.some(visible), loginom_build: globalThis.bg?.app?.Version ?? null,
-      workflow_ref: workflow, graph_identity:graphIdentity, active_tab_ref:active?refOf(active):null, active_identity: active ? textOf(active) : null, package_identity: packageIdentity,
+      workflow_ref: workflow, graph_identity:graphIdentity, active_tab_ref:active?refOf(active):null, active_identity: active ? textOf(active,false,' ',tabCloseTool) : null, package_identity: packageIdentity,
       geometry,file_storage:fileStorage,wizard,wizard_pending_owner:pendingWizardOwner,workflow_navigation:workflowNavigation,navigation_context:navigationContext,node_context:nodeContext,table_settings:tableSettings,table_coverage:tableCoverage,process_console:processConsole,
       dom_epoch: {document:state.epoch,revision:state.revision},
+      ...(wizardMessageDialog?{wizard_message_dialog:true}:{}),
       ...(selectedRoot ? {observation_root:{ref:rootRef,identity:identityOf(selectedRoot),detail_scope:'elements_and_cells',global_scan:false,global_guards:'fixed_native_queries'}} : {}),
       scan: { complete: true, mutation_counts:{...state.mutations}, visited_elements: dom.length, detail_elements:detailElements, max_elements: maxElements, max_work: maxWork, max_ms: maxMs,
         ...(definitionPrefix?{scope:omittedRegions.has('table_data_cells')?'node_output_controls':'node_definition_controls',omitted_regions:[...omittedRegions]}:{}) },
@@ -4440,7 +4641,7 @@ function readRenderedInputMapping(observation) {
       return {ui_read_failure:{code,...(code==='UI_SCAN_LIMIT' && ['work','time','elements','traversal'].includes(error?.limit_kind)?{limit_kind:error.limit_kind}:{})
         ,...(['collect','metadata','output_definitions','import_definitions','controls','data_views'].includes(error?.scan_stage)?{scan_stage:error.scan_stage}:{})}};
     }
-  },{downloadToastObservation:task.download_toast_observation===true,nodeErrorToastObservation:task.node_error_toast_observation===true,
+  },{classifyWizardDialog:!!wizardReadback,downloadToastObservation:task.download_toast_observation===true,nodeErrorToastObservation:task.node_error_toast_observation===true,
     inventoryTypes:!task.prepared_node_context?task.node_types_by_icon:null,
     quietGraphObservation:task.quiet_graph_observation===true,
     rootRef:rediscover ? null : postActionRoot ?? task.root_ref ?? task.snapshot?.observation_root?.ref ?? null,discoverRoots:rediscover || task.discover_roots===true,storageName:task.storage_name ?? null,
@@ -4451,6 +4652,7 @@ function readRenderedInputMapping(observation) {
     preparedNodeId:task.prepared_node_context?.node.node_id??null,
     preparedNativeNodeId:nodeContext?.node_id??null,
     preparedGraphTid:nodeContext?.surface==='graph'&&nodeContext.node_id===task.prepared_node_context?.node.node_id?nodeContext.tid:null,
+    preparedViewsTid:nodeContext?.surface==='views'?nodeContext.tid:null,
     preparedPendingWizardNode:nodeContext?.surface==='graph'?nodeContext.pending_wizard_node??null:null,
     // The deactivation question can hide its node breadcrumb before Settings
     // exists. Reuse the native GUID/component-bound overflow reader for that
@@ -4462,11 +4664,12 @@ function readRenderedInputMapping(observation) {
       ?nodeContext.navigation_node??(nodeContext.surface==='graph'&&nodeContext.node_id===task.prepared_node_context?.node.node_id?nodeContext.pending_wizard_node:null)??null:null,
     preparedOutputPort:nodeContext?.output_port??null,preparedInputPort:nodeContext?.input_port??null,
     preparedNodeWizard:nodeContext?.surface==='wizard'&&!nodeContext.input_port&&!nodeContext.output_port,preparedPortReturn,
-    cacheReadPredicates:!!task.prepared_node_context,definitionPrefix:task.prepared_node_context?.workflow_ref.prefix??null});
+    cacheReadPredicates:!!task.prepared_node_context,definitionPrefix:task.prepared_node_context?.workflow_ref.prefix??null,
+    omitTableCells:task.omit_table_cells===true});
     timeout();
     if (observed?.ui_read_failure) {
-      const code=observed.ui_read_failure.code;
-      if(code==='UI_SCAN_LIMIT')record('ui_scan_limit',{limit_kind:observed.ui_read_failure.limit_kind??'unknown',scan_stage:observed.ui_read_failure.scan_stage??'unknown'});
+      const {code,limit_kind='unknown',scan_stage='unknown'}=observed.ui_read_failure;
+      if(code==='UI_SCAN_LIMIT')record('ui_scan_limit',{limit_kind,scan_stage});
       const before=task.snapshot,scroll=task.mode==='act'&&task.action?.verb==='scroll'
         ?before?.ui.elements.find(e=>e.ref===task.action.ref):null;
       const moved=effectPossible&&scroll?.scroll&&trace.find(t=>t.event==='ui_scroll_applied'
@@ -4497,7 +4700,7 @@ function readRenderedInputMapping(observation) {
           &&['finish_wizard','execute_wizard'].includes(task.action?.verb)||storageScroll||consoleMenu)&&!scanRetried) {
         timeout();record('ui_scan_read_retried',{attempt:1});
         let fresh;
-        try {fresh=await readUi(rediscover,true);}
+        try {fresh=await readUi(rediscover,true,settleMasks);}
         catch(error){
           // A lost Console root cannot use the generic popup-close discovery
           // path: this retry still owes proof of the original grid owner.
@@ -4528,7 +4731,10 @@ function readRenderedInputMapping(observation) {
         }
         return fresh;
       }
-      const messages={UI_SCAN_LIMIT:'Workspace scan budget exceeded; use root discovery and a narrower observation',
+      const scanAdvice=scan_stage==='import_definitions'
+        ? 'the wizard checks all import definitions on every page; reduce the number of source columns before retrying'
+        : 'use root discovery and a narrower observation';
+      const messages={UI_SCAN_LIMIT:`Workspace scan budget exceeded (limit: ${limit_kind}, stage: ${scan_stage}); ${scanAdvice}`,
         UI_ROOT_STALE:'Observed root is detached, hidden, inactive or expired',
         UI_PORT_MENU_VISIBLE:'A port context menu is visible',
         UI_EPOCH_UNAVAILABLE:'DOM mutation tracking is unavailable',UI_OBSERVATION_FAILED:'Browser observation failed'};
@@ -4546,14 +4752,14 @@ function readRenderedInputMapping(observation) {
           && (task.action?.verb!=='confirm_wizard_close'||nodeContext.locked===true&&after.locked===false)
           && graphLockReads<2) {
           record('node_graph_lock_rediscovery',{attempt:++graphLockReads,node_id:after.node_id});
-          return readUi(rediscover);
+          return readUi(rediscover,false,settleMasks);
         }
         if(task.action?.verb==='click'&&task.snapshot?.node_navigation_read===true&&effectPossible
           &&nodeContext.surface==='views'&&after.surface==='graph'
           &&['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===after[k])&&navigationSurfaceReads<2) {
           record('node_navigation_surface_rediscovery',{attempt:++navigationSurfaceReads,node_id:after.node_id});
           await page.waitForTimeout(Math.min(50,timeout()));
-          return readUi(rediscover);
+          return readUi(rediscover,false,settleMasks);
         }
 
         if(['begin_wizard','confirm_wizard_deactivation'].includes(task.action?.verb) && effectPossible
@@ -4561,47 +4767,59 @@ function readRenderedInputMapping(observation) {
           &&['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===after[k])&&openingSurfaceReads<2) {
           record('wizard_open_surface_rediscovery',{attempt:++openingSurfaceReads,node_id:after.node_id});
           await page.waitForTimeout(Math.min(50,timeout()));
-          return readUi(rediscover);
+          return readUi(rediscover,false,settleMasks);
         }
         if(['finish_wizard','execute_wizard'].includes(task.action?.verb)&&effectPossible
           &&nodeContext.surface==='wizard'&&after.surface==='graph'
           &&['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===after[k])&&finishSurfaceReads<2) {
           record('wizard_finish_surface_rediscovery',{attempt:++finishSurfaceReads,node_id:after.node_id});
           await page.waitForTimeout(Math.min(50,timeout()));
-          return readUi(rediscover);
+          return readUi(rediscover,false,settleMasks);
         }
-        // Finish can paint the old graph caption before Loginom applies the
-        // automatic caption already observed on Done. Its input strips native
-        // newlines, so it cannot reconstruct the graph key. Discard this mixed
-        // read only on the wizard's original native node; targetNode below
-        // still requires its exact graph body and matching rendered caption.
+        // Finish can paint the old graph caption before Loginom publishes
+        // the new one. Discard a mixed read only on the wizard's original
+        // native node; final verification still requires its body and label.
         const finish=task.snapshot?.ui?.elements?.find(e=>e.ref===task.action?.ref)?.wizard_finish;
         const ownerPrefix=finish?.owner?.path?.at(-3)?.tid+'>';
         const graphPrefix=task.prepared_node_context?.workflow_ref?.prefix+';Graph;';
-        if(['finish_wizard','execute_wizard'].includes(task.action?.verb)&&effectPossible
-          &&task.snapshot?.prepared_node_context?.verified===true&&task.snapshot.prepared_node_context.surface==='wizard'
-          &&finish?.completion?.ready===true&&finish.completion.fields.label_mode.value==='Автоматическая метка'
+        // LAB-2082: a new Join keeps its design name in the navigator while
+        // its linked inputs already gave it the automatic graph caption «Левое».
+        const joinCaption=typeof task.join_design_title==='string'&&finish?.owner?.node?.label===task.join_design_title
+          &&finish.owner.node.icon==='bg-vendor-icon-joindata'&&finish.owner.node.tid===ownerPrefix+task.join_design_title
+          &&nodeContext.tid===graphPrefix+'Левое';
+        const automaticCaption=finish?.completion?.ready===true&&finish.completion.fields.label_mode.value==='Автоматическая метка'
           &&finish.owner.node.tid.startsWith(ownerPrefix)
+          &&(nodeContext.tid===graphPrefix+finish.owner.node.tid.slice(ownerPrefix.length)||joinCaption);
+        const outputCaption=finish?.mode==='output_port'&&preparedPortReturn&&nodeContext.tid?.startsWith(graphPrefix);
+        if(['finish_wizard','execute_wizard'].includes(task.action?.verb)&&effectPossible
+          &&previousNode?.verified===true&&previousNode.surface==='wizard'
           &&nodeContext.surface==='graph'&&after.surface==='graph'
-          &&['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===task.snapshot.prepared_node_context[k])
-          &&nodeContext.node_id===task.prepared_node_context?.node.node_id
-          &&nodeContext.tid===graphPrefix+finish.owner.node.tid.slice(ownerPrefix.length)
+          &&['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===previousNode[k])
+          &&nodeContext.node_id===task.prepared_node_context?.node.node_id&&(automaticCaption||outputCaption)
           &&after.tid?.startsWith(graphPrefix)&&after.tid!==nodeContext.tid
           &&same({...nodeContext,tid:after.tid},after)&&finishSurfaceReads<2) {
           record('wizard_finish_label_rediscovery',{attempt:++finishSurfaceReads,node_id:after.node_id,before_tid:nodeContext.tid,after_tid:after.tid});
-          timeout();return readUi(rediscover);
+          timeout();return readUi(rediscover,false,settleMasks);
         }
         if(task.action?.verb==='confirm_wizard_close' && effectPossible && nodeContext.surface==='wizard'
           && after.surface==='graph' && ['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===after[k])
           && cancellationSurfaceReads<2) {
           record('wizard_cancel_surface_rediscovery',{attempt:++cancellationSurfaceReads,node_id:after.node_id});
           await page.waitForTimeout(Math.min(50,timeout()));
-          return readUi(rediscover);
+          return readUi(rediscover,false,settleMasks);
         }
         record('prepared_node_surface_mismatch',{before:nodeContext,after});
         fail('PREPARED_NODE_CONTEXT_CHANGED','The node surface changed during observation');
       }
       observed.prepared_node_context=after;
+    }
+    if(wizardReadback && !rediscover) {
+      wizardReadback.mask_present=observed.ui.masks.length>0;
+      wizardReadback.dialog_present=observed.ui.dialogs.length>0;
+    }
+    if(observed.wizard_message_dialog) {
+      wizardMessageObservations.add(observed);
+      delete observed.wizard_message_dialog;
     }
     // Private Table reads change only the time allowance. Root discovery
     // intentionally omits blockers; the procedure checks the same owner,
@@ -4610,6 +4828,48 @@ function readRenderedInputMapping(observation) {
       &&(task.snapshot?.wizard?.status==='observed'||['open_wizard','begin_wizard','confirm_wizard_deactivation'].includes(task.action?.verb)))
       return waitForMasks(observed,()=>readUi(false,false,false),ownedLoadingMask);
     return observed;
+  };
+
+  const sameWizardOwner=(before,fresh)=>fresh.authenticated && fresh.origin===before.origin && fresh.loginom_build===before.loginom_build
+    && same(fresh.workflow_ref,before.workflow_ref) && same(fresh.package_identity,before.package_identity)
+    && same(fresh.active_identity,before.active_identity) && fresh.active_tab_ref===before.active_tab_ref
+    && fresh.dom_epoch.document===before.dom_epoch.document && fresh.wizard.status==='observed'
+    && fresh.wizard.root_ref===before.wizard.root_ref && same(fresh.wizard.owner_context,before.wizard.owner_context)
+    && same(fresh.prepared_node_context,before.prepared_node_context);
+
+  const settleWizardDialog=async(before,fresh,effectObserved)=>{
+    const dialog=fresh.ui.dialogs[0],root=before.wizard;
+    const ownerMask=mask=>mask.ref===root.root_ref && mask.target_tid===root.root_tid && !mask.dialog_ref;
+    if(!wizardReadback || !dialog || (wizardReadback.dialogRef && wizardReadback.dialogRef!==dialog.ref)
+      || fresh.ui.dialogs.length!==1 || before.ui.dialogs.some(d=>d.ref===dialog.ref)
+      || !wizardMessageObservations.has(fresh) || fresh.ui.masks.length!==1
+      || fresh.ui.masks[0].kind!=='modal_background' || !ownerMask(fresh.ui.masks[0]))return fresh;
+    const waiting=sample=>{
+      const {dialogs,masks}=sample.ui;
+      return (dialogs.length>0 || masks.length>0) && dialogs.length<=1 && masks.length<=1
+        && dialogs.every(d=>d.ref===dialog.ref)
+        && masks.every(m=>ownerMask(m) && m.kind===(dialogs.length?'modal_background':'busy'))
+        && sameWizardOwner(before,sample) && effectObserved(sample);
+    };
+    if(!waiting(fresh))return fresh;
+    // Observe the proved effect under the same owner. The overlay grants no gesture.
+    wizardReadback.dialogRef=dialog.ref;
+    wizardReadback.waitingForDialog=true;
+    while(waiting(fresh)) {
+      await page.waitForTimeout(Math.min(250,timeout()));
+      timeout();
+      fresh=await readUi(false,false,false);
+      timeout();
+      if(!sameWizardOwner(before,fresh))fail('WIZARD_CONTEXT_CHANGED','Wizard owner changed during post-gesture readback');
+    }
+    wizardReadback.waitingForDialog=false;
+    return fresh;
+  };
+
+  const wizardFieldMatches=(fresh,before,text)=>{
+    const field=fresh.ui.elements.find(e=>e.ref===before.ref);
+    return field && same(field.identity,before.identity) && same(field.wizard_field,before.wizard_field)
+      && !field.value_truncated && field.value===text;
   };
 
   const locatorFor = (identity, graph) => {
@@ -4640,14 +4900,18 @@ function readRenderedInputMapping(observation) {
     const scopedGraph=current.scope==='graph'&&observedGraph?.status==='observed'
       &&typeof observedGraph.native_prefix==='string'&&current.tid?.startsWith(observedGraph.native_prefix)
       &&current.identity.anchor_tid?.startsWith(observedGraph.native_prefix)?observedGraph:null;
-    const locator = locatorFor(current.identity,scopedGraph);
+    // An observation of one window does not see a hidden window of the same name (the preview of the scenario around a
+    // submodel). The reference below still proves the element.
+    const named = locatorFor(current.identity,scopedGraph), locator = await named.count() > 1 ? named.filter({visible:true}) : named;
     if (await locator.count() !== 1) fail('UI_REFERENCE_STALE', 'Observed control is no longer unique');
     const handle = await locator.elementHandle({ timeout: timeout() });
     if (!handle) fail('UI_REFERENCE_STALE', 'Observed control is detached');
     handles.push(handle);
     const graphPrefix = task.snapshot.graph_identity?.status==='observed'?task.snapshot.graph_identity.native_prefix:null;
     const graphBody = graphPrefix && current.scope==='graph' && current.tid?.startsWith(graphPrefix) ? current.tid.slice(graphPrefix.length) : null;
-    const isGraphLink = graphBody !== null && /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(graphBody);
+    // A caption with '|' is proved a link by the observation's own exact split (D12).
+    const isGraphLink = graphBody !== null && (/^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(graphBody)
+      || (task.snapshot.links ?? []).includes(current.tid));
     const valid = await handle.evaluate((element, expected) => {
       const ids=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]?.ids;
       if(!element.isConnected||ids?.get(element)!==expected.ref)return false;
@@ -4673,13 +4937,15 @@ function readRenderedInputMapping(observation) {
     const validExtents = box && (isGraphLink ? box.width >= 0 && box.height >= 0 && (box.width > 0 || box.height > 0) : box.width > 0 && box.height > 0);
     if (!box?.styles_visible || !validExtents || ['x', 'y', 'width', 'height'].some(key => !Number.isFinite(box[key])
       || Math.abs(box[key] - current.bounding_box[key]) > 0.75)) fail('UI_REFERENCE_STALE', 'Observed control geometry changed');
-    // Buffered rows and graph controls can be clipped or covered at their centre.
+    // Buffered rows and graph controls can be clipped or covered at their centre, a wizard input by a hint.
     // Hit-test and dispatch the same freshly observed point, including body selection.
     const formatCell = current.date_time_cell?.role==='format_cell';
-    const point = (formatCell || current.process_row || current.output_column || current.reform_column || current.import_definition_cell || current.storage_entry || current.viewer_card || current.wizard_open || current.kind==='port'&&current.scope==='graph' || current.graph_node?.part==='visualizers' || current.graph_node?.part==='body'&&verb==='click') && current.interaction?.state==='point_observed'
+    const point = (formatCell || current.process_row || current.output_column || current.reform_column || current.import_definition_cell || current.storage_entry || current.viewer_card || current.wizard_open || current.wizard_field || current.kind==='port'&&current.scope==='graph' || current.graph_node?.part==='visualizers' || current.graph_node?.part==='body'&&verb==='click') && current.interaction?.state==='point_observed'
       ? current.interaction.point : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     if (!isGraphLink && viewport && (point.x < 0 || point.y < 0 || point.x >= viewport.width || point.y >= viewport.height)) fail('UI_REFERENCE_OFFSCREEN', 'Observed control is outside the viewport');
-    const hit = await handle.evaluate((element, { point, viewport, isGraphLink, formatCell }) => {
+    // A hint over the middle hides it for as long as the pointer rests, and the control still has the free point that was observed.
+    const beside = !isGraphLink && verb!=='drag' && current.interaction?.state==='point_observed' ? current.interaction.point : null;
+    const hit = await handle.evaluate((element, { point, beside, viewport, isGraphLink, formatCell }) => {
       let checked = 0;
       const ownsPoint = candidate => {
         if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y) || candidate.x < 0 || candidate.y < 0
@@ -4689,6 +4955,11 @@ function readRenderedInputMapping(observation) {
         return (target === element || element.contains(target)) && !(formatCell && target?.closest?.('img.x-grid-checkcolumn'));
       };
       if (ownsPoint(point)) return { point, source: 'box_center', candidates_checked: checked };
+      if (beside && ownsPoint(beside)) {
+        // Beside its middle a cell can hold a control of its own; a button is one control all over.
+        const inner = document.elementFromPoint(beside.x, beside.y).closest('[data-tid],a,button,input,img');
+        if (element.matches('a,button') || !inner || inner === element || !element.contains(inner)) return { point: beside, source: 'observed_point', candidates_checked: checked };
+      }
       if (!isGraphLink) return null;
       // A bent SVG link can have empty space at its rectangle center. Sample
       // only its actual geometry, transformed into the current viewport. These
@@ -4710,7 +4981,7 @@ function readRenderedInputMapping(observation) {
         } catch { /* Detached or malformed SVG geometry is never a click target. */ }
       }
       return null;
-    }, { point, viewport, isGraphLink, formatCell });
+    }, { point, beside, viewport, isGraphLink, formatCell });
     if (!hit) {
       if(!effectPossible&&task.snapshot?.wizard?.status==='observed') {
         const waits=trace.filter(e=>e.event==='ui_mask_wait_started').length;
@@ -4729,14 +5000,40 @@ function readRenderedInputMapping(observation) {
     state.captureMutations(state.observer.takeRecords());
     return {document:state.epoch,revision:state.revision};
   });
+  // Before the gesture, a browser failure without a code while the document moved is the control being re-rendered
+  // (Loginom redraws the graph after a wizard closes). It applied nothing: ask for a fresh observation. If the
+  // document did not move the failure stays unexplained and is reported as it was.
+  const documentMovedDuring=async(current,check)=>{
+    try{return await check();}
+    catch(error){
+      if(error?.code)throw error;
+      const epoch=await readEpoch().catch(()=>null);
+      if(epoch&&!same(current.dom_epoch,epoch)){
+        record('ui_document_moved_during_checks',{detail:uncodedFailure(error)});
+        fail('UI_EPOCH_CHANGED','The document changed while checking the target; observe again');
+      }
+      throw error;
+    }
+  };
   const sameFieldContext=(before,fresh)=>fresh.authenticated && fresh.origin===before.origin && fresh.loginom_build===before.loginom_build
     && fresh.active_tab_ref===before.active_tab_ref && fresh.dom_epoch.document===before.dom_epoch.document
     && same(fresh.workflow_ref,before.workflow_ref) && same(fresh.package_identity,before.package_identity)
     && same(fresh.active_identity,before.active_identity) && same(fresh.prepared_node_context,before.prepared_node_context)
     && same(fresh.ui.dialogs,before.ui.dialogs) && same(fresh.ui.masks,before.ui.masks);
 
+  const retainedGesture=page[Symbol.for('loginom-dock.retained-step-gesture.v1')];
+  const checkRetainedGesture=async()=>{
+    const checked=await retainedGesture();
+    if(checked!==true)
+      fail(checked==='RETAINED_DRAFT_CHANGED'?checked:'RETAINED_STEP_CHANGED',
+        'The checked Loginom window or draft changed before continuation');
+  };
   const clickAt=async (target,clickCount,button='left')=>{
     timeout();mouseHeld=true;mouseButton=button;
+    if(Object.hasOwn(wizardReadbackErrors,task.action.verb)) {
+      const started=Date.now();
+      wizardReadback={started,deadline:started+20000,reads:0,mask_present:null,dialog_present:null};
+    }
     await page.mouse.click(target.point.x,target.point.y,{clickCount,button});
     mouseHeld=false;
     if(task.action.verb==='show_process_node')processShowCompleted=true;
@@ -4809,7 +5106,9 @@ function readRenderedInputMapping(observation) {
       }
       if(!same(expected,page))fail('WIZARD_CONTEXT_CHANGED','Wizard page or unrelated settings changed during field apply');
     };
-    const settlePreview=async()=>{
+    const settleDraft=(fresh,completed)=>settleWizardDialog(initial,fresh,s=>s.wizard.stage===initial.wizard.stage
+      && edits.slice(0,completed).every(({input,text})=>wizardFieldMatches(s,input,text)));
+    const settlePreview=async completed=>{
       // A repaint or late loading mask restarts the same quiet window.
       let epoch=await readEpoch(),stable=0;
       for(;;){
@@ -4820,7 +5119,7 @@ function readRenderedInputMapping(observation) {
         stable=same(epoch,next)?stable+1:0;
         epoch=next;
         if(stable<2)continue;
-        const observed=await readUi();
+        const observed=await settleDraft(await readUi(),completed);
         if(!sameFieldContext(initial,observed)||same(epoch,observed.dom_epoch))return observed;
         epoch=observed.dom_epoch;stable=0;
       }
@@ -4829,7 +5128,7 @@ function readRenderedInputMapping(observation) {
     const delimiterChanged=importFormat&&first.input.wizard_field.name==='delimiter'&&first.input.value!==first.text;
     const prepareNext=async(input,text,name,index)=>{
       for(let attempt=0;;attempt++){
-        const fresh=await (index===1&&attempt===0&&delimiterChanged?settlePreview():readUi());
+        const fresh=index===1&&attempt===0&&delimiterChanged?await settlePreview(index):await settleDraft(await readUi(),index);
         requireDraft(fresh,index,attempt>0);
         const before=fresh.ui.elements.find(e=>e.ref===input.ref);
         if(!before||!same(before.identity,input.identity)||!same(before.wizard_field,input.wizard_field))
@@ -4857,6 +5156,7 @@ function readRenderedInputMapping(observation) {
       const name=input.wizard_field.name;
       const {fresh,before,target}=index?await prepareNext(input,text,name,index):{fresh:initial,before:input,target:targets[0]};
       if(before.value!==text){
+        if(retainedGesture&&!effectPossible)await checkRetainedGesture();
         timeout();phase='applying';effectPossible=true;
         await writeWizardField(fresh,before,text,target);
         record('ui_gesture_applied',{verb:task.action.verb,field:name});
@@ -4866,9 +5166,9 @@ function readRenderedInputMapping(observation) {
     phase='observing';
     let observed;
     if(importFormat&&effectPossible){
-      observed=await settlePreview();
+      observed=await settlePreview(edits.length);
       if(sameFieldContext(initial,observed))record('import_format_input_settled',{settings_applied:false});
-    }else observed=await readUi();
+    }else observed=await settleDraft(await readUi(),edits.length);
     requireDraft(observed,edits.length,true);
     record('wizard_fields_verified',{fields:edits.map(e=>e.input.wizard_field.name),settings_applied:false});
     timeout();phase='completed';
@@ -4876,7 +5176,7 @@ function readRenderedInputMapping(observation) {
   };
 
   return (async () => {
-    let outcome, cleanupComplete = true, refreshedAfterCleanup = false;
+    let outcome, cleanupComplete = true, refreshedAfterCleanup = false, wizardReadbackRefused = false;
     record('ui_observation_started');
     try {
       const current = await readUi();
@@ -4918,7 +5218,7 @@ function readRenderedInputMapping(observation) {
               ||typeof n.pending_wizard_node?.tid==='string'
                 &&same(current.wizard_pending_owner.path.map(({tid,label})=>({tid,label})),[...binding.opening.workflow_path,n.pending_wizard_node]))
             ||current.ui.dialogs.length!==1||!Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).every(([name,label])=>
-              current.ui.elements.filter(e=>e.tid==='msgbox;tlb;'+name&&e.label===label
+              current.ui.elements.filter(e=>e.tid?.replace(/^msgbox-\d+;/,'msgbox;')==='msgbox;tlb;'+name&&e.label===label
                 &&e.signature?.dialog_ref===current.ui.dialogs[0].ref&&e.allowed_actions.includes('click')).length===1))
             fail('WIZARD_DEACTIVATION_CONTEXT_CHANGED','The exact prepared node deactivation confirmation is unavailable');
         }
@@ -4950,9 +5250,9 @@ function readRenderedInputMapping(observation) {
           const before = task.snapshot.ui.elements.find(element => element.ref === ref);
           const item = current.ui.elements.find(element => element.ref === ref);
           if (!before) fail('UI_REFERENCE_INVALID', 'Action reference is absent from the supplied observation');
-          targets.push(await checkedHandle(before,item,fieldBatch?'set_wizard_field':task.action.verb));
+          targets.push(await documentMovedDuring(current,()=>checkedHandle(before,item,fieldBatch?'set_wizard_field':task.action.verb)));
         }
-        const nodeBeforeGesture=await boundNode();
+        const nodeBeforeGesture=await documentMovedDuring(current,boundNode);
         if(nodeBeforeGesture && !same(current.prepared_node_context,nodeBeforeGesture)) {
           record('prepared_node_context_changed_before_gesture',{before:current.prepared_node_context,after:nodeBeforeGesture});
           fail('PREPARED_NODE_CONTEXT_CHANGED','The node surface changed before the gesture');
@@ -4970,6 +5270,15 @@ function readRenderedInputMapping(observation) {
         if (!same(current.dom_epoch,epochBeforeGesture)) fail('UI_EPOCH_CHANGED','The document changed while checking the target; observe again');
         record('ui_preconditions_verified', { verb: task.action.verb, refs });
         if(fieldBatch){outcome=await applyWizardFields(current,targets);break action;}
+        if(retainedGesture)await checkRetainedGesture();
+        const binding=task.prepared_node_context;
+        if(schemaEvent&&binding&&(task.schema_launch||['finish_wizard','execute_wizard','deactivate_graph_node'].includes(task.action.verb))){
+          const scope={documentId:binding.document_id,origin:task.expected_origin,build:task.expected_build};
+          if(task.schema_launch){
+            schemaLaunch={...scope,binding,operationId:task.operation_id};
+            await page.evaluate(schemaEvent,{...schemaLaunch,...task.schema_launch,kind:'launch',startedAt:Date.now()}).catch(()=>false);
+          }else await page.evaluate(schemaEvent,{...scope,kind:'settings',nodeId:binding.node.node_id}).catch(()=>false);
+        }
         timeout();phase = 'applying'; effectPossible = true;
         const first = targets[0].handle;
         const clickTarget=(clickCount,button)=>clickAt(targets[0],clickCount,button);
@@ -5121,7 +5430,7 @@ function readRenderedInputMapping(observation) {
           await page.mouse.up(); mouseHeld = false;
           record('cleanup_completed', { resource: 'mouse' });
         } else fail('UI_ACTION_INVALID', 'Unsupported UI gesture');
-        if (effectPossible) record('ui_gesture_applied', { verb: task.action.verb });
+        if (effectPossible) record('ui_gesture_applied', { verb: task.action.verb, ...(task.action.verb==='press'?{key:task.action.key}:{}) });
         phase = 'observing'; timeout();
         if(['apply_expression_parameters','cancel_expression_parameters','select_wizard_option','apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(task.action.verb))postActionRoot=current.wizard.root_ref;
         const exactDeactivation=fresh=>fresh.prepared_node_context?.verified===true
@@ -5130,14 +5439,14 @@ function readRenderedInputMapping(observation) {
           &&['document_id','workflow_id','node_id','tid'].every(k=>fresh.prepared_node_context[k]===current.prepared_node_context[k])
           &&fresh.ui.masks.every(m=>m.kind==='modal_background'&&m.target_tid===current.workflow_ref.prefix&&m.dialog_ref===null)
           &&fresh.ui.dialogs.length===1&&fresh.ui.elements.filter(e=>e.wizard_deactivation_confirmation
-            &&e.tid==='msgbox;tlb;yes'&&e.allowed_actions.includes('confirm_wizard_deactivation')).length===1;
+            &&/^msgbox(?:-\d+)?;tlb;yes$/.test(e.tid??'')&&e.allowed_actions.includes('confirm_wizard_deactivation')).length===1;
         const lifecycleContextMatches=(fresh,allowToasts=false)=>fresh.authenticated && fresh.origin===current.origin && fresh.loginom_build===current.loginom_build
           && same(fresh.workflow_ref,current.workflow_ref) && same(fresh.package_identity,current.package_identity)
           && fresh.active_tab_ref===current.active_tab_ref && !!current.active_tab_ref
           && !!current.dom_epoch?.document && fresh.dom_epoch?.document===current.dom_epoch.document
           && (fresh.ui.dialogs.length===0 || task.action.verb==='begin_wizard' && exactDeactivation(fresh)
             || allowToasts && fresh.ui.dialogs.every(d=>d.identity?.anchor_tid==='toast'));
-        let staleOpeningRoots=0,transientToastReads=0,lostLinksDeleted=false;
+        let staleOpeningRoots=0,transientToastReads=0,questionReads=0,lostLinksDeleted=false;
         // Loginom asks this after an input-port Done whose mapping still links
         // fields that no longer exist upstream. Deleting only those lost links
         // completes the same Done; the caller still verifies the mapping.
@@ -5156,14 +5465,32 @@ function readRenderedInputMapping(observation) {
             ||!owned(fresh))return false;
           const wizardRoot=postActionRoot;postActionRoot=dialog.ref;
           try{
+            // An unrelated mutation can move the epoch between the final check and
+            // the answer (live r03, about 150 ms after Done). Nothing was clicked:
+            // re-verify the same question at most three times and answer only after
+            // a fully verified cycle. A changed question still refuses.
+            let reverified=0;
+            const moved=async()=>{
+              if(reverified>=3)fail('UI_EPOCH_CHANGED','The lost-links question changed before confirmation');
+              record('wizard_lost_links_reverified',{dialog_ref:dialog.ref,attempt:++reverified});
+              await page.waitForTimeout(Math.min(100,timeout()));
+              return true;
+            };
+            for(;;){
             const prompt=await readUi();
             const title='Loginom '+current.loginom_build,shown=prompt.ui.dialogs;
             const buttons=Object.entries({yes:'Удалить и продолжить',no:'Не удалять и продолжить',cancel:'Отмена'}).map(([name,label])=>
-              prompt.ui.elements.filter(e=>e.tid==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions.includes('click')));
+              prompt.ui.elements.filter(e=>e.tid?.replace(/^msgbox-\d+;/,'msgbox;')==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions.includes('click')));
             if(!owned(prompt)||shown.length!==1||shown[0].ref!==dialog.ref||shown[0].title!==title||buttons.some(b=>b.length!==1)
-              ||shown[0].text!==title+' Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить? Удалить и продолжить Не удалять и продолжить Отмена')return false;
+              ||shown[0].text!==title+' Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить? Удалить и продолжить Не удалять и продолжить Отмена'){
+              if(reverified)fail('UI_EPOCH_CHANGED','The lost-links question changed before confirmation');
+              return false;
+            }
             const checked=await readUi();
-            if(!owned(checked)||!same(prompt.ui.dialogs,checked.ui.dialogs)||!same(prompt.dom_epoch,checked.dom_epoch))return false;
+            if(!owned(checked)||!same(prompt.ui.dialogs,checked.ui.dialogs)||!same(prompt.dom_epoch,checked.dom_epoch)){
+              if(!reverified)return false;
+              if(await moved())continue;
+            }
             const target=await checkedHandle(buttons[0][0],checked.ui.elements.find(e=>e.ref===buttons[0][0].ref),'click');
             if(task.prepared_node_context&&!same(await boundNode(),current.prepared_node_context))return false;
             const epoch=await page.evaluate(()=>{
@@ -5171,12 +5498,11 @@ function readRenderedInputMapping(observation) {
               if(!state?.observer)return null;state.captureMutations(state.observer.takeRecords());
               return {document:state.epoch,revision:state.revision};
             });
-            if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','The lost-links question changed before confirmation');
-            lostLinksDeleted=true;timeout();mouseHeld=true;
-            await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});
-            mouseHeld=false;
-            record('wizard_lost_links_deleted',{dialog_ref:dialog.ref,button:'msgbox;tlb;yes'});
+            if(!same(checked.dom_epoch,epoch)&&await moved())continue;
+            lostLinksDeleted=true;await clickAt(target,1);
+            record('wizard_lost_links_deleted',{dialog_ref:dialog.ref,button:buttons[0][0].tid});
             return true;
+            }
           }finally{postActionRoot=wizardRoot;}
         };
         const readOpeningUi=async()=>{
@@ -5236,15 +5562,28 @@ function readRenderedInputMapping(observation) {
                   &&fresh.ui.dialogs[0].title==='Информация'
                   &&typeof qualityLabel==='string'&&qualityLabel.length>0
                   &&fresh.ui.dialogs[0].text==='Информация Мастера настройки для "'+qualityLabel+'" не существует. Будут отображены страницы настройки полей и/ или описания узла.';
-                // A bound Execute can leave a native toast beyond 50 reads.
-                // Observe the same completed gesture within its remaining node
-                // budget; all owner checks and graph settlement still apply.
+                // Done can return the same GUID under a new caption while a
+                // native toast remains. The original node deadline bounds the
+                // readback; the toast never authorizes a gesture.
+                const before=current.prepared_node_context,after=fresh.prepared_node_context;
+                const ownedFinishReturn=task.action.verb==='finish_wizard'&&task.settlement_timeout_ms
+                  &&before?.verified===true&&before.surface==='wizard'&&after?.verified===true&&after.surface==='graph'
+                  &&['document_id','workflow_id','node_id'].every(k=>typeof before[k]==='string'&&before[k]===after[k]);
                 if((qualityInformation||['finish_wizard','execute_wizard','confirm_wizard_close'].includes(task.action.verb)) && lifecycleContextMatches(fresh,true)
-                  && (transientToastReads<50 || qualityInformation&&task.opening_timeout_ms || task.action.verb==='execute_wizard'&&task.prepared_node_context&&task.settlement_timeout_ms)){
+                  && (transientToastReads<50 || qualityInformation&&task.opening_timeout_ms || ownedFinishReturn
+                    || task.action.verb==='execute_wizard'&&task.prepared_node_context&&task.settlement_timeout_ms)){
                   transientToastReads++;record('wizard_toast_wait',{attempt:transientToastReads});
                   await page.waitForTimeout(Math.min(100,timeout()));timeout();continue;
                 }
-                fail('WIZARD_CONTEXT_CHANGED','The original document and workspace changed while reading the wizard region');
+                // The lost-links question of an input port can be there a moment before its text and buttons: read it again.
+                if(task.action.verb==='finish_wizard'&&current.ui.elements.find(e=>e.ref===task.action.ref)?.wizard_finish?.mode==='input_port'&&!lostLinksDeleted&&questionReads<30
+                  &&lifecycleContextMatches({...fresh,ui:{...fresh.ui,dialogs:[],masks:[]}})){
+                  questionReads++;record('wizard_question_wait',{attempt:questionReads});
+                  await page.waitForTimeout(Math.min(100,timeout()));timeout();continue;
+                }
+                const [window]=fresh.ui.dialogs.filter(d=>d.identity?.anchor_tid!=='toast');
+                fail('WIZARD_CONTEXT_CHANGED','The original document and workspace changed while reading the wizard region'
+                  +(window?.text&&window.text!=='[outside selected root]'?'. Loginom shows: «'+window.text.slice(0,300)+'»':''));
               }
               return fresh;
             } catch(error) {
@@ -5282,8 +5621,15 @@ function readRenderedInputMapping(observation) {
           // regions only after the completed gesture, never for preconditions
           // or typed value/stage verification. This proves no navigation goal.
           if(error?.code!=='UI_ROOT_STALE' || !effectPossible || !['click','double_click','right_click','press'].includes(task.action.verb))throw error;
+          // The pre-gesture snapshot proves whether the closed root was a
+          // floating list and the target one of its own options.
+          const closedRoot=task.snapshot?.observation_root,listTid=closedRoot?.identity?.anchor_tid??'';
+          const target=task.snapshot?.ui?.elements?.find(e=>e.ref===task.action.ref);
+          const listOption=!!closedRoot&&(postActionRoot??task.root_ref??closedRoot.ref)===closedRoot.ref
+            &&Array.isArray(closedRoot.identity.path)&&!closedRoot.identity.path.length&&/(?:^|;)boundlist(?:-\d+)?$/.test(listTid)
+            &&target?.role==='option'&&target.tid?.startsWith(listTid+';')===true;
           observed=await readUi(true);
-          record('ui_root_closed_after_gesture',{verification_required:true});
+          record('ui_root_closed_after_gesture',{verification_required:true,...(listOption?{closed_root:'list_option'}:{})});
         }
         if(calculatorPreview) {
           const owned=s=>s.authenticated&&s.origin===current.origin&&s.loginom_build===current.loginom_build
@@ -5292,7 +5638,12 @@ function readRenderedInputMapping(observation) {
           const accepted=s=>s.wizard.calculator_preview?.status==='observed'&&s.ui.dialogs.length===1
             &&s.ui.dialogs[0].ref===s.wizard.calculator_preview.root_ref
             &&s.ui.masks.every(m=>m.kind==='modal_background'&&m.target_tid===s.wizard.root_tid);
-          for(let attempt=0;attempt<60&&owned(observed)&&!accepted(observed);attempt++) {
+          // A heavy preview computes under Loginom's busy mask on this wizard alone. Waiting for it is bounded
+          // by the action deadline; the read budget counts only other unsettled states.
+          const computing=s=>!s.ui.dialogs.length&&s.ui.masks.length>0
+            &&s.ui.masks.every(m=>m.kind==='busy'&&!m.dialog_ref&&m.target_tid===current.wizard.root_tid);
+          let errorText,errorLooks=0;
+          for(let attempt=0;attempt<60&&owned(observed)&&!accepted(observed);attempt+=computing(observed)?0:1) {
             if(observed.ui.dialogs.length===1&&/^msgbox(?:-[0-9]+)?$/.test(observed.ui.dialogs[0].identity?.anchor_tid??'')) {
               const dialog=observed.ui.dialogs[0],wizardRoot=postActionRoot,dialogTid=dialog.identity.anchor_tid;
               postActionRoot=dialog.ref;
@@ -5313,17 +5664,23 @@ function readRenderedInputMapping(observation) {
                 const expressions=task.snapshot.node_calculator?.expressions?.filter(e=>e.name===nameOrLabel||e.label===nameOrLabel);
                 if(!owned(popup)||popup.ui.masks.length||popup.ui.dialogs.length!==1||popup.ui.dialogs[0].ref!==dialog.ref
                   ||popup.ui.dialogs[0].title!=='Loginom '+current.loginom_build||buttons.length!==1
-                  ||!nameOrLabel||task.snapshot.node_calculator?.verified!==true||expressions?.length!==1)break;
+                  ||!nameOrLabel||task.snapshot.node_calculator?.verified!==true||expressions?.length!==1
+                  ||message!==(errorText??=message))break;
                 const checked=await readUi();
-                if(!owned(checked)||checked.ui.masks.length||!same(checked.ui.dialogs,popup.ui.dialogs)
-                  ||!same(checked.dom_epoch,popup.dom_epoch)||await readError()!==message)break;
-                const target=await checkedHandle(buttons[0],checked.ui.elements.find(e=>e.ref===buttons[0].ref),'click');
-                if(!same(await boundNode(),current.prepared_node_context))break;
+                if(!owned(checked)||checked.ui.masks.length||!same(checked.ui.dialogs.map(d=>d.ref),[dialog.ref])||await readError()!==message)break;
+                // The message box repaints for a moment after it opens, and a hint can lie over OK. The same box with
+                // the same text is looked at again; another window or text is never answered.
+                const target=await checkedHandle(buttons[0],checked.ui.elements.find(e=>e.ref===buttons[0].ref),'click').catch(error=>{
+                  if(['UI_REFERENCE_STALE','UI_REFERENCE_OBSCURED'].includes(error?.code))return null;throw error;});
+                if(!same(await boundNode(),current.prepared_node_context)||await readError()!==message)break;
                 const epoch=await page.evaluate(()=>{const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
                   state.captureMutations(state.observer.takeRecords());return {document:state.epoch,revision:state.revision};});
-                if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','Calculator preview error changed before OK');
+                if(!target||!same(checked.dom_epoch,popup.dom_epoch)||!same(checked.dom_epoch,epoch)) {
+                  if(++errorLooks>=10)fail('UI_EPOCH_CHANGED','Calculator preview error changed before OK');
+                  await page.waitForTimeout(Math.min(100,timeout()));continue;
+                }
                 timeout();mouseHeld=true;await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});mouseHeld=false;
-                calculatorDialogFailure={status:'observed',root_ref:current.wizard.root_ref,message,field_name:expressions[0].name,source:'loginom_calculator_preview_error_dialog'};
+                calculatorDialogFailure={status:'observed',root_ref:current.wizard.root_ref,message,field_name:expressions[0].name,quoted_as:nameOrLabel,source:'loginom_calculator_preview_error_dialog'};
                 record('wizard_calculator_preview_error_dismissed',{root_ref:current.wizard.root_ref,message});
               } finally {postActionRoot=wizardRoot;}
               if(calculatorDialogFailure) {
@@ -5421,7 +5778,12 @@ function readRenderedInputMapping(observation) {
               return actual===full||nativeBody&&actual.endsWith('…')&&actual.length>1&&full.startsWith(actual.slice(0,-1));};
             const labels=fresh.ui.elements.filter(e=>e.graph_node?.part==='label'
               && e.graph_node.node_label===key && typeof e.graph_node.label_text==='string'
-              && matchesText(e.graph_node.label_text));
+              && (matchesText(e.graph_node.label_text)
+                // Mapping Done can recalculate the caption without a Done
+                // label field. Only a label bound to the returned native GUID
+                // can supersede the caption from the opening breadcrumb.
+                ||outputPort&&nativeBody&&e.graph_node.label_text.trim().length>0
+                  &&e.signature?.native_graph?.node_id===bound.node_id));
             if(labels.length!==1)return null;
             const bodies=fresh.ui.elements.filter(e=>e.graph_node?.part==='body' && e.graph_node.node_label===key);
             return bodies.length===1?bodies[0]:null;
@@ -5567,13 +5929,13 @@ function readRenderedInputMapping(observation) {
           const params=current.wizard[paramsKey],fields=params.fields;
           const types={'Целый':'integer','Вещественный':'real','Строковый':'string','Логический':'boolean','Дата/Время':'datetime','Переменный':'variant'};
           const wanted=cancel?params.selected_column:{name:fields.name.value,label:fields.label.value,type:types[fields.type_label.value],data_kind:fields.data_kind.value,usage:fields.usage.value,...(reform?{caching:fields.caching.value,excluded:fields.excluded.value}:{})};
-          const sameContext=fresh=>fresh.authenticated && fresh.origin===current.origin && fresh.loginom_build===current.loginom_build
+          const sameOwner=fresh=>fresh.authenticated && fresh.origin===current.origin && fresh.loginom_build===current.loginom_build
             && same(fresh.workflow_ref,current.workflow_ref) && same(fresh.package_identity,current.package_identity)
             && fresh.active_tab_ref===current.active_tab_ref && fresh.wizard.root_ref===current.wizard.root_ref && fresh.wizard.stage===(reform?'field_parameters':current.wizard.stage)
             && same(fresh.wizard.owner_context,current.wizard.owner_context)
             && same(fresh.wizard.port_context,current.wizard.port_context)
-            && same(fresh.wizard.input_port_context,current.wizard.input_port_context)
-            && fresh.ui.dialogs.every(dialog=>dialog.ref===params.root_ref);
+            && same(fresh.wizard.input_port_context,current.wizard.input_port_context);
+          const sameContext=fresh=>sameOwner(fresh) && fresh.ui.dialogs.every(dialog=>dialog.ref===params.root_ref);
           const matches=fresh=>(fresh.wizard[rowsKey]?.fields??[]).filter(row=>row.status==='observed' && row.selected
             && ['name','label','type','data_kind','usage'].every(k=>wanted[k] && row[k]===wanted[k])
             && (!reform || row.caching===wanted.caching && row.excluded===wanted.excluded)
@@ -5581,9 +5943,11 @@ function readRenderedInputMapping(observation) {
           const closed=fresh=>!fresh.wizard[paramsKey] && !fresh.ui.dialogs.some(d=>d.ref===params.root_ref);
           // A busy owner may take much longer than the row repaint itself.
           // Wait without another gesture, bounded by the parent operation.
-          observed=await waitForMasks(observed,readUi,sameContext);
+          const settleRow=fresh=>settleWizardDialog(current,fresh,s=>sameOwner(s) && closed(s) && matches(s).length===1);
+          observed=await waitForMasks(await settleRow(observed),readUi,sameContext);
           for(let attempt=0;attempt<12 && sameContext(observed) && (!closed(observed) || observed.ui.masks.length || matches(observed).length!==1);attempt++) {
-            timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await waitForMasks(await readUi(),readUi,sameContext);
+            timeout();await page.waitForTimeout(Math.min(100,timeout()));
+            observed=await waitForMasks(await settleRow(await readUi()),readUi,sameContext);
           }
           if(!sameContext(observed) || !closed(observed) || observed.ui.masks.length || observed.ui.dialogs.length || matches(observed).length!==1)
             fail('OUTPUT_COLUMN_NOT_CONFIRMED','The selected output row was not confirmed after closing its editor; inspect before retry');
@@ -5598,8 +5962,10 @@ function readRenderedInputMapping(observation) {
           const sameContext=fresh=>Object.values(contextChecks(fresh)).every(Boolean);
           const closed=fresh=>!fresh.wizard.expression_parameters && !fresh.ui.dialogs.some(d=>d.ref===current.wizard.expression_parameters.root_ref);
           const rowMatches=fresh=>{const row=fresh.wizard.expression_selection;return row?.status==='observed' && row.name===desired.name.value && row.label===desired.label.value && row.type_label===desired.type_label.value && (!cancelling || row.row_ref===current.wizard.expression_selection.row_ref);};
+          const settleRow=fresh=>settleWizardDialog(current,fresh,s=>sameContext(s) && closed(s) && rowMatches(s));
+          observed=await settleRow(observed);
           for(let attempt=0;attempt<12 && sameContext(observed) && (!closed(observed) || !rowMatches(observed) || observed.ui.masks.length);attempt++) {
-            await page.waitForTimeout(Math.min(100,timeout()));observed=await readUi();
+            await page.waitForTimeout(Math.min(100,timeout()));observed=await settleRow(await readUi());
           }
           const row=observed.wizard.expression_selection;
           record('expression_apply_checks',{mode:cancelling?'cancel':'apply',...contextChecks(observed),dialog_closed:closed(observed),no_masks:observed.ui.masks.length===0,no_dialogs:observed.ui.dialogs.length===0,row_matches:rowMatches(observed)});
@@ -5627,19 +5993,27 @@ function readRenderedInputMapping(observation) {
               && fresh.wizard.root_ref===current.wizard.root_ref && fresh.wizard.stage===current.wizard.stage
               && same(fresh.wizard.owner_context,current.wizard.owner_context) && same(fresh.ui.dialogs,current.ui.dialogs)
               && same(formatSnapshot(fresh),current.wizard.settings);
+            const selectedColumn=fresh=>{
+              const candidate=fresh.wizard.import_columns?.fields?.find(e=>e.index===editor.index);
+              return !fresh.wizard.import_column_editor
+                && candidate?.status==='observed' && candidate.name===editor.name && candidate.label===editor.label
+                && candidate.used===editor.used && candidate.header_ref===editor.header_ref && same(candidate.cell_refs,editor.cell_refs)
+                && candidate[editor.property]===desired
+                && ['Неопределенное','Непрерывный','Дискретный'].includes(candidate.data_kind)
+                && (editor.property==='type' || candidate.type===editor.other_value)?candidate:null;
+            };
+            const settleSelection=fresh=>settleWizardDialog(current,fresh,s=>s.wizard.stage===current.wizard.stage
+              && same(formatSnapshot(s),current.wizard.settings) && !!selectedColumn(s));
+            observed=await settleSelection(observed);
             let stable=0,previous=null,column;
             for(let attempt=0;attempt<40 && sameContext(observed);attempt++) {
-              column=observed.wizard.import_columns?.fields?.find(e=>e.index===editor.index);
-              const ready=!observed.wizard.import_column_editor && !observed.ui.masks.length
-                && column?.status==='observed' && column.name===editor.name && column.label===editor.label
-                && column.used===editor.used && column.header_ref===editor.header_ref && same(column.cell_refs,editor.cell_refs) && column[editor.property]===desired
-                && ['Неопределенное','Непрерывный','Дискретный'].includes(column.data_kind)
-                && (editor.property==='type' || column.type===editor.other_value);
+              column=selectedColumn(observed);
+              const ready=!!column && !observed.ui.masks.length;
               const stamp={epoch:observed.dom_epoch,wizard:observed.wizard};
               stable=ready && previous && same(stamp,previous)?stable+1:0;
               if(stable>=5)break;
               previous=ready?stamp:null;
-              timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await readUi();
+              timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await settleSelection(await readUi());
             }
             if(stable<5)fail('WIZARD_OPTION_NOT_CONFIRMED','Import column did not settle after the editor closed; inspect before retry');
             record('import_column_option_verified',{index:column.index,name:column.name,property:editor.property,
@@ -5650,6 +6024,13 @@ function readRenderedInputMapping(observation) {
           const expressionParameter=parameterKey!==null;
           const sourceOption=choice.field.scope==='import_source';
           const exportOption=!expressionParameter&&['text_export_params','text_export_format','excel_export','lgd_export'].includes(current.wizard.stage);
+          const optionField=fresh=>fresh.wizard[sourceOption?'import_source':choice.field.scope==='node_title'?'completion':parameterKey??'settings']?.fields?.[choice.field.name];
+          const optionMatches=field=>field?.status==='observed' && !field.truncated
+            && (field.value===choice.label || sortingAuto&&field.value==='0')
+            && field.input_ref===choice.field.input_ref && field.owner_ref===choice.field.owner_ref;
+          const settleSelection=fresh=>settleWizardDialog(current,fresh,s=>s.wizard.stage===current.wizard.stage
+            && optionMatches(optionField(s)));
+          if(!expressionParameter)observed=await settleSelection(observed);
           if(sourceOption||exportOption)for(let attempt=0;attempt<24;attempt++) {
             const f=observed.wizard[sourceOption?'import_source':'settings']?.fields?.[choice.field.name];
             if(f?.value===choice.label&&!observed.ui.masks.length)break;
@@ -5660,9 +6041,9 @@ function readRenderedInputMapping(observation) {
               ||!same(observed.package_identity,current.package_identity)||!same(observed.active_identity,current.active_identity)
               ||observed.wizard.root_ref!==current.wizard.root_ref||observed.wizard.stage!==current.wizard.stage
               ||!same(observed.ui.dialogs,current.ui.dialogs)||f?.input_ref!==choice.field.input_ref||f?.owner_ref!==choice.field.owner_ref)break;
-            timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await readUi();
+            timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await settleSelection(await readUi());
           }
-          const field=observed.wizard[sourceOption?'import_source':choice.field.scope==='node_title'?'completion':parameterKey??'settings']?.fields?.[choice.field.name];
+          const field=optionField(observed);
           const expected=JSON.parse(JSON.stringify(current.wizard));
           if(expressionParameter)expected[parameterKey].fields[choice.field.name].value=choice.label;
           if(expressionParameter)expected[parameterKey].fields[choice.field.name].value_length_utf16=choice.label.length;
@@ -5681,8 +6062,7 @@ function readRenderedInputMapping(observation) {
             || observed.wizard.stage!==current.wizard.stage || !same(observed.ui.dialogs,current.ui.dialogs)
             || (expressionParameter?!same(observed.ui.masks,current.ui.masks):observed.ui.masks.length>0)
             || expressionParameter && !same(observed.wizard,expected)
-            || field?.status!=='observed' || field.truncated || field.value!==choice.label&&!(sortingAuto&&field.value==='0')
-            || field.input_ref!==choice.field.input_ref || field.owner_ref!==choice.field.owner_ref)
+            || !optionMatches(field))
             fail('WIZARD_OPTION_NOT_CONFIRMED','The selected option label was not read back in its original wizard field; inspect before retry');
           record('wizard_option_verified',{field:choice.field.name,label:choice.label,settings_applied:false});
           }
@@ -5710,7 +6090,7 @@ function readRenderedInputMapping(observation) {
               try{
                 const prompt=await readUi(),title='Loginom 7.4.2';
                 const buttons=Object.entries({yes:'Удалить и продолжить',no:'Не удалять и продолжить',cancel:'Отмена'}).map(([name,label])=>
-                  prompt.ui.elements.filter(e=>e.tid==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions.includes('click')));
+                  prompt.ui.elements.filter(e=>e.tid?.replace(/^msgbox-\d+;/,'msgbox;')==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions.includes('click')));
                 if(owned(prompt)&&prompt.ui.dialogs[0].title===title&&buttons.every(b=>b.length===1)
                   &&prompt.ui.dialogs[0].text===title+' Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить? Удалить и продолжить Не удалять и продолжить Отмена'){
                   const checked=await readUi();
@@ -5721,8 +6101,8 @@ function readRenderedInputMapping(observation) {
                   const epoch=await page.evaluate(()=>{const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
                     if(!state?.observer)return null;state.captureMutations(state.observer.takeRecords());return {document:state.epoch,revision:state.revision};});
                   if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','The saved Join question changed before continuing');
-                  savedJoinQuestionAnswered=true;timeout();mouseHeld=true;await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});mouseHeld=false;
-                  record('saved_join_mapping_preserved',{dialog_ref:dialog.ref,button:'msgbox;tlb;no',settings_applied:false});
+                  savedJoinQuestionAnswered=true;await clickAt(target,1);
+                  record('saved_join_mapping_preserved',{dialog_ref:dialog.ref,button:buttons[1][0].tid,settings_applied:false});
                 }
               }finally{postActionRoot=wizardRoot;}
               observed=await readUi();
@@ -5763,16 +6143,42 @@ function readRenderedInputMapping(observation) {
             const epoch=await page.evaluate(()=>{const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
               if(!state?.observer)return null;state.captureMutations(state.observer.takeRecords());return {document:state.epoch,revision:state.revision};});
             if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','Union warning changed before its post-question Next');
-            unionNextRepeated=true;timeout();mouseHeld=true;await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});mouseHeld=false;
+            unionNextRepeated=true;await clickAt(target,1);
             record('variables_union_next_repeated_after_lost_links',{button:buttons[0].tid,warning:warning.text,settings_applied:false});
             return readUi();
           };
           const readStepUi=async fresh=>{if(await deleteLostLinks(fresh))fresh=await readUi();return continueSavedJoin(await continueUnionAfterLostLinks(fresh));};
-          observed=await readStepUi(observed);
+          const settleDestination=fresh=>settleWizardDialog(current,fresh,s=>destination(s.wizard.stage));
+          observed=await settleDestination(await readStepUi(observed));
           const unchangedContext=fresh=>fresh.authenticated && fresh.origin===current.origin && fresh.loginom_build===current.loginom_build
             && same(fresh.workflow_ref,current.workflow_ref) && same(fresh.package_identity,current.package_identity)
             && same(fresh.active_identity,current.active_identity) && fresh.wizard.status==='observed'
             && fresh.wizard.root_ref===current.wizard.root_ref && same(fresh.ui.dialogs,current.ui.dialogs);
+          // The question Loginom put over the page is the reason the step did not go on.
+          const openQuestion=async s=>{
+            if(s.ui.dialogs.length!==1)return '';
+            const text=await page.evaluate(()=>[...document.querySelectorAll('[role="dialog"],[role="alertdialog"],.x-message-box')]
+              .filter(e=>e.getBoundingClientRect().width>0).map(e=>String(e.innerText??'').replace(/\s+/g,' ').trim()).findLast(Boolean)?.slice(0,300)??'').catch(()=>'');
+            return text?'. Loginom asks: «'+text+'»':'';
+          };
+          // Loginom keeps a refused page open and puts the reason on its error button. Waiting out the
+          // deadline would only hide that reason, so a settled refusal ends the step with it.
+          let refusedReads=0,refusedText=null;
+          const pageRefusal=async fresh=>{
+            // An error that already stood on the page before the click says nothing about this click.
+            const ended=current.wizard.controls?.btnError?.status!=='observed' && fresh.wizard.stage===current.wizard.stage && fresh.wizard.stage!=='variables_column_union' && !fresh.ui.masks.length
+              && !fresh.ui.dialogs.length && fresh.wizard.controls?.btnError?.status==='observed';
+            const text=ended?await page.evaluate(tid=>{
+              const buttons=[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
+              const tip=buttons.length===1&&buttons[0].getBoundingClientRect().width>0?buttons[0].getAttribute('data-qtip'):null;
+              return typeof tip==='string'?tip.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,600):null;
+            },current.wizard.root_tid+';btnError'):null;
+            refusedReads=text&&text===refusedText?refusedReads+1:0;refusedText=text;
+            if(refusedReads>=4){
+              record('wizard_page_refused',{stage:fresh.wizard.stage,root_ref:fresh.wizard.root_ref});
+              fail('WIZARD_PAGE_REFUSED','Loginom refused to leave this wizard page: '+text);
+            }
+          };
           // Other steps wait only for their one click. The private union path
           // above permits one fresh Next after its exact question and warning;
           // a timeout never grants another gesture or an applied claim.
@@ -5784,24 +6190,28 @@ function readRenderedInputMapping(observation) {
               && validation?.status==='observed' && validation.root_ref===current.wizard.root_ref
               &&(kind!=='python'||!same(current.wizard.python_validation,validation))) {
               // Confirm the owned error once more without issuing another gesture.
-              timeout();await page.waitForTimeout(Math.min(200,timeout()));const fresh=await readStepUi(await readUi());
+              timeout();await page.waitForTimeout(Math.min(200,timeout()));const fresh=await settleDestination(await readStepUi(await readUi()));
               if(unchangedContext(fresh) && !fresh.ui.masks.length && fresh.wizard.stage===current.wizard.stage
                 && same(fresh.wizard[validationKey],validation)) {
                 observed=fresh;record('wizard_'+kind+'_validation_failed',validation);
                 fail('WIZARD_'+kind.toUpperCase()+'_VALIDATION_FAILED',validation.message);
               }
               observed=fresh;
-            } else { timeout();await page.waitForTimeout(Math.min(200,timeout()));observed=await readStepUi(await readUi()); }
+            } else {
+              await pageRefusal(observed);
+              timeout();await page.waitForTimeout(Math.min(200,timeout()));observed=await settleDestination(await readStepUi(await readUi()));
+            }
           }
           if(!unchangedContext(observed) || observed.ui.masks.length || !destination(observed.wizard.stage))
-            fail('WIZARD_STEP_NOT_CONFIRMED','The requested destination stage was not confirmed after one click; inspect before retry');
+            fail('WIZARD_STEP_NOT_CONFIRMED','The requested destination stage was not confirmed after one click; inspect before retry'
+              +await openQuestion(observed));
           // A native stage can become visible before delayed tooltip/layout work
           // finishes. Keep the same single click, but capture a quiet epoch before
           // handing out pages; never ignore mutations or revive stale cursors.
           let quietSamples=0;
           for(let attempt=0;attempt<12 && quietSamples<3;attempt++) {
             timeout();await page.waitForTimeout(Math.min(200,timeout()));
-            const fresh=await readUi();
+            const fresh=await settleDestination(await readUi());
             if(!unchangedContext(fresh) || fresh.ui.masks.length || !destination(fresh.wizard.stage))
               fail('WIZARD_STEP_NOT_CONFIRMED','The destination changed while settling after one click; inspect before retry');
             quietSamples=same(fresh.dom_epoch,observed.dom_epoch)?quietSamples+1:0;
@@ -5814,6 +6224,9 @@ function readRenderedInputMapping(observation) {
         }
         if(task.action.verb==='set_wizard_field') {
           const before=current.ui.elements.find(item=>item.ref===task.action.ref);
+          const settleField=fresh=>settleWizardDialog(current,fresh,s=>s.wizard.stage===current.wizard.stage
+            && wizardFieldMatches(s,before,task.action.text));
+          observed=await settleField(observed);
           if(before.wizard_field.scope==='import_format' && before.value!==task.action.text) {
             // Blur applies import format and can asynchronously rebuild preview.
             // Observe only: never type again while that refresh is pending.
@@ -5834,7 +6247,7 @@ function readRenderedInputMapping(observation) {
               stable=ready && previous && same(stamp,previous)?stable+1:0;
               if(stable>=2)break;
               previous=ready?stamp:null;
-              timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await readUi();
+              timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await settleField(await readUi());
             }
             if(stable<2)fail('WIZARD_FIELD_NOT_CONFIRMED','Import preview did not settle in the original wizard after input completion');
             record('import_format_input_settled',{ref:before.ref,settings_applied:false});
@@ -5885,10 +6298,17 @@ function readRenderedInputMapping(observation) {
         outcome = result('SUCCEEDED', { ...observed, gesture_applied: effectPossible, verification_required: true });
       }
     } catch (error) {
-      record('ui_action_failed', { code: error?.code ?? 'UI_BROWSER_CALL_FAILED' });
+      record('ui_action_failed', { code: error?.code ?? 'UI_BROWSER_CALL_FAILED', ...error?.code ? {} : { detail: uncodedFailure(error) } });
+      if(wizardReadback) {
+        record('wizard_readback_refused',{elapsed_ms:Date.now()-wizardReadback.started,
+          reads:wizardReadback.reads,mask_present:wizardReadback.mask_present,dialog_present:wizardReadback.dialog_present});
+        // The gesture is finished. Diagnostics can read under the operation deadline without waiting on masks.
+        wizardReadbackRefused=true;
+        wizardReadback=undefined;
+      }
       let observed = {};
       if (error?.code === 'UI_SCAN_LIMIT') observed = { observation_required: true, scan: { complete: false, limit_exceeded: true } };
-      else try { observed = await readUi(); } catch { /* Never replace uncertainty with a fabricated observation. */ }
+      else try { observed = await readUi(false,false,!wizardReadbackRefused); } catch { /* Never replace uncertainty with a fabricated observation. */ }
       if(error?.code==='WIZARD_CALCULATOR_VALIDATION_FAILED'&&calculatorDialogFailure
         &&observed.prepared_node_context?.verified===true&&observed.wizard?.stage==='calculator'
         &&observed.wizard.root_ref===calculatorDialogFailure.root_ref&&!observed.ui.dialogs.length&&!observed.ui.masks.length)
@@ -5903,9 +6323,11 @@ function readRenderedInputMapping(observation) {
       for (const handle of handles) { try { await handle.dispose(); } catch { /* Disposal does not mutate Loginom. */ } }
     }
     if (refreshedAfterCleanup) {
-      try { outcome.output = { ...await readUi(), verification_required: true }; }
+      try { outcome.output = { ...await readUi(false,false,!wizardReadbackRefused), verification_required: true }; }
       catch { outcome.output = { observation_required: true, verification_required: true }; }
     }
+    if(schemaLaunch&&outcome.status==='SUCCEEDED'&&effectPossible&&cleanupComplete)
+      await page.evaluate(schemaEvent,{...schemaLaunch,kind:'confirmed'}).catch(()=>false);
     return { ...outcome, cleanup_complete: cleanupComplete };
   })();
 }
@@ -5959,6 +6381,7 @@ export function makeWorkspaceUiCode(options, { snapshotArgument = false, downloa
     ...(downloadToastObservation?{download_toast_observation:true}:{}) };
   // Trusted composite operations may supply their own fresh native read after
   // a bounded preparatory gesture. This is not a public tool parameter.
-  if(snapshotArgument)return `async (page, snapshot) => (${workspaceUiCapability.toString()})(page, {...${JSON.stringify(task)},snapshot}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()})`;
-  return `async (page) => (${workspaceUiCapability.toString()})(page, ${JSON.stringify(task)}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()})`;
+  const schemaEvent=task.mode==='act'&&task.prepared_node_context?schemaRowCountEvent.toString():'undefined';
+  if(snapshotArgument)return `async (page, snapshot) => (${workspaceUiCapability.toString()})(page, {...${JSON.stringify(task)},snapshot}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()}, ${schemaEvent})`;
+  return `async (page) => (${workspaceUiCapability.toString()})(page, ${JSON.stringify(task)}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()}, ${schemaEvent})`;
 }

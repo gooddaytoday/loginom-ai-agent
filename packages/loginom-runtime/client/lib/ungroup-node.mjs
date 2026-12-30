@@ -5,6 +5,7 @@ import {configureUngroupInputs,configureUngroupOutput,configureUngroupOutputs,re
 import {ungroupConfigurationReadback} from './ungroup-readback.mjs';
 import {ungroupParametersSchema} from './node-api.mjs';
 import {preflightTabularSource} from './sorting-preflight.mjs';
+import {inputSchemaOrigin,savedInputRefusal} from './saved-inputs.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
@@ -14,9 +15,10 @@ const need=(v,m)=>{if(!v)throw Error('Ungroup: '+m);};
 export async function preflightUngroup(options,ctx,config){
  const request=options.operation.parameters;
  if(request.finish==='close'||!request.parameters.ungroup)return {verified:true,not_applicable:true};
- const schemas=[],proofs=[];
+ const schemas=[],proofs=[],saved=[];
+ const graph=request.target.kind==='existing'&&request.inputs.length?await options.operation.nodeTargetAdapter.observe(request,ctx.deadline,ctx.signal):null;
  for(const inputPort of [0,1]){
-  if(request.target.kind==='new')proofs.push(await preflightTabularSource(options,ctx,config,{required:true,inputPort,label:'ungroup_input_'+inputPort,resolve:(p,fields)=>{schemas[inputPort]=fields;}}));
+  if(request.target.kind==='new'||graph&&inputSchemaOrigin(request,graph,inputPort)==='requested_source')proofs.push(await preflightTabularSource(options,ctx,config,{required:true,existingSource:true,inputPort,label:'ungroup_input_'+inputPort,resolve:(p,fields)=>{schemas[inputPort]=fields;saved.push({port:inputPort,fields});}}));
   else{
    const {operation,execute,onRecord,now,receiptOptions}=options;
    const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,
@@ -25,17 +27,19 @@ export async function preflightUngroup(options,ctx,config){
    await channel.openInputPort(inputPort);
    const s=await channel.observe({condition:'ungroup effective input schema',readMappings:true,ready:s=>s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===inputPort});
    let error;try{schemas[inputPort]=effectiveUngroupInput(request.mappings.find(m=>m.direction==='input'&&m.port===inputPort)??{direction:'input',port:inputPort},s.node_mapping);}catch(e){error=e;}
-   const closed=await closePreparedWizard(channel);proofs.push({port:inputPort,native_mapping:s.node_mapping,closed});
-   if(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+   const closed=await closePreparedWizard(channel);proofs.push({port:inputPort,native_mapping:s.node_mapping,closed});saved.push({port:inputPort,native_mapping:s.node_mapping});
+   if(error)throw savedInputRefusal(error,options.operation,saved);
   }
  }
  try{
   // Preview proves names/types, while complete native port mappings below
   // retain the strict data_kind check before any input mapping commit.
-  resolveUngroupFields(request.parameters.ungroup,schemas,{requireKinds:request.target.kind==='existing',seasonality:request.parameters.seasonality});
+  resolveUngroupFields(request.parameters.ungroup,schemas,{requireKinds:saved.every(i=>i.native_mapping),seasonality:request.parameters.seasonality});
   const fields=ungroupOutputFields({input_fields:schemas,ungroup:request.parameters.ungroup,method:request.mode});
   need(new Set(fields.map(f=>f.name.toLowerCase())).size===fields.length,'generated names conflict; rename inputs explicitly');
- }catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+ }catch(error){
+  throw savedInputRefusal(error,options.operation,saved);
+ }
  return {verified:true,proofs};
 }
 export function validateUngroupInlineSources(c,native){

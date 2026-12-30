@@ -1,6 +1,6 @@
 import { $ } from "bun"
 import { buildPhase } from "./build-phase"
-import { downloadBunBaselineArchive, useBunBaseline } from "./native-resource-candidates"
+import { downloadBunBaselineArchive, useBunBaseline, verifyBunBaselineArchive } from "./native-resource-candidates"
 import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
 import { link, lstat, mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises"
@@ -12,6 +12,8 @@ import { buildCliInstaller } from "./build-cli-installer"
 import { collectBuildNotices } from "./collect-build-notices"
 import { writeCliManifest, verifyCliManifest } from "../src/cli-manifest"
 import { cliSourceSnapshot } from "./cli-source-snapshot"
+import { assertCliVersion } from "./assert-cli-version"
+import { Product } from "@loginom-ai-agent/product"
 import release from "../../product/loginom-release.json"
 import bunNotice from "../licenses/bun/source.json"
 import bunNativeNotices from "../licenses/bun/native/sources.json"
@@ -57,13 +59,20 @@ if (baseline && process.env.LOGINOM_CLI_BASELINE_CHILD !== "1") {
   const runtime = await mkdtemp(join(tmpdir(), "loginom-cli-bun-"))
   try {
     const url = `https://github.com/oven-sh/bun/releases/download/bun-v${bunNotice.version}`
-    const target = `bun-${process.platform === "win32" ? "windows" : "linux"}-x64-baseline`
-    const archive = await downloadBunBaselineArchive(`${url}/${target}.zip`, process.platform as "linux" | "win32")
+    const platform = process.platform === "win32" ? "win32" : "linux"
+    const target = `bun-${platform === "win32" ? "windows" : "linux"}-x64-baseline`
+    const cached = process.env.LOGINOM_AI_AGENT_BUN_BASELINE_ARCHIVE
+    const archive = cached ? await readFile(cached) : await downloadBunBaselineArchive(`${url}/${target}.zip`, platform)
+    if (cached) verifyBunBaselineArchive(archive, platform)
     await Bun.write(join(runtime, "bun.zip"), archive)
-    if (process.platform === "win32") await $`${archiver} -xf ${join(runtime, "bun.zip")} -C ${runtime}`
-    if (process.platform === "linux") await $`/usr/bin/unzip -q ${join(runtime, "bun.zip")} -d ${runtime}`
-    await $`${join(runtime, target, process.platform === "win32" ? "bun.exe" : "bun")} ${import.meta.path} ${args}`.env({
+    if (platform === "win32") await $`${archiver} -xf ${join(runtime, "bun.zip")} -C ${runtime}`
+    if (platform === "linux") await $`/usr/bin/unzip -q ${join(runtime, "bun.zip")} -d ${runtime}`
+    const executable = join(runtime, target, platform === "win32" ? "bun.exe" : "bun")
+    // Linux cross-target compilation resolves its executable through Bun's install cache.
+    if (platform === "linux") await link(executable, join(runtime, `${target}-v${bunNotice.version}`))
+    await $`${executable} ${import.meta.path} ${args}`.env({
       ...process.env,
+      ...(platform === "linux" ? { BUN_INSTALL_CACHE_DIR: runtime } : {}),
       LOGINOM_CLI_BASELINE_CHILD: "1",
     })
   } finally {
@@ -73,26 +82,35 @@ if (baseline && process.env.LOGINOM_CLI_BASELINE_CHILD !== "1") {
 }
 const sourceEntries = new Map<string, string>()
 const source = await cliSourceSnapshot(repo, sourceEntries)
+const expectedVersion = process.env.LOGINOM_AI_AGENT_VERSION
+const channel = process.env.LOGINOM_AI_AGENT_CHANNEL ?? "dev"
 const work = await mkdtemp(join(dirname(destination), ".cli-build-"))
 try {
-  await $`${process.execPath} script/build.ts --standalone --single --skip-install ${baseline ? ["--baseline"] : []}`
-    .cwd(join(repo, "packages/opencode"))
+  // The product CLI of OpenCode 2 (B2.7a2). Its build names one target explicitly: `--single --baseline` alone would
+  // also build the native and musl variants. The web interface stays out, as in 0.4.
+  const target = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}${baseline ? "-baseline" : ""}`
+  await $`${process.execPath} script/build.ts --standalone --single --skip-install --skip-web-ui ${"--outdir=" + join(work, "native")}`
+    .cwd(join(repo, "packages/cli"))
     .env({
       ...process.env,
-      LOGINOM_AI_AGENT_CHANNEL: process.env.LOGINOM_AI_AGENT_CHANNEL ?? "dev",
-      LOGINOM_AI_AGENT_BUILD_OUTPUT: join(work, "native"),
+      LOGINOM_AI_AGENT_CHANNEL: channel,
+      LOGINOM_AI_AGENT_TARGET: target,
     })
-  const artifact = join(
-    work,
-    `native/loginom-ai-agent-cli-${process.platform === "win32" ? "windows" : process.platform}-${process.arch}${baseline ? "-baseline" : ""}`,
-  )
+  const artifact = join(work, `native/cli-${target}`)
   const resources = join(artifact, "resources/loginom")
+  const pkg = await Bun.file(join(artifact, "package.json")).json()
+  if (typeof pkg.version !== "string" || !/^[a-zA-Z0-9.+-]+$/.test(pkg.version))
+    throw new Error("LOGINOM_ARCHIVE_VERSION_INVALID")
+  if (expectedVersion && pkg.version !== expectedVersion)
+    throw new Error(`CLI package version ${pkg.version} does not match candidate version ${expectedVersion}`)
+  const binary = join(artifact, "bin", Product.cliExecutable + (process.platform === "win32" ? ".exe" : ""))
   if (process.platform === "darwin") {
     // Bun supplies its JSC runtime entitlements. Retain them while signing our
     // compiled executable, and never re-sign vendor Node or Chromium resources.
-    await $`/usr/bin/codesign --force --sign - --timestamp=none --identifier com.loginom.aiagent.cli --preserve-metadata=entitlements ${join(artifact, "bin/loginom-ai-agent-cli")}`
-    await $`/usr/bin/codesign --verify --strict ${join(artifact, "bin/loginom-ai-agent-cli")}`
+    await $`/usr/bin/codesign --force --sign - --timestamp=none --identifier com.loginom.aiagent.cli --preserve-metadata=entitlements ${binary}`
+    await $`/usr/bin/codesign --verify --strict ${binary}`
   }
+  await assertCliVersion(binary, pkg.version)
   await buildPhase("cli-resource-staging", () =>
     stageResources({
       destination: resources,
@@ -106,7 +124,7 @@ try {
   await buildPhase("cli-installer", () => buildCliInstaller(artifact, process.platform as "linux" | "darwin" | "win32"))
   await buildPhase("cli-notices", async () =>
     collectBuildNotices(join(artifact, "licenses/bundled-npm"), [
-      { root: join(repo, "packages/opencode"), metafile: await Bun.file(join(artifact, "build-inputs.json")).json() },
+      { root: join(repo, "packages/cli"), metafile: await Bun.file(join(artifact, "build-inputs.json")).json() },
       {
         // Bun's host metafile paths are relative to this caller's working directory.
         root: process.cwd(),
@@ -154,7 +172,7 @@ try {
       "The bun-js-sources, sqlite and bun-native-sources archives together preserve Bun's complete src tree with original notices; each inventory.json records its entry hashes. " +
       "WebKit source is supplied separately: bun/webkit-source.json identifies the required source companion archive and its SHA256. " +
       "On Linux, chromium/ contains credits exported from the pinned browser binary. " +
-      "Runtime, Node, Dock and browser notices are described in resources/loginom/THIRD_PARTY_NOTICES.md.\n",
+      "Runtime, Node, Dock, browser and terminal service (loginom-ai-agent-pty, its Rust crates and Ghostty) notices are described in resources/loginom/THIRD_PARTY_NOTICES.md.\n",
   )
 
   const finalEntries = new Map<string, string>()
@@ -167,11 +185,10 @@ try {
       before: source, after: finalSource,
     }))
   }
-  const pkg = await Bun.file(join(artifact, "package.json")).json()
   await buildPhase("cli-manifest", () =>
     writeCliManifest(artifact, {
       version: pkg.version,
-      channel: process.env.LOGINOM_AI_AGENT_CHANNEL ?? "dev",
+      channel,
       browserRecovery: process.env.LOGINOM_AI_AGENT_BROWSER_RECOVERY === "1",
       platform: process.platform,
       arch: process.arch,
@@ -194,8 +211,6 @@ try {
       JSON.stringify({ artifact: destination, archive: null, checksum: null, version: pkg.version, ...source }),
     )
   } else {
-    if (typeof pkg.version !== "string" || !/^[a-zA-Z0-9.+-]+$/.test(pkg.version))
-      throw new Error("LOGINOM_ARCHIVE_VERSION_INVALID")
     const name = `loginom-ai-agent-cli-${pkg.version}-${process.platform}-${process.arch}.${process.platform === "win32" ? "zip" : "tar.gz"}`
     const archive = join(dirname(destination), name)
     const checksum = archive + ".sha256"

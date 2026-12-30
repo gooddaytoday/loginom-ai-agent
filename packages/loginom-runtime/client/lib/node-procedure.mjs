@@ -1,3 +1,4 @@
+import {journalCopy} from './execution-journal.mjs';
 import {makeLoopConfigureCode,makeLoopInspectCode,makeLoopVendorCode} from './loop-procedure.mjs';
 import {makeVariablesReplaceConfigureCode} from './variables-replace-procedure.mjs';
 import {makeConditionConfigureCode} from './control-condition-procedure.mjs';
@@ -6,9 +7,8 @@ import {makeSupernodeContextCode} from './supernode-context.mjs';
 import {makeSupernodeConfigureCode} from './supernode-procedure.mjs';
 import {makeVariablesCalculatorContextCode} from './variables-calculator-context.mjs';
 import {makeVariablesCalculatorConfigureCode} from './variables-calculator-procedure.mjs';
-import {makeVariablePortMappingCode} from './variable-port-mapping.mjs';
+import {makeVariablePortMappingCode,makeVariablePortCancelCode} from './variable-port-mapping.mjs';
 import {readQualityPortOutput} from './quality-moda.mjs';
-import {RecoveryDispatchExpired} from './recovery-time.mjs';
 import {makeColUnionContextCode} from './col-union-context.mjs';
 import {makeCoarseClassesContextCode} from './coarse-classes-context.mjs';
 import {makeAssnRulesContextCode} from './assn-rules-context.mjs';
@@ -23,8 +23,9 @@ import {makePythonColumnsCode} from './python-columns.mjs';
 import {makeElimOutlierContextCode} from './elim-outlier-context.mjs';
 import {makeFactorAnalysisContextCode} from './factor-analysis-context.mjs';
 import {makeClusteringContextCode} from './clustering-context.mjs';
-import {readGraph} from './node-target-browser.mjs';
+import {observeLinkGraph,readGraph} from './node-target-browser.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
+import {isPreparedNodeCut,showCutNode} from './node-graph-selection.mjs';
 import {revealPreparedGraphNode,revealNodePlacement,nodePlacementViewport,nodePlacementPoint,samePlacementGraph} from './node-placement.mjs';
 import {makeJavascriptOutputPreviewCode} from './javascript-output-preview.mjs';
 import {makeCrossTableContextCode} from './crosstable-context.mjs';
@@ -48,7 +49,8 @@ import {makeEnrichContextCode} from './enrich-context.mjs';
 import {makeUnionContextCode} from './union-context.mjs';
 import {makeUngroupContextCode} from './ungroup-context.mjs';
 import {makeJoinContextCode} from './join-context.mjs';
-import {makeFilterContextCode} from './filter-context.mjs';
+import {makeFilterContextCode,nameFilterVariables} from './filter-context.mjs';
+import {controlVariableMapping} from './variable-binding-parameters.mjs';
 import {makeDuplicatesContextCode} from './duplicates-context.mjs';
 import {makeReformContextCode} from './reform-context.mjs';
 import {makeGroupingContextCode} from './grouping-context.mjs';
@@ -58,26 +60,44 @@ import {makeJavascriptSchemaContextCode} from './javascript-schema-context.mjs';
 import {makePreparedOutputPortOpenCode,makePreparedInputPortOpenCode,makePreparedInputPortReconcileCode,makeImportVariableInputReleaseCode} from './node-port-open.mjs';
 import {makeNodeProcessContextCode} from './node-process-context.mjs';
 import {makeNodeOutputContextCode,makeTreeWizardContextCode} from './node-output-context.mjs';
-import {captureExecutionBaseline,identifyNewExecution,selectFailedExecutionChild} from './node-execution-evidence.mjs';
+import {captureExecutionBaseline,failedExecutionChildError,identifyNewExecution,selectFailedExecutionChild,verifyFailedExecution} from './node-execution-evidence.mjs';
+import {nativeErrorText} from './node-failure.mjs';
+import {answerClientError,clientErrorNote,lastKnownScheme,sameScheme} from './client-error-window.mjs';
 import {makeNodeVariableOutputCode,makeBuiltinVariablesPreviewCode,makeNodePortOutputCode} from './node-port-output.mjs';
 import {makeExcelSourceReadCode} from './imports-excel-procedure.mjs';
 import {makeNodeTableContextCode} from './node-table-context.mjs';
-import {boundWizardCloseConfirmation,wizardCloseDialogOwner,wizardCloseBinding,boundInputMappingConflict} from './node-wizard-close.mjs';
-import {boundWizardDeactivationConfirmation,wizardDeactivationDialogOwner} from './node-wizard-open.mjs';
+import {boundWizardCloseConfirmation,wizardCloseDialogOwner,wizardCloseBinding,boundInputMappingConflict,boundNativeError} from './node-wizard-close.mjs';
+import {boundWizardDeactivationConfirmation,wizardDeactivationDialogOwner,boundOpeningNotice} from './node-wizard-open.mjs';
 import {isUnchangedTransformExecution} from './node-read-contract.mjs';
-const boundWizardConfirmation=(...args)=>boundWizardCloseConfirmation(...args)||boundWizardDeactivationConfirmation(...args)||boundInputMappingConflict(...args);
+const boundWizardConfirmation=(...args)=>boundWizardCloseConfirmation(...args)||boundWizardDeactivationConfirmation(...args)||boundInputMappingConflict(...args)||boundNativeError(...args)||boundOpeningNotice(...args);
+// A person finds the window by what is written in it.
+const windowWords=snapshot=>(snapshot?.windows??[]).filter(w=>w.status==='observed'&&(w.text||w.title)).map(w=>'«'+(w.text||w.title).slice(0,200)+'»'
+  +(w.buttons?.length?' with the buttons '+w.buttons.map(b=>'«'+b+'»').join(', '):'')).join('; ');
 const wizardConfirmationOwner=(...args)=>wizardCloseDialogOwner(...args)||wizardDeactivationDialogOwner(...args);
 
 export class NodeReadinessTimeout extends Error {
-  constructor(condition) {
-    super('Node procedure readiness timeout: '+condition+'; no mutation was authorized');
+  constructor(condition,unread='') {
+    super('Node procedure readiness timeout: '+condition+'; no mutation was authorized'+(unread&&'; could not read '+unread));
     this.name='NodeReadinessTimeout';this.condition=condition;
   }
 }
 
+// The field searches of node procedures scroll a grid by a fixed 350 or 400 pixels. A short window shows only a few of its
+// rows, so such a step jumps over the wanted one back and forth. Never scroll further than the rows visible now.
+export function withinVisibleRows(state,action) {
+  if(action.verb!=='scroll'||![350,400].includes(Math.abs(action.delta_y)))return action;
+  const elements=state.ui?.elements??[],owner=elements.find(e=>e.ref===action.ref)?.scroll?.ref;
+  const tops=elements.filter(e=>owner&&e.scroll?.ref===owner&&e.interaction?.state==='point_observed'&&Number.isFinite(e.bounding_box?.y))
+    .map(e=>e.bounding_box.y);
+  if(!tops.length)return action;
+  const span=Math.max(24,Math.floor(Math.max(...tops)-Math.min(...tops)));
+  return Math.abs(action.delta_y)<=span?action:{...action,delta_y:Math.sign(action.delta_y)*span};
+}
+
 export class NodeProcedureStepError extends Error {
   constructor(receipt) {
-    super('Node procedure step did not confirm completion; inspect before retry'
+    super(receipt?.error?.code==='WIZARD_PAGE_REFUSED'?receipt.error.message
+      :'Node procedure step did not confirm completion; inspect before retry'
       +(typeof receipt?.error?.message==='string'?': '+receipt.error.message.slice(0,500):''));
     this.name = 'NodeProcedureStepError';
     this.receipt = structuredClone(receipt);
@@ -96,7 +116,7 @@ const canonical = value => Array.isArray(value) ? value.map(canonical)
 // Private transport for fixed, client-pinned node procedures. No recipes, UI
 // selectors or step arrays are accepted from the caller. The enclosing action
 // runtime owns its mutation gate for the whole procedure, including observations.
-export function createNodeProcedure({ operation, receiptOwner = operation, execute, record, wrapMutation,
+export function createNodeProcedure({ operation, execute, record, wrapMutation, onLaunch,
   targetOrigin, targetBuild, settleReportedErrorToast = false, now = Date.now, monotonicNow = now === Date.now ? () => performance.now() : now, maxSteps = 96, signal, preparedNodeContext,
   wait = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   let sequence = 0;
@@ -110,11 +130,14 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
   let evidenceSnapshot = null;
   let snapshotTableDialog = null;
   let snapshotWizardConfirmation = null;
-  let launchConfirmed = false;
+  // Regions of this node's page that a scan refused as too large.
+  const tooLarge = new Set();
+  // A launch of the prepared node was sent: its process may be under way and the console repaints.
+  let launchIssued = false;
   let executionBaseline,launchEvidence,ownedErrorToast,reportedErrorToast;
   let launchConsoleControl;
   const rememberConsoleControl = state => {
-    if(launchConfirmed||!preparedNodeContext||state.prepared_node_context?.surface!=='graph')return;
+    if(launchIssued||!preparedNodeContext||state.prepared_node_context?.surface!=='graph')return;
     const buttons=state.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnProgress');
     if(buttons.length===1&&buttons[0].ref&&buttons[0].signature&&buttons[0].enabled===true
       &&buttons[0].allowed_actions.includes('click'))
@@ -133,6 +156,10 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
   const entry = (phase, details) => record({ operation_id: operation.id,
     action_key: operation.action.action_key, action_revision: operation.action.revision,
     phase, internal_provenance: 'client_node_procedure_v1', ...details });
+  const noteTargetPreflightEffect = () => {
+    const state=operation.nodeApply;
+    if(state?.pending?.phase==='target')state.target_preflight_effect_possible=true;
+  };
   const allowedDialog=(d,dialog)=>dialog && d.identity?.anchor_tid===dialog.table.table_tid+';ModalWindow_Browse'+(dialog.kind==='format'?'Format':'Filter');
   const allowedOutputEditor=(dialog,state)=>['output_mapping','input_mapping'].includes(state.wizard?.stage)
     &&state.wizard.column_parameters?.status==='observed'&&state.wizard.column_parameters.portal_bound===true
@@ -166,8 +193,12 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
       &&category[0].values.Factor>=0&&category[0].values.Factor<=1
       &&dialog.identity?.anchor_tid===state.wizard.root_tid+';FactorEditDialog';
   };
+  // A second, hidden preview window in the page (that of the scenario around a submodel) leaves the shown one without a unique
+  // name in the observation. Its own Close button then tells which dialog it is.
+  const previewDialog=(dialog,state,root)=>dialog.identity?.anchor_tid===root||dialog.identity?.anchor_tid===null
+    &&state.ui.elements?.filter(e=>e.tid===root+';p.h;close'&&e.signature?.dialog_ref===dialog.ref).length===1;
   const allowedPreview=(dialog,state)=>state.node_preview_schema?.verified===true
-    &&dialog.identity?.anchor_tid===state.node_preview_schema.root_tid
+    &&previewDialog(dialog,state,state.node_preview_schema.root_tid)
     &&state.node_preview_schema.node_id===preparedNodeContext?.node.node_id;
   const allowedCalculatorPreview=(dialog,state)=>state.prepared_node_context?.surface==='wizard'
     &&state.wizard?.stage==='calculator'&&state.wizard.calculator_preview?.status==='observed'
@@ -176,7 +207,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
   const pendingPreviewDialog=(dialog,state)=>{
     const root=preparedNodeContext?.workflow_ref.prefix+';ModelForm;PreviewWindow';
     return !!preparedNodeContext&&state.prepared_node_context?.surface==='graph'
-      &&state.node_preview_schema?.verified===false&&dialog.identity?.anchor_tid===root
+      &&state.node_preview_schema?.verified===false&&previewDialog(dialog,state,root)
       &&state.ui.masks?.some(m=>m.kind==='busy'&&m.dialog_ref===dialog.ref
         &&[root+';PreviewForm',root+';PreviewForm;DataSetForm'].includes(m.target_tid));
   };
@@ -190,7 +221,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
     &&state.node_missing_values?.verified===true&&state.node_missing_values.method_context
     &&dialog.title==='Редактирование значения замены для пропусков'
     &&state.node_missing_values.fields.some(f=>f.record_id===state.node_missing_values.method_context.record_id&&f.name===state.node_missing_values.method_context.field_name&&f.used&&f.method==='constant'&&f.type==='string')
-    &&['msgbox;cnt;cnt;txt','msgbox;tlb;ok','msgbox;tlb;cancel'].every(tid=>state.ui.elements.some(e=>(e.tid===tid||e.identity?.anchor_tid===tid)&&e.signature?.dialog_ref===dialog.ref));
+    &&['msgbox;cnt;cnt;txt','msgbox;tlb;ok','msgbox;tlb;cancel'].every(tid=>state.ui.elements.some(e=>(e.tid?.replace(/^msgbox-\d+;/,'msgbox;')===tid||e.identity?.anchor_tid?.replace(/^msgbox-\d+;/,'msgbox;')===tid)&&e.signature?.dialog_ref===dialog.ref));
   // An owned filter modal may paint its loading mask before its native editor
   // record is available. This permits waiting only; it cannot satisfy readiness.
   const pendingFilterDialog=(dialog,state)=>{
@@ -216,7 +247,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
     &&state.node_logregression.kind==='normalization'&&state.node_logregression.editor?.root_tid===state.wizard.root_tid+';ColumnsEditForm'
     &&dialog.identity?.anchor_tid===state.node_logregression.editor.root_tid
     &&state.node_logregression.editor.record_ids.length>0&&state.node_logregression.editor.record_ids.every(id=>state.node_logregression.selected.includes(id));
-  const allowedTreeConversionEditor=(dialog,state)=>{const c=state.node_tree,portal=c?.editor??c?.delete_confirmation;return state.wizard?.stage==='table_tree'&&c?.verified===true&&portal&&c.selected.length===1&&c.selected[0]===portal.selected_record_id&&(portal.root_tid==='msgbox'?state.ui.elements.some(e=>e.tid==='msgbox;tlb;yes'&&e.signature?.dialog_ref===dialog.ref):dialog.identity?.anchor_tid===portal.root_tid);};
+  const allowedTreeConversionEditor=(dialog,state)=>{const c=state.node_tree,portal=c?.editor??c?.delete_confirmation;return state.wizard?.stage==='table_tree'&&c?.verified===true&&portal&&c.selected.length===1&&c.selected[0]===portal.selected_record_id&&(/^msgbox(?:-\d+)?$/.test(portal.root_tid??'')?state.ui.elements.some(e=>e.tid===portal.root_tid+';tlb;yes'&&e.signature?.dialog_ref===dialog.ref):dialog.identity?.anchor_tid===portal.root_tid);};
   const allowedNodeEditor=(dialog,state)=>allowedLogRegressionEditor(dialog,state)||allowedSamplingFactorEditor(dialog,state)||allowedTreeConversionEditor(dialog,state)||allowedClusteringEditor(dialog,state)||allowedCrossTableEditor(dialog,state)||allowedMissingValuesEditor(dialog,state)||allowedFilterEditor(dialog,state)||allowedExpressionEditor(dialog,state)||allowedFactorEditor(dialog,state)||allowedDataToVarFactorEditor(dialog,state)||allowedPreview(dialog,state)||allowedCalculatorPreview(dialog,state)||allowedReformEditor(dialog,state);
   const assertContext = (state, allowTransient = false, tableDialog = null, rootsOnly = false, wizardConfirmation = null) => {
     if(preparedNodeContext) {
@@ -247,7 +278,17 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
       throw new Error('Node procedure is blocked by a mask or dialog');
     }
   };
-  const crossTableOwnedStep=async(verb,payload,makeCode)=>{
+  // A failure of Loginom's client may have broken off its own work, so a step goes on only over the scheme it knew.
+  const clientErrorStop=async state=>{
+    const stop=reason=>'The step stopped here because '+reason+'; inspect it before anything is repeated.';
+    if(state.wizard?.status!=='absent'||state.prepared_node_context?.surface!=='graph')return stop('the scheme cannot be read under the open wizard or view');
+    let current;
+    try{current=await operation.nodeTargetAdapter?.observe({document_id:preparedNodeContext.document_id,workflow_ref:preparedNodeContext.workflow_ref},
+      Math.min(operation.deadline,now()+15000),{releaseNode:preparedNodeContext.node});}
+    catch(error){return stop('the scheme could not be read again: '+String(error.message).slice(0,300));}
+    return sameScheme(lastKnownScheme(operation),current)?null:stop('the scheme has changed or could not be compared');
+  };
+  const crossTableOwnedStep=async(verb,payload,makeCode,shown=false)=>{
     checkBudget();
     if(!preparedNodeContext)throw Error('Prepared CrossTable owner required');
     const step=nextStep(),id=operation.id+':n'+step,actionKey=(verb.startsWith('variable_')||verb.startsWith('user_')?'node.variables.':'node.crosstable.')+verb+'.internal',action={verb,...payload};
@@ -255,8 +296,8 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
     const prepared=await entry('node_step_prepared',{step,internal_operation_id:id,action,signature});
     if(prepared?.signature!==signature||JSON.stringify(prepared.action)!==JSON.stringify(action))throw Error('CrossTable step was not durably prepared');
     checkBudget();
-    const deadline=operation.deadline,code=makeCode(preparedNodeContext,{...payload,origin:targetOrigin,build:targetBuild,operation_id:id,deadline});
-    const envelope=`async page=>{const r=await (${code})(page);return {status:r.status,action_key:${JSON.stringify(actionKey)},action_revision:'1',operation_id:${JSON.stringify(id)},phase:${JSON.stringify(verb)},effect_possible:r.effect_possible,cleanup_complete:r.cleanup_complete,output:r,error:r.error?{code:${JSON.stringify(verb==='loop_group_rows')}?r.error_code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message:r.error}:null,trace:[]}}`;
+    const deadline=operation.deadline,code=makeCode(preparedNodeContext,{...payload,origin:targetOrigin,build:targetBuild,operation_id:id,deadline}),unnamed='The step '+verb+' ended unconfirmed and named no reason';
+    const envelope=`async page=>{const r=await (${code})(page);if(r.status!=='SUCCEEDED')r.error||=${JSON.stringify(unnamed)};return {status:r.status,action_key:${JSON.stringify(actionKey)},action_revision:'1',operation_id:${JSON.stringify(id)},phase:${JSON.stringify(verb)},effect_possible:r.effect_possible,cleanup_complete:r.cleanup_complete,output:r,error:r.error?{code:${JSON.stringify(verb==='loop_group_rows'||verb==='condition')}?r.error_code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message:r.error}:null,trace:[]}}`;
     let result;
     try{result=await execute(wrapMutation(envelope,{id,signature,action_key:actionKey}),{timeout:Math.max(5000,deadline-now()+5000)});}
     catch(error){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw error;}
@@ -264,6 +305,16 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
     operation.cleanupConfirmed=result.cleanup_complete===true;operation.nodeEffectPossible ||= result.effect_possible===true;
     const completed=await entry('node_step_completed',{step,internal_operation_id:id,outcome:structuredClone(result)});
     if(JSON.stringify(completed?.outcome)!==JSON.stringify(result))throw Error('CrossTable outcome was not durably preserved');
+    // Such a step opens its port inside one browser call, past openPort. Refused without any effect because the port is out
+    // of sight, it runs once more after the node is shown.
+    if(!shown&&result.status==='NOT_APPLIED'&&result.effect_possible===false&&operation.cleanupConfirmed
+      &&/Port has no observed interaction point|Variable read target covered/.test(result.error?.message)){
+      const graph=await channel.observe({condition:'prepared graph after a port out of sight',ready:s=>s.prepared_node_context?.surface==='graph'&&s.prepared_node_context.locked===false});
+      if(isPreparedNodeCut(graph)){
+        await channel.revealGraphNode({scroll:true});
+        return crossTableOwnedStep(verb,payload,makeCode,true);
+      }
+    }
     if(result.status!=='SUCCEEDED'||!operation.cleanupConfirmed||result.output?.verified!==true
       ||!['document_id','workflow_id','node_id'].every(k=>result.output.node_context?.[k]===(k==='document_id'?preparedNodeContext.document_id:k==='workflow_id'?preparedNodeContext.workflow_ref.workflow_id:preparedNodeContext.node.node_id)))throw new NodeProcedureStepError(result);
     return structuredClone(result.output);
@@ -271,6 +322,9 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
   const channel = {
     // Private cleanup proofs must use the same clock as this procedure's deadline.
     now,
+    // A source of this node was not run: its input, and so its output list, may show only a part of the fields.
+    get inputIncomplete(){return operation.skippedSource===true;},
+    nativeErrorText:message=>nativeErrorText(message,operation.nativeErrorRedactor),
     async readExistingProcesses() {
       checkBudget();
       if(!preparedNodeContext)throw Error('Prepared node required for existing execution read');
@@ -282,29 +336,27 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
     async readOutputPort(request) {
       checkBudget();
       const readType=(operation.nodeApply?.request??operation.parameters)?.target?.type;
-      if(readType==='trees.from_json')request={...request,treePreview:true};
+      if(['trees.from_json','trees.from_table'].includes(readType))request={...request,treePreview:true};
       if(['variables.to_table','imports.lgd','imports.text'].includes(readType))request={...request,typedVariants:true};
       // Exact reads of these ports refused Variant cells as unverified_precision; ordinary reads keep their envelope.
       if(request.requireExactNumbers===true&&['transform.collapse_columns','transform.replace_columns','transform.group_data','transform.sorting','trees.to_table'].includes(readType))
         request={...request,typedVariants:true,...(readType==='transform.replace_columns'?{variantEmptyIsNull:true}:{})};
       if(!preparedNodeContext)throw Error('Prepared node required for direct output read');
-      const code=makeNodePortOutputCode(preparedNodeContext,request,{origin:targetOrigin,build:targetBuild,deadline:operation.deadline});
+      const finish=operation.nodeOutputWitnesses&&operation.nodeApply?.phases.find(phase=>phase.phase==='finish')?.value;
+      if(finish?.mode==='execute'&&finish.execution_id===request.execution.execution_id)request={...request,captureInput:true};
+      const options={
+        origin:targetOrigin,build:targetBuild,deadline:operation.deadline,
+      };
+      const code=makeNodePortOutputCode(preparedNodeContext,request,options);
       snapshot=null;evidenceSnapshot=null;
-      const previousPortCleanup=operation.portReadCleanupComplete,previousCleanup=operation.cleanupConfirmed;
+      // Only an actual dispatch invalidates the previous read's cleanup proof.
       operation.portReadCleanupComplete=false;
       operation.cleanupConfirmed=false;
       let result;
-      try{result=readType==='research.quality'&&request.port===4
-       ?await readQualityPortOutput(execute,preparedNodeContext,request,{origin:targetOrigin,build:targetBuild,deadline:operation.deadline})
+      try{result=(operation.nodeApply?.request??operation.parameters)?.target?.type==='research.quality'&&request.port===4
+       ?await readQualityPortOutput(execute,preparedNodeContext,request,options)
        :await execute(code,{timeout:Math.max(5000,operation.deadline-now()+5000)});}
-      catch(error){
-        // Quality's prior runtime binding only caches the loaded implementation.
-        if(error instanceof RecoveryDispatchExpired){
-          operation.portReadCleanupComplete=previousPortCleanup;
-          operation.cleanupConfirmed=previousCleanup;
-        }else operation.transportUncertain=true;
-        throw error;
-      }
+      catch(error){operation.transportUncertain=true;throw error;}
       const context=result?.node_context;
       const owner=context?.verified===true&&context.document_id===preparedNodeContext.document_id
         &&context.workflow_id===preparedNodeContext.workflow_ref.workflow_id&&context.node_id===preparedNodeContext.node.node_id;
@@ -326,9 +378,13 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
         }
         throw error;
       }
-      await entry('node_port_output_read',{outcome:structuredClone(result)});
+      const {input_source,...outputRead}=result;
+      if(operation.nodeOutputWitnesses&&result.output.port_kind!=='tree')operation.nodeOutputWitnesses.set(result.output.port_guid,{
+        binding:structuredClone(preparedNodeContext),request:structuredClone(request),input:input_source,
+      });
+      await entry('node_port_output_read',{outcome:structuredClone(outputRead)});
       checkBudget();
-      return structuredClone(result);
+      return structuredClone(outputRead);
     },
     async openJavascriptPreview(port){
       checkBudget();
@@ -410,6 +466,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
     async configureUserVariables(variables,finish,remove) {return crossTableOwnedStep('user_values',{variables,finish,...(remove?.length?{remove}:{})},makeUserVariablesConfigureCode);},
     async mapVariablePort(mapping){return crossTableOwnedStep('variable_mapping',{mapping},makeVariablePortMappingCode);},
     async readVariablePortMapping(mapping){return crossTableOwnedStep('variable_mapping_read',{mapping,read_only:true},makeVariablePortMappingCode);},
+    async cancelVariablePortMapping(mapping,opening_operation_id){return crossTableOwnedStep('variable_mapping_cancel',{mapping,opening_operation_id},makeVariablePortCancelCode);},
     async releaseImportMappingRead(opening){
       checkBudget();
       if(!preparedNodeContext||!['document_id','workflow_id','node_id'].every(k=>opening.node?.[k]===preparedNodeContext.node[k]))
@@ -438,7 +495,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
     async configurePythonColumns(columns) {return crossTableOwnedStep('python_columns',{columns},makePythonColumnsCode);},
     async configureCrossTableVariables(variables) {return crossTableOwnedStep('local_variables',{variables},makeCrossTableVariablesCode);},
     async bindCrossTableVariables(bindings) {return crossTableOwnedStep('bindings',{bindings},makeCrossTableBindingsCode);},
-    async revealGraphNode({target='drawing'}={}) {
+    async revealGraphNode({target='drawing',scroll=false}={}) {
       if(!['drawing','body'].includes(target))throw Error('Unknown node viewport target');
       checkBudget();
       if(!preparedNodeContext)throw Error('Viewport navigation requires a prepared node');
@@ -451,10 +508,11 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
       const prepared=await entry('node_step_prepared',{step,internal_operation_id:id,action,observation_sha256:observationHash,signature});
       if(prepared?.signature!==signature||JSON.stringify(prepared.action)!==JSON.stringify(action))throw Error('Node viewport navigation was not durably prepared');
       signal?.throwIfAborted();checkBudget();
-      const code=`async page=>(${revealPreparedGraphNode.toString()})(page,${JSON.stringify({binding:preparedNodeContext,origin:targetOrigin,build:targetBuild,deadline:operation.deadline,types:NODE_TYPES,target})},${readGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${samePlacementGraph.toString()})`;
+      const code=`async page=>(${revealPreparedGraphNode.toString()})(page,${JSON.stringify({binding:preparedNodeContext,origin:targetOrigin,build:targetBuild,deadline:operation.deadline,types:NODE_TYPES,target,scroll})},${readGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${samePlacementGraph.toString()},${observeLinkGraph.toString()})`;
       const envelope=`async page=>{const r=await (${code})(page);return {status:r.status,action_key:${JSON.stringify(actionKey)},action_revision:'1',operation_id:${JSON.stringify(id)},phase:'node_viewport',effect_possible:r.effect_possible,cleanup_complete:r.cleanup_complete,output:r,error:r.status==='SUCCEEDED'?null:{code:'NODE_VIEWPORT_NOT_REVEALED',message:'Prepared node viewport: node not revealed'},trace:[]}}`;
       let result;
-      try{result=await execute(wrapMutation(envelope,{id,signature,action_key:actionKey}),{timeout:Math.max(1,operation.deadline-now())});}
+      // The native code stops at the operation deadline; leave time to deliver that receipt (D50).
+      try{result=await execute(wrapMutation(envelope,{id,signature,action_key:actionKey}),{timeout:Math.max(1,operation.deadline-now())+5000});}
       catch(error){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw error;}
       if(result.operation_id!==id||result.action_key!==actionKey){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw Error('Node viewport receipt identity differs');}
       operation.cleanupConfirmed=result.cleanup_complete===true;operation.nodeEffectPossible ||= result.effect_possible===true;
@@ -491,14 +549,10 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
       let before=await channel.observe({condition:'prepared graph before opening output port',
         ready:s=>s.prepared_node_context?.surface==='graph'&&s.prepared_node_context.locked===false&&s.wizard?.status==='absent'});
       assertContext(before);
-      const body=before.ui.elements.filter(e=>e.tid===before.prepared_node_context.tid&&e.graph_node?.part==='body');
-      if(body.length===1&&body[0].interaction?.state==='outside_viewport') {
-        await channel.revealGraphNode();
-        before=await channel.observe({condition:'prepared graph node revealed before opening port',
-          ready:s=>s.prepared_node_context?.surface==='graph'&&s.prepared_node_context.locked===false&&s.wizard?.status==='absent'
-            &&s.ui.elements.some(e=>e.tid===s.prepared_node_context.tid&&e.graph_node?.part==='body'&&e.interaction?.state==='point_observed')});
-        assertContext(before);
-      }
+      before=await showCutNode(channel,before,()=>channel.observe({condition:'prepared graph node revealed before opening port',
+        ready:s=>s.prepared_node_context?.surface==='graph'&&s.prepared_node_context.locked===false&&s.wizard?.status==='absent'
+          &&s.ui.elements.some(e=>e.tid===s.prepared_node_context.tid&&e.graph_node?.part==='body'&&e.interaction?.state!=='outside_viewport')}));
+      assertContext(before);
       checkBudget();
       const step=nextStep(),id=operation.id+':n'+step,action={verb:'open_'+direction+'_port',port},actionKey='node.'+direction+'_port.open.internal';
       const signature=digest([id,action,evidenceSnapshot]),observationHash=digest(evidenceSnapshot);
@@ -511,10 +565,14 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
         deadline:operation.deadline});
       const envelope=`async page=>{const r=await (${code})(page);return {status:r.status,action_key:${JSON.stringify(actionKey)},action_revision:'1',operation_id:${JSON.stringify(id)},phase:'port_open',effect_possible:r.effect_possible,cleanup_complete:r.cleanup_complete,output:r,error:r.error?{code:'OUTPUT_PORT_OPEN_UNCONFIRMED',message:r.error}:null,trace:r.trace}}`;
       let result;
-      try{result=await execute(wrapMutation(envelope,{id,signature,action_key:actionKey}),{timeout:Math.max(1,operation.deadline-now())});}
+      // Leave time for input opening cleanup and receipt delivery at the native deadline. Without it an output
+      // opening stopped by its deadline lost its receipt to the transport timeout at the same instant (D50).
+      try{result=await execute(wrapMutation(envelope,{id,signature,action_key:actionKey}),{timeout:Math.max(1,operation.deadline-now())+5000});}
       catch(error){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw error;}
       if(result.operation_id!==id||result.action_key!==actionKey){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw Error('Port opening receipt identity differs');}
       operation.cleanupConfirmed=result.cleanup_complete===true;operation.nodeEffectPossible ||= result.effect_possible===true;
+      // The port wizard can leave the node inactive after its draft is discarded.
+      if(result.trace?.some(event=>event.event===direction+'_port_deactivation_issued'))noteTargetPreflightEffect();
       const completed=await entry('node_step_completed',{step,internal_operation_id:id,outcome:structuredClone(result)});
       if(completed?.outcome?.operation_id!==id||JSON.stringify(completed.outcome)!==JSON.stringify(result))throw Error('Port opening outcome was not durably preserved');
       const owner=result.output;
@@ -536,7 +594,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
       if(settleProcessConsole!==undefined&&(!readProcessControls||readProcesses||!preparedNodeContext
         ||typeof settleProcessConsole.ref!=='string'||!settleProcessConsole.signature))
         throw Error('Process console settlement requires its prepared control');
-      if(settleProcessConsole?.quiet&&!launchConfirmed)throw Error('Console epoch settlement requires a confirmed launch');
+      if(settleProcessConsole?.quiet&&!launchIssued)throw Error('Console epoch settlement requires a launch');
       if(pollExecution&&(!readProcesses||settleOutputPort||settleWizard))
         throw Error('Execution polling requires a bounded process observation');
       readOutputs ||= !!tablePage || !!tableDialog;
@@ -672,16 +730,22 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
           }
           // Retain only bounded, non-content diagnostics: a root refusal must
           // not disappear behind a generic exception or leave usable refs.
+          const trace=Array.isArray(roots.trace)?roots.trace.slice(-12).map(e=>({event:String(e.event??'').slice(0,100),
+            ...(typeof e.limit_kind==='string'?{limit_kind:e.limit_kind.slice(0,40)}:{}),
+            ...(e.event==='ui_scan_limit'&&e.scan_stage==='import_definitions'?{scan_stage:e.scan_stage}:{})})):[];
+          const advice=roots.error?.code==='UI_SCAN_LIMIT'
+            &&trace.some(e=>e.event==='ui_scan_limit'&&e.limit_kind==='elements'&&e.scan_stage==='import_definitions')
+            ? 'Reduce the number of source columns before retrying.' : null;
           const outcome={status:roots.status,action_key:roots.action_key,phase:roots.phase,
             effect_possible:roots.effect_possible,cleanup_complete:roots.cleanup_complete,
-            error:{code:typeof roots.error?.code==='string'?roots.error.code.slice(0,100):null},
+            error:{code:typeof roots.error?.code==='string'?roots.error.code.slice(0,100):null,...(advice?{message:advice}:{})},
             binding_reason:['surface_unavailable','document','receipt','workflow_unbound','tab','package_or_workflow','node_guid','navigation','graph_binding','graph_node','wizard_model','views_model','views_binding','surface_ambiguous']
               .find(reason=>roots.error?.message?.endsWith(': '+reason))??null,
             surface_pending:roots.output?.prepared_node_context?.surface_pending===true,
-            trace:Array.isArray(roots.trace)?roots.trace.slice(-12).map(e=>({event:String(e.event??'').slice(0,100),
-              ...(typeof e.limit_kind==='string'?{limit_kind:e.limit_kind.slice(0,40)}:{})})):[]};
+            trace};
           await entry('node_observation_refused',{step,sample,internal_operation_id:id,condition,stage:'roots',outcome});
-          const error=new Error('Node procedure roots could not be observed'+(outcome.error.code?': '+outcome.error.code:''));
+          const error=new Error('Node procedure roots could not be observed'+(outcome.error.code?': '+outcome.error.code:'')
+            +(advice?'. '+advice:''));
           error.nodeObservationRefusal=outcome;
           throw error;
         }
@@ -724,7 +788,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
         if(joinMenus.length>1)throw Error('Join link menu is ambiguous');
         const unionMenus=readUnion&&wizard?.stage==='union'?(roots.output.ui?.elements??[]).filter(e=>e.tid==='mnUnionGrid'):[];
         if(unionMenus.length>1)throw Error('Union automatic menu is ambiguous');
-        const missingValuesDialogs=readMissingValues&&wizard?.stage==='missing_values'?(roots.output.ui?.elements??[]).filter(e=>e.tid==='msgbox'):[];
+        const missingValuesDialogs=readMissingValues&&wizard?.stage==='missing_values'?(roots.output.ui?.elements??[]).filter(e=>/^msgbox(?:-\d+)?$/.test(e.tid??'')):[];
         if(missingValuesDialogs.length>1)throw Error('Missing values dialog is ambiguous');
         const crossTableEditors=readCrossTable&&wizard?.stage==='crosstable'?(roots.output.ui?.elements??[]).filter(e=>
           ['ColumnEditDialog','FactorEditDialog'].some(name=>e.tid===wizard.root_tid+';'+name)):[];
@@ -747,7 +811,10 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
         // dialog's complete selected-field/option proof for keyboard selection.
         const groupingConcatPortal=wizard?.stage==='grouping'&&expressionEditors.length===1
           &&['cbxConcatSeparator','cbxConcatWrapper','fc;cbxConcatSort'].some(k=>portals[0]?.tid===wizard.root_tid+';FactorEditDialog;cntCheckboxes;fs;'+k+';boundlist')?expressionEditors[0].ref:undefined;
-        const root = groupingConcatPortal ?? (readTrees&&wizard?.stage==='table_tree'?portals[0]?.ref:undefined) ?? treeEditor ?? treeQuestion ?? ownedErrorToast?.ref ?? normPortal ?? normEditor ?? trainingRoot ?? samplingFactorEditors[0]?.ref ?? crossTableEditors[0]?.ref ?? missingValuesDialogs[0]?.ref ?? rolePortal ?? produceMenus[0]?.ref ?? replacementTypeMenus[0]?.ref ?? calculatorModeMenus[0]?.ref ?? unionMenus[0]?.ref ?? joinMenus[0]?.ref ?? filterDialogs[0]?.ref ?? previewRoot ?? dialogRoot[0]?.ref ?? outputEditors[0]?.ref ?? navigationRoot ?? processRoot ?? outputRoot ?? (portals.length===1 ? portals[0].ref : expressionEditors[0]?.ref ?? (wizard?.status === 'observed' ? wizard.root_ref : graphRoot));
+        const region = groupingConcatPortal ?? (readTrees&&wizard?.stage==='table_tree'?portals[0]?.ref:undefined) ?? treeEditor ?? treeQuestion ?? ownedErrorToast?.ref ?? normPortal ?? normEditor ?? trainingRoot ?? samplingFactorEditors[0]?.ref ?? crossTableEditors[0]?.ref ?? missingValuesDialogs[0]?.ref ?? rolePortal ?? produceMenus[0]?.ref ?? replacementTypeMenus[0]?.ref ?? calculatorModeMenus[0]?.ref ?? unionMenus[0]?.ref ?? joinMenus[0]?.ref ?? filterDialogs[0]?.ref ?? previewRoot ?? dialogRoot[0]?.ref ?? outputEditors[0]?.ref ?? navigationRoot ?? processRoot ?? outputRoot ?? (portals.length===1 ? portals[0].ref : expressionEditors[0]?.ref ?? (wizard?.status === 'observed' ? wizard.root_ref : graphRoot));
+        // The fixed guards name the wizard, its owner and its buttons with any region, also with its Close button alone.
+        const closeButton=wizard?.status==='observed'?(roots.output.ui?.elements??[]).find(e=>e.tid===wizard.root_tid+';btnClose')?.ref:undefined;
+        const root=tooLarge.has(region)?closeButton??region:region;
         if (observationNow() >= deadline) break;
         // Polling repaints the native process console. Read its cache before
         // issuing final UI refs/epoch, so those refs do not age across the
@@ -780,6 +847,13 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
           {timeout:readTimeout()});
         }
         if (result.status !== 'SUCCEEDED') {
+          if(releaseWizard&&closeButton&&root!==closeButton&&scanRefusal(result,'workspace.observe')) {
+            tooLarge.add(root);
+            resetPollSample();
+            await entry('node_observation_narrowed',{step,sample,internal_operation_id:id,condition,outcome:structuredClone(result)});
+            satisfied=false;confirmations=0;previousIdentity=undefined;
+            continue;
+          }
           // A wall-clock scan can expire under contention without producing
           // refs or effects. Rediscover within this same observation deadline;
           // work/element limits and uncertain gestures are never retried here.
@@ -818,6 +892,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
         if(readFilter){
           result.output.node_filter=await read(makeFilterContextCode(preparedNodeContext),{timeout:readTimeout()});
           if(result.output.node_filter.node_context&&JSON.stringify(canonical(result.output.node_filter.node_context))!==JSON.stringify(canonical(result.output.prepared_node_context)))throw Error('Native filter context changed during observation');
+          const control=controlVariableMapping(operation);if(control)nameFilterVariables(result.output,control);
         }
         if(readMissingValues){
           result.output.node_missing_values=await read(makeMissingValuesContextCode(preparedNodeContext),{timeout:readTimeout()});
@@ -888,11 +963,12 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
           // a usable snapshot or authorize a gesture.
           await entry('node_observation_context_refused', {step, sample, internal_operation_id:id,
             condition, reason:error.message, outcome:structuredClone(result)});
-          const dialogs=result.output.ui?.dialogs;
+          const dialogs=result.output.ui?.dialogs;let words='';
           if(error.message==='Node procedure is blocked by a mask or dialog'&&dialogs?.length
               &&!signal?.aborted&&observationNow()+MIN_OBSERVATION_READ_MS<deadline) {
             try {
               const snapshot=await read(makeBlockingWindowDiagnosticCode({refs:dialogs.map(d=>d.ref),origin:targetOrigin,build:targetBuild}),{timeout:readTimeout()});
+              words=windowWords(snapshot);
               await entry('node_blocking_window_native',{step,sample,internal_operation_id:id,condition,snapshot});
             } catch {
               await entry('node_blocking_window_native_unavailable',{step,sample,internal_operation_id:id,condition}).catch(()=>{});
@@ -913,9 +989,26 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
                 condition,dialog_ref:blocker.ref,reason:String(inspectionError?.message??inspectionError)}).catch(()=>{});
             }
           }
+          // The outcome of the last gesture is in the journal by now, and nothing here repeats that gesture.
+          if(error.message==='Node procedure is blocked by a mask or dialog'&&dialogs?.length===1&&dialogs[0].native_error===true
+              &&!signal?.aborted&&now()+MIN_OBSERVATION_READ_MS<operation.deadline) {
+            const asked=now();
+            const answered=await answerClientError(operation,{origin:targetOrigin,build:targetBuild,record:event=>entry(event.phase,{step,...event}),
+              run:code=>execute(code,{timeout:MIN_OBSERVATION_READ_MS})});
+            if(answered?.status==='closed') {
+              const stopped=releaseWizard||quietGraph?null:await clientErrorStop(result.output);
+              if(stopped)throw Error(clientErrorNote(answered)+' '+stopped);
+              if(!settleWizard&&!settleOutputPort)deadline=Math.min(operation.deadline,deadline+now()-asked);
+              resetPollSample();
+              satisfied=false;confirmations=0;previousIdentity=undefined;
+              continue;
+            }
+            if(answered)error.message=clientErrorNote(answered);
+          }
+          if(words){error.windowWords=words;error.message+='. Loginom shows '+words;}
           throw error;
         }
-        // Reporting a pre-process error grants no UI action, including dismiss.
+        // Reporting a failure without toast ownership grants no UI action, including dismiss.
         // Ordinary release may only wait for that exact notification to expire.
         if(reportedErrorToast&&result.output.ui.dialogs.length) {
           const portal=result.output.ui.dialogs[0];
@@ -1048,7 +1141,9 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
             assertContext(detail.output,true);
             const state=detail.output,dialog=state.ui.dialogs[0];
             if(state.ui.masks.length) {
-              const checks={toast_error_kind:dialog?.error_toast?.kind==='error',dialog_unique:state.ui.dialogs.length===1,
+              const toastFailures=dialog?.error_toast_diagnostic?.failed_conditions;
+              const checks={toast_error_kind:dialog?.error_toast?.kind==='error'
+                  ||toastFailures?.length===1&&toastFailures[0]==='message_bounded',dialog_unique:state.ui.dialogs.length===1,
                 toast_identity:dialog?.identity?.anchor_tid==='toast',dialog_ref:dialog?.ref===portal.ref,
                 browser_document:state.dom_epoch.document===launchEvidence.browser_document,
                 after_launch:now()>=launchEvidence.started_at,launch_wait_active:now()<operation.deadline,
@@ -1097,8 +1192,8 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
             const checks={new_execution_group:!!execution,failed_owned_child:!!child,toast_error_kind:toast?.kind==='error',
               // Loginom renders stack line breaks as <br>; textContent omits
               // those newlines, preserving every other character of the error.
-              toast_message_matches:!!child&&(toast?.message===child.error_details
-                ||toast?.message===child.error_details?.replace(/\r?\n/g,'')),toast_caption_matches:!!child&&toast?.caption===child.caption+':',
+              toast_message_matches:!!child&&!child.error_details_omitted&&(toast?.message?.trim()===child.error_details.trim()
+                ||toast?.message?.trim()===child.error_details.trim().replace(/\r?\n/g,'')),toast_caption_matches:!!child&&toast?.caption===child.caption+':',
               dialog_unique:state.ui.dialogs.length===1,dialog_ref:dialog?.ref===portal.ref,close_unique:closes.length===1,
               browser_document:state.dom_epoch.document===launchEvidence.browser_document,after_launch:now()>=launchEvidence.started_at,
               native_context:JSON.stringify(canonical(native.node_context))===JSON.stringify(canonical(state.prepared_node_context)),
@@ -1109,7 +1204,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
               const current=captureExecutionBaseline(native,launchEvidence.baseline.node);
               unchangedHistory=current.root_id===launchEvidence.baseline.root_id
                 &&JSON.stringify(canonical(current.roots))===JSON.stringify(canonical(launchEvidence.baseline.roots))
-                &&current.roots.every(root=>root.completed===true);
+                &&current.roots.every(root=>root.completed===true||root.terminal===true);
             } catch { /* Missing/ambiguous native history never enables the fallback. */ }
             const reportChecks={...Object.fromEntries(Object.entries(checks).filter(([key])=>
               !['new_execution_group','failed_owned_child','toast_message_matches','toast_caption_matches'].includes(key))),
@@ -1117,35 +1212,44 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
               toast_absent_before_launch:launchEvidence.toast_absent===true,
               launch_wait_active:now()<operation.deadline,
               exclusive_operation:operation.exclusiveNodeExecution?.()===true};
+            const mayCloseToast=Object.values(checks).every(Boolean),mayReportToast=Object.values(reportChecks).every(Boolean);
+            let nativeFailure;
+            if(!mayCloseToast&&checks.native_context&&execution&&(child?.error_details_omitted===true
+              ||native.processes.some(process=>process.record_id===execution.group_record_id&&process.error_details_omitted===true))) {
+              try {nativeFailure=child?failedExecutionChildError(execution,child,channel.nativeErrorText)
+                :verifyFailedExecution(execution,native,channel.nativeErrorText).error;}
+              catch(error) {nativeProofError={stage:child?'format_failed_execution_child':'verify_failed_execution',condition:String(error.message)};}
+            }
             if(settlingErrorToast&&(dialog?.ref!==settlingErrorToast.ref
               ||JSON.stringify(toast)!==JSON.stringify(settlingErrorToast.error_toast)
               ||state.ui.masks.some(m=>!settlingErrorToast.masks.some(old=>m.ref===old.ref
                 &&m.graph_loading_owner_ref===old.graph_loading_owner_ref))))
               throw Error('Owned execution error toast settlement context changed');
-            if(Object.values(reportChecks).every(Boolean)&&!settleReportedErrorToast) {
-              const failure={code:'NODE_EXECUTION_FAILED',message:('Loginom сообщил после запуска: '+toast.message).slice(0,1000),
-                native:{source:'loginom_post_launch_error_toast',attribution:'own_action_wait',message:toast.message,
-                  node:structuredClone(launchEvidence.baseline.node),launch_operation_id:launchEvidence.operation_id}};
+            const toastFailure=owned=>{
+              const message=channel.nativeErrorText(toast.message);
+              return {code:'NODE_EXECUTION_FAILED',message:owned?message:('Loginom сообщил после запуска: '+message).slice(0,1000).trimEnd(),
+                native:{source:owned?'loginom_error_toast':'loginom_post_launch_error_toast',message,
+                  node:structuredClone(launchEvidence.baseline.node),launch_operation_id:launchEvidence.operation_id,
+                  ...(owned?{execution_id:execution.execution_id,
+                    process_id:child.process_id,process_record_id:child.record_id}:{attribution:'own_action_wait'})}};
+            };
+            if(nativeFailure||mayReportToast&&!settleReportedErrorToast) {
+              const failure=nativeFailure??toastFailure(false);
               const saved=await entry('node_execution_error_toast_observed',{step,sample,internal_operation_id:id,
-                launch:structuredClone(launchEvidence),checks:reportChecks,failure,native_processes:native,outcome:structuredClone(detail)});
+                launch:structuredClone(launchEvidence),checks:nativeFailure?checks:reportChecks,failure,native_processes:native,outcome:structuredClone(detail)});
               if(JSON.stringify(saved?.failure)!==JSON.stringify(failure)||!saved?.outcome?.output)throw Error('Native error toast was not durably acknowledged');
               reportedErrorToast=structuredClone(dialog);launchEvidence=undefined;snapshot=null;evidenceSnapshot=null;
               if(releaseWizard){satisfied=false;confirmations=0;previousIdentity=undefined;continue;}
               throw Object.assign(Error(failure.message),{nodeExecutionFailure:failure});
             }
-            if(Object.values(checks).some(ok=>!ok))await entry('node_observation_context_refused',{step,sample,internal_operation_id:id,condition,
+            if(!mayCloseToast)await entry('node_observation_context_refused',{step,sample,internal_operation_id:id,condition,
               stage:'error_toast_owner',reason:'Owned execution error toast ownership refused',checks,
               failed_conditions:Object.keys(checks).filter(k=>!checks[k]),report_checks:reportChecks,
               report_failed_conditions:Object.keys(reportChecks).filter(k=>!reportChecks[k]),native_proof_error:nativeProofError??null,
               launch:structuredClone(launchEvidence),native_processes:structuredClone(native),
               execution:structuredClone(execution??null),child:structuredClone(child??null),outcome:structuredClone(detail),initial_outcome:structuredClone(result)});
-            if(Object.values(checks).every(Boolean)||settleReportedErrorToast&&Object.values(reportChecks).every(Boolean)) {
-              const failure=Object.values(checks).every(Boolean)?{code:'NODE_EXECUTION_FAILED',message:toast.message,native:{source:'loginom_error_toast',
-                node:structuredClone(launchEvidence.baseline.node),launch_operation_id:launchEvidence.operation_id,
-                execution_id:execution.execution_id,process_id:child.process_id,process_record_id:child.record_id}}
-                :{code:"NODE_EXECUTION_FAILED",message:("Loginom сообщил после запуска: "+toast.message).slice(0,1000),
-                  native:{source:"loginom_post_launch_error_toast",attribution:"own_action_wait",message:toast.message,
-                    node:structuredClone(launchEvidence.baseline.node),launch_operation_id:launchEvidence.operation_id}};
+            if(mayCloseToast||settleReportedErrorToast&&mayReportToast) {
+              const failure=toastFailure(mayCloseToast);
               const saved=await entry('node_execution_error_toast_observed',{step,sample,internal_operation_id:id,
                 launch:structuredClone(launchEvidence),failure,native_processes:native,outcome:structuredClone(detail)});
               if(JSON.stringify(saved?.failure)!==JSON.stringify(failure)||!saved?.outcome?.output)throw Error('Native error toast was not durably acknowledged');
@@ -1166,19 +1270,25 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
             }
           }
         }
+        const consoleGrids=state=>state.ui.elements.filter(e=>e.tid==='ConsoleForm;ProgressForm;trpProgress;grd;tbl'
+          ||e.tid==='MF;ConsoleForm;ProgressForm;trpProgress;grd;tbl');
         if(settleProcessConsole&&(settleProcessConsole.quiet||settlingConsole||result.output.prepared_node_context?.locked===true||result.output.ui.masks.length
-          &&result.output.ui.elements.some(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnProgress'))){
+          &&(result.output.ui.elements.some(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnProgress')||consoleGrids(result.output).length===1))){
           const state=result.output,buttons=state.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnProgress');
+          // The console this launch pinned hides the toolbar button from its scope.
+          // Its unique grid then stands for the console; every other guard stays.
+          const pinned=buttons.length===0&&consoleGrids(state).length===1;
           const checks={
             node_surface:state.prepared_node_context?.surface==='graph',
             node_lock:typeof state.prepared_node_context?.locked==='boolean',
             dialogs_absent:state.ui.dialogs.length===0,
             wizard_absent:state.wizard?.status==='absent',
-            progress_unique:buttons.length===1,
-            progress_ref:buttons.length===1&&buttons[0].ref===settleProcessConsole.ref,
-            progress_enabled:buttons.length===1&&buttons[0].enabled===true,
-            progress_click:buttons.length===1&&buttons[0].allowed_actions.includes('click'),
-            progress_signature:buttons.length===1&&JSON.stringify(canonical(buttons[0].signature))===JSON.stringify(canonical(settleProcessConsole.signature)),
+            ...(pinned?{console_unique:true}:{
+              progress_unique:buttons.length===1,
+              progress_ref:buttons.length===1&&buttons[0].ref===settleProcessConsole.ref,
+              progress_enabled:buttons.length===1&&buttons[0].enabled===true,
+              progress_click:buttons.length===1&&buttons[0].allowed_actions.includes('click'),
+              progress_signature:buttons.length===1&&JSON.stringify(canonical(buttons[0].signature))===JSON.stringify(canonical(settleProcessConsole.signature))}),
             masks_owned:state.ui.masks.every(m=>m.kind==='busy'&&!m.dialog_ref
               &&m.target_tid===preparedNodeContext.workflow_ref.prefix+';ModelForm')
           };
@@ -1265,7 +1375,9 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
           elapsed_ms:observationNow()-started,effect_possible:false});
         lastUnjournaledPollSample = undefined;
         if(timedOut?.condition!==condition||timedOut.effect_possible!==false)throw Error('Observation timeout was not durably acknowledged');
-        throw new NodeReadinessTimeout(condition);
+        // The page may be there and refused by its reader: the last sample says why.
+        throw new NodeReadinessTimeout(condition,Object.entries(result?.output??{}).filter(([key,value])=>key.startsWith('node_')
+          &&value?.verified===false&&typeof value.reason==='string').map(([key,value])=>key+' ('+value.reason.slice(0,120)+')').join(', '));
       }
       const persisted = await acknowledge('node_observation_completed', { step, internal_operation_id: id,
         ...pollAttemptDetails(),
@@ -1327,33 +1439,56 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
         throw error;
       }
       const mappingConflict=snapshotWizardConfirmation&&boundInputMappingConflict(snapshot,snapshotWizardConfirmation);
+      const nativeError=snapshotWizardConfirmation&&(boundNativeError(snapshot,snapshotWizardConfirmation)||boundOpeningNotice(snapshot,snapshotWizardConfirmation));
       const cancelOpening=snapshotWizardConfirmation?.release_opening;
-      if(snapshotWizardConfirmation && (action.verb!==(mappingConflict||cancelOpening?'click':snapshotWizardConfirmation.kind==='close'?'confirm_wizard_close':'confirm_wizard_deactivation')
-        || !(snapshotWizardConfirmation.kind==='close'&&!mappingConflict
+      if(snapshotWizardConfirmation && (action.verb!==(mappingConflict||nativeError||cancelOpening?'click':snapshotWizardConfirmation.kind==='close'?'confirm_wizard_close':'confirm_wizard_deactivation')
+        || !(snapshotWizardConfirmation.kind==='close'&&!mappingConflict&&!nativeError
           ? /^msgbox(?:-1)?;tlb;yes$/.test(snapshot.ui.elements.find(e=>e.ref===action.ref)?.tid??'')
-          : snapshot.ui.elements.find(e=>e.ref===action.ref)?.tid===(mappingConflict||cancelOpening?'msgbox;tlb;cancel':'msgbox;tlb;yes'))))throw Error('Only the bound wizard confirmation can answer this question');
+          : snapshot.ui.elements.find(e=>e.ref===action.ref&&e.signature?.dialog_ref===snapshot.ui.dialogs[0]?.ref)?.tid?.replace(/^msgbox-\d+;/,'msgbox;')===(nativeError?'msgbox;tlb;ok':mappingConflict||cancelOpening?'msgbox;tlb;cancel':'msgbox;tlb;yes'))))throw Error('Only the bound wizard confirmation can answer this question');
       const step = nextStep(), id = operation.id + ':n' + step;
       const before = snapshot;
-      const launchStartedAt=now();
+      const launchStartedAt=now(),priorPreflight=operation.nodeApply?.target_preflight_effect_possible;
+      // The node is calculated from this gesture on; its process is identified later, for a long run much later. Until its end is
+      // confirmed the run is kept with the channel that launched it: a later stop works through that channel, whether or not the step
+      // still waits and whatever its driver releases itself. A reply that was lost or proves nothing does not undo the gesture;
+      // made: the receipt says that it took place.
+      const keepLaunch=receipt=>{
+        if(!preparedNodeContext||!['execute_graph_node','execute_wizard'].includes(action.verb))return;
+        rememberConsoleControl(before);launchIssued=true;
+        const run=operation.nodeApply;if(!run)return;
+        const own=['document_id','workflow_id','node_id'].every(k=>run.node?.[k]===preparedNodeContext.node[k]);
+        operation.launchedRun={channel,node:structuredClone(preparedNodeContext.node),started_at:new Date(launchStartedAt).toISOString(),
+          ...(own?{}:{source:true,prior:priorPreflight}),...(receipt?{made:launchMade(receipt)}:{unanswered:id})};
+        if(own&&['finish','materialization_start'].includes(run.pending?.phase)&&run.execution?.status==='not_requested')
+          run.execution={status:'pending',execution_id:null,started_at:operation.launchedRun.started_at};
+        if(!own)onLaunch?.(operation.launchedRun);
+      };
       snapshot = null;
       const signature = digest([id, action, evidenceSnapshot,...(processControl?[processControl]:[]),
         ...(preserveJoinMapping?[{preserve_join_mapping:true}]:[]),...(variablesUnionInputChange?[{variables_union_input_change:true}]:[])]);
       const processCode=processControl?makeNodeProcessControlCode(preparedNodeContext,before,action,processControl,
         {operation_id:id,deadline:operation.deadline,origin:targetOrigin,build:targetBuild}):null;
       // This write must be durable before the browser receives the mutation.
-      const persisted = await entry('node_step_prepared', { step, internal_operation_id: id,
+      const prepared = { step, internal_operation_id: id,
         action: structuredClone(action), observation_sha256: digest(evidenceSnapshot), signature,
         ...(processControl?{process_control:structuredClone(processControl)}:{}),
-        ...(preserveJoinMapping?{preserve_join_mapping:true}:{}),...(variablesUnionInputChange?{variables_union_input_change:true}:{}) });
+        ...(preserveJoinMapping?{preserve_join_mapping:true}:{}),...(variablesUnionInputChange?{variables_union_input_change:true}:{}) };
+      const persisted = await entry('node_step_prepared', prepared);
       evidenceSnapshot = null;
-      if (!persisted || JSON.stringify(persisted.action) !== JSON.stringify(action)
-        || persisted.signature !== signature||processControl&&JSON.stringify(persisted.process_control)!==JSON.stringify(processControl)
+      // The journal masks key-like text, such as a formula with `MonthKey = 1`; the signature binds the original action.
+      const expected = persisted && journalCopy(prepared, persisted);
+      if (!persisted || JSON.stringify(persisted.action) !== JSON.stringify(expected.action)
+        || persisted.signature !== signature||processControl&&JSON.stringify(persisted.process_control)!==JSON.stringify(expected.process_control)
         ||preserveJoinMapping&&persisted.preserve_join_mapping!==true||variablesUnionInputChange&&persisted.variables_union_input_change!==true) throw new Error('Prepared step was not durably preserved after redaction');
       lastPreparedStep = structuredClone(persisted);
       preparedSteps.push({ step: persisted.step, internal_operation_id: persisted.internal_operation_id, signature: persisted.signature, verb: action.verb });
       if (preparedSteps.length > 512) { preparedSteps.shift(); preparedStepsTrimmed = true; }
       signal?.throwIfAborted();
       if (now() >= operation.deadline) throw new Error('Node procedure deadline elapsed before mutation');
+      // To select a node or to move the view changes nothing in the scenario. Everything else might, and a lost reply leaves the mark.
+      const changedBefore=operation.nodeChangePossible===true;
+      if(!['scroll','scroll_horizontal'].includes(action.verb)
+        &&!(action.verb==='click'&&['body','label'].includes(before.ui.elements.find(e=>e.ref===action.ref)?.graph_node?.part)))operation.nodeChangePossible=true;
       // A dispatched visualizers opening replaces the graph asynchronously,
       // just like a wizard opening. Settle it once within the original budget.
       const openingWait=preparedNodeContext&&['open_wizard','begin_wizard','confirm_wizard_deactivation','wizard_step','open_node_views'].includes(action.verb)
@@ -1362,6 +1497,9 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
         ||['finish_wizard','execute_wizard','apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(action.verb))
         ?Math.max(1,Math.floor(operation.deadline-now())):null;
       const code = processCode??makeWorkspaceUiCode({ mode: 'act', operation_id: id, action,
+        ...(executionBaseline&&preparedNodeContext&&['execute_graph_node','execute_wizard'].includes(action.verb)&&{
+          schema_launch:{rootId:executionBaseline.root_id,previousIds:executionBaseline.roots.map(process=>process.process_id)},
+        }),
         ...(openingWait||settlementWait?{deadline:operation.deadline}:{}),
         ...(action.verb==='execute_graph_node'?{deadline_at:operation.deadline}:{}),
         ...(preserveJoinMapping?{preserve_join_mapping:true}:{}),...(variablesUnionInputChange?{variables_union_input_change:true}:{}),
@@ -1370,7 +1508,6 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
         ...boundOptions,
         ...(ownedErrorToast?{node_error_toast_observation:true}:{}),
         snapshot: before, expected_origin: targetOrigin, expected_build: targetBuild });
-      const previousReceipt = receiptOwner.lastReceipt;
       const wrapped = wrapMutation(before.node_mapping_editor?`async page=>{
         const current=await (${makeNodeMappingContextCode(preparedNodeContext,before.node_mapping_editor)})(page);
         const {rendered_indices,...definition}=current;
@@ -1382,28 +1519,35 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
       }`:code, { id, signature, action_key: 'ui.act' });
       let result;
       if(variablesUnionInputChange)operation.variablesUnionInputChangeDispatched=true;
+      const inputClose=before.wizard?.stage==='input_mapping'&&before.prepared_node_context?.input_port?.direction==='input'
+        &&action.verb==='click'&&before.ui.elements.some(e=>e.ref===action.ref&&e.tid===before.wizard.root_tid+';btnClose');
       try { result = await execute(wrapped, { timeout: settlementWait?settlementWait+5000:openingWait?openingWait+5000:35000,
+        ...(inputClose?{inputCloseOperationId:id}:{}),
         ...(action.verb==='fill'&&before.wizard?.stage==='row_filter'?{fillOperationId:id}:{}) }); }
       catch (error) {
-        if (error instanceof RecoveryDispatchExpired) {
-          receiptOwner.lastReceipt = previousReceipt;
-          throw error;
-        }
         operation.transportUncertain = true;
         operation.cleanupConfirmed = false;
+        keepLaunch();
         throw error;
       }
       if (result.operation_id !== id || result.action_key !== 'ui.act') {
         operation.transportUncertain = true;
         operation.cleanupConfirmed = false;
+        keepLaunch();
         await entry('node_step_completed', { step, internal_operation_id: id, outcome: structuredClone(result) });
         throw new Error('Node procedure receipt identity differs; inspect the original browser receipt');
       }
       operation.cleanupConfirmed = result.cleanup_complete === true;
+      if(result.effect_possible===false&&result.cleanup_complete===true)operation.nodeChangePossible=changedBefore;
       operation.nodeEffectPossible ||= result.effect_possible === true;
+      if(!launchDenied(result))keepLaunch(result);
+      if(result.effect_possible===true
+        &&['confirm_wizard_deactivation','finish_wizard','execute_wizard','deactivate_graph_node','execute_graph_node'].includes(action.verb))
+        noteTargetPreflightEffect();
+      if(result.effect_possible===true&&['finish_wizard','execute_wizard'].includes(action.verb))operation.wizardCommitted=true;
       const completed=await entry('node_step_completed', { step, internal_operation_id: id, outcome: structuredClone(result) });
       if (result.status !== 'SUCCEEDED' || !operation.cleanupConfirmed) {
-        throw new NodeProcedureStepError(result);
+        throw Object.assign(new NodeProcedureStepError(result),{verb:action.verb});
       }
       if(action.verb==='set_wizard_fields'){
         if(completed?.outcome?.operation_id!==id||!completed.outcome.output
@@ -1420,7 +1564,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
       const trainingLaunch=action.verb==='click'&&trainCommands.length===1&&trainCommands[0].ref===action.ref;
       if(preparedNodeContext&&(['execute_graph_node','execute_wizard'].includes(action.verb)||trainingLaunch)){
         rememberConsoleControl(before);
-        launchConfirmed=true;
+        launchIssued=true;
         launchEvidence=executionBaseline?{baseline:structuredClone(executionBaseline),browser_document:before.dom_epoch.document,
           operation_id:id,started_at:launchStartedAt,toast_absent:before.ui.dialogs.length===0}:undefined;
       }
@@ -1431,15 +1575,20 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
     // input never contains a resolver or a recipe. Only a durably recorded,
     // strictly pre-gesture epoch/scan refusal, owned busy mask or proved body replacement
     // permits a new local attempt with unchanged identity and intent.
-    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, refreshWizardBusy, refreshGraphBusy, processControl, settleProcessConsole, preserveJoinMapping=false, variablesUnionInputChange=false }) {
+    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, processControl, settleProcessConsole, launchedProcessGesture=false, consoleMenuGesture=false, preserveJoinMapping=false, variablesUnionInputChange=false, reached }) {
       if (typeof resolve !== 'function' || typeof identity !== 'function') {
         throw new Error('A bound action resolver and domain identity are required');
       }
-      let binding, intent, bodyRefreshes = 0, launchGeometryRefreshed = false;
-      const quietConsole=settleProcessConsole&&launchConfirmed;
+      let binding, intent, bodyRefreshes = 0, launchGeometryRefreshed = false, covered, coveredLooks = 0;
+      const quietConsole=settleProcessConsole&&launchIssued;
+      // Only the driver's own console-row gestures of the launched prepared node opt in.
+      const processGesture=launchedProcessGesture===true&&launchIssued&&!!preparedNodeContext;
+      // D60: before the launch, the node's own console menu gestures (grid right click, filter click or Escape)
+      // get the same quiet-console refresh; only a refusal before the gesture is ever refreshed.
+      const menuGesture=consoleMenuGesture===true&&!launchIssued&&!!preparedNodeContext;
       const initialPage=initialObservation?.wizard?.import_columns?.page;
       const initialOutputPage=initialObservation?.wizard?.output_columns?.page;
-      for (let attempt = 0; quietConsole || attempt < 3; attempt++) {
+      for (let attempt = 0; quietConsole || attempt < (processGesture||menuGesture ? 8 : 3) + coveredLooks; attempt++) {
         let observed;
         if (!attempt && initialObservation !== undefined) {
           checkBudget();
@@ -1447,7 +1596,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
             throw new Error('Initial bound observation is no longer current or ready');
           }
           observed=structuredClone(snapshot);
-        } else observed = await channel.observe({ condition, ready, confirmIdentity, timeoutMs,
+        } else observed = await channel.observe({ condition, ready:covered?s=>ready(s)&&covered.free(s):ready, confirmIdentity, timeoutMs,
           ...(initialPage?{importColumnPage:{offset:initialPage.offset,limit:initialPage.limit}}:{}),
           ...(initialOutputPage?{outputColumnPage:{offset:initialOutputPage.offset,limit:initialOutputPage.limit}}:{}),
           tablePage:initialObservation?.node_table_request,
@@ -1493,12 +1642,16 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
           readPreview:initialObservation?.node_preview_schema!==undefined,
           readProcessControls:initialObservation?.node_process_controls_read===true,
           readProcesses:initialObservation?.node_processes!==undefined,readOutputs:initialObservation?.node_outputs!==undefined,tableDialog:initialObservation?.node_table_dialog,
-          tableFormatPage:initialObservation?.table_settings?.format?.page?{offset:initialObservation.table_settings.format.page.offset,limit:initialObservation.table_settings.format.page.limit}:undefined });
+          tableFormatPage:initialObservation?.table_settings?.format?.page?{offset:initialObservation.table_settings.format.page.offset,limit:initialObservation.table_settings.format.page.limit}:undefined })
+          .catch(later=>{throw covered&&!signal?.aborted&&!later.nodeExecutionFailure?covered.error:later;});
+        covered=null;
         if(settleProcessConsole&&(observed.prepared_node_context?.surface!=='graph'
           ||observed.prepared_node_context?.verified!==true||typeof observed.prepared_node_context.locked!=='boolean'))
           throw Error('Running node console owner is unknown');
         // Only the driver's succeeded launch opts in. Poll before a console
         // gesture; keep the original deadline and every later epoch guard.
+        // The node stays locked until its run ends, on a page that has long been still (live 28.12: five minutes). A
+        // request to stop that run does not wait for its end; the two equal epochs and the guards of the click stay.
         if(settleProcessConsole&&(quietConsole||observed.prepared_node_context.locked===true)){
           const originalIdentity=digest(canonical(identity(observed)));
           const originalAction=resolve(observed),button=observed.ui.elements.find(e=>e.ref===originalAction.ref);
@@ -1508,7 +1661,7 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
           observed=await channel.observe({condition:'launched own node stops repainting its console control',readProcessControls:true,
             settleProcessConsole:{...settleProcessConsole,...(quietConsole?{quiet:true}:{})},
             ...(quietConsole?{confirmIdentity:s=>s.dom_epoch}:{}),
-            ready:s=>s.prepared_node_context?.locked===false&&(!quietConsole||typeof s.dom_epoch?.document==='string'
+            ready:s=>(s.prepared_node_context?.locked===false||quietConsole&&operation.stopSignal?.aborted===true)&&(!quietConsole||typeof s.dom_epoch?.document==='string'
               &&Number.isFinite(s.dom_epoch.revision))&&ready(s)});
           const freshAction=resolve(observed);
           if(digest(canonical(identity(observed)))!==originalIdentity||freshAction.verb!==originalAction.verb
@@ -1528,22 +1681,73 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
           throw new Error('Node procedure recovery target or intent changed');
         }
         binding = nextBinding; intent = nextIntent;
-        try { return await channel.act(action,processControl,{preserveJoinMapping,variablesUnionInputChange}); }
+        try { return await channel.act(withinVisibleRows(observed,action),processControl,{preserveJoinMapping,variablesUnionInputChange}); }
         catch (error) {
           const r = error instanceof NodeProcedureStepError ? error.receipt : null;
-          if (launchGeometryRefreshed || r?.status !== 'NOT_APPLIED'
+          // D61: Loginom drops the lock of the finished launched node while the observation after the
+          // console reveal scroll runs. The scroll has no domain effect and is already applied, so this
+          // exact lock-only release (true to false, same node, one mismatch) completes the step without
+          // a replay; the caller re-observes. Any other change keeps the AMBIGUOUS refusal.
+          const lockReleased=processGesture&&action.verb==='scroll'&&observed.node_processes?.verified===true
+            &&r?.status==='AMBIGUOUS'&&r.action_key==='ui.act'&&r.phase==='observing'&&r.effect_possible===true&&r.cleanup_complete===true
+            &&r.error?.code==='PREPARED_NODE_CONTEXT_CHANGED'&&Array.isArray(r.trace)
+            &&r.trace.filter(e=>e.event==='ui_gesture_applied').length===1
+            &&r.trace.filter(e=>e.event==='prepared_node_surface_mismatch').length===1
+            &&!r.trace.some(e=>e.event==='prepared_node_context_changed_before_gesture')
+            &&(()=>{
+              const m=r.trace.find(e=>e.event==='prepared_node_surface_mismatch'),b=m.before,a=m.after,o=observed.prepared_node_context;
+              return b?.verified===true&&a?.verified===true&&b.surface==='graph'&&a.surface==='graph'&&b.locked===true&&a.locked===false
+                &&b.document_id===preparedNodeContext.document_id&&b.workflow_id===preparedNodeContext.workflow_ref?.workflow_id
+                &&b.node_id===preparedNodeContext.node.node_id
+                &&JSON.stringify(canonical(b))===JSON.stringify(canonical(o))
+                &&JSON.stringify(canonical({...b,locked:false}))===JSON.stringify(canonical(a));
+            })();
+          if(lockReleased){
+            const m=r.trace.find(e=>e.event==='prepared_node_surface_mismatch');
+            const event=await entry('node_step_lock_release_accepted',{step:operation.nodeStepSequence,internal_operation_id:r.operation_id,
+              condition,binding_sha256:binding,intent_sha256:intent,effect_possible:true,reason:'launched_process_scroll_lock_released',
+              before:structuredClone(m.before),after:structuredClone(m.after)});
+            if(event?.internal_operation_id!==r.operation_id||event.binding_sha256!==binding||event.intent_sha256!==intent)
+              throw new Error('Lock release acceptance was not durably preserved');
+            return structuredClone(r);
+          }
+          // The control had no free point at the moment of the act, so nothing was done. The hint of a port, a loading mask or a
+          // toolbar being redrawn passes by itself: look until this same control is free, then act once more. What lies past
+          // the window does not come by waiting.
+          const controls=(s,a)=>[a.ref,a.source_ref,a.target_ref,...(a.fields??[]).map(f=>f.ref)].filter(Boolean).map(ref=>s.ui.elements.find(e=>e.ref===ref));
+          const name=e=>e?digest(canonical([e.tid,e.identity,e.kind,e.role,e.label,e.graph_execution?.node_id,e.graph_execution?.mode,e.signature?.native_graph])):null;
+          const own=controls(observed,action).map(name),away=r?.output?.ui?.elements?.some(e=>own.includes(name(e))
+            &&(e.interaction?.state==='outside_viewport'||e.interaction?.beyond_diagram===true&&!r.output.ui.masks?.length));
+          const stale=r?.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_STALE';
+          // Only an opting-in source selector can prove a replaced native body.
+          // This remains a new observation and bound attempt, never a raw retry.
+          const bodyRefusal=stale&&bodyRefreshes===0&&typeof refreshReplacedBody==='function'
+            &&refreshReplacedBody({receipt:r,observation:observed,action})===true;
+          const launchGeometryRefusal=stale&&action.verb==='execute_graph_node'&&r.error.message==='Observed control geometry changed';
+          // Loginom redrew the control before the act: the same look finds it again, once and with the same proof as a covered one.
+          // A new element under the old name may be another node's, so only the known native object behind it proves that it is the same.
+          const native=controls(observed,action).every(e=>e?.signature?.native_graph?.identity?.length>0&&typeof e.signature.native_graph.node_id==='string');
+          const redrawn=stale&&native&&!bodyRefusal&&!bodyRefreshes&&!launchGeometryRefusal&&!launchGeometryRefreshed;
+          const coveredRefusal=(redrawn||r?.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_OBSCURED')&&!coveredLooks&&own.length>0&&!own.includes(null)&&!away;
+          if (launchGeometryRefreshed&&!coveredRefusal || r?.status !== 'NOT_APPLIED'
             || r.effect_possible !== false || r.cleanup_complete !== true
             || r.trace?.some(e => ['ui_preconditions_verified','ui_gesture_applied'].includes(e.event))
             || !Array.isArray(r.trace)) throw error;
+          // What the gesture was for is already on the page, so there is nothing left to press.
+          if(r.output?.ui&&reached?.(r.output)===true)return structuredClone(r);
           const epochRefusal=r.phase==='preconditions'&&r.error?.code==='UI_EPOCH_CHANGED'
             ||r.phase==='observing'&&r.error?.code==='UI_ROOT_STALE';
           const consoleEpochRefusal=quietConsole&&epochRefusal&&r.error?.code==='UI_EPOCH_CHANGED';
-          if(attempt>=2&&!consoleEpochRefusal)throw error;
+          // The console repaints for a while after launch; each refresh waits for two equal epoch samples
+          // (the caller's confirmIdentity), so eight bound attempts cover at least 2.4 s of quiet polling.
+          const processEpochRefusal=processGesture&&['scroll','right_click'].includes(action.verb)&&observed.node_processes?.verified===true
+            &&r.phase==='preconditions'&&r.error?.code==='UI_EPOCH_CHANGED';
+          const menuEpochRefusal=menuGesture&&['right_click','press','click'].includes(action.verb)
+            &&r.phase==='preconditions'&&r.error?.code==='UI_EPOCH_CHANGED';
+          if(attempt>=(processEpochRefusal||menuEpochRefusal?7:2)+coveredLooks&&!consoleEpochRefusal&&!coveredRefusal)throw error;
           const scanRefusal=timeScanRefusal(r,'ui.act');
           const graphRefusal=action.verb==='execute_graph_node'&&r.phase==='preconditions'
             &&r.error?.code==='GRAPH_EXECUTION_CONTEXT_CHANGED';
-          const launchGeometryRefusal=action.verb==='execute_graph_node'&&r.phase==='preconditions'
-            &&r.error?.code==='UI_REFERENCE_STALE'&&r.error.message==='Observed control geometry changed';
           const nodeChanges=r.trace.filter(e=>['prepared_node_context_changed_before_gesture','prepared_node_surface_mismatch'].includes(e.event));
           const before=nodeChanges[0]?.before,after=nodeChanges[0]?.after;
           // The strict pre-gesture guard did not dispatch. Only a lock-only
@@ -1552,41 +1756,21 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
           const progressReadRefusal=r.phase==='observing'&&action.verb==='click'
             &&observed.ui.elements.find(e=>e.ref===action.ref)?.tid==='MF;cntMain;tlbMainToolbar;btnProgress'
             &&nodeChanges[0]?.event==='prepared_node_surface_mismatch';
-          const nodeLockRefusal=!!preparedNodeContext&&(progressReadRefusal
+          const processLockRefusal=processGesture&&action.verb==='right_click'&&observed.node_processes?.verified===true
+            &&r.phase==='observing'&&nodeChanges[0]?.event==='prepared_node_surface_mismatch';
+          const nodeLockRefusal=!!preparedNodeContext&&(progressReadRefusal||processLockRefusal
             ||r.phase==='preconditions'&&nodeChanges[0]?.event==='prepared_node_context_changed_before_gesture')
             &&r.error?.code==='PREPARED_NODE_CONTEXT_CHANGED'&&nodeChanges.length===1
             &&before?.verified===true&&after?.verified===true&&before.surface==='graph'&&after.surface==='graph'
             &&typeof before.locked==='boolean'&&typeof after.locked==='boolean'&&before.locked!==after.locked
             &&JSON.stringify(canonical({...before,locked:false}))===JSON.stringify(canonical({...after,locked:false}))
             &&JSON.stringify(canonical({...before,locked:false}))===JSON.stringify(canonical({...observed.prepared_node_context,locked:false}));
-          // Only an opting-in source selector can prove a replaced native body.
-          // This remains a new observation and bound attempt, never a raw retry.
-          const bodyRefusal=r.phase==='preconditions'&&['UI_REFERENCE_STALE','UI_REFERENCE_OBSCURED'].includes(r.error?.code)
-            &&bodyRefreshes===0&&typeof refreshReplacedBody==='function'
-            &&refreshReplacedBody({receipt:r,observation:observed,action})===true;
-          const graphBusyRefusal=r.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_OBSCURED'
-            &&typeof refreshGraphBusy==='function'&&refreshGraphBusy({receipt:r,observation:observed,action})===true;
-          const wizard=observed.wizard,masked=r.output,control=observed.ui.elements.find(e=>e.ref===action.ref);
-          const covered=masked?.ui?.elements?.filter(e=>e.tid===control?.tid);
-          // An opting-in picker may wait for its own late loading mask only
-          // after a matched no-effect refusal. A new read must clear every
-          // blocker and rebind the same owner/field before another guarded act.
-          const busyRefusal=refreshWizardBusy===true&&!!preparedNodeContext&&action.verb==='click'
-            &&r.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_OBSCURED'
-            &&wizard?.status==='observed'&&masked?.wizard?.status==='observed'
-            &&['root_ref','root_tid','stage'].every(k=>wizard[k]&&wizard[k]===masked.wizard[k])
-            &&[observed,masked].every(s=>s.prepared_node_context?.surface==='wizard'&&s.prepared_node_context.tid===wizard.root_tid)
-            &&control?.wizard_combo?.kind==='picker'&&control.wizard_combo.field?.root_ref===wizard.root_ref
-            &&covered?.length===1&&covered[0].wizard_combo?.kind==='picker'
-            &&covered[0].wizard_combo.field?.root_ref===wizard.root_ref
-            &&covered[0].wizard_combo.field.name===control.wizard_combo.field.name
-            &&covered[0].interaction?.state==='point_not_observed'
-            &&covered[0].interaction.covering?.length===1&&covered[0].interaction.covering[0].tid===wizard.root_tid
-            &&masked.ui.dialogs?.length===0&&masked.ui.masks?.length===1
-            &&masked.ui.masks[0].kind==='busy'&&masked.ui.masks[0].ref===wizard.root_ref
-            &&masked.ui.masks[0].target_tid===wizard.root_tid&&masked.ui.masks[0].dialog_ref===null;
-          if(busyRefusal)assertContext(masked,true);
-          if(!epochRefusal&&!bodyRefusal&&!scanRefusal&&!graphRefusal&&!launchGeometryRefusal&&!nodeLockRefusal&&!busyRefusal&&!graphBusyRefusal)throw error;
+          if(!epochRefusal&&!bodyRefusal&&!scanRefusal&&!graphRefusal&&!launchGeometryRefusal&&!nodeLockRefusal&&!coveredRefusal)throw error;
+          if(coveredRefusal){
+            coveredLooks++;
+            covered={error,free:s=>{let next;try{next=resolve(s);}catch{return false;}
+              const now=controls(s,next);return next.verb===action.verb&&!now.includes(undefined)&&JSON.stringify(now.map(name))===JSON.stringify(own)&&now.every(e=>e.interaction?.state==='point_observed');}};
+          }
           if(bodyRefusal)bodyRefreshes++;
           launchGeometryRefreshed=launchGeometryRefusal;
           const event = await entry('node_step_refresh_authorized', {
@@ -1600,8 +1784,10 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
             ...(graphRefusal?{reason:'graph_execution_context_changed'}:{}),
             ...(launchGeometryRefusal?{reason:'graph_execution_geometry_changed'}:{}),
             ...(nodeLockRefusal?{reason:'prepared_node_lock_changed',before:structuredClone(before),after:structuredClone(after)}:{}),
-            ...(busyRefusal?{reason:'owned_wizard_busy_mask'}:{}),
-            ...(graphBusyRefusal?{reason:'owned_graph_busy_mask'}:{}),
+            ...(processEpochRefusal?{reason:'launched_process_epoch_changed'}:{}),
+            ...(menuEpochRefusal?{reason:'process_console_menu_epoch_changed'}:{}),
+            ...(processLockRefusal?{reason:'launched_process_lock_changed'}:{}),
+            ...(coveredRefusal?{reason:redrawn?'control_redrawn':'control_covered'}:{}),
           });
           if (event?.rejected_operation_id !== r.operation_id || event.retry !== attempt + 1
             || event.binding_sha256 !== binding || event.intent_sha256 !== intent) {
@@ -1621,7 +1807,23 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
       }
       executionBaseline=structuredClone(baseline);
     },
-    get launchConfirmed() { return launchConfirmed; },
+    // The stop of a run is durable before any of its gestures.
+    async recordStop(execution) {
+      const saved=await entry('node_server_stop_requested',{execution:structuredClone(execution),node:structuredClone(preparedNodeContext.node)});
+      if(saved?.phase!=='node_server_stop_requested'||saved.operation_id!==operation.id||saved.execution?.execution_id!==execution.execution_id)
+        throw Error('Server stop request was not durably acknowledged');
+    },
+    // The step that owns the signal of this channel may be over; the stop of its run brings its own.
+    async withSignal(next,work) {
+      const own=signal;signal=next;
+      try{return await work();}finally{signal=own;}
+    },
+    // The driver of a launch has confirmed its end: there is nothing left to stop.
+    launchEnded() { if(operation.launchedRun?.channel===channel)delete operation.launchedRun; },
+    get stopRequested() { return operation.stopSignal?.aborted===true; },
+    get uncertain() { return operation.transportUncertain===true; },
+    get executionBaseline() { return executionBaseline&&structuredClone(executionBaseline); },
+    get launchIssued() { return launchIssued; },
     // Execution drivers can be recreated between JS materialization/finish.
     // Retain the pre-launch control; never recapture its replacement afterwards.
     get launchConsoleControl() { return launchConsoleControl&&structuredClone(launchConsoleControl); },
@@ -1634,10 +1836,18 @@ export function createNodeProcedure({ operation, receiptOwner = operation, execu
   return Object.freeze(channel);
 }
 
-function timeScanRefusal(receipt,actionKey) {
+// What the receipt of a launch proves. Made: the gesture took place and the node is back on its scheme, so the next launch of this
+// node is the one of this step. A press alone is no proof: a wizard may refuse it and stay open. Denied: nothing was launched.
+const launchSurface=receipt=>receipt.output?.prepared_node_context?.surface;
+export const launchMade=receipt=>receipt.status==='SUCCEEDED'||launchSurface(receipt)==='graph'&&!/^WIZARD_/.test(receipt.error?.code??'')
+  &&Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='ui_gesture_applied'&&['execute_graph_node','execute_wizard'].includes(e.verb));
+export const launchDenied=receipt=>receipt.status!=='SUCCEEDED'&&(receipt.effect_possible===false||launchSurface(receipt)==='wizard');
+
+const timeScanRefusal=(receipt,actionKey)=>scanRefusal(receipt,actionKey)&&receipt.trace.some(e=>e.event==='ui_scan_limit'&&e.limit_kind==='time');
+function scanRefusal(receipt,actionKey) {
   return receipt?.status==='NOT_APPLIED'&&receipt.action_key===actionKey&&receipt.phase==='observing'
     &&receipt.effect_possible===false&&receipt.cleanup_complete===true&&receipt.error?.code==='UI_SCAN_LIMIT'
     &&receipt.output?.observation_required===true&&receipt.output.scan?.complete===false&&receipt.output.scan.limit_exceeded===true
-    &&Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='ui_scan_limit'&&e.limit_kind==='time')
+    &&Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='ui_scan_limit')
     &&!receipt.trace.some(e=>['ui_preconditions_verified','ui_gesture_applied'].includes(e.event));
 }

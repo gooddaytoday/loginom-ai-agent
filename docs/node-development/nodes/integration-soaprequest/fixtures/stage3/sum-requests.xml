@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<requests xmlns:s="urn:loginom:fixture:soap">
+  <s:Sum>
+    <s:RequestId>stage3-a</s:RequestId>
+    <s:Item>7</s:Item>
+  </s:Sum>
+  <s:Sum>
+    <s:RequestId>stage3-b</s:RequestId>
+    <s:Item>11</s:Item>
+  </s:Sum>
+</requests>

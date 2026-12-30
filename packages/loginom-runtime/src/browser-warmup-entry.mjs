@@ -4,11 +4,14 @@ import { appendFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { createHook } from "node:async_hooks"
 import { browserEnvironment, browserLoggingArguments } from "./connection-check.mjs"
-import { browserLaunch } from "../client/lib/browser-launch.mjs"
+import { browserLaunch, chromiumFeatureOptions, prepareBrowserProfile } from "../client/lib/browser-launch.mjs"
+import { browserNetworkArguments } from "../client/lib/browser-network.mjs"
 import { startupDiagnostic } from "../client/lib/catalog.mjs"
 
 if (!process.send) throw Error("LOGINOM_PRIVATE_IPC_REQUIRED")
 const require = createRequire(new URL("../client/package.json", import.meta.url))
+// The warm-up opens about:blank only, so it needs no server in any network mode.
+const noNetwork = { allowed: [] }
 const state = {
   initialized: false,
   closing: false,
@@ -122,6 +125,7 @@ async function dispatch(message) {
         launch = browserLaunch(true)
       await phase({ phase: "browser.launch", status: "starting" })
       try {
+        await prepareBrowserProfile(profile)
         state.context = await chromium.launchPersistentContext(profile, {
           ...launch,
           executablePath: browserPath,
@@ -132,7 +136,7 @@ async function dispatch(message) {
           handleSIGTERM: false,
           handleSIGHUP: false,
           env: browserEnvironment(profile),
-          args: ["--no-proxy-server", ...browserLoggingArguments(profile), ...launch.args],
+          ...await chromiumFeatureOptions([...browserNetworkArguments(noNetwork), ...browserLoggingArguments(profile), ...launch.args]),
         })
         await phase({ phase: "browser.launch", status: "ready", duration_ms: Math.round(performance.now() - started) })
         const page = state.context.pages()[0] ?? (await state.context.newPage())

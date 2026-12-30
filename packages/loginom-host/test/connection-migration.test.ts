@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { Product } from "@loginom-ai-agent/product"
@@ -7,6 +8,7 @@ import { connectionStore } from "../src/connection/connection-store"
 import { connectionService, type ConnectionRuntime } from "../src/connection/connection-service"
 import { credentials, type CredentialCodec } from "../src/connection/credentials"
 import { cliCredentials } from "../src/connection/cli-credentials"
+import { secretTool } from "./fixtures/secret-tool"
 
 const original = {
   generation: 1,
@@ -51,8 +53,8 @@ async function fixture(codec: CredentialCodec) {
     async marker() {
       return readFile(join(directory, "v040-migration.json"), "utf8")
     },
-    async start() {
-      const service = await connectionService(connectionStore(directory, codec), runtime)
+    async start(profileStore = connectionStore(directory, codec)) {
+      const service = await connectionService(profileStore, runtime)
       services.push(service)
       await service.settled()
       return service
@@ -217,30 +219,374 @@ for (const [name, codec] of [
     })
   }
 
-  test(`${name}: explicit pending old-default choice survives failed preparation and restart`, async () => {
+  test(`${name}: explicit old-default choice requires another save after failed preparation and restart`, async () => {
     const f = await fixture(codec)
     try {
       await f.store.stage(original)
       await f.store.activate(1)
       const first = await f.start()
-      const validation = await first.api.check({
+      const input = {
         revision: 1, url: original.url, username: original.username,
-        apiKey: { operation: "preserve" }, password: { operation: "preserve" },
-      })
+        apiKey: { operation: "preserve" as const }, password: { operation: "preserve" as const },
+      }
+      const validation = await first.api.check(input)
       const prepare = f.runtime.prepare
       f.runtime.prepare = async () => { throw Error("unavailable") }
       await first.api.save({ revision: 1, validationId: validation.validationId })
       await first.settled()
-      expect(await f.store.pending()).toMatchObject({ url: original.url, urlSource: "explicit", generation: 2 })
+      expect(await first.api.status()).toMatchObject({ generation: 1, failure: "LOGINOM_RUNTIME_START_FAILED" })
+      expect(await f.store.pending()).toBeUndefined()
       await first.close()
       f.runtime.prepare = prepare
       const restarted = await f.start()
+      expect(await restarted.api.status()).toMatchObject({ url: original.url, generation: 1, state: "ready" })
+      expect(await f.store.read()).toEqual(original)
+      const retry = await restarted.api.check(input)
+      await restarted.api.save({ revision: 1, validationId: retry.validationId })
+      await restarted.settled()
       expect(await restarted.api.status()).toMatchObject({ url: original.url, generation: 2, state: "ready" })
       // The new generation does not carry the saved key forward; Help uses the built-in key.
       expect(await f.store.read()).toMatchObject({ url: original.url, urlSource: "explicit", apiKey: "", password: original.password })
       expect(await f.store.latestGeneration()).toBe(2)
       expect(await f.store.pending()).toBeUndefined()
     } finally { await f.close() }
+  })
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    `${name}: a write failure during activation does not replay the saved request when permissions are restored`,
+    async () => {
+      const f = await fixture(codec)
+      const replacementUrl = "https://replacement.example/app/"
+      try {
+        await f.store.stage(original)
+        await f.store.activate(1)
+        const first = await f.start()
+        const run = first.acquire("draining")!
+        const validation = await first.api.check({
+          revision: 1, url: replacementUrl, username: "replacement-user", password: { operation: "empty" },
+        })
+        expect(await first.api.save({ revision: 1, validationId: validation.validationId })).toMatchObject({
+          generation: 1, state: "pending",
+        })
+
+        // Before activation can write anything, deny both atomic replacement and unlink in the actual store.
+        const generations = join(f.directory, "generations")
+        await chmod(f.directory, 0o500)
+        try {
+          await chmod(generations, 0o500)
+          run.release()
+          await first.settled()
+          const failed = await first.api.status()
+          expect(failed).toMatchObject({
+            generation: 1, state: "ready", failure: "LOGINOM_STORE_WRITE_FAILED",
+            cleanupFailure: "LOGINOM_PENDING_CLEAR_FAILED",
+          })
+          if (!failed.pendingNotice) throw Error("Missing pending notice")
+          await expect(first.api.acknowledgePendingNotice({ id: failed.pendingNotice })).rejects.toThrow("LOGINOM_STORE_WRITE_FAILED")
+          expect(await first.api.status()).toEqual(failed)
+          expect(await f.store.read()).toEqual(original)
+          expect(await f.store.pending()).toMatchObject({ url: replacementUrl })
+          expect(first.acquire("after-failure")?.generation).toBe(1)
+          await first.close()
+        } finally {
+          await chmod(f.directory, 0o700)
+          await chmod(generations, 0o700)
+        }
+
+        const startsBeforeRestart = f.prepared.length
+        const restarted = await f.start()
+        expect(await restarted.api.status()).toMatchObject({
+          generation: 1, state: "ready", url: original.url, failure: "LOGINOM_PENDING_NOT_APPLIED",
+        })
+        expect(f.prepared.slice(startsBeforeRestart)).toEqual([original.url])
+        expect(await f.store.read()).toEqual(original)
+        expect(await f.store.pending()).toBeUndefined()
+      } finally { await f.close() }
+    },
+  )
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    `${name}: restores the active connection when it cannot claim a pending change at startup`,
+    async () => {
+      const f = await fixture(codec)
+      const replacementUrl = "https://replacement.example/app/"
+      try {
+        await f.store.stage(original)
+        await f.store.activate(1)
+        const first = await f.start()
+        expect(first.acquire("draining")?.generation).toBe(1)
+        const validation = await first.api.check({
+          revision: 1, url: replacementUrl, username: "replacement-user", password: { operation: "empty" },
+        })
+        expect(await first.api.save({ revision: 1, validationId: validation.validationId })).toMatchObject({
+          generation: 1, state: "pending",
+        })
+        await first.close()
+
+        await chmod(f.directory, 0o500)
+        try {
+          const readOnly = await f.start()
+          expect(await readOnly.api.status()).toMatchObject({
+            generation: 1, state: "ready", url: original.url, failure: "LOGINOM_PENDING_RESUME_FAILED",
+          })
+          expect(readOnly.acquire("after-restart")?.generation).toBe(1)
+          expect(f.prepared).toEqual([original.url, original.url])
+          await readOnly.close()
+        } finally {
+          await chmod(f.directory, 0o700)
+        }
+
+        const recovered = await f.start()
+        expect(await recovered.api.status()).toMatchObject({ generation: 2, state: "ready", url: replacementUrl })
+        expect(await recovered.api.status()).not.toHaveProperty("failure")
+      } finally { await f.close() }
+    },
+  )
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    `${name}: reports a confirmed change that could not be handed off when permissions were lost`,
+    async () => {
+      const f = await fixture(codec)
+      const replacementUrl = "https://replacement.example/app/"
+      try {
+        await f.store.stage(original)
+        await f.store.activate(1)
+        const first = await f.start()
+        expect(first.acquire("draining")?.generation).toBe(1)
+        const input = {
+          revision: 1, url: replacementUrl, username: "replacement-user", password: { operation: "empty" as const },
+        }
+        const validation = await first.api.check(input)
+        expect(await first.api.save({ revision: 1, validationId: validation.validationId })).toMatchObject({
+          generation: 1, state: "pending",
+        })
+
+        await chmod(f.directory, 0o500)
+        try {
+          await first.close()
+          const readOnly = await f.start()
+          expect(await readOnly.api.status()).toMatchObject({
+            generation: 1, state: "ready", failure: "LOGINOM_PENDING_NOT_APPLIED",
+            cleanupFailure: "LOGINOM_PENDING_CLEAR_FAILED",
+          })
+          expect(await f.store.pending()).toMatchObject({ url: replacementUrl })
+          await readOnly.close()
+        } finally {
+          await chmod(f.directory, 0o700)
+        }
+
+        const reopened = await f.start()
+        const notApplied = { generation: 1, state: "ready", url: original.url, failure: "LOGINOM_PENDING_NOT_APPLIED" }
+        expect(await reopened.api.status()).toMatchObject(notApplied)
+        expect(await f.store.pending()).toBeUndefined()
+        await reopened.close()
+
+        const next = await f.start()
+        expect(await next.api.status()).toMatchObject(notApplied)
+        expect(f.prepared).toEqual([original.url, original.url, original.url, original.url])
+        const retry = await next.api.check(input)
+        await next.api.save({ revision: 1, validationId: retry.validationId })
+        await next.settled()
+        expect(await next.api.status()).toMatchObject({ generation: 2, state: "ready", url: replacementUrl })
+        await next.close()
+
+        const applied = await f.start()
+        expect(await applied.api.status()).not.toHaveProperty("failure")
+      } finally { await f.close() }
+    },
+  )
+
+  test(`${name}: an already committed change does not get a discard notice on restart`, async () => {
+    const f = await fixture(codec)
+    try {
+      const committed = { ...original, generation: 2, revision: 2 }
+      await f.store.savePending(committed)
+      await f.store.stage(committed)
+      await f.store.activate(2)
+      const restarted = await f.start()
+      expect(await restarted.api.status()).toMatchObject({ generation: 2, state: "ready" })
+      expect(await restarted.api.status()).not.toHaveProperty("failure")
+      expect(await f.store.pending()).toBeUndefined()
+    } finally { await f.close() }
+  })
+
+  test(`${name}: a clean restart resumes a change still queued behind a lease`, async () => {
+    const f = await fixture(codec)
+    const replacementUrl = "https://replacement.example/app/"
+    try {
+      await f.store.stage(original)
+      await f.store.activate(1)
+      const first = await f.start()
+      expect(first.acquire("draining")?.generation).toBe(1)
+      const validation = await first.api.check({
+        revision: 1, url: replacementUrl, username: "replacement-user", password: { operation: "empty" },
+      })
+      expect(await first.api.save({ revision: 1, validationId: validation.validationId })).toMatchObject({
+        generation: 1, state: "pending",
+      })
+      await first.close()
+
+      const restarted = await f.start()
+      expect(await restarted.api.status()).toMatchObject({ generation: 2, state: "ready", url: replacementUrl })
+      expect(await f.store.pending()).toBeUndefined()
+    } finally { await f.close() }
+  })
+
+  test(`${name}: a change rejected on startup stays visible after the next restart`, async () => {
+    const f = await fixture(codec)
+    try {
+      await f.store.stage(original)
+      await f.store.activate(1)
+      const input = {
+        revision: 1,
+        url: "https://replacement.example/app/",
+        username: "replacement-user",
+        password: { operation: "empty" as const },
+      }
+      const first = await f.start()
+      expect(first.acquire("draining")?.generation).toBe(1)
+      const validation = await first.api.check(input)
+      expect(await first.api.save({ revision: 1, validationId: validation.validationId })).toMatchObject({
+        generation: 1,
+        state: "pending",
+      })
+      await first.close()
+
+      const prepare = f.runtime.prepare
+      f.runtime.prepare = (candidate) =>
+        candidate.url === input.url ? Promise.reject(Error("LOGINOM_RUNTIME_TIMEOUT")) : prepare(candidate)
+      const rejected = await f.start()
+      const ready = { generation: 1, state: "ready", url: original.url }
+      expect(await rejected.api.status()).toMatchObject({ ...ready, failure: "LOGINOM_RUNTIME_TIMEOUT" })
+      expect(await f.store.pending()).toBeUndefined()
+      await rejected.close()
+
+      f.runtime.prepare = prepare
+      const reopened = await f.start()
+      expect(await reopened.api.status()).toMatchObject({ ...ready, failure: "LOGINOM_PENDING_NOT_APPLIED" })
+      expect(reopened.acquire("draining")?.generation).toBe(1)
+      const retry = await reopened.api.check(input)
+      expect(await reopened.api.save({ revision: 1, validationId: retry.validationId })).not.toHaveProperty("failure")
+      expect(await reopened.api.cancelPending({ revision: 2 })).toMatchObject(ready)
+      await reopened.close()
+
+      const afterCancel = await f.start()
+      expect(await afterCancel.api.status()).toMatchObject(ready)
+      expect(await afterCancel.api.status()).not.toHaveProperty("failure")
+    } finally {
+      await f.close()
+    }
+  })
+
+  test(`${name}: retries deleting rejected pending settings on startup without preparing them again`, async () => {
+    const f = await fixture(codec)
+    const replacementUrl = "https://replacement.example/app/"
+    const prepare = f.runtime.prepare
+    const blockedStore = () => ({
+      ...connectionStore(f.directory, codec),
+      async clearPending() { throw Error("EPERM") },
+    })
+    try {
+      await f.store.stage(original)
+      await f.store.activate(1)
+      const first = await f.start(blockedStore())
+      f.runtime.prepare = async (candidate) => {
+        f.prepared.push(candidate.url)
+        throw Error("LOGINOM_RUNTIME_TIMEOUT")
+      }
+      const input = {
+        revision: 1, url: replacementUrl, username: "replacement-user",
+        password: { operation: "replace" as const, value: "replacement-password" },
+      }
+      const validation = await first.api.check(input)
+      await first.api.save({ revision: 1, validationId: validation.validationId })
+      await first.settled()
+      expect(await first.api.status()).toMatchObject({
+        generation: 1, state: "ready", failure: "LOGINOM_RUNTIME_TIMEOUT",
+        cleanupFailure: "LOGINOM_PENDING_CLEAR_FAILED",
+      })
+      expect(await f.store.pending()).toMatchObject({ url: replacementUrl })
+      expect(first.acquire("on-original")?.generation).toBe(1)
+      await first.close()
+
+      f.runtime.prepare = prepare
+      const retriedWithFailure = await f.start(blockedStore())
+      expect(await retriedWithFailure.api.status()).toMatchObject({
+        generation: 1, state: "ready", failure: "LOGINOM_PENDING_NOT_APPLIED",
+        cleanupFailure: "LOGINOM_PENDING_CLEAR_FAILED",
+      })
+      expect(await f.store.pending()).toMatchObject({ url: replacementUrl })
+      await retriedWithFailure.close()
+
+      const restarted = await f.start()
+      expect(await restarted.api.status()).toMatchObject({
+        generation: 1, state: "ready", url: original.url, failure: "LOGINOM_PENDING_NOT_APPLIED",
+      })
+      expect(f.prepared).toEqual([original.url, replacementUrl, original.url, original.url])
+      expect(await f.store.read()).toEqual(original)
+      expect(await f.store.pending()).toBeUndefined()
+
+      const retry = await restarted.api.check(input)
+      await restarted.api.save({ revision: 1, validationId: retry.validationId })
+      await restarted.settled()
+      expect(await f.store.read()).toMatchObject({ generation: 2, url: replacementUrl })
+    } finally { await f.close() }
+  })
+
+  test(`${name}: acknowledging a rejected change leaves the active generation's startup error visible`, async () => {
+    const f = await fixture(codec)
+    try {
+      await f.store.stage(original)
+      await f.store.activate(1)
+      await f.store.recordPendingDiscard({ activeGeneration: 1, id: "notice" })
+      f.runtime.prepare = async () => { throw Error("LOGINOM_RUNTIME_TIMEOUT") }
+
+      const service = await f.start()
+      const failed = { generation: 1, state: "recoverable-error", runtimeFailure: "LOGINOM_RUNTIME_TIMEOUT" }
+      expect(await service.api.status()).toMatchObject({
+        ...failed, failure: "LOGINOM_PENDING_NOT_APPLIED", pendingNotice: "notice",
+      })
+      expect(await service.api.acknowledgePendingNotice({ id: "notice" })).toMatchObject({
+        ...failed, failure: "LOGINOM_RUNTIME_TIMEOUT",
+      })
+      expect(await service.api.status()).not.toHaveProperty("pendingNotice")
+      expect(service.acquire("failed-generation")).toBeUndefined()
+    } finally { await f.close() }
+  })
+
+  test(`${name}: tasks can enter the ready generation while a notice acknowledgment writes the profile`, async () => {
+    const f = await fixture(codec)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    try {
+      await f.store.stage(original)
+      await f.store.activate(1)
+      await f.store.recordPendingDiscard({ activeGeneration: 1, id: "notice" })
+      const service = await f.start({
+        ...f.store,
+        async clearPendingDiscard() {
+          entered.resolve()
+          await release.promise
+          await f.store.clearPendingDiscard()
+        },
+      })
+      const acknowledgement = service.api.acknowledgePendingNotice({ id: "notice" })
+      await entered.promise
+      const lease = service.acquire("during-acknowledgment")
+      expect(lease?.generation).toBe(1)
+      lease?.release()
+      const validation = await service.api.check({
+        revision: 1, url: original.url, username: original.username, password: { operation: "preserve" },
+      })
+      const change = { revision: 1, validationId: validation.validationId }
+      await expect(service.api.save(change)).rejects.toThrow("LOGINOM_APPLICATION_PENDING")
+      release.resolve()
+      expect(await acknowledgement).not.toHaveProperty("pendingNotice")
+      expect(await service.api.save(change)).toMatchObject({ revision: 2 })
+    } finally {
+      release.resolve()
+      await f.close()
+    }
   })
 
   test(`${name}: preserves current-version stand URLs and secrets across restarts`, async () => {
@@ -282,6 +628,7 @@ for (const [name, codec] of [
           apiKey: "pending-key",
         }
         await f.store.savePending(pending)
+        await f.store.deferPending(pending)
         await f.start()
         expect(await f.store.read()).toEqual(pending)
         expect(f.prepared).toEqual([original.url, url])
@@ -332,3 +679,269 @@ for (const [name, codec] of [
     }
   })
 }
+
+// LAB-2380 п. 3: on an upgraded Linux Desktop profile, protecting its secrets (SEC-01) must not stop the recovery the
+// control gets. A damaged pending record or older generation is left to the startup path as it is without the
+// protection: the active connection starts and the failure is reported. The Desktop codec reaches Secret Service through
+// a stand-in `secret-tool`, never the user's keyring; Secret Service exists only on Linux.
+test.skipIf(process.platform !== "linux")("Desktop: an upgraded profile with a damaged pending change and generation restores the active connection as the control does", async () => {
+  const keyring = await mkdtemp(join(tmpdir(), "loginom-keyring-"))
+  const environment = { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+  Object.assign(process.env, (await secretTool(keyring)).environment)
+  const legacy = cliCredentials("linux")
+  const active = { ...original, generation: 2, revision: 2 }
+  try {
+    for (const codec of [legacy, cliCredentials("linux", { root: keyring, resources: keyring, desktop: true })]) {
+      const f = await fixture(codec)
+      try {
+        // A profile of an earlier Desktop: plaintext records, a generation and a pending change damaged since.
+        const profile = connectionStore(f.directory, legacy)
+        await profile.stage(original)
+        await profile.activate(1)
+        await profile.stage(active)
+        await profile.activate(2)
+        await writeFile(join(f.directory, "generations", "1.json"), "{not a record", { mode: 0o600 })
+        await writeFile(join(f.directory, "pending.json"), '{"generation":3', { mode: 0o600 })
+
+        const service = await f.start()
+        expect(await service.api.status()).toMatchObject({
+          generation: 2, state: "ready", url: original.url, failure: "LOGINOM_PENDING_RESUME_FAILED",
+        })
+        expect(f.prepared).toEqual([original.url])
+        expect(await f.store.read()).toEqual(active)
+        if (!codec.retireDesktopSecrets) continue
+
+        // SEC-01 still holds for every record it can read: none keeps the password readable.
+        for (const file of ["connection.json", "generations/2.json"]) {
+          const text = await readFile(join(f.directory, file), "utf8")
+          expect(text).toContain('"protection":"secret-service"')
+          expect(text).not.toContain(original.password)
+        }
+        // A later change commits although the damaged generation cannot be read to erase.
+        await f.store.stage({ ...active, generation: 3, revision: 3 })
+        await f.store.activate(3)
+        expect(JSON.parse(await readFile(join(f.directory, "generations", "2.json"), "utf8")).secrets).toMatchObject({
+          retired: true,
+        })
+      } finally {
+        await f.close()
+      }
+    }
+  } finally {
+    for (const [key, value] of Object.entries(environment)) {
+      if (value === undefined) delete process.env[key]
+      if (value !== undefined) process.env[key] = value
+    }
+    await rm(keyring, { recursive: true, force: true })
+  }
+})
+
+async function desktopSecretFixture() {
+  const keyring = await mkdtemp(join(tmpdir(), "loginom-keyring-"))
+  const environment = { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+  const tool = await secretTool(keyring)
+  const f = await fixture(cliCredentials("linux", { root: keyring, resources: keyring, desktop: true }))
+  Object.assign(process.env, tool.environment)
+  return {
+    ...f,
+    vault: tool.vault,
+    async removeKey() {
+      for (const item of await readdir(tool.vault)) await rm(join(tool.vault, item))
+    },
+    async close() {
+      try {
+        await f.close()
+      } finally {
+        for (const [key, value] of Object.entries(environment)) {
+          if (value === undefined) delete process.env[key]
+          if (value !== undefined) process.env[key] = value
+        }
+        await rm(keyring, { recursive: true, force: true })
+      }
+    },
+  }
+}
+
+for (const keyLost of [false, true]) {
+  test.skipIf(process.platform !== "linux")(`Desktop: saves accepted during a turn survive clean shutdown (key lost: ${keyLost})`, async () => {
+    const f = await desktopSecretFixture()
+    const replacement = "replacement-password"
+    try {
+      await f.store.stage(original)
+      await f.store.activate(original.generation)
+      if (keyLost) await f.removeKey()
+      f.runtime.check = async () => ({ state: "verified" })
+      const first = await f.start()
+      first.turn("run", "task", true)
+      const checked = await first.api.check({
+        revision: original.revision,
+        url: original.url,
+        username: original.username,
+        password: { operation: "replace", value: replacement },
+      }, true)
+      expect(await first.api.save({ revision: original.revision, validationId: checked.validationId }, true))
+        .toMatchObject({ state: "pending", revision: 2, application: { state: "pending", tasks: 1 } })
+      await first.close()
+      expect(await f.store.pending()).toMatchObject({ generation: 2, password: replacement })
+
+      const restarted = await f.start()
+      const status = await restarted.api.status()
+      expect(status).toMatchObject({ state: "ready", generation: 2, revision: 2, hasPassword: true })
+      expect(status).not.toHaveProperty("failure")
+      expect(await f.store.read()).toMatchObject({ generation: 2, password: replacement })
+      expect(await f.store.pending()).toBeUndefined()
+    } finally {
+      await f.close()
+    }
+  })
+}
+
+test.skipIf(process.platform !== "linux")("Desktop: damaged active settings do not leave readable plaintext history", async () => {
+  const f = await desktopSecretFixture()
+  try {
+    const legacy = connectionStore(f.directory, cliCredentials("linux"))
+    await legacy.stage(original)
+    await legacy.activate(original.generation)
+    expect(await f.history()).toContain(original.password)
+    await writeFile(join(f.directory, "connection.json"), "{not a record")
+
+    const service = await f.start()
+    expect(await service.api.status()).toMatchObject({ state: "recoverable-error", failure: "LOGINOM_STORE_READ_FAILED" })
+    const history = await f.history()
+    expect(history).not.toContain(original.password)
+    expect(history).toContain('"protection":"secret-service"')
+    expect(await f.store.staged(original.generation)).toMatchObject({ password: original.password })
+  } finally {
+    await f.close()
+  }
+})
+
+for (const sealedPending of [false, true]) {
+  test.skipIf(process.platform !== "linux")(`Desktop: a lost key does not activate a legacy plaintext generation (sealed handoff: ${sealedPending})`, async () => {
+    const f = await desktopSecretFixture()
+    try {
+      await f.store.stage(original)
+      await f.store.activate(original.generation)
+      await f.removeKey()
+      const legacy = connectionStore(f.directory, cliCredentials("linux"))
+      const pending = { ...original, generation: 2, revision: 2 }
+      await legacy.stage(pending)
+      if (sealedPending) await f.store.savePending(pending, original.generation)
+      if (!sealedPending) await legacy.savePending(pending)
+      await legacy.deferPending(pending)
+      const active = join(f.directory, "connection.json")
+      const protectedRecord = await readFile(active, "utf8")
+      const vault = await readdir(f.vault)
+
+      const service = await f.start()
+      expect(await service.api.status()).toMatchObject({
+        generation: 0, state: "recoverable-error", failure: "LOGINOM_CREDENTIAL_KEY_MISSING",
+      })
+      expect(await readFile(active, "utf8")).toBe(protectedRecord)
+      expect(await readdir(f.vault)).toEqual(vault)
+    } finally {
+      await f.close()
+    }
+  })
+}
+
+test.skipIf(process.platform !== "linux")("Desktop: a lost key erases plaintext records and abandoned writes at startup", async () => {
+  const f = await desktopSecretFixture()
+  try {
+    await f.store.stage(original)
+    await f.store.activate(original.generation)
+    await f.removeKey()
+    const pending = { ...original, generation: 2, revision: 2 }
+    const legacy = connectionStore(f.directory, credentials("linux"))
+    await legacy.savePending(pending)
+    await legacy.deferPending(pending)
+    await connectionStore(f.directory, cliCredentials("linux")).stage(pending)
+    const files = ["pending.json", "generations/2.json"].map((file) => join(f.directory, file))
+    const abandoned = []
+    for (const file of files) {
+      const contents = await readFile(file, "utf8")
+      expect(contents).toContain(pending.password)
+      const temporary = `${file}.${randomUUID()}.tmp`
+      await writeFile(temporary, contents, { mode: 0o600 })
+      abandoned.push(Bun.file(temporary))
+    }
+
+    const service = await f.start()
+    expect(await service.api.status()).toMatchObject({ state: "recoverable-error", failure: "LOGINOM_CREDENTIAL_KEY_MISSING" })
+    const plaintext = []
+    for (const path of files) {
+      const file = Bun.file(path)
+      if (!(await file.exists())) continue
+      const contents = await file.text()
+      if (contents.includes(pending.apiKey) || contents.includes(pending.password)) plaintext.push(path)
+    }
+    expect(plaintext).toEqual([])
+    expect(await Promise.all(abandoned.map((file) => file.exists()))).toEqual([false, false])
+    expect(await f.store.latestGeneration()).toBe(pending.generation)
+    expect(await readdir(f.vault)).toEqual([])
+  } finally {
+    await f.close()
+  }
+})
+
+test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key permits a new encrypted save even after a failed activation", async () => {
+  const f = await desktopSecretFixture()
+  const replacement = "replacement-password"
+  try {
+    await f.store.stage(original)
+    await f.store.activate(original.generation)
+    await f.removeKey()
+
+    f.runtime.check = async () => ({ state: "verified" })
+    const prepare = f.runtime.prepare
+    f.runtime.prepare = async () => { throw Error("LOGINOM_RUNTIME_START_FAILED") }
+    const first = await f.start()
+    const missing = {
+      state: "recoverable-error", failure: "LOGINOM_CREDENTIAL_KEY_MISSING",
+      url: original.url, username: original.username, hasPassword: false, revision: original.revision,
+    }
+    expect(await first.api.read()).toMatchObject(missing)
+    const candidate = { revision: original.revision, url: original.url, username: original.username }
+    await expect(first.api.check({ ...candidate, password: { operation: "preserve" } }, true))
+      .rejects.toThrow("LOGINOM_PASSWORD_REQUIRED")
+    const input = { ...candidate, password: { operation: "replace" as const, value: replacement } }
+    const initial = await first.api.check(input, true)
+    const locked = join(f.vault, "locked")
+    const active = join(f.directory, "connection.json")
+    const before = await readFile(active, "utf8")
+    await writeFile(locked, "")
+    await expect(first.api.save({ revision: candidate.revision, validationId: initial.validationId }, true))
+      .rejects.toThrow("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
+    expect(await readFile(active, "utf8")).toBe(before)
+    expect(await f.store.pending()).toBeUndefined()
+    await rm(locked)
+    const unlocked = await first.api.check(input, true)
+    await first.api.save({ revision: candidate.revision, validationId: unlocked.validationId }, true)
+    await first.settled()
+    expect(await first.api.status()).toMatchObject({ ...missing, revision: 2, pendingNotice: expect.any(String) })
+    await first.close()
+
+    f.runtime.prepare = prepare
+    const restarted = await f.start()
+    const restored = await restarted.api.read()
+    expect(restored).toMatchObject(missing)
+    if (!restored.pendingNotice) throw Error("Missing failed activation notice")
+    const acknowledged = await restarted.api.acknowledgePendingNotice({ id: restored.pendingNotice })
+    expect(acknowledged).not.toHaveProperty("pendingNotice")
+    expect(acknowledged).toMatchObject(missing)
+    const checked = await restarted.api.check(input, true)
+    await restarted.api.save({ revision: candidate.revision, validationId: checked.validationId }, true)
+    await restarted.settled()
+    expect(await restarted.api.status()).toMatchObject({ state: "ready", hasPassword: true, generation: 2 })
+    expect(await f.store.read()).toMatchObject({ password: replacement, generation: 2 })
+    await restarted.close()
+    expect(await (await f.start()).api.status()).toMatchObject({ state: "ready", generation: 2 })
+    for (const file of ["connection.json", "generations/2.json"]) {
+      const text = await readFile(join(f.directory, file), "utf8")
+      expect(text).toContain('"protection":"secret-service"')
+      expect(text).not.toContain(replacement)
+    }
+  } finally {
+    await f.close()
+  }
+})

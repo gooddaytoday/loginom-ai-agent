@@ -43,7 +43,7 @@ export function createUserVariablesNodeSupport(config){
     const result=await channel.readUserVariables();return verified({effect_possible:true,status:'complete',source:'snapshot',native_source:'VariablesEditValuesWizard',execution_id:null,
      evidence_ref:ctx.receipt_id,ports:[],variable_ports:[result.output]});},
    verifyContinuation:async()=>false,releasePendingPhases:['configure','read'],
-   async releasePending(state,{signal,deadline=now()+NODE_RELEASE_BUDGET_MS}={}){enter({signal,deadline});return releasePendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});},
+   async releasePending(state,{signal}={}){const deadline=now()+NODE_RELEASE_BUDGET_MS;enter({signal,deadline});return releasePendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});},
   };
  }};
 }
@@ -149,9 +149,9 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
    throw Error('Native user variable delete control unresolved; row='+cells.map(short).join('|').slice(0,160)+'; buttons='+[...roots[0].querySelectorAll('[data-tid]')].map(short).filter(t=>/^btn|Delete|Remove/.test(t)).join('|').slice(0,200));
   }
   if(mode==='confirm'){
-   const gone=!grid.getStore().getData().items.some(v=>v.data.ID===extra.id),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),yes=exact('msgbox;tlb;yes').filter(visible);
+   const gone=!grid.getStore().getData().items.some(v=>v.data.ID===extra.id),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),yes=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&visible(e));
    if(ds.length>1)throw Error('Several dialogs after user variable delete');
-   return {gone,present:ds.length===1,text:ds.length?ds[0].innerText.replace(/\s+/g,' ').trim().slice(0,200):'',yes:ds.length===1&&yes.length===1&&ds[0].contains(yes[0])};
+   return {gone,present:ds.length===1,text:ds.length?ds[0].innerText.replace(/\s+/g,' ').trim().slice(0,200):'',yes:ds.length===1&&yes.length===1&&ds[0].contains(yes[0]),yes_tid:ds.length===1&&yes.length===1&&ds[0].contains(yes[0])?yes[0].getAttribute('data-tid'):null};
   }
   const ds=exact('EditVariableForm').filter(visible),dialogs=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible);
   const cmp=t=>{const es=exact('EditVariableForm;'+t);return es.length===1&&Ext.getCmp(es[0].id)?.el.dom===es[0]?Ext.getCmp(es[0].id):null;};
@@ -195,7 +195,7 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
      if(state.gone&&!state.present)break;
      if(state.present&&!confirmed){
       if(!state.yes||!/удал/i.test(state.text))throw Error('Unexpected user variable delete dialog: '+state.text);
-      await at('msgbox;tlb;yes').click({timeout:remaining()});confirmed=true;continue;
+      await at(state.yes_tid).click({timeout:remaining()});confirmed=true;continue;
      }
      await page.waitForTimeout(Math.min(100,remaining()));
     }
@@ -236,9 +236,9 @@ export async function readUserVariablesSnapshot(page,task,readNode,openPort,read
   await page.waitForFunction(t=>!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
    ||[...document.querySelectorAll('[role="dialog"],.x-message-box')].some(e=>e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});
   if(!done&&await at(root).count()){
-   const yes=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true}),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),es=[...document.querySelectorAll('[data-tid="msgbox;tlb;yes"]')].filter(visible);
-    if(ds.length!==1||ds[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'||es.length!==1||!ds[0].contains(es[0]))throw Error('Owned untouched wizard cancellation confirmation required');return true;});
-   if(yes)await at('msgbox;tlb;yes').click({timeout:remaining()});
+   const yes=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true}),ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible),es=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&visible(e));
+    if(ds.length!==1||ds[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'||es.length!==1||!ds[0].contains(es[0]))throw Error('Owned untouched wizard cancellation confirmation required');return es[0].getAttribute('data-tid');});
+   if(yes)await at(yes).click({timeout:remaining()});
   }
   await page.waitForFunction(t=>{const a=bg.app,m=a.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;return m instanceof a.ModelForm
    &&!document.querySelector('[data-tid='+JSON.stringify(t)+']')?.checkVisibility({checkVisibilityCSS:true})
@@ -346,13 +346,13 @@ export async function configureLocalVariables(page,task,readNode,openPort){
    const graph=m.FDiagram.FmxGraph,box=dom.getBoundingClientRect(),canvas=graph.container.getBoundingClientRect();let diagnostic;
    for(const dx of [.5,.1,.9,.25,.75])for(const dy of [.5,.1,.9,.25,.75]){
     const x=box.x+box.width*dx,y=box.y+box.height*dy,hit=document.elementFromPoint(x,y);
-    const cell=graph.getCellAt(x-canvas.x,y-canvas.y),inside=!!hit&&(hit===dom||dom.contains(hit)),nativeBody=cell===n.FCell;
+    const cell=graph.getCellAt(x-canvas.x+graph.container.scrollLeft,y-canvas.y+graph.container.scrollTop),inside=!!hit&&(hit===dom||dom.contains(hit)),nativeBody=cell===n.FCell;
     diagnostic??={visible:visible(dom),inside,nativeBody,nativeLabel:cell===n.FLabel?.FCell,
      nestedControl:inside&&hit.closest('[data-tid]')!==dom,width:box.width,height:box.height};
     if(visible(dom)&&x>=0&&y>=0&&x<innerWidth&&y<innerHeight&&inside
      &&hit.closest('[data-tid]')===dom&&nativeBody)return {visible:false,point:{x,y}};
    }
-   fail('node body native hit '+JSON.stringify(diagnostic));
+   fail('node body stays covered '+JSON.stringify(diagnostic));
   }
   const receipts=[...(p.inputPortOpenReceipts?.values()??[])].filter(r=>r.phase==='verified'&&r.operation_id===task.operation_id+':port'&&r.node_id===b.node.node_id&&r.workflow===wf&&r.wizard===m&&r.enginePort===m.FModelSocket);
   if(receipts.length!==1||card.Controller.Node.data.node.ParentNode!==receipts[0].portTree||m.FView?.el.dom!==exact(root)[0])fail('control wizard');
@@ -376,7 +376,7 @@ export async function configureLocalVariables(page,task,readNode,openPort){
   if(mode==='cancel_confirmation'){
    const dialogs=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(visible);
    if(dialogs.length!==1||dialogs[0].innerText.replace(/\s+/g,' ').trim()!=='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет')fail('cancel confirmation');
-   const es=exact('msgbox;tlb;yes').filter(visible);if(es.length!==1||!dialogs[0].contains(es[0])||es[0].textContent!=='Да')fail('cancel yes');return point(es[0]);
+   const es=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&visible(e));if(es.length!==1||!dialogs[0].contains(es[0])||es[0].textContent!=='Да')fail('cancel yes');return point(es[0]);
   }
   const dialogs=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')].filter(visible),ds=exact('EditTuneVariableForm').filter(visible);
   if(ds.length!==1||dialogs.length!==1||ds[0]!==dialogs[0]||Ext.getCmp(ds[0].id)?.$className!=='bg.wizards.variables.view.EditVariableForm')fail('nested editor');
@@ -396,8 +396,13 @@ export async function configureLocalVariables(page,task,readNode,openPort){
   const before=await readNode(page,b);if(!before.verified||before.surface!=='graph'||before.locked)throw Error('Owned unlocked CrossTable graph required');
   // Selecting the exact native label dismisses the selected body's hover
   // toolbar. Moving the pointer alone leaves that toolbar over the body.
-  const leave=await inspect('leave_hover');effect=true;await page.mouse.click(leave.x,leave.y);
-  let graph;while(remaining()>0){try{graph=await inspect('graph');break;}catch(error){if(!String(error.message).includes('node body native hit'))throw error;await page.waitForTimeout(Math.min(100,remaining()));}}
+  // It only selects the node, so a refusal before the menu has changed nothing.
+  const leave=await inspect('leave_hover');await page.mouse.click(leave.x,leave.y);
+  let graph;const uncovered=Date.now()+10000;
+  while(!graph){try{graph=await inspect('graph');}catch(error){
+   if(!String(error.message).includes('node body stays covered')||Date.now()>=uncovered)throw error;
+   await page.waitForTimeout(Math.min(100,remaining()));
+  }}
   if(!graph.visible){phase='show_control_menu';effect=true;await page.mouse.click(graph.point.x,graph.point.y,{button:'right'});await at('mn;mniShowControlVariablesPort').waitFor({state:'visible',timeout:remaining()});const point=await inspect('menu');await page.mouse.click(point.x,point.y);}
   phase='open_control_port';
   const opened=await openPort(page,{...task,operation_id:task.operation_id+':port',direction:'input',kind:'control',port:0},readNode);

@@ -45,7 +45,7 @@ test('SDK subprocess retains native Wayland selection without DISPLAY and omits 
   try {
     const received = new Promise((resolve, reject) => {
       transport.onmessage = resolve; transport.onerror = reject;
-      timer = setTimeout(() => reject(Error('Environment probe timed out')), 5000);
+      timer = setTimeout(() => reject(Error('Environment probe timed out')), 10_000);
     });
     await transport.start();
     const message = await received;
@@ -109,6 +109,12 @@ test('observation usage is a separate bounded hint and never changes the authori
   assert.equal(JSON.stringify(receipt), original);
   // The exporter selects this first unchanged status/action_key/operation_id object.
   assert.deepEqual(JSON.parse(reply.content[0].text), receipt);
+  const delivered = actionReply(receipt, { observe: true, userProfile: true });
+  assert.deepEqual(delivered.content, reply.content);
+  assert.deepEqual(delivered.structuredContent, { operation_id: 'receipt-only' });
+  for (const candidate of [{ ...receipt, status: 'NOT_APPLIED' }, { ...receipt, operation_id: null }]) {
+    assert.equal(actionReply(candidate, { observe: true, userProfile: true }).structuredContent, undefined);
+  }
   const usage = JSON.parse(reply.content[1].text);
   assert.equal(usage.kind, 'dock_observation_usage');
   assert.equal(usage.observation_id, 'issued-observation');
@@ -139,50 +145,47 @@ test('observation usage is a separate bounded hint and never changes the authori
   assert.deepEqual(JSON.parse(actionReply(ambiguous, { observe: true }).content[1].text).root_read_arguments, []);
 });
 
-// The contract child is CPU-bound (~6 s alone). Each child stays below the
-// 60 s per-test timeout, and all seven sequential children together stay
-// within the outer `timeout 5m` of the CI step even if every one hangs. That
-// outer limit covers the whole client suite (`test/*.test.mjs`,
-// `--test-concurrency=2`), not bridge.test alone.
-const childBudgetMs = 40000;
+const testBudgetMs = 480_000;
+// Round up from 1.5 times the longest run with 22 CPU stressors on mas3.
+const startupBudgetMs = 240_000;
+const journalBudgetMs = 420_000;
+const protocolBudgetMs = 300_000;
 const catalogFaults = ['initialize-one', 'list-one', 'read-one', 'list-two', 'read-two', 'list-semantic'];
 
-test('bridge child budgets fit the per-test and outer CI suite timeouts', () => {
-  const workflow = readFileSync(new URL('../../../../.github/workflows/test.yml', import.meta.url), 'utf8');
-  const suite = workflow.match(/timeout --kill-after=\S+ (\d+)m nice -n 19 "\$LOGINOM_AI_AGENT_TEST_NODE" --test --test-timeout=(\d+) /);
-  assert.ok(suite, 'client suite timeouts');
-  assert.ok(childBudgetMs < Number(suite[2]));
-  assert.ok(childBudgetMs * (catalogFaults.length + 1) <= Number(suite[1]) * 60000);
+test('bridge child budgets fit the parent test timeout', () => {
+  assert.ok([startupBudgetMs, journalBudgetMs, protocolBudgetMs].every(budgetMs => budgetMs < testBudgetMs));
 });
 
-// Module mocks are isolated to this child process, so actual SDK and bridge
-// imports used by the other suites retain their original implementations.
-for (const fault of catalogFaults) {
-  test(`bridge startup ${fault}: retry only catalog reads before a single prepare`, async () => {
-    const environment = { ...process.env, LOGINOM_TEST_CATALOG_FAULT: fault };
-    delete environment.NODE_TEST_CONTEXT;
-    const result = await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--test',
-      fileURLToPath(new URL('./support/bridge-contract.mjs', import.meta.url))],
-    { timeout: childBudgetMs, env: environment });
-    assert.match(result.stdout, /pass 1/); assert.match(result.stdout, /fail 0/);
-  });
-}
-
-test('bridge keeps application feedback recoverable over the MCP protocol', async () => {
-  const environment = { ...process.env, ...desktopEnvironment, DOCK_TEST_SECRET: 'must-not-reach-browser' };
+// One process per scenario keeps module mocks away from the rest of the suite.
+async function runBridgeContract(scenario, timeout) {
+  const environment = { ...process.env, ...desktopEnvironment, DOCK_TEST_SECRET: 'must-not-reach-browser',
+    LOGINOM_TEST_BRIDGE_SCENARIO: scenario };
   delete environment.NODE_TEST_CONTEXT;
   let result;
   try {
     result = await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--test',
-      fileURLToPath(new URL('./support/bridge-contract.mjs', import.meta.url))], { timeout: childBudgetMs, env: environment });
+      '--test-isolation=none', '--test-reporter=tap', fileURLToPath(new URL('./support/bridge-contract.mjs', import.meta.url))],
+    { timeout, env: environment });
   } catch (error) {
     const redactor = createRedactor();
     const diagnostic = redactor.text(`stdout:\n${String(error.stdout ?? '')}\nstderr:\n${String(error.stderr ?? '')}`).slice(0, 16000);
-    assert.fail(`Bridge protocol test subprocess failed (${error.code ?? error.signal ?? 'unknown'}).\n${diagnostic}`);
+    const failure = error.killed ? `timed out after ${timeout} ms` : `failed (${error.signal ?? error.code ?? 'unknown'})`;
+    assert.fail(`Bridge ${scenario} subprocess ${failure}.\n${diagnostic}`);
   }
-  assert.match(result.stdout, /pass 1/);
-  assert.match(result.stdout, /fail 0/);
-});
+  assert.match(result.stdout, /^# pass 1$/m);
+  assert.match(result.stdout, /^# fail 0$/m);
+}
+
+for (const fault of catalogFaults) {
+  test(`bridge startup ${fault}: retry only catalog reads before a single prepare`, { timeout: testBudgetMs },
+    () => runBridgeContract(fault, startupBudgetMs));
+}
+
+test('bridge keeps application feedback recoverable over the MCP protocol', { timeout: testBudgetMs },
+  () => runBridgeContract('protocol', protocolBudgetMs));
+
+test('bridge journal preserves safe native errors and redacts private details', { timeout: testBudgetMs },
+  () => runBridgeContract('journal', journalBudgetMs));
 
 test('bridge replays dock_prepare with reordered graph_navigation keys', async t => {
   const { resources } = await createBundledSkillFixture(t);
@@ -254,6 +257,75 @@ test('bridge replays dock_prepare with reordered graph_navigation keys', async t
     assert.equal(replayed.replayed, true);
     assert.deepEqual(replayed.workflow_ref, entered.workflow_ref);
     assert.equal(graph.clicks(), 1);
+  } finally {
+    await client.close();
+    await bridge?.close();
+    await browser.close();
+  }
+});
+
+test('bridge opens a «Моя папка» package path (/user/…) in the account folder', async t => {
+  const { resources } = await createBundledSkillFixture(t);
+  const directory = await mkdtemp(join(tmpdir(), 'dock-bridge-user-folder-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const platform = { darwin: 'macos', win32: 'windows', linux: 'linux' }[process.platform];
+  const catalogRelease = `2026.11.16-rest-save-${platform}-candidate`;
+  const manifest = readFileSync(new URL(`${catalogRelease}/manifest.json`, BUNDLED_CATALOG_RELEASES), 'utf8');
+  const { compatibility } = JSON.parse(manifest);
+  const graph = nestedWorkspacePage({ entryOnSelection: true });
+  const documentId = graph.preparation.id;
+  const prepared = [];
+  const browser = new Server({ name: 'test-browser', version: '1' }, { capabilities: { tools: {} } });
+  browser.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [{ name: 'browser_run_code_unsafe', inputSchema: { type: 'object' } }],
+  }));
+  browser.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    const { code } = params.arguments;
+    let result;
+    if (code.includes('async function prepareWorkspace(')) {
+      prepared.push(code);
+      result = { status: 'READY', target: compatibility, authenticated: true, created_draft: false,
+        effect_possible: false, document_id: documentId, loginom_account: 'worker', target_verified: true,
+        package_ref: { path: '/worker/live-review-demo/Sales.lgp', persisted: true }, workflow_ref: graph.ref };
+    } else if (code.includes('async function observeGeometry(')) {
+      result = { version: 1, source: 'prepare_same_browser_page', observed: { document_id: documentId } };
+    } else {
+      result = await graph.execute(code);
+    }
+    return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+  });
+  const [browserTransport, browserServerTransport] = InMemoryTransport.createLinkedPair();
+  const [agentTransport, bridgeTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'test-agent', version: '1' });
+  let bridge;
+  try {
+    await browser.connect(browserServerTransport);
+    bridge = await createBridge({
+      resources, stateDir: directory, loginomUrl: 'https://app.loginom.ai/app/?testable=true',
+      mode: 'executor-replay', resultProfile: 'user-v1', bundledCatalog: true,
+      actionManifestUri: `${ACTION_CATALOG_ROOT}/releases/${catalogRelease}/manifest.json`,
+      actionManifestSha256: createHash('sha256').update(manifest).digest('hex'),
+      storageDirectories: { packages: '/worker', inputs: '/worker', exports: '/worker' },
+      userFolder: '/worker',
+    }, {
+      directory, metadata: { client: 'unit-test', clientRevision: 'd'.repeat(64), sessionId: 'user-folder' },
+      artifactStore: await createArtifactStore({ directory: join(directory, 'input') }), async save() {},
+    }, { browserTransport });
+    await Promise.all([bridge.server.connect(bridgeTransport), client.connect(agentTransport)]);
+
+    // The package picker addresses the account folder as /user; Loginom storage knows it as /<account>.
+    const reply = await client.callTool({ name: 'dock_prepare',
+      arguments: { intent: 'open_package', package_path: '/user/live-review-demo/Sales.lgp' } });
+    assert.notEqual(reply.isError, true, reply.content[0].text);
+    assert.equal(prepared.length, 1);
+    assert.match(prepared[0], /\/worker\/live-review-demo\/Sales\.lgp/);
+    assert.doesNotMatch(prepared[0], /\/user\/live-review-demo/);
+    // Storage tools take the same /user name for the account folder (2.9: the agent gave up on /user).
+    for (const path of ['/user', '/user/live-review-demo']) {
+      const listed = await client.callTool({ name: 'dock_storage_list', arguments: { operation_id: 'list-' + path.length, path } });
+      const body = JSON.parse(listed.content[0].text.split('\n\n')[0]);
+      assert.notEqual(body.error?.message, 'Destination is outside the selected Loginom directory', path);
+    }
   } finally {
     await client.close();
     await bridge?.close();

@@ -1,6 +1,6 @@
 import {NodeReadinessTimeout} from './node-procedure.mjs';
-import {isPreparedBodyReplacement} from './node-graph-selection.mjs';
-import {captureExecutionBaseline,identifyNewExecution,verifyCompletedExecution,verifyFailedExecution,selectFailedExecutionChild,verifyFailedChildExecution,selectExecutionChild,expectedExecutionStopProof,verifyCancelledExecution,verifyExecutionReadWait} from './node-execution-evidence.mjs';
+import {isPreparedBodyReplacement,isPreparedNodeCut} from './node-graph-selection.mjs';
+import {continuesHistory,captureExecutionBaseline,identifyNewExecution,isNextLaunch,verifyCompletedExecution,verifyFailedExecution,selectFailedExecutionChild,verifyFailedChildExecution,selectExecutionChild,expectedExecutionStopProof,executionAtRest,verifyCancelledExecution,verifyExecutionReadWait} from './node-execution-evidence.mjs';
 
 const requireValue=(v,m)=>{if(!v)throw new Error(m);};
 const one=(xs,message)=>{requireValue(xs.length===1,message);return xs[0];};
@@ -40,7 +40,7 @@ export async function returnToExecutedWorkflow(channel,node) {
 // opaque UI references, pre-gesture epoch guards and durable step receipts.
 // A caller never supplies selectors or a sequence of browser instructions.
 export async function revealExecutionControl(channel,node,initial,process,tid,verb='click') {
-  let state=initial,reset=false;
+  let state=initial,reset=false,step=1000,lastDirection=0;
   const root=initial.node_processes?.root_id;
   const matches=s=>{const target=typeof tid==='function'?tid(s):tid;return typeof target==='string'&&target.length>0
     ?s.ui.elements.filter(e=>e.tid===target&&e.allowed_actions.includes(verb)):[];};
@@ -65,10 +65,21 @@ export async function revealExecutionControl(channel,node,initial,process,tid,ve
       e.tid===p.process_tid&&e.allowed_actions.some(a=>a==='click'||a==='right_click'))?[i]:[]);
     const direction=visibleIndices.length&&targetIndex>Math.max(...visibleIndices)?1
       :visibleIndices.length&&targetIndex<Math.min(...visibleIndices)?-1:reset?1:-1;
-    const delta=direction>0?Math.min(1000,owner.scroll.max_top-owner.scroll.top):-Math.min(1000,owner.scroll.top);
+    // A short console shows a few rows; a fixed 1000 px step can jump over the target row
+    // forever (live r03: 73 processes, six visible rows). Step by the estimated distance to
+    // the target row and halve the step whenever the direction reverses.
+    const shown=visibleIndices.length?[Math.min(...visibleIndices),Math.max(...visibleIndices)]:null;
+    const rowHeight=shown&&ordered.length>shown[1]-shown[0]+1&&owner.scroll.max_top>0
+      ?owner.scroll.max_top/(ordered.length-(shown[1]-shown[0]+1)):null;
+    if(lastDirection&&direction!==lastDirection)step=Math.max(1,Math.floor(step/2));
+    lastDirection=direction;
+    const distance=rowHeight&&targetIndex>=0
+      ?Math.ceil((Math.abs(targetIndex-(direction>0?shown[1]:shown[0]))+1)*rowHeight):step;
+    const magnitude=Math.max(1,Math.min(step,distance));
+    const delta=direction>0?Math.min(magnitude,owner.scroll.max_top-owner.scroll.top):-Math.min(magnitude,owner.scroll.top);
     requireValue(delta!==0,'Process control unavailable within complete scroll range');
     const previousTop=owner.scroll.top,gridId=owner.process_grid.grid_id;
-    await channel.perform({condition:'reveal exact process control',initialObservation:state,
+    await channel.perform({condition:'reveal exact process control',initialObservation:state,launchedProcessGesture:true,confirmIdentity:s=>s.dom_epoch,
       ready:s=>valid(s)&&s.ui.elements.some(e=>e.ref===owner.ref&&e.process_grid?.grid_id===gridId
         &&e.scroll?.ref===e.ref&&e.scroll.top===previousTop&&e.allowed_actions.includes('scroll')),
       resolve:()=>({verb:'scroll',ref:owner.ref,delta_y:delta}),
@@ -80,16 +91,19 @@ export async function revealExecutionControl(channel,node,initial,process,tid,ve
   throw new Error('Process reveal exceeded bounded scroll steps');
 }
 
-export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false,verifyFailedChild=false,retainReadWait=false}={}) {
-  let baseline,execution,stopPromise,readWaitBinding,consoleControl,launchSucceeded=false,launchAttempted=false,deactivationAttempted=false,failedChildAttempted=false;
-  const launched=()=>launchSucceeded||channel.launchConfirmed===true;
+export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false,verifyFailedChild=false,retainReadWait=false,launched:launchedFrom}={}) {
+  let baseline=launchedFrom,execution,stopPromise,readWaitBinding,consoleControl,launchSucceeded=false,launchAttempted=false,deactivationAttempted=false,failedChildAttempted=false;
+  const launched=()=>launchSucceeded||channel.launchIssued===true;
   const observe=(condition,ready=()=>true,extra={})=>channel.observe({condition,readProcesses:true,ready,...extra});
   const control=(s,tid,verb='click')=>{const current=typeof tid==='function'?tid(s):tid;
     return typeof current==='string'&&current.length?s.ui.elements.filter(e=>consoleTid(e.tid,current)&&e.allowed_actions.includes(verb)):[];};
   const act=async(s,tid,verb='click',identity=()=>node,key)=>channel.perform({condition:'execution control '+tid,
     initialObservation:s,ready:s=>control(s,tid,verb).length===1,
+    ...(typeof tid==='function'&&verb==='right_click'?{launchedProcessGesture:true,confirmIdentity:s=>s.dom_epoch}:{}),
     ...(launched()&&consoleControl&&tid===button&&verb==='click'?{settleProcessConsole:consoleControl}:{}),
-    ...(tid===grid?{confirmIdentity:consoleMenuIdentity}:tid==='ConsoleForm;btnUnpin'?{confirmIdentity:s=>s.dom_epoch}:{}),
+    ...(tid===grid?{confirmIdentity:consoleMenuIdentity}:tid==='ConsoleForm;btnUnpin'||tid===filter&&!launched()?{confirmIdentity:s=>s.dom_epoch}:{}),
+    // D60: menu gestures before the launch wait for a quiet console between refused attempts.
+    ...(!launched()&&(tid===grid&&verb==='right_click'||tid===filter)?{consoleMenuGesture:true}:{}),
     resolve:s=>({verb,ref:one(control(s,tid,verb),'Unique execution control required').ref,...(key?{key}:{})}),identity});
   const consoleVisible=s=>s.ui.elements.filter(e=>consoleTid(e.tid,grid)).length===1;
   async function openConsole(condition='process console visible',ready=()=>true,extra={}) {
@@ -109,8 +123,8 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
     // readiness read instead of discarding one full inventory immediately.
     return observe(condition,s=>consoleVisible(s)&&ready(s),extra);
   }
-  async function closeConsole(s,verifyProcessHistory) {
-    if(consoleVisible(s))await act(s,'ConsoleForm;btnClose','click',fresh=>{verifyProcessHistory?.(fresh.node_processes);return node;});
+  async function closeConsole(s,identity) {
+    if(consoleVisible(s))await act(s,'ConsoleForm;btnClose','click',identity);
     const closed=await observe('process console closed',s=>!consoleVisible(s),{readProcesses:false,readProcessControls:true});
     // An initially open ConsoleForm scopes out the toolbar. Retain its
     // control after Close, before launch, also in the shared channel.
@@ -122,6 +136,9 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
     return closed;
   }
   const processes=s=>s.node_processes?.verified===true&&s.node_processes.show_completed===true;
+  // The list before the launch must hold the groups that the settings of this node have made: one that comes later would pass for
+  // the launch. A console just opened still shows the list from before it was closed, and a calculation under way in it may have ended.
+  const history=s=>processes(s)&&s.node_processes.list_current!==false;
   async function revealChildren(s,group) {
     // The current guarded inventory can already contain the expanded tree.
     // An empty group still needs the regular rendering and load path.
@@ -177,7 +194,79 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
     return observe('execution child processes loaded',s=>processes(s)&&s.node_processes.processes.some(p=>
       p.process_id===group.process_id&&p.record_id===group.record_id&&p.children_loaded===true&&p.expanded===true));
   }
-  return Object.freeze({
+  const runGroup=s=>one(s.node_processes.processes.filter(p=>p.parent_id===null&&p.process_id===execution.group_id
+    &&p.record_id===execution.group_record_id),'Stop execution group replaced');
+  const ended=s=>{const state=runGroup(s).progress_state;return state?.verified===true&&state.terminal===true;};
+  // Everything up to the open menu of the exact process of this launch; null when the run has ended by itself.
+  async function openCancelMenu() {
+    // A running console is redrawn, and the cancelled node loses its lock between two reads: a read that proves nothing is
+    // taken again, while another root or record in a proved one refuses.
+    let s=await openConsole('process console visible',processes);
+    requireValue(s.node_processes.root_id===execution.root_id,'Stop process root changed');
+    if(ended(s))return null;
+    s=await revealChildren(s,runGroup(s));
+    const target=expectedExecutionStopProof(execution,s.node_processes);
+    const child=one(s.node_processes.processes.filter(p=>p.record_id===target.record_id),'Stop child replaced');
+    const childTid=processControl(child);
+    s=await revealExecutionControl(channel,node,s,child,childTid,'right_click');
+    const sameTarget=s=>processes(s)&&JSON.stringify(expectedExecutionStopProof(execution,s.node_processes))===JSON.stringify(target);
+    const cancellableRow=s=>control(s,childTid,'right_click').filter(e=>e.process_row?.record_id===target.record_id);
+    await channel.perform({condition:'open exact cancellable process menu',initialObservation:s,processControl:execution,
+      ready:s=>sameTarget(s)&&cancellableRow(s).length===1,
+      resolve:s=>({verb:'right_click',ref:one(cancellableRow(s),'Stop process row unavailable').ref}),
+      identity:()=>({node,...target})});
+    const cancel=s=>control(s,'mnContextMenu;mniCancel','cancel_process').filter(e=>
+      JSON.stringify(e.process_menu?.cancellation)===JSON.stringify(target));
+    s=await observe('native owner-bound process cancel available',s=>processes(s)&&(!sameTarget(s)||cancel(s).length===1));
+    requireValue(sameTarget(s),'The process to stop changed as its menu opened');
+    return {s,target,sameTarget,cancel};
+  }
+  async function cancelRun() {
+    requireValue(execution,'An identified execution is required');
+    let menu;
+    for(let again=true;;again=false) {
+      try{menu=await openCancelMenu();if(!menu)return null;break;}
+      catch(error) {
+        // Nothing is cancelled yet. Between two reads the run may have ended, or the calculation may have passed from the node
+        // above to this one: look once more. A gesture with an unknown outcome is never followed by another.
+        if(channel.uncertain||error.receipt&&error.receipt.status!=='NOT_APPLIED')throw error;
+        const s=await observe('own launch after an interrupted stop',processes);
+        requireValue(s.node_processes.root_id===execution.root_id,'Stop process root changed');
+        if(control(s,filter,'press').length===1) {
+          await act(s,filter,'press',()=>node,'Escape');
+          await observe('process menu closed after an interrupted stop',s=>processes(s)&&!control(s,filter,'press').length);
+        }
+        if(ended(s))return null;
+        if(!again)throw error;
+      }
+    }
+    const {target,sameTarget,cancel}=menu;
+    let {s}=menu;
+    const proof=structuredClone(one(cancel(s),'Native stop proof unavailable').process_menu.cancellation);
+    await channel.perform({condition:'cancel exact node execution',initialObservation:s,processControl:execution,
+      ready:s=>sameTarget(s)&&cancel(s).length===1,
+      resolve:s=>({verb:'cancel_process',ref:one(cancel(s),'Native stop control changed').ref}),
+      identity:()=>({node,...proof})});
+    const terminal=s=>{
+      if(!processes(s))return false;
+      requireValue(s.node_processes.root_id===execution.root_id,'Stop process root changed');
+      const group=s.node_processes.processes.find(p=>p.process_id===execution.group_id&&p.record_id===execution.group_record_id);
+      const child=s.node_processes.processes.find(p=>p.process_id===proof.process_id&&p.record_id===proof.record_id);
+      requireValue(group&&child,'Stopped process records replaced');
+      return [group,child].every(p=>p.progress_state?.verified===true&&p.progress_state.terminal===true)
+        &&(target.waiting_record_id===undefined||executionAtRest(execution,s.node_processes));
+    };
+    // A request to an outside service may need its time to break off. This wait only reads; four windows bound it.
+    const condition='same node execution terminal after cancel';
+    for(let left=3;;left--){
+      try{s=await observe(condition,terminal);break;}
+      catch(error){if(!left||!(error instanceof NodeReadinessTimeout)||error.condition!==condition)throw error;}
+    }
+    const receipt=verifyCancelledExecution(execution,s.node_processes,proof);
+    await closeConsole(s);
+    return {...receipt,cleanup_complete:true};
+  }
+  const driver=Object.freeze({
     async prepare({keepConsoleOpen=false}={}) {
       requireValue(typeof keepConsoleOpen==='boolean','Owned process console mode must be boolean');
       requireValue(!baseline,'Execution baseline has already been captured');
@@ -205,31 +294,60 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       // Opening the native menu establishes the filter's actual cached state,
       // including an empty history. Never clear or delete earlier processes.
       await act(s,grid,'right_click');
-      s=await observe('completed process filter observed',s=>s.node_processes?.verified===true&&control(s,filter).length===1);
+      // D52: a duplicated painted record refuses every read until the list is
+      // rebuilt; only this pre-launch filter refresh can rebuild it.
+      const duplicated=s=>s.node_processes?.verified===false&&s.node_processes.reason==='duplicate_rendered_record'
+        &&typeof s.node_processes.show_completed==='boolean'&&Array.isArray(s.node_processes.native_history);
+      s=await observe('completed process filter observed',s=>(s.node_processes?.verified===true||duplicated(s))&&control(s,filter).length===1);
+      const repaint=duplicated(s);
       if(!s.node_processes.show_completed) {
-        await act(s,filter);s=await observe('completed process history loaded',processes);
+        await act(s,filter);s=await observe('completed process history loaded',history);
       } else {
-        if(s.node_processes.processes.length>=30&&s.node_processes.processes.every(p=>p.state==='completed'&&p.error===false)) {
+        // D52: an earlier failed group is as settled as a completed one; it must
+        // not disable the refresh for the rest of a long history.
+        const settled=p=>p.state==='completed'&&p.error===false||p.progress_state?.verified===true
+          &&p.progress_state.terminal===true&&p.progress_state.can_cancel===false;
+        if(repaint||s.node_processes.processes.length>=30&&s.node_processes.processes.every(settled)) {
           // Loginom's buffered view can duplicate a painted record after a
           // long sequence of insertions. Refresh the native history BEFORE
           // capturing a baseline: the filter recreates local record IDs, so
           // it must never be toggled while tracking an execution.
-          const history=p=>p.processes.map(({process_id,parent_id,caption,state,error})=>({process_id,parent_id,caption,state,error}));
-          const previous=JSON.stringify(history(s.node_processes));
+          // Groups of the node's own configure may still come meanwhile, and the oldest ones leave a full list for them.
+          const previous=repaint?s.node_processes.native_history:s.node_processes.processes;
+          const row=({process_id,parent_id,caption,state,error})=>({process_id,parent_id,caption,state,error});
+          const group=(ps,root)=>JSON.stringify(ps.filter(p=>p.process_id===root||p.process_id.startsWith(root+'.')).map(row));
+          const roots=ps=>ps.filter(p=>p.parent_id===null);
+          const refreshed=ps=>continuesHistory(roots(previous),roots(ps),({process_id})=>group(previous,process_id)===group(ps,process_id));
           await act(s,filter);
           s=await observe('completed history temporarily hidden',s=>s.node_processes?.verified===true&&s.node_processes.show_completed===false);
           s=await observe('history refresh menu settled',s=>consoleVisible(s)&&control(s,grid,'right_click').length===1,{confirmIdentity:consoleMenuIdentity});
           await act(s,grid,'right_click');
           s=await observe('completed history filter disabled',s=>control(s,filter).length===1&&s.node_processes?.show_completed===false);
           await act(s,filter);
-          s=await observe('complete history refreshed before execution baseline',s=>processes(s)&&JSON.stringify(history(s.node_processes))===previous);
+          s=await observe('complete history refreshed before execution baseline',s=>history(s)&&refreshed(s.node_processes.processes));
         } else {
-          await act(s,filter,'press',()=>node,'Escape');s=await observe('completed process menu closed',processes);
+          await act(s,filter,'press',()=>node,'Escape');s=await observe('completed process menu closed',history);
         }
       }
       baseline=captureExecutionBaseline(s.node_processes,node);
+      if(!keepConsoleOpen){
+        // D39: groups of this node's own configure (input activation, calculation preview) can still repaint into the
+        // history after the filter settles (P08 №5: groups 2 and 3 arrived 280 ms after the baseline, and the launch
+        // then showed two fresh groups). Nothing is launched yet: close only from a history equal to the baseline;
+        // when Close meets a repainted history, take that history, with only finished groups added, as the baseline.
+        const roots=x=>x.node_processes?.processes?.filter(p=>p.parent_id===null).map(p=>[p.process_id,p.record_id])??null;
+        for(let attempt=0;;attempt++){
+          try{await closeConsole(s,x=>({node,history:roots(x)}));break;}
+          catch(error){
+            if(attempt>=3||!/recovery target or intent changed/.test(String(error?.message)))throw error;
+            s=await observe('process history repainted before launch',history);
+            const repainted=captureExecutionBaseline(s.node_processes,node);
+            requireValue(continuesHistory(baseline.roots,repainted.roots,(old,r)=>r.record_id===old.record_id),'Process history changed before launch');
+            baseline=repainted;
+          }
+        }
+      }
       await channel.bindExecutionBaseline?.(baseline);
-      if(!keepConsoleOpen)await closeConsole(s);
       return structuredClone(baseline);
     },
     // Only a caller holding receipts that prove every launch/deactivation
@@ -245,7 +363,9 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
         &&s.wizard?.status==='absent'&&s.node_outputs?.verified===true;
       let s=graph&&same(graph)?graph:await channel.observe({condition:'configured graph node ready for execution',readOutputs:true,ready:same});
       const body=s.ui.elements.filter(e=>e.tid===s.prepared_node_context.tid&&e.graph_node?.part==='body');
-      if(body.length===1&&body[0].interaction?.state==='outside_viewport') {
+      // The launch control is in the toolbar: only a missing selection needs the body itself.
+      if(body.length===1&&(body[0].interaction?.state==='outside_viewport'
+        ||!s.node_outputs.node_selected&&body[0].interaction?.state==='point_not_observed'&&isPreparedNodeCut(s))) {
         await channel.revealGraphNode();
         s=await channel.observe({condition:'configured graph node revealed before execution',readOutputs:true,
           ready:s=>same(s)&&s.ui.elements.some(e=>e.tid===s.prepared_node_context.tid&&e.graph_node?.part==='body'&&e.interaction?.state==='point_observed')});
@@ -276,8 +396,10 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       if(!s||!launchReady(s))s=await channel.observe({condition:'native execution control for selected node',readOutputs:true,ready:launchReady});
       // Never repeat an issued or uncertain launch in this driver instance.
       launchAttempted=true;
+      // D53: a deactivation (or execution elsewhere) can keep Loginom redrawing the graph for a while. A refreshed
+      // attempt after a no-effect refusal binds only a quiet graph: two equal document epochs, not the next redraw.
       const result=await channel.perform({condition:'execute the configured graph node',initialObservation:s,
-        ready:launchReady,
+        ready:launchReady,confirmIdentity:s=>s.dom_epoch,
         resolve:s=>({verb:'execute_graph_node',ref:one(launch(s),'Unique native execution control required').ref}),
         identity:s=>{
           // A native graph redraw replaces the opaque body ref without changing
@@ -288,57 +410,31 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       launchSucceeded=result.status==='SUCCEEDED';
       return {verified:true,launch_gesture_verified:true,execution_completed:false,receipt:result};
     },
-    async identify() {
+    // known: the identity this launch already had, when the stop comes after the step has left.
+    async identify({known}={}) {
       requireValue(baseline&&!execution,'A pre-launch baseline without an identified execution is required');
       const old=new Set(baseline.roots.map(p=>p.process_id));
       const s=await openConsole('one new node execution group',s=>{
         if(!processes(s))return false;
         return s.node_processes.processes.some(p=>p.parent_id===null&&!old.has(p.process_id));
       },{pollExecution:true});
-      execution=identifyNewExecution(baseline,s.node_processes);
+      const found=identifyNewExecution(baseline,s.node_processes,known);
+      requireValue(known||channel.stopRequested!==true||isNextLaunch(baseline,found),
+        'The launch of this step is not in the process history any more, and the launch found there is another one');
+      execution=found;
       return structuredClone(execution);
     },
+    // The terminal receipt of the cancelled run, or of one that ended by itself before there was anything to cancel.
     stop() {
       // Even an unknown receipt or failed terminal wait must not cause a
       // second cancel gesture on another call. Recovery inspects this execution.
-      if(stopPromise)return stopPromise;
-      requireValue(execution,'An identified execution is required');
-      stopPromise=(async()=>{
-        let s=await openConsole();
-        requireValue(processes(s)&&s.node_processes.root_id===execution.root_id,'Stop process root changed');
-        const group=one(s.node_processes.processes.filter(p=>p.parent_id===null&&p.process_id===execution.group_id
-          &&p.record_id===execution.group_record_id),'Stop execution group replaced');
-        s=await revealChildren(s,group);
-        const target=expectedExecutionStopProof(execution,s.node_processes);
-        const child=one(s.node_processes.processes.filter(p=>p.record_id===target.record_id),'Stop child replaced');
-        const childTid=processControl(child);
-        s=await revealExecutionControl(channel,node,s,child,childTid,'right_click');
-        const sameTarget=s=>JSON.stringify(expectedExecutionStopProof(execution,s.node_processes))===JSON.stringify(target);
-        const cancellableRow=s=>control(s,childTid,'right_click').filter(e=>e.process_row?.record_id===target.record_id);
-        await channel.perform({condition:'open exact cancellable process menu',initialObservation:s,processControl:execution,
-          ready:s=>sameTarget(s)&&cancellableRow(s).length===1,
-          resolve:s=>({verb:'right_click',ref:one(cancellableRow(s),'Stop process row unavailable').ref}),
-          identity:()=>({node,...target})});
-        const cancel=s=>control(s,'mnContextMenu;mniCancel','cancel_process').filter(e=>
-          JSON.stringify(e.process_menu?.cancellation)===JSON.stringify(target));
-        s=await observe('native owner-bound process cancel available',s=>sameTarget(s)&&cancel(s).length===1);
-        const proof=structuredClone(one(cancel(s),'Native stop proof unavailable').process_menu.cancellation);
-        await channel.perform({condition:'cancel exact node execution',initialObservation:s,processControl:execution,
-          ready:s=>sameTarget(s)&&cancel(s).length===1,
-          resolve:s=>({verb:'cancel_process',ref:one(cancel(s),'Native stop control changed').ref}),
-          identity:()=>({node,...proof})});
-        s=await observe('same node execution terminal after cancel',s=>{
-          requireValue(processes(s)&&s.node_processes.root_id===execution.root_id,'Stop process root changed');
-          const group=s.node_processes.processes.find(p=>p.process_id===execution.group_id&&p.record_id===execution.group_record_id);
-          const child=s.node_processes.processes.find(p=>p.process_id===proof.process_id&&p.record_id===proof.record_id);
-          requireValue(group&&child,'Stopped process records replaced');
-          return [group,child].every(p=>p.progress_state?.verified===true&&p.progress_state.terminal===true);
-        });
-        const receipt=verifyCancelledExecution(execution,s.node_processes,proof);
-        await closeConsole(s);
-        return {...receipt,cleanup_complete:true};
-      })();
-      return stopPromise;
+      return stopPromise??=cancelRun().then(receipt=>{if(!receipt)return driver.waitCompleted();channel.launchEnded?.();return receipt;});
+    },
+    // The same for a step that has left: a run that ended by itself is not read, only its console is closed.
+    async stopRetained() {
+      const receipt=await (stopPromise??=cancelRun());
+      if(!receipt)await closeConsole(await openConsole('process console visible',processes));
+      return receipt;
     },
     async verifyReadWaitContinuation(proof) {
       requireValue(retainReadWait&&execution&&readWaitBinding&&!stopPromise&&proof?.read_only===true
@@ -353,7 +449,13 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       });
       return verifyExecutionReadWait(execution,snapshot.node_processes,readWaitBinding);
     },
-    async waitCompleted({signal,stopSignal,verifyProcessHistory}={}) {
+    async waitCompleted(options) {
+      const receipt=await waitEnd(options);
+      channel.launchEnded?.();
+      return receipt;
+    },
+  });
+  async function waitEnd({signal,stopSignal}={}) {
       requireValue(execution,'An identified execution is required');
       let s;
       const condition='new node execution completed';
@@ -397,7 +499,7 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       const group=one(s.node_processes.processes.filter(p=>p.process_id===execution.group_id&&p.record_id===execution.group_record_id),'Execution group replaced');
       const failed=group.progress_state?.state==='failed';
       if(failed&&!verifyFailedChild) {
-        const receipt=verifyFailedExecution(execution,s.node_processes);
+        const receipt=verifyFailedExecution(execution,s.node_processes,channel.nativeErrorText);
         await act(s,'ConsoleForm;btnClose','click',fresh=>verifyFailedExecution(execution,fresh.node_processes));
         await observe('failed execution console closed',s=>!consoleVisible(s));
         await returnToExecutedWorkflow(channel,node);
@@ -436,13 +538,53 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
         &&s.node_outputs.node_selected===true&&s.prepared_node_context.surface==='graph',{readOutputs:true});
       const owner={verified:true,process_id:child.process_id,record_id:child.record_id,
         node_selected:s.node_outputs.node_selected,node:s.prepared_node_context};
-      const receipt=failed?verifyFailedChildExecution(execution,s.node_processes,child,owner)
+      const receipt=failed?verifyFailedChildExecution(execution,s.node_processes,child,owner,channel.nativeErrorText)
         :verifyCompletedExecution(execution,s.node_processes,owner);
-      await closeConsole(s,verifyProcessHistory);
+      await closeConsole(s);
       await returnToExecutedWorkflow(channel,node);
       return failed?{...receipt,cleanup_complete:true,effect_possible:false}:receipt;
-    },
-  });
+  }
+  return driver;
+}
+
+// Whether this launch is still calculated. Loginom locks a node that waits for the nodes above it; one that is calculated
+// itself is not locked, and only its own state tells (live 28.12: a script under way passed for ended). Between the two it is
+// neither. An open process console then still shows the group of the launch. A closed one keeps the list from the time it was
+// closed (live 29.12), so there the node has to stay still for a second.
+export async function launchGoesOn({channel,node,made}) {
+  const baseline=channel.executionBaseline;
+  for(let left=50,still=0;;left--) {
+    const s=await channel.readExistingProcesses(),state=s.native_state;
+    // A list of processes painted twice proves none of them, but the state of the node is its own.
+    if((s.verified===true||s.reason==='duplicate_rendered_record')&&typeof state?.running==='boolean'&&typeof state.locked==='boolean') {
+      if(state.running||state.locked)return true;
+      const group=s.verified===true&&s.console_visible===true&&s.root_id===baseline?.root_id
+        &&s.processes.find(p=>p.parent_id===null&&isNextLaunch(baseline,{group_id:p.process_id})
+          // An unproved launch may have left that number to a person: another node running there is no reason to wait.
+          &&(made||p.children_loaded!==true||s.processes.some(c=>c.parent_id===p.process_id&&c.owner?.node_id===node.node_id)));
+      if(group)return group.state!=='completed'&&group.progress_state?.terminal!==true;
+      if(++still===5)return false;
+    }
+    // The console is redrawn, or the lock changed between the two reads of the node.
+    else requireValue(left&&(s.verified===true||['node_context_changed','console_store','process_root','console_not_ready'].includes(s.reason)),
+      'The state of the launched node could not be read: '+(s.reason??'native state'));
+    await new Promise(resolve=>setTimeout(resolve,200));
+  }
+}
+
+// The step that launched its node has stopped waiting, while the run goes on and holds the node. A request to stop it
+// identifies the run by the inventory taken before that launch, exactly as the step itself would have done.
+export async function stopLaunchedExecution(run) {
+  const {channel,node,made,execution_id:known}=run;
+  await channel.observe({condition:'launched node before its stop',ready:s=>s.prepared_node_context?.verified===true
+    &&s.prepared_node_context.surface==='graph'&&['document_id','workflow_id','node_id'].every(k=>s.prepared_node_context[k]===node[k])});
+  // It has ended by itself: nothing to stop, and its result stays unverified.
+  if(!await launchGoesOn(run))return null;
+  requireValue(channel.launchIssued===true&&channel.executionBaseline,'No launch of this step is known');
+  requireValue(made,'Loginom did not confirm that this step has launched the calculation, so the one under way may be started by a person');
+  const driver=createNodeExecutionProcedure(channel,node,{launched:channel.executionBaseline});
+  await channel.recordStop(await driver.identify({known}));
+  return driver.stopRetained();
 }
 
 // Final lifecycle after a separate output-port wizard has saved its settings.

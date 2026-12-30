@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {validateDataToVarParameters,resolveDataToVarParameters,dataToVarParametersSchema,DATA_TO_VAR_FUNCTIONS} from '../lib/variables-datatovar-parameters.mjs';
 
 const fields=[{name:'X',label:'X',type:'integer',record_id:'x'},{name:'Category',label:'X',type:'string',record_id:'c'}];
@@ -59,4 +61,28 @@ test('DataToVar admits the native per-type function matrix including exact W1 Va
  assert.equal(resolveDataToVarParameters(specification('F',scalar),typed('variant')).fields[0].mask,8014);
  assert.equal(dataToVarParametersSchema.properties.fields.items.properties.aggregations.maxItems,14);
  assert.deepEqual(dataToVarParametersSchema.properties.fields.items.properties.aggregations.items.enum,all);
+});
+
+// D43 live B10 №2 call 28 and A10 calls 24–25: the agent asked for variable names with an output mapping, then with input
+// changes; both refusals named no route. A variable keeps its input field name (one function), so the route is a renamed
+// field in the complete input mapping 0 layout, selected by its new name.
+test('D43 an output mapping and input changes are refused with the input mapping route; the renamed layout is admitted',()=>{
+ const rename=[{source:{kind:'configured_field',name:'emp_id'},name:'staff_count',label:'staff_count'}];
+ const output=request();output.mappings=[{direction:'output',port:0,changes:rename}];
+ assert.throws(()=>validateDataToVarParameters(specification('staff_count',['count']),'aggregate',output),
+  /variables output 0 has no mapping[\s\S]*rename the field in input mapping 0[\s\S]*direction:"input",port:0,fields:/);
+ const full=request();full.mappings=[{direction:'input',port:0,fields:[...rename,{source:{kind:'configured_field',name:'base_salary'},name:'payroll',label:'payroll'}]}];
+ assert.doesNotThrow(()=>validateDataToVarParameters({fields:[{field:{kind:'input_field',name:'staff_count'},aggregations:['count']},
+  {field:{kind:'input_field',name:'payroll'},aggregations:['sum']}]},'aggregate',full));
+
+ const support=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'});
+ const node=mappings=>({operation_id:'op',contract_revision:'1.0.0',document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'crumb',label:'Сценарий'}]},
+  target:{kind:'new',type:'variables.from_table'},inputs:[{source:{document_id:'doc',workflow_id:'wf',node_id:'source'},output:0,input:0}],
+  mode:'aggregate',parameters:specification('staff_count',['count']),mappings,finish:'execute',read:{ports:[],sample_rows:0,require_exact_numbers:false,variable_ports:[0]},
+  budgets:{configure_ms:600000,execute_ms:600000,total_ms:600000}});
+ assert.throws(()=>validateNodeApplyRequest(node([{direction:'input',port:0,changes:rename}]),support.nodeApplyHandlers,{fresh:true}),
+  /Input mapping changes are unsupported: an input mapping takes fields, the complete ordered input layout/);
+ assert.throws(()=>validateNodeApplyRequest(node([{direction:'output',port:0,changes:rename}]),support.nodeApplyHandlers,{fresh:true}),
+  /variables output 0 has no mapping/);
+ assert.doesNotThrow(()=>validateNodeApplyRequest(node([{direction:'input',port:0,fields:rename}]),support.nodeApplyHandlers,{fresh:true}));
 });

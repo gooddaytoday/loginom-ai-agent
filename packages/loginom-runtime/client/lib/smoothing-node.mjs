@@ -3,13 +3,15 @@ import {validateSmoothingParameters,validateSmoothingPreview,validateSmoothingIn
 import {smoothingParametersSchema} from './node-api.mjs';
 import {preflightTabularSource} from './sorting-preflight.mjs';
 import {configureSmoothing} from './smoothing-procedure.mjs';
-import {configureSmoothingOutput} from './smoothing-output.mjs';
+import {configureSmoothingOutput,smoothingColumnsOfLastRun} from './smoothing-output.mjs';
 import {smoothingConfigurationReadback} from './smoothing-readback.mjs';
+import {deactivateBeforeEdit} from './node-deactivation.mjs';
 export function createSmoothingNodeSupport(config){return createTabularTransformNodeSupport(config,{
  type:'preprocessing.smoothing',modes:['hodrick_prescott','wavelet'],fullUiOutput:true,revision:'smoothing-v1-internal-1',parameterSchema:smoothingParametersSchema,
  readback:smoothingConfigurationReadback,validate:validateSmoothingParameters,validateInput:validateSmoothingInputParameters,
  preflight:(options,ctx,config)=>preflightTabularSource(options,ctx,config,{required:options.operation.parameters.parameters.smoothing!==undefined,resolve:validateSmoothingPreview,label:'smoothing'}),
  configurationObservation:{condition:'smoothing settings',readSmoothing:true,ready:s=>s.wizard?.stage==='smoothing'&&s.node_smoothing?.verified===true},
+ async beforeOpen(channel,request,node){if(request.finish!=='close'&&request.target.kind==='existing')await deactivateBeforeEdit(channel,node);},
  async configure(channel,p,{request,inputMapping}){
   if(request.finish==='close'){
    const s=await channel.observe({condition:'smoothing draft ready for disposal',readSmoothing:true,ready:s=>s.node_smoothing?.verified===true});
@@ -22,7 +24,9 @@ export function createSmoothingNodeSupport(config){return createTabularTransform
   const destination=await channel.observe({condition:'validated smoothing destination',ready:s=>['output_mapping','done'].includes(s.wizard?.stage)});
   let inline_mapping;
   if(destination.wizard.stage==='output_mapping'){
-   inline_mapping=await configureSmoothingOutput(channel,changed.configuration,p,{},request);await advance('output_mapping');
+   const page=await channel.observe({condition:'smoothing columns inside the wizard',readMappings:true,ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true});
+   if(!smoothingColumnsOfLastRun(changed.configuration,page.node_mapping))inline_mapping=await configureSmoothingOutput(channel,changed.configuration,p,{},request);
+   await advance('output_mapping');
   }
   const done=await channel.observe({condition:'smoothing accepted by Loginom',ready:s=>s.wizard?.stage==='done'});
   return {...changed,...(inline_mapping?{inline_mapping}:{}),validation:{status:'accepted_by_loginom_next',node_context:done.prepared_node_context}};

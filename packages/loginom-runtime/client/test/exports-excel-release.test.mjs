@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {releaseNodeApply} from '../lib/node-apply.mjs';
+import {createExcelExportNodeSupport} from '../lib/exports-excel-node.mjs';
 
 const node={document_id:'doc',workflow_id:'flow',node_id:'export'};
 const workflow={workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
@@ -57,4 +59,17 @@ function fixture(phase='configure',fault,{wizard=true,executionStatus='pending',
 
 test('XLSX sink release retains unknown settings and execution without replay',async()=>{
  for(const phase of ['configure','finish','execute']){const f=fixture(phase),r=await f.run();assert.equal(r.configuration.status,'unknown');assert.equal(r.execution.status,'unknown');assert.equal(r.cleanup_complete,true);assert.equal(r.next_step.tool,'dock_action_run');assert.match(r.next_step.instruction,/Do not[\s\S]*repeat[\s\S]*export/);}
+});
+// The export may end by itself while it is being stopped. The stop then answers with its terminal receipt, and the file is read by it.
+test('a workbook whose run ended during its stop is read by the receipt of that stop',async()=>{
+ const receipt={verified:true,owner_verified:true,cleanup_complete:true,status:'completed',execution_id:'run'},reads=[];
+ const create=vm.runInNewContext('('+createExcelExportNodeSupport.toString()+')',{need:(ok,message)=>{if(!ok)throw Error(message);},verified:v=>({verified:true,cleanup_complete:true,...v}),
+  excelExportParametersSchema:{},validateExcelExportParameters(){},excelExportReadback(){},structuredClone,
+  createNodeProcedure:()=>({revealGraphNode:async()=>{},observe:async()=>({wizard:{stage:'excel_export'}})}),selectPreparedGraphNode:async()=>{},openPreparedWizard:async()=>{},
+  createNodeExecutionProcedure:()=>({prepare:async()=>{},stop:async()=>receipt,waitCompleted:async({stopSignal})=>{throw stopSignal.reason;}}),
+  validateExcelWorkbookArtifact:x=>x,readNativeExportFile:async(...args)=>{reads.push(args.at(-1));return {name:'result.xlsx'};}});
+ const operation={id:'apply-export',nodeApply:{request:{finish:'execute',target:{kind:'existing'}}}},ctx={node,document_id:'doc',workflow_ref:workflow,execution:{execution_id:'run'},stopSignal:AbortSignal.abort()};
+ const drivers=create({targetOrigin:'http://test',targetBuild:'7.4.2'}).nodeApplyDriverFactory({operation,now:Date.now,onRecord:async e=>structuredClone(e)});
+ await drivers.openWizard(ctx);assert.equal(await drivers.waitExecution(ctx),receipt);
+ const read=await drivers.readOutput({ports:[]},ctx);assert.equal(read.status,'complete');assert.deepEqual(reads,[receipt]);
 });

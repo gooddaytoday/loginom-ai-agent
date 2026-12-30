@@ -1,17 +1,18 @@
 import {showMissingValuesMappingTable} from './missing-values-output.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
-import {selectPreparedGraphNode} from './node-graph-selection.mjs';
+import {selectPreparedGraphNode,selectSourcePort,showCutSource} from './node-graph-selection.mjs';
 import {readCalculatorOutputMapping} from './calculator-output-source.mjs';
 import {managedJavascriptPreviewAdmission} from './javascript-output-preview.mjs';
 import {makeJavascriptManagedSelectionReadCode,dispatchManagedJavascriptBody} from './javascript-managed-selection.mjs';
 import {alignReadSchema} from './node-read-contract.mjs';
 import {createNodeProcedure,NodeProcedureStepError,NodeReadinessTimeout} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
+import {journalCopy} from './execution-journal.mjs';
 import {resolveGroupingParameters} from './grouping-parameters.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 const same=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
-const acknowledged=(saved,event)=>same(Object.fromEntries(Object.keys(event).map(k=>[k,saved?.[k]])),event);
+const acknowledged=(saved,event)=>same(Object.fromEntries(Object.keys(event).map(k=>[k,saved?.[k]])),journalCopy(event,saved));
 const graphDomain=g=>({...g,nodes:g.nodes.map(({dom_epoch,...n})=>n)});
 // Shared by every tabular source preflight. The original F3 is never replayed.
 // A completed late opening may settle by reads; otherwise release must close
@@ -174,7 +175,8 @@ export async function preflightGroupingSource(options,ctx,config){
  const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,preparedNodeContext:binding,
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
  const graph=s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent';
- let s=await channel.observe({condition:'upstream graph before grouping validation',readOutputs:true,ready:s=>graph(s)&&s.node_outputs?.verified===true});
+ const upstream=()=>channel.observe({condition:'upstream graph before grouping validation',readOutputs:true,ready:s=>graph(s)&&s.node_outputs?.verified===true});
+ let s=await showCutSource(channel,await upstream(),upstream);
  const ports=s.node_outputs.ports.filter(p=>p.index===input.output);
  if(ports.length!==1){
   // This refusal precedes even the upstream preview gesture, target creation
@@ -186,9 +188,14 @@ export async function preflightGroupingSource(options,ctx,config){
  const port=ports[0];
  if(port.index===0&&port.active===false)return preflightInactiveTabularSource(options,{channel,binding,port,state:s},
   {label:'grouping',sourceIcons:['bg-vendor-icon-importtextfile','bg-vendor-icon-calcdata'],resolve:resolveGroupingParameters});
- if(port.index!==0||port.active!==true){const error=Error('Grouping preflight requires an active source output zero');error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+ // The upstream Preview reads any active output (Filter rejected rows, Partition test set, Factor analysis loadings).
+ // Only an Import/Calculator output 0 has a configured schema to read without execution.
+ if(port.active!==true){
+  const error=Error('Grouping preflight requires an active source output '+port.index+'. No Grouping node or link was created. First execute the node feeding input 0 via dock_node_apply with its existing ref, inputs:[] and finish:"execute"; then repeat this request with a NEW operation_id.');
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+ }
  const script=s.ui.elements.filter(e=>e.tid===port.tid&&e.signature?.native_graph?.status==='script');
- const admission=script.length===1?managedJavascriptPreviewAdmission(options.nodeHistory?.(),binding,port):null;
+ const admission=script.length===1?managedJavascriptPreviewAdmission(options.nodeHistory?.(),binding,port,operation.scriptsRun):null;
  let preview;
  if(admission){
   // C1 can leave another REST branch's JS selected. Use the existing owned
@@ -220,8 +227,7 @@ export async function preflightGroupingSource(options,ctx,config){
  if(!admission){
   const portControl=s=>s.ui.elements.filter(e=>e.tid===port.tid&&e.allowed_actions.includes('click'));
   need(portControl(s).length===1,'Upstream port is not interactable');
-  await channel.perform({condition:'select upstream output for schema preview',initialObservation:s,ready:s=>graph(s)&&portControl(s).length===1,identity:()=>({node:input.source,port_guid:port.port_guid}),resolve:s=>({verb:'click',ref:portControl(s)[0].ref})});
-  s=await channel.observe({condition:'selected upstream output preview command',ready:s=>graph(s)&&s.ui.elements.some(e=>e.tid===port.tid&&e.allowed_actions.includes('press'))});
+  s=await selectSourcePort(channel,s,port,input.source);
   preview=await openNodeSchemaPreview(options,ctx,config,channel,binding,port,s);
  }
 
@@ -236,8 +242,8 @@ export async function preflightGroupingSource(options,ctx,config){
  const returned=await closeNodeSchemaPreview(options,channel,preview,binding,port,{label:'grouping'});
  const proof={verified:true,cleanup_complete:true,settings_changed:false,source:input.source,port:input.output,schema:fields,preview:preview.node_preview_schema,node_context:returned.prepared_node_context,parameters_valid:!error,
   ...(admission?{managed_javascript_source:{source_operation_id:admission.source_operation_id,execution_id:admission.execution_id}}:{})};
- const saved=await onRecord({phase:'grouping_preflight_completed',operation_id:operation.id,proof});
- need(saved?.phase==='grouping_preflight_completed'&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Grouping preflight was not durably acknowledged');
+ const event={phase:'grouping_preflight_completed',operation_id:operation.id,proof};
+ need(acknowledged(await onRecord(event),event),'Grouping preflight was not durably acknowledged');
  delete operation.groupingPreview;
  if(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
  return proof;
@@ -245,6 +251,18 @@ export async function preflightGroupingSource(options,ctx,config){
 
 // Inactive configured sources have no data to preview. Read their complete
 // schema in the owned output editor, then cancel without executing upstream.
+// Until a reopened package's Import executes, its editor holds only the configured columns: the native mapping reports
+// them complete with a hidden source column as witness, and no source fields.
+export const configuredPending=m=>m?.verified===false&&m.source_identity_verified===false&&m.reason==='mapping_source_pending'
+ &&m.configured_inventory_verified===true&&m.mapping_wizard==='DataSetOutputSocketWizard'&&m.source_pending?.kind==='hidden_source_column'
+ &&Array.isArray(m.source_fields)&&m.source_fields.length===0;
+// A reopened package's unexecuted Calculator fetches no source for its unused inputs: their excluded
+// outputs cannot be tied to a source and their active outputs stay unlinked. The configured active
+// outputs are its schema; source identity stays unproven.
+const excludedAbsent=m=>m?.verified===false&&m.source_identity_verified===false&&m.reason==='mapping_excluded_source_absent'
+ &&m.inventory_complete===true&&m.mapping_wizard==='DerivedDataSourceOutputSocketWizard'&&Array.isArray(m.target_fields)
+ &&Array.isArray(m.absent_excluded_sources)&&m.absent_excluded_sources.length>0&&m.absent_excluded_sources.every(name=>
+  m.target_fields.filter(f=>f.name===name&&f.excluded===true&&f.source===null&&f.exclusion_source===null).length===1);
 export async function preflightInactiveTabularSource(options,{channel,binding,port,state},{label,sourceIcons,resolve}){
  const {operation,onRecord}=options,request=operation.parameters;
  // Only the native body signature carries node_id; port signatures carry
@@ -252,22 +270,45 @@ export async function preflightInactiveTabularSource(options,{channel,binding,po
  const controls=state.ui.elements.filter(e=>e.tid===state.prepared_node_context?.tid&&e.signature?.native_graph?.status==='non_script'
   &&sourceIcons.includes(e.signature.native_graph.icon)&&e.signature.native_graph.node_id===binding.node.node_id);
  if(port.active!==false||port.index!==0||controls.length!==1){
-  const error=Error(label+' preflight requires an active source output or a verified configured source');
+  // П5: an unexecuted Collapse (or any other source) of a reopened package has no configured schema to read.
+  const error=Error(label+' preflight requires an active source output or a verified configured source. Only an inactive Import or Calculator output 0 is read without execution. No node or link was created. First execute the node feeding input 0 unchanged via dock_node_apply with its existing ref and finish:"execute"; then repeat this request with a NEW operation_id.');
   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
  }
  const icon=controls[0].signature.native_graph.icon;
- await channel.openOutputPort(port.index);
- // The derived Calculator editor exposes its complete stores in Links mode;
- // the import editor exposes the configured schema in Table mode.
- const observed=icon==='bg-vendor-icon-calcdata'?await readCalculatorOutputMapping(channel):await (async()=>{
-  await showMissingValuesMappingTable(channel);
-  return channel.observe({condition:'complete inactive '+label+' source schema',readMappings:true,
-   ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true});
- })();
- const mapping=observed.node_mapping,owner=observed.prepared_node_context;
- need(mapping.inventory_complete===true&&mapping.source_identity_verified===true
-  &&owner.output_port?.port_guid===port.port_guid&&owner.output_port.port===port.index
-  &&owner.output_port.node_icon_class===icon,'Inactive '+label+' source schema owner is unconfirmed');
+ let mapping;
+ try{
+  await channel.openOutputPort(port.index);
+  // The derived Calculator editor exposes its complete stores in Links mode;
+  // the import editor exposes the configured schema in Table mode.
+  const observed=icon==='bg-vendor-icon-calcdata'?await readCalculatorOutputMapping(channel,{settled:excludedAbsent}):await (async()=>{
+   await showMissingValuesMappingTable(channel,{hiddenSwitch:true});
+   return channel.observe({condition:'complete inactive '+label+' source schema',readMappings:true,
+    ready:s=>s.wizard?.stage==='output_mapping'&&(s.node_mapping?.verified===true||configuredPending(s.node_mapping))});
+  })();
+  mapping=observed.node_mapping;const owner=observed.prepared_node_context;
+  need(mapping.inventory_complete===true&&(mapping.source_identity_verified===true||(icon==='bg-vendor-icon-calcdata'?excludedAbsent:configuredPending)(mapping))
+   &&owner.output_port?.port_guid===port.port_guid&&owner.output_port.port===port.index
+   &&owner.output_port.node_icon_class===icon,'Inactive '+label+' source schema owner is unconfirmed');
+ }catch(failure){
+  // The source editor may be open: only its confirmed cancellation settles the
+  // failure; otherwise the original failure stays unsettled.
+  let cancellation;try{cancellation=await closePreparedWizard(channel);}catch{throw failure;}
+  if(cancellation.verified===true&&cancellation.draft_discarded===true&&cancellation.settings_applied===false){
+   failure.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+   // Cancelling deselects the source and hides its port shapes, so a retry could not confirm its output.
+   // Reselect it as the success path does. Best effort: the settled refusal stays as it is either way.
+   try{
+    const returned=await channel.observe({condition:'inactive '+label+' source after refused schema inspection',readOutputs:true,
+     ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
+    if(!returned.node_outputs.node_selected){
+     await selectPreparedGraphNode(channel,returned,'reselect inactive '+label+' source after refused inspection',{refreshReplacedBody:true});
+     await channel.observe({condition:'selected inactive '+label+' source after refused inspection',readOutputs:true,
+      ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true&&s.node_outputs.node_selected===true});
+    }
+   }catch{}
+  }
+  throw failure;
+ }
  let fields=mapping.target_fields.filter(f=>!f.excluded).map(({name,label,type})=>({name,label,type})),error;
  try{
   need(fields.length>0&&fields.length<=1000&&new Set(fields.map(f=>f.name.toLowerCase())).size===fields.length
@@ -292,8 +333,8 @@ export async function preflightInactiveTabularSource(options,{channel,binding,po
  need(after.length===1&&after[0].port_guid===port.port_guid&&after[0].active===false,'Inactive '+label+' source identity or activity changed');
  const proof={verified:true,cleanup_complete:true,settings_changed:false,source:binding.node,port:port.index,schema:fields,
   cancellation,node_context:returned.prepared_node_context,parameters_valid:!error,source_activity:{before:false,after:false,changed:false}};
- const phase=label+'_preflight_completed',saved=await onRecord({phase,operation_id:operation.id,proof});
- need(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),label+' preflight was not durably acknowledged');
+ const event={phase:label+'_preflight_completed',operation_id:operation.id,proof};
+ need(acknowledged(await onRecord(event),event),label+' preflight was not durably acknowledged');
  if(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
  return proof;
 }

@@ -61,14 +61,16 @@ export async function exportNext(page,task,readNode,readContext,readBrowser,fiel
    const question=await page.evaluate(destination=>{
     const windows=[...document.querySelectorAll('.x-window')].filter(e=>e.checkVisibility({checkVisibilityCSS:true}));
     if(!windows.length)return {present:false};if(windows.length!==1)return {present:true,exact:false};
-    const w=windows[0],q=w.querySelector('[data-tid="msgbox;cnt;cnt;cmp"]'),title=w.querySelector('[data-tid="msgbox;p.h;p.t"]');
-    return {present:true,exact:title?.textContent.trim()==='Loginom 7.4.2'&&q?.textContent.trim()==='Файл с именем '+destination+' существует. Записать поверх?'};
+    // The shared MessageBox is numbered (msgbox-1) once Loginom's native error box took the plain tid.
+    const w=windows[0],own=part=>[...w.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>new RegExp('^msgbox(?:-\\d+)?;'+part+'$').test(e.getAttribute('data-tid')??'')),
+     qs=own('cnt;cnt;cmp'),titles=own('p\\.h;p\\.t'),q=qs[0],title=titles[0],box=q?.getAttribute('data-tid').split(';')[0];
+    return {present:true,box,exact:qs.length===1&&titles.length===1&&title.getAttribute('data-tid').split(';')[0]===box&&title.textContent.trim()==='Loginom 7.4.2'&&q.textContent.trim()==='Файл с именем '+destination+' существует. Записать поверх?'};
    },task.destination);
    remaining();
    if(question.present){
-    if(!question.exact||answered)throw Error('unexpected export dialog');
+    if(!question.exact||answered||!/^msgbox(?:-\d+)?$/.test(question.box??''))throw Error('unexpected export dialog');
     const current=await read();if(!same(current,before))throw Error('export parameters changed before decision');
-    decision=task.overwrite;answered=true;await click('msgbox;tlb;'+(decision==='replace'?'yes':'no'),decision==='replace'?'Да':'Нет');
+    decision=task.overwrite;answered=true;await click(question.box+';tlb;'+(decision==='replace'?'yes':'no'),decision==='replace'?'Да':'Нет');
     continue;
    }
    const current=await read();
@@ -162,15 +164,14 @@ export async function configureTextExport(channel,p,ctx,options){
      resolve:s=>({verb:'set_wizard_field',ref:field(s).ref,text:value})});
    }else{
     const picker=s=>one(s.ui.elements.filter(e=>e.tid===tid+';trg_picker'&&e.allowed_actions.includes('click')));
-    await channel.perform({condition:'export options '+key,initialObservation:s,refreshWizardBusy:key==='header',
+    await channel.perform({condition:'export options '+key,initialObservation:s,
      ready:s=>s.wizard?.stage===stage&&s.ui.elements.some(e=>e.tid===tid+';trg_picker'&&e.allowed_actions.includes('click')&&e.interaction?.state==='point_observed'),
      identity:s=>({node:ctx.node,key,field:tid,name:picker(s).wizard_combo?.field?.name,wizard:s.wizard.root_ref,root:s.wizard.root_tid,value:picker(s).wizard_combo?.field?.value}),
      resolve:s=>({verb:'click',ref:picker(s).ref})});
     s=await channel.observe({condition:'export option '+key,ready:s=>s.wizard?.stage===stage&&s.ui.elements.some(e=>e.allowed_actions.includes('select_wizard_option'))});
-    const labels={encoding:{'UTF-8':'UTF-8 (65001)','Windows-1251':'Кириллическая (1251)','Windows-1252':'Западноевропейская (1252)','UTF-16 LE':'UTF-16 LE (1200)','UTF-16 BE':'UTF-16 BE (1201)'}[value],delimiter:{';':'Точка с запятой',',':'Запятая','\t':'Символ табуляции'}[value],header:{none:'Нет строки заголовков',names:'Имена полей',labels:'Метки полей'}[value],line_ending:{LF:'Unix (LF)',CRLF:'Windows (CRLF)'}[value],text_qualifier:'Двойная кавычка (")',decimal_separator:{'.':'Точка (.)',',':'Запятая (,)'}[value],date_separator:{'.':'Точка (.)','/':'Слэш (/)','\\':'Обратный слэш (\\)','-':'Дефис (-)'}[value],time_separator:{':':'Двоеточие (:)','.':'Точка (.)'}[value],null_marker:value===''?'Пустая строка':value};
-    const label=labels[key]??value;
-    const choice=s=>one(s.ui.elements.filter(e=>e.allowed_actions.includes('select_wizard_option')&&e.label===label&&e.tid.startsWith(tid+';boundlist;')));
-    await channel.perform({condition:'choose export '+key,initialObservation:s,ready:s=>s.wizard?.stage===stage,identity:()=>({node:ctx.node,key,value}),resolve:s=>({verb:'select_wizard_option',ref:choice(s).ref})});
+    const labels={encoding:{'UTF-8':'UTF-8 (65001)','Windows-1251':'Кириллическая (1251)','Windows-1252':'Западноевропейская (1252)','UTF-16 LE':'UTF-16 LE (1200)','UTF-16 BE':'UTF-16 BE (1201)'}[value],delimiter:{';':'Точка с запятой',',':'Запятая','\t':'Символ табуляции'}[value],header:{none:'Нет строки заголовков',names:'Имена полей',labels:'Метки полей'}[value],line_ending:{LF:'Unix (LF)',CRLF:'Windows (CRLF)'}[value],text_qualifier:value===''?'Нет':'Двойная кавычка (")',decimal_separator:{'.':'Точка (.)',',':'Запятая (,)'}[value],date_separator:{'.':'Точка (.)','/':'Слэш (/)','\\':'Обратный слэш (\\)','-':'Дефис (-)'}[value],time_separator:{':':'Двоеточие (:)','.':'Точка (.)'}[value],null_marker:value===''?'Пустая строка':value};
+    const label=labels[key]??value,choice=one(s.ui.elements.filter(e=>e.allowed_actions.includes('select_wizard_option')&&e.label===label&&e.tid.startsWith(tid+';boundlist;')));
+    await channel.perform({condition:'choose export '+key,initialObservation:s,ready:s=>s.wizard?.stage===stage,identity:()=>({node:ctx.node,key,value}),resolve:()=>({verb:'select_wizard_option',ref:choice.ref})});
    }
    const after=await native();need(after.values[key].value===expected,'Export setting differs: '+key);
    for(const other of Object.keys(current.values))if(other!==key){
@@ -186,7 +187,12 @@ export async function configureTextExport(channel,p,ctx,options){
    catch(error){
     guard();const closed=await options.close(channel);guard();
     need(closed?.cleanup_complete===true&&closed.draft_discarded===true&&closed.settings_applied===false,'Unsupported export draft was not discarded');
-    const e=Error(error.message);e.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'text_export_unsupported_retained'};throw e;
+    // D16: an owner package may keep its destination relative to the package. Name it and give the route.
+    const retained=current.values.destination?.value,exportsRoot=options.storageDirectories?.exports;
+    const relative=stage==='text_export_params'&&p.destination===undefined&&!p.file_name_variable&&current.values.destination?.variable!==true
+     &&typeof retained==='string'&&retained!==''&&!retained.startsWith('/')&&typeof exportsRoot==='string';
+    const e=Error(relative?'Saved export destination «'+retained+'» is relative to the package: Loginom would write it beside the package. Dock writes exports only to an absolute path in the exports folder '
+     +exportsRoot+'. Submit parameters.destination with an absolute path there (for example '+exportsRoot+'/'+retained.split(/[\\/]/).at(-1)+') and tell the user the new file location; nothing was changed.':error.message);e.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'text_export_unsupported_retained'};throw e;
    }
   }
   if(stage==='text_export_params'){

@@ -23,6 +23,17 @@ test('Russian source labels bind to observed technical names before editing fiel
   {...requested[1],source_name:'Kod_tovara'},{...requested[0],source_name:'Vyruchka_za_god_rub'}]);
  assert.equal(requested[0].source_name,'Выручка за год руб');
 });
+test('a complete list with invented names binds by the heading each column repeats as its label',()=>{
+ // The first request of a new import knows the file's headings, not the names Loginom makes of them.
+ const observed=[['Artikul','Артикул'],['Naimenovanie','Наименование']].map(([name,label],index)=>({...fields[1],name,label,index,status:'observed'}));
+ const requested=[{...fields[1],name:'Column1',label:'Артикул'},{...fields[1],name:'Column2',label:'Наименование'}];
+ assert.deepEqual(bindImportSourceColumns(requested,observed),[{...requested[0],source_name:'Artikul'},{...requested[1],source_name:'Naimenovanie'}]);
+ // A label that is not a heading, two equal headings, a partial list and a wrong source reference are never guessed.
+ assert.throws(()=>bindImportSourceColumns([requested[0],{...requested[1],label:'Товар'}],observed),/missing or ambiguous: "Column2"/);
+ assert.throws(()=>bindImportSourceColumns(requested,observed.map(c=>({...c,label:'Артикул'}))),/missing or ambiguous: "Column1"/);
+ assert.throws(()=>mergeImportColumnPatch(observed,[{name:'Column1',label:'Артикул'}]),/missing or ambiguous: "Column1"/);
+ assert.throws(()=>bindImportSourceColumns([{...requested[0],source_name:'Kod'},requested[1]],observed),/missing or ambiguous: "Kod"/);
+});
 test('source labels never guess between duplicates or consume one field twice',()=>{
  const observed=fields.slice(0,2).map((c,index)=>({...c,label:'Повтор',index,status:'observed'}));
  assert.throws(()=>bindImportSourceColumns([{...fields[0],source_name:'Повтор'},fields[1]],observed));
@@ -30,6 +41,20 @@ test('source labels never guess between duplicates or consume one field twice',(
   fields.slice(0,2).map((c,index)=>({...c,index,status:'observed'}))));
  assert.throws(()=>bindImportSourceColumns([{...fields[0],source_name:'Id'},fields[1]],
   [{...observed[0],label:'Other'},{...observed[1],label:'Id'}]));
+});
+test('a header-less file binds a complete renamed column list by position to COL1…COLn (sp1 №9)',()=>{
+ // Loginom names the fields of a file without a heading line COL1, COL2…; position is their only identity.
+ const observed=['COL1','COL2'].map((name,index)=>({name,label:name,type:'string',data_kind:'Дискретный',used:true,index,status:'observed'}));
+ const requested=[{name:'INN',label:'ИНН',type:'string',data_kind:'Дискретный',used:true},{name:'Name',label:'Название',type:'string',data_kind:'Дискретный',used:true}];
+ assert.deepEqual(bindImportSourceColumns(requested,observed,{headerless:true}),
+  [{...requested[0],source_name:'COL1'},{...requested[1],source_name:'COL2'}]);
+ // A heading line, a partial list, an explicit source reference or other source names keep the exact binding.
+ assert.throws(()=>bindImportSourceColumns(requested,observed),/missing or ambiguous: "INN"/);
+ assert.throws(()=>bindImportSourceColumns(requested.slice(0,1),observed,{headerless:true}));
+ assert.throws(()=>bindImportSourceColumns([{...requested[0],source_name:'COL3'},requested[1]],observed,{headerless:true}));
+ assert.throws(()=>bindImportSourceColumns(requested,observed.map(c=>({...c,name:c.name.replace('COL','Column'),label:c.label.replace('COL','Column')})),{headerless:true}));
+ assert.deepEqual(bindImportSourceColumns([{...requested[1],source_name:'COL2'},{...requested[0],source_name:'COL1'}],observed,{headerless:true}),
+  [{...requested[0],source_name:'COL1'},{...requested[1],source_name:'COL2'}]);
 });
 test('partial column updates preserve order, other fields and unspecified properties',()=>{
  const baseline=structuredClone(fields),patch=[{source_name:'Id',name:'RecordId'},{name:'Amount',label:'Сумма'}];

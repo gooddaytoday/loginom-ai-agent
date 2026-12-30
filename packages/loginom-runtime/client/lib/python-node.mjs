@@ -1,3 +1,4 @@
+import {foreignLinksMiss,withoutOrderLinks} from './foreign-links.mjs';
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {validatePythonParameters} from './python-parameters.mjs';
 import {configurePython} from './python-procedure.mjs';
@@ -14,7 +15,7 @@ export function createPythonNodeSupport(config){return createTabularTransformNod
   const owned=graph?.nodes?.filter(n=>['document_id','workflow_id','node_id'].every(k=>n.ref?.[k]===node[k]));
   return graph?.complete===true&&graph.document_id===node.document_id&&graph.workflow_ref?.workflow_id===node.workflow_id
    &&owned?.length===1&&owned[0].type==='programming.python'&&owned[0].locked===false
-   &&Array.isArray(graph.foreign_links)&&graph.foreign_links.length===0
+   &&Array.isArray(graph.foreign_links)&&foreignLinksMiss(withoutOrderLinks(graph),node.node_id)
    &&[graph.links,graph.variable_links??[]].every(links=>Array.isArray(links)
     &&links.every(link=>typeof link?.target==='string'&&link.target!==node.node_id));
  },

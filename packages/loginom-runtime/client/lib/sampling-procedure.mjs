@@ -1,3 +1,4 @@
+import {PARTITION_ORDERS} from './data-partition-parameters.mjs';
 const need=(v,m)=>{if(!v)throw Error('Sampling selection: '+m);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export function sequentialGroup(row,partition){
@@ -89,7 +90,7 @@ export async function configureSampling(channel,p,{request,inputMapping}){
  s=await observe('sequential groups before reordering');
  const original=s.node_sampling.sequence.map(r=>sequentialGroup(r,partition));
  need(new Set(original).size===original.length,'unique sequential groups required');
- const order=mode!=='sequential'?null:partition?(p.allocation_order==='test_train_unused'?['test','train','unused']:null)
+ const order=mode!=='sequential'?null:partition?(PARTITION_ORDERS[p.allocation_order]??null)
   :p.position==='first'?['sample','unused']:p.position==='last'?['unused','sample']:null;
  if(order)for(const [index,group] of order.entries()){
   s=await observe('sequential group position');

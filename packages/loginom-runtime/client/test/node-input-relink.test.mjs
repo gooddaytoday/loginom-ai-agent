@@ -68,6 +68,41 @@ test('read-only reconciliation can finish a lost removal without deleting twice'
  const result=await f.run();assert.equal(result.status,'SUCCEEDED',result.error);assert.deepEqual(f.calls,['remove_link','connect']);
  assert.equal(result.replaced_links[0].removed.source,'source');
 });
+// Live D7a9ad: Join input 0 lost its link because the new pair, 1301px apart at
+// minimum zoom, could not share the 1182px canvas.
+const unreachable='Link endpoint ports are unreachable: {"ready":false,"scale":0.3855432894295314,"canvas":{"x":324,"y":100,"width":1182,"height":756},"ports":[{"x":261,"y":573,"width":6,"height":9},{"x":1562,"y":197,"width":6,"height":9}],"zoom_steps":1}';
+test('a replacement whose new ports cannot share the canvas keeps the old link and refuses before any effect',async()=>{
+ const f=fixture(),before=structuredClone(f.graph),probes=[];
+ f.adapter.probeLink=async(effect)=>{probes.push(effect.parameters.edge);return {reachable:false,reason:'link_ports_unreachable',error:unreachable};};
+ const result=await f.run();
+ assert.equal(result.status,'NOT_APPLIED');assert.match(result.error,/ports are unreachable.*existing link was kept/);
+ assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);
+ assert.deepEqual(probes,[{source:'filter',output:0,target:'target',input:0}]);
+});
+test('a reachable replacement probes its new ports once, then replaces',async()=>{
+ const f=fixture();let probes=0;f.adapter.probeLink=async()=>{probes++;return {reachable:true};};
+ const result=await f.run();assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['remove_link','connect']);assert.equal(probes,1);
+});
+for(const persistent of [false,true])test('a redraw during the replacement probe re-observes instead of refusing: '+(persistent?'persistent':'transient'),async()=>{
+ const f=fixture(),before=structuredClone(f.graph);let probes=0;
+ f.adapter.probeLink=async()=>++probes===1||persistent?{reachable:false,reason:'connect_graph_changed',error:'Graph changed before link probe'}:{reachable:true};
+ const result=await f.run();
+ if(persistent){
+  assert.equal(result.status,'NOT_APPLIED');assert.match(result.error,/^Graph changed before link probe; the existing link was kept/);
+  assert.equal(probes,3);assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);
+ }else{assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(probes,2);assert.deepEqual(f.calls,['remove_link','connect']);}
+});
+test('a connect refused for unreachable ports settles without a dead-end pending effect',async()=>{
+ const f=fixture(),mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>effect.kind==='connect'
+  ?(f.calls.push('connect'),{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,reason:'link_ports_unreachable',error:unreachable})
+  :mutate(effect);
+ const result=await f.run();
+ assert.notEqual(result.status,'SUCCEEDED');assert.match(result.error,/ports are unreachable.*could not be restored/);
+ // 2.4: one proved-refused attempt to reconnect the removed link; never a second removal.
+ assert.deepEqual(f.calls,['remove_link','connect','connect']);assert.equal(f.operation.targetPhase.pending,null);
+});
 test('the same source with a different output also needs explicit permission',async()=>{
  const f=fixture();f.request.inputs[0].source=ref('source');f.request.inputs[0].output=1;
  const result=await f.run();assert.equal(result.status,'SUCCEEDED',result.error);
@@ -93,4 +128,32 @@ test('compact tool publishes optional per-input permission and expands only prep
  validateActionParameters(tool.inputSchema,args);bindings.remember({document_id:'doc',workflow_ref});
  assert.deepEqual(bindings.expandNode(args).inputs,f.request.inputs);
  assert.ok(!tool.inputSchema.properties.inputs.items.required.includes('replace_existing'));
+});
+
+// 2.4: the old link was deleted first and the new connect was then refused before any effect, leaving the
+// named input empty. A proved refusal now reconnects the link this request removed; an uncertain connect
+// still never repeats (see 'uncertain connect stays pending').
+for(const restore of ['restored','refused'])test('a refused replacement connect reconnects the removed link: '+restore,async()=>{
+ const f=fixture(),before=structuredClone(f.graph.links),mutate=f.adapter.mutate;
+ const created={source:'filter',output:0,target:'target',input:0};
+ f.adapter.mutate=async effect=>{
+  const edge=effect.parameters.edge;
+  if(effect.kind==='connect'&&(JSON.stringify(edge)===JSON.stringify(created)||restore==='refused')){
+   f.calls.push('connect-refused');
+   return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:'Validated link target is not ready'};
+  }
+  return mutate(effect);
+ };
+ const result=await f.run();
+ assert.notEqual(result.status,'SUCCEEDED');assert.equal(result.pending_phase??null,null);
+ if(restore==='restored'){
+  assert.match(result.error,/refused before effect.*the replaced link was restored/);
+  assert.deepEqual([...f.graph.links].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))),
+   [...before].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))));
+  assert.deepEqual(f.calls.filter(c=>c==='connect'),['connect']);
+ }else{
+  assert.match(result.error,/refused before effect.*could not be restored/);
+  assert.equal(f.graph.links.some(e=>JSON.stringify(e)===JSON.stringify(before[1])),false);
+ }
+ assert.equal(f.calls.filter(c=>c==='remove_link').length,1,'the old link is removed once and never twice');
 });

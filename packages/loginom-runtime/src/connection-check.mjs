@@ -2,10 +2,13 @@ import { createRequire } from "node:module"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { browserDownloadScript } from "../client/lib/browser-downloads.mjs"
-import { browserLaunch } from "../client/lib/browser-launch.mjs"
+import { pageSha256Script } from "../client/lib/page-sha256.mjs"
+import { browserDownloadEnvironment, browserLaunch, chromiumFeatureOptions, prepareBrowserProfile } from "../client/lib/browser-launch.mjs"
+import { allowsAddress, browserNetworkArguments } from "../client/lib/browser-network.mjs"
 import { createRedactor } from "../client/lib/redact.mjs"
 import { createExecutionJournal } from "../client/lib/execution-journal.mjs"
 import { connectionTimelineScript } from "../client/lib/connection-recovery.mjs"
+import { loginSubmitTimeout, loginResponseTimeout, loginLogoutTimeout } from "./short-login-timeouts.mjs"
 
 const require = createRequire(new URL("../client/package.json", import.meta.url))
 
@@ -164,7 +167,7 @@ function trackPageNetwork(page) {
 
 // This function is reachable only from the private host channel, never from model tools.
 // It performs login and identity read-back only; no file panel or folder permission probe.
-export async function loginPage(page, candidate, { deadline = Infinity, themeState = { reloaded: false }, onThemeReload, onPhase, reload, signal } = {}) {
+export async function loginPage(page, candidate, { deadline = Infinity, themeState = { reloaded: false }, onThemeReload, onPhase, reload, signal, sameOrigin = false, onSubmit, reportSessionLimit = false } = {}) {
   const started = performance.now()
   let phase = "goto", phaseStarted = started, original
   const emit = async event => { try { await onPhase?.(event) } catch { /* Diagnostics cannot change login. */ } }
@@ -193,9 +196,19 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
     if (current.origin !== expected.origin || current.pathname !== expected.pathname) throw Error("LOGINOM_LOGIN_UNAVAILABLE")
   }
   const network = await trackLoginNetwork(page)
+  // Chromium on macOS can abort every in-flight load about a second after launch
+  // (net::ERR_CERT_VERIFIER_CHANGED). Loginom never re-requests a failed module, so its form never appears.
+  const loginomOrigin = new URL(loginomAddress(candidate.url)).origin
+  let moduleFailure = Promise.withResolvers()
+  const moduleFailed = request => {
+    // Leaving a document aborts its pending loads (net::ERR_ABORTED); that is not a failed module.
+    if (request.resourceType?.() === "script" && request.failure?.()?.errorText !== "net::ERR_ABORTED"
+      && new URL(request.url()).origin === loginomOrigin) moduleFailure.resolve("module_failed")
+  }
+  page.on?.("requestfailed", moduleFailed)
   try {
     const response = reload ? null : await measure("login.navigation", () => page.goto(loginomAddress(candidate.url),
-      { waitUntil: "domcontentloaded", timeout: remaining(60_000) }))
+      { waitUntil: "commit", timeout: remaining(60_000) }))
     try {
       const timing = response?.request?.()?.timing?.()
       if (timing) {
@@ -206,25 +219,40 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
           transfer_ms:span(timing.responseStart,timing.responseEnd) })
       }
     } catch { /* Network timings are optional and contain no URL, headers or body. */ }
-    const field = (name) => page.locator(`[data-tid="LoginForm;Login;${name}"]`)
-    const avatar = page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]')
+    const fieldSelector = (name) => `[data-tid="LoginForm;Login;${name}"]`
+    const field = (name) => page.locator(fieldSelector(name))
+    const avatarSelector = '[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]'
+    const avatar = page.locator(avatarSelector)
+    const ready = page.locator(`${avatarSelector}:visible, ${fieldSelector("edtUsername")}:visible`).first()
     for (;;) {
       phase = "form"; phaseStarted = performance.now()
+      let shown
       try {
-        await measure("login.form", () => avatar.or(field("edtUsername")).first().waitFor({ state: "visible", timeout: remaining(60_000) }))
+        shown = await measure("login.form", () => Promise.race([
+          ready.waitFor({ state: "visible", timeout: remaining(60_000) }).then(() => "form"),
+          moduleFailure.promise,
+        ]))
       } finally {
         await emit(network.snapshot())
       }
+      const failedModule = shown === "module_failed"
       phase = "theme"; phaseStarted = performance.now()
-      const missing = await measure("login.theme", () => page.evaluate(function themeStylesheetMissing() {
-        const missing = [...document.querySelectorAll('link[rel~="stylesheet"][href]')].some(link => {
-          const url = new URL(link.href, location.href)
-          if (url.origin !== location.origin || !/\/packages\/deductor-theme\/build\/resources\/deductor-theme-all(?:-debug)?\.css$/.test(url.pathname)) return false
-          try { return !link.sheet || link.sheet.cssRules.length === 0 }
-          catch { return true }
-        })
-        return missing && globalThis.__loginomThemeStartupInteracted === true ? "interacted" : missing
-      }))
+      const missing = failedModule || await measure("login.theme", async () => {
+        function themeStylesheetMissing() {
+          const missing = [...document.querySelectorAll('link[rel~="stylesheet"][href]')].some(link => {
+            const url = new URL(link.href, location.href)
+            if (url.origin !== location.origin || !/\/packages\/deductor-theme\/build\/resources\/deductor-theme-all(?:-debug)?\.css$/.test(url.pathname)) return false
+            try { return !link.sheet || link.sheet.cssRules.length === 0 }
+            catch { return true }
+          })
+          return missing && globalThis.__loginomThemeStartupInteracted === true ? "interacted" : missing
+        }
+        const observed = await page.evaluate(themeStylesheetMissing)
+        if (!observed || reload) return observed
+        // At commit a stylesheet may still be loading. Confirm failure before reloading.
+        await page.waitForLoadState("domcontentloaded", { timeout: remaining(60_000) })
+        return page.evaluate(themeStylesheetMissing)
+      })
       if (missing !== true && missing !== "interacted") break
       themeState.failed = true
       if (reload || themeState.reloaded || missing === "interacted" || await avatar.isVisible()) throw Error("LOGINOM_LOGIN_UNAVAILABLE")
@@ -232,7 +260,8 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
       // handed to MCP, and never give this recovery a fresh time allowance.
       remaining(60_000)
       themeState.reloaded = true
-      await onThemeReload?.({ phase: "theme_reload", reason: "theme_stylesheet_rules_missing" })
+      await onThemeReload?.({ phase: "theme_reload", reason: failedModule ? "login_module_load_failed" : "theme_stylesheet_rules_missing" })
+      moduleFailure = Promise.withResolvers()
       await Promise.all([
         page.waitForEvent("domcontentloaded", { timeout: remaining(60_000) }),
         page.evaluate(() => {
@@ -245,6 +274,8 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
     }
     await network.close()
     phase = "form"; phaseStarted = performance.now()
+    if (sameOrigin && new URL(page.url()).origin !== new URL(candidate.url).origin)
+      throw Error("LOGINOM_LOGIN_UNAVAILABLE")
     let alreadyAuthenticated = false
     if (reload) {
       const fresh = await observeReloadedLoginPage(page, candidate.url, reload)
@@ -265,10 +296,19 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
         requireLoginAddress()
         if (candidate.password !== "" || (await password.inputValue()) !== "") await password.fill(candidate.password, { timeout: remaining(30_000) })
       })
+      let submitted = false
       await measure("login.submit", () => {
         requireLoginAddress()
+        signal?.throwIfAborted()
         if (reload) reload.loginSubmitted = true
-        return field("btnLogin").click({ timeout: remaining(30_000) })
+        if (onSubmit) {
+          onSubmit()
+          submitted = true
+        }
+        return field("btnLogin").click({ timeout: remaining(onSubmit ? loginSubmitTimeout : 30_000) })
+      }).catch(error => {
+        // A failed click can already have delivered the credential submission.
+        if (!submitted) throw error
       })
       const response = await measure("login.response", () => page.waitForFunction(function loginResponse() {
         const avatar = document.querySelector('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]')
@@ -276,18 +316,23 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
         // ShowAuthError marks these native Loginom fields. Read only the
         // presence of an error, never return its text across the boundary.
         try {
-          return ["edtUsername", "edtPassword", "pnlLoginFormFields"].some(name => {
+          const errors = ["edtUsername", "edtPassword", "pnlLoginFormFields"].flatMap(name => {
             const element = document.querySelector(`[data-tid="LoginForm;Login;${name}"]`)
             const field = element && globalThis.Ext?.getCmp(element.id)
-            return field?.isVisible?.(true) === true && field.getActiveErrors?.().some(message => typeof message === "string" && message.trim().length > 0)
-          }) ? "rejected" : false
+            return field?.isVisible?.(true) === true ? field.getActiveErrors?.() ?? [] : []
+          }).filter(message => typeof message === "string" && message.trim().length > 0)
+          if (errors.some(message => /превышено количество сессий[, ]+допустимых по вашей лицензии|(?:too many|no more) (?:concurrent |active )?sessions|(?:maximum|limit|exceed)[^.!?]*sessions|sessions[^.!?]*(?:license|licence|limit|exceed)/iu.test(message)))
+            return "session_limit"
+          return errors.length ? "rejected" : false
         } catch { return false }
-      }, null, { timeout: remaining(30_000) })).catch(error => {
+      }, null, { timeout: remaining(loginResponseTimeout) })).catch(error => {
         original = error
         throw Error("LOGINOM_LOGIN_UNAVAILABLE")
       })
       try {
-        if (await response.jsonValue() === "rejected") throw Error("LOGINOM_LOGIN_REJECTED")
+        const status = await response.jsonValue()
+        if (status === "session_limit" && reportSessionLimit) throw Error("LOGINOM_SESSION_LIMIT")
+        if (status === "rejected" || status === "session_limit") throw Error("LOGINOM_LOGIN_REJECTED")
       } finally { await response.dispose() }
     }
     phase = "identity"; phaseStarted = performance.now()
@@ -300,10 +345,11 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
     const ended = performance.now()
     // Only the sanitized diagnostic crosses the browser/host boundary. Never
     // retain the original Error/stack: Playwright call logs can echo inputs.
-    const code = ["LOGINOM_LOGIN_REJECTED", "LOGINOM_ACCOUNT_MISMATCH"].includes(error?.message) ? error.message : "LOGINOM_LOGIN_UNAVAILABLE"
+    const code = ["LOGINOM_LOGIN_REJECTED", "LOGINOM_ACCOUNT_MISMATCH", "LOGINOM_SESSION_LIMIT"].includes(error?.message) ? error.message : "LOGINOM_LOGIN_UNAVAILABLE"
     throw Error(code, { cause: { login: loginFailure(original ?? error, candidate,
       phase, ended - phaseStarted, ended - started) } })
   } finally {
+    page.off?.("requestfailed", moduleFailed)
     await network.close()
   }
 }
@@ -388,10 +434,10 @@ function loginFailure(error, candidate, phase, duration, elapsed) {
       // The shared redactor intentionally ignores very short known values;
       // replace only data strings, never serialized JSON syntax or keys before
       // the structured credential policy has run.
-      for (const secret of known.sort((a,b) => b.length - a.length))
-        for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1,-1)]))
-          text = text.replaceAll(variant, "[redacted]")
-      return redactor.text(text)
+      const variants = known.sort((a,b) => b.length - a.length)
+        .flatMap(secret => [...new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1,-1)])])
+      for (const variant of variants) text = text.replaceAll(variant, "[redacted]")
+      return redactor.maskKnownCases(redactor.text(text), variants)
     }
     const clean = value => {
       let input = String(value)
@@ -414,18 +460,29 @@ function loginFailure(error, candidate, phase, duration, elapsed) {
   }
 }
 
-export async function loginBrowser({ browserPath, profile, candidate, httpCachePath, headless = false, keepOpen = false, signal, onContextCreated, downloadsPath,
-  deadline = Date.now() + 150_000, onRetry, onPhase }) {
+export async function loginBrowser({ browserPath, profile, candidate, httpCachePath, headless = false, keepOpen = false, signal, onContextCreated, onWindowPage, downloadsPath, desktopWindow, windowBounds, network,
+  deadline = Date.now() + 150_000, onRetry, onPhase, validationLogout = false, readAuthenticated, reportSessionLimit = false,
+  cleanupAbandonedLogin = false }) {
   signal?.throwIfAborted()
+  if (!allowsAddress(network, candidate.url)) throw Error("LOGINOM_NETWORK_CLOSED")
   const phase = onPhase ?? (async () => {})
   const dependenciesStarted = performance.now()
   await phase({ phase: "browser.dependencies", status: "starting" })
   const { chromium } = require("playwright-core")
   await phase({ phase: "browser.dependencies", status: "ready", duration_ms: Math.round(performance.now() - dependenciesStarted) })
-  const launch = browserLaunch(headless)
+  const launch = browserLaunch(headless, process.platform, process.env, desktopWindow, windowBounds)
+  const chromiumOptions = await chromiumFeatureOptions([
+    // Browser traffic is always direct; backend proxy policy is independent.
+    ...browserNetworkArguments(network),
+    ...browserLoggingArguments(profile),
+    ...(httpCachePath && !keepOpen ? [`--disk-cache-dir=${httpCachePath}`, "--disk-cache-size=16777216"] : []),
+    ...launch.args,
+    ...(!headless && process.platform === "linux" && process.env.WAYLAND_DISPLAY &&
+      (process.env.XDG_SESSION_TYPE === "wayland" || !process.env.DISPLAY) ? ["--ozone-platform=wayland"] : []),
+  ])
   const profileStarted = performance.now()
   await phase({ phase: "browser.profile", status: "starting" })
-  await mkdir(profile, { recursive: true, mode: 0o700 })
+  await prepareBrowserProfile(profile, downloadsPath)
   if (httpCachePath && !keepOpen) await mkdir(httpCachePath, { recursive: true, mode: 0o700 })
   await phase({ phase: "browser.profile", status: "ready", duration_ms: Math.round(performance.now() - profileStarted), http_cache: !!httpCachePath && !keepOpen })
   signal?.throwIfAborted()
@@ -454,23 +511,8 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
       // Chrome for Testing otherwise writes debug.log beside chrome.exe on
       // Windows, mutating the signed/manifested application payload. Keep all
       // browser state and diagnostics inside the disposable session profile.
-      env: browserEnvironment(profile),
-      args: [
-        // Browser traffic is always direct; backend proxy policy is independent.
-        "--no-proxy-server",
-        ...browserLoggingArguments(profile),
-        ...(httpCachePath && !keepOpen ? [`--disk-cache-dir=${httpCachePath}`, "--disk-cache-size=16777216"] : []),
-        ...launch.args,
-        ...(!headless
-          ? [
-              ...(process.platform === "linux" &&
-              process.env.WAYLAND_DISPLAY &&
-              (process.env.XDG_SESSION_TYPE === "wayland" || !process.env.DISPLAY)
-                ? ["--ozone-platform=wayland"]
-                : []),
-            ]
-          : []),
-      ],
+      env: { ...browserEnvironment(profile), ...browserDownloadEnvironment(downloadsPath && profile) },
+      ...chromiumOptions,
       viewport: launch.viewport,
     })
     .catch(async error => {
@@ -486,7 +528,12 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
   await phase({ phase: "browser.cdp", status: "ready", attempt: attempt + 1 })
   const closing = { promise: undefined }
   const close = () => closing.promise ??= context.close()
-  const cancel = () => { void close().catch(() => undefined) }
+  let submitted = false
+  const guardedLogin = validationLogout || cleanupAbandonedLogin
+  const loginDeadline = guardedLogin ? deadline - loginLogoutTimeout : deadline
+  // After submission the browser owns a possibly admitted server session.
+  // Drain the login response and let the guarded logout run before closing it.
+  const cancel = () => { if (!submitted) void close().catch(() => undefined) }
   signal?.addEventListener("abort", cancel, { once: true })
   const timer = setTimeout(cancel, Math.max(1, deadline - Date.now()))
   try {
@@ -494,6 +541,7 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
     // This authenticated page predates MCP; its capability choice must already
     // match the executor's download/byte-verification path on the first load.
     await context.addInitScript({ content: browserDownloadScript(candidate.url) })
+    await context.addInitScript({ content: pageSha256Script(candidate.url) })
     if (keepOpen) await context.addInitScript({ content: connectionTimelineScript(candidate.url) })
     await context.addInitScript(() => {
       // A human can interact with the headed startup page before host login.
@@ -506,34 +554,106 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
     if (onContextCreated) await onContextCreated(context)
     const loginStarted = performance.now()
     await phase({ phase: "login", status: "starting", attempt: attempt + 1 })
-    const result = await loginPage(context.pages()[0] ?? (await context.newPage()), candidate, { deadline, themeState, onThemeReload: record, onPhase: phase })
-      .then(async result => {
+    const page = context.pages()[0] ?? (await context.newPage())
+    await onWindowPage?.(page)
+    let rejected = false, retained = false, result
+    try {
+      try {
+        result = await loginPage(page, candidate, { deadline: loginDeadline, themeState, onThemeReload: record, onPhase: phase,
+          sameOrigin: validationLogout || reportSessionLimit, reportSessionLimit,
+          ...(guardedLogin ? { signal, onSubmit: () => { submitted = true } } : {}) })
+        if (guardedLogin) submitted = true
         await phase({ phase: "login", status: "ready", attempt: attempt + 1, duration_ms: Math.round(performance.now() - loginStarted) })
-        return result
-      }, async error => {
+      } catch (error) {
+        rejected = ["LOGINOM_LOGIN_REJECTED", "LOGINOM_SESSION_LIMIT", "LOGINOM_ACCOUNT_MISMATCH"].includes(error?.message)
         await phase({ phase: "login", status: "failed", attempt: attempt + 1, duration_ms: Math.round(performance.now() - loginStarted) })
         throw error
-      })
-    signal?.throwIfAborted()
+      }
+      signal?.throwIfAborted()
+      if (readAuthenticated) result = await readAuthenticated(page, loginDeadline)
+      else if (validationLogout) {
+        // A server can send its root to another path, usually /app/. Work looks for this exact page, so the check names it.
+        const opened = new URL(page.url())
+        if (opened.pathname !== new URL(loginomAddress(candidate.url)).pathname)
+          result = { ...result, address: opened.origin + opened.pathname }
+      }
+      retained = keepOpen
+    } finally {
+      if (submitted && !rejected && (validationLogout || cleanupAbandonedLogin && !retained))
+        await logoutLoginom(page, candidate, deadline, { onPhase: phase, requireEmpty: cleanupAbandonedLogin })
+    }
     if (!keepOpen) {
       await close()
       return result
     }
     // MCP receives this same live context through its public contextGetter API.
-    return { ...result, context }
+    return { ...result, context, page }
   } catch (error) {
     await close().catch(() => { throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED", error?.cause?.login ? { cause: error.cause } : undefined) })
+    if (error?.message === "LOGINOM_LOGOUT_UNCONFIRMED" || error?.message === "LOGINOM_RUNTIME_CLEANUP_FAILED") throw error
     signal?.throwIfAborted()
     // Only a classified transient login failure may retry, after confirmed close.
-    if (attempt === 0 && !themeState.failed && error?.message === "LOGINOM_LOGIN_UNAVAILABLE" && Date.now() < deadline) {
+    if (attempt === 0 && !themeState.failed && error?.message === "LOGINOM_LOGIN_UNAVAILABLE" && Date.now() < loginDeadline) {
       await record({ phase: "login_retry", attempt: 2, reason: error.message, login: error.cause?.login ?? null })
       continue
     }
-    if (["LOGINOM_ACCOUNT_MISMATCH", "LOGINOM_LOGIN_REJECTED", "LOGINOM_FOCUS_SETUP_FAILED"].includes(error?.message)) throw error
+    if (["LOGINOM_ACCOUNT_MISMATCH", "LOGINOM_LOGIN_REJECTED", "LOGINOM_FOCUS_SETUP_FAILED", "LOGINOM_SESSION_LIMIT",
+      "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE", "LOGINOM_PACKAGE_INSPECT_FAILED", "LOGINOM_PACKAGE_INSPECT_TIMEOUT",
+      "LOGINOM_PACKAGE_NOT_FOUND", "LOGINOM_PACKAGE_ACCESS_DENIED",
+      "LOGINOM_PACKAGE_UPLOAD_UNCONFIRMED", "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN", "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN",
+    ].includes(error?.message)) throw error
     throw Error("LOGINOM_LOGIN_UNAVAILABLE", error?.cause?.login ? { cause: error.cause } : undefined)
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener("abort", cancel)
   }
+  }
+}
+
+const logoutMenuTimeout = 2_000
+
+export async function logoutLoginom(page, candidate, deadline, { onPhase = async () => {}, requireEmpty = false } = {}) {
+  const started = performance.now()
+  const at = tid => page.locator(`[data-tid="${tid}"]`)
+  const logoutDeadline = Math.min(Date.now() + loginLogoutTimeout, deadline)
+  const timeout = () => {
+    const left = logoutDeadline - Date.now()
+    if (left <= 0) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
+    return left
+  }
+  let stage = "owner"
+  try {
+    const origin = new URL(candidate.url).origin
+    if (new URL(page.url()).origin !== origin) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
+    const avatar = at("MF;cntMain;tlbMainToolbar;btnAvatar").filter({ visible: true })
+    const owner = await page.waitForFunction(({ origin, username, requireEmpty }) => {
+      const map = globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree
+      return location.origin === origin && map?.FServerConnection?.UserName === username
+        && (!requireEmpty || map.PackageNodes?.Count === 0)
+    }, { origin, username: candidate.username, requireEmpty }, { timeout: timeout() })
+    await owner.dispose()
+    const command = at("MF;AppMenuForm;btnLogOut").filter({ visible: true })
+    // Loginom still finishing its start closes a menu opened meanwhile, so a menu that went away is opened again.
+    for (let pressed = false; !pressed;) {
+      stage = "avatar"
+      if (!await command.isVisible()) await avatar.click({ timeout: timeout() })
+      stage = "command"
+      pressed = await command.click({ timeout: Math.min(logoutMenuTimeout, timeout()) }).then(() => true, async error => {
+        if (error?.name !== "TimeoutError") throw error
+        // A press cut off by the limit may still have worked: without the avatar, the login form below decides.
+        return !await avatar.isVisible()
+      })
+    }
+    stage = "login-form"
+    // The old form can still be mounted when its visible replacement appears.
+    await page.locator("html").filter({
+      has: at("LoginForm;Login;edtUsername").filter({ visible: true }),
+      hasNot: avatar,
+    }).waitFor({ state: "attached", timeout: timeout() })
+    if (new URL(page.url()).origin !== origin) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
+    await onPhase({ phase: "login.logout", status: "ready", duration_ms: Math.round(performance.now() - started) })
+  } catch {
+    await onPhase({ phase: "login.logout", status: "failed", stage, duration_ms: Math.round(performance.now() - started) })
+    throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
   }
 }

@@ -13,7 +13,8 @@ import release from "../../product/loginom-release.json"
 import { productHelpDirectory, productSkillsDirectory, reservedSkillNames } from "@loginom-ai-agent/product/skills"
 import { dashboardResources } from "../../dashboard/src/agent/resources"
 import { buildDashboard } from "../../dashboard/src/agent/build"
-import { verifyBundledSkills } from "../src/bundled-skills"
+import { verifyBundledSkills, verifyProductSkills } from "../src/bundled-skills"
+import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
 import { ripgrepPins } from "../script/ripgrep-resource"
 import { removeFixture } from "./remove-fixture"
 
@@ -58,7 +59,7 @@ posixTest("resource outputs cannot overlap the canonical product skills input", 
   expect(await readFile(join(productSkillsDirectory, "loginom-automation/SKILL.md"), "utf8")).toBe(original)
 })
 
-posixTest("resource staging cannot overwrite the package-docs generator source", async () => {
+posixTest("resource staging cannot overwrite the saved package extractor", async () => {
   const source = resolve(import.meta.dir, "../src/package-docs")
   const before = await readFile(join(source, "extract.ts"))
   for (const destination of [source, join(source, "generated")]) {
@@ -138,15 +139,20 @@ test.skipIf(process.platform !== "linux")("linux sandbox mode keeps the setuid b
   }
 })
 
-test("product skill staging excludes Python caches recursively", async () => {
+test("product skill staging excludes obsolete skills and Python caches", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-stage-python-cache-"))
   try {
     const source = join(root, "source")
     const destination = join(root, "skills")
-    const scripts = join("package-linter", "scripts")
+    const scripts = join("loginom-automation", "scripts")
     for (const file of [
-      join(scripts, "package_linter.py"),
-      join(scripts, "__pycache__", "package_linter.cpython-312.pyc"),
+      "loginom-dashboard/SKILL.md",
+      "package-review/SKILL.md",
+      "workflow-refactor/SKILL.md",
+      "package-docs/SKILL.md",
+      "package-linter/SKILL.md",
+      join(scripts, "helper.py"),
+      join(scripts, "__pycache__", "helper.cpython-312.pyc"),
       join(scripts, "legacy.pyc"),
       join(scripts, ".pytest_cache", "README.md"),
     ]) {
@@ -157,8 +163,25 @@ test("product skill staging excludes Python caches recursively", async () => {
 
     await stageProductSkills(source, destination)
 
-    expect(await readdir(join(destination, scripts))).toEqual(["package_linter.py"])
-    expect(await readFile(join(destination, scripts, "package_linter.py"), "utf8")).toBe("fixture")
+    expect((await readdir(destination)).sort()).toEqual(reservedSkillNames.toSorted())
+    expect(await readdir(join(destination, scripts))).toEqual(["helper.py"])
+    expect(await readFile(join(destination, scripts, "helper.py"), "utf8")).toBe("fixture")
+  } finally {
+    await removeFixture(root)
+  }
+})
+
+test("staged product skills form a complete verified catalog with their references", async () => {
+  const root = await mkdtemp(join(tmpdir(), "loginom-stage-skills-"))
+  try {
+    const destination = join(root, "skills")
+    await stageProductSkills(productSkillsDirectory, destination)
+    expect((await readdir(destination)).sort()).toEqual(reservedSkillNames.toSorted())
+    const files = await resourceInventory(root)
+    await writeFile(join(root, "resource-manifest.json"), JSON.stringify({ protocol: 1, files }))
+    const skills = await verifyProductSkills(root)
+    const refactor = skills.find((skill) => skill.name === "workflow-refactor")
+    expect(Object.keys(refactor?.references ?? {}).sort()).toEqual(["references/naming.md", "references/patterns.md"])
   } finally {
     await removeFixture(root)
   }
@@ -166,6 +189,7 @@ test("product skill staging excludes Python caches recursively", async () => {
 
 // Full staging uses the same pinned Node distribution and Chromium as release builds.
 // Release/acceptance runners provide these paths; the small boundary tests above do not need them.
+// It stages the Desktop set: the CLI artifact build verifies its own (cli-manifest.ts), Desktop has no such build.
 test.skipIf(!process.env.LOGINOM_AI_AGENT_TEST_NODE || !process.env.LOGINOM_AI_AGENT_TEST_BROWSERS)(
   "full resource staging inventories product skills and a buildable dashboard kit",
   async () => {
@@ -174,7 +198,7 @@ test.skipIf(!process.env.LOGINOM_AI_AGENT_TEST_NODE || !process.env.LOGINOM_AI_A
     const root = await mkdtemp(join(tmpdir(), "loginom-stage-product-skills-"))
     try {
       const destination = join(root, "resources")
-      await stageResources({ destination, node, browsers, target, flavor: "cli" })
+      await stageResources({ destination, node, browsers, target, flavor: "desktop" })
       // Loginom Help ships as inventoried resource files; no knowledge service key or endpoint is staged.
       await expect(stat(join(destination, "knowledge-key"))).rejects.toMatchObject({ code: "ENOENT" })
       expect(await readFile(join(destination, "help/help-manifest.json"), "utf8")).toBe(
@@ -205,67 +229,44 @@ test.skipIf(!process.env.LOGINOM_AI_AGENT_TEST_NODE || !process.env.LOGINOM_AI_A
       const build = await buildDashboard({ work, template: dashboard.template, node: dashboard.node, out: join(root, "builds") })
       expect(build.ok, build.output).toBe(true)
       const skills = await verifyBundledSkills(destination)
-      expect(skills.map((skill) => skill.name).toSorted()).toEqual([...reservedSkillNames].toSorted())
+      expect(skills.map((skill) => skill.name).toSorted()).toEqual(reservedSkillNames.toSorted())
       const manifest = await Bun.file(join(destination, "resource-manifest.json")).json()
-      const linterFiles: string[] = manifest.files
-        .map((file: { path: string }) => file.path)
-        .filter((path: string) => path.startsWith("skills/package-linter/"))
-      expect(linterFiles).toContain("skills/package-linter/scripts/package_linter.py")
-      expect(linterFiles.filter((path) => /(?:^|\/)(?:__pycache__|\.pytest_cache)(?:\/|$)|\.pyc$/.test(path))).toEqual([])
-      expect(manifest.files.some((file: { path: string }) => file.path === "skills/package-docs/scripts/package-docs.mjs")).toBe(true)
+      // Desktop's service keeps its Loginom connection with the Keychain helper on macOS (B4.8c), as the CLI does.
+      expect(manifest.files.some((file: { path: string }) => file.path === "bin/loginom-keychain")).toBe(
+        process.platform === "darwin",
+      )
       expect(manifest.files.some((file: { path: string }) => file.path === "help/help-manifest.json")).toBe(true)
       expect(manifest.files.some((file: { path: string }) => file.path === "knowledge-key")).toBe(false)
       expect(manifest).not.toHaveProperty("endpoint")
       for (const path of ["dashboard/template/src/main.tsx", "dashboard/draft.js"]) {
         expect(manifest.files.some((file: { path: string }) => file.path === path)).toBe(true)
       }
-      expect(await Bun.file(join(destination, "THIRD_PARTY_NOTICES.md")).text()).toContain("Golos")
       expect(await Bun.file(join(destination, "THIRD_PARTY_NOTICES.md")).text()).toContain("licenses/ripgrep/")
       const rg = process.platform === "win32" ? "ripgrep/rg.exe" : "ripgrep/rg"
       expect(manifest.files.some((file: { path: string }) => file.path === rg)).toBe(true)
       expect(manifest.files.some((file: { path: string }) => file.path === "licenses/ripgrep/LICENSE-MIT")).toBe(true)
+      // The CLI that Desktop and the CLI artifact carry embeds loginom-ai-agent-pty (B2.7a9, B4.7c).
+      expect(await Bun.file(join(destination, "THIRD_PARTY_NOTICES.md")).text()).toContain("licenses/loginom-ai-agent-pty/")
+      const pty = await Bun.file(join(destination, "licenses/loginom-ai-agent-pty/inventory.json")).json()
+      expect(pty.packages.some((pkg: { name: string }) => pkg.name === "loginom-ai-agent-pty")).toBe(true)
+      expect(manifest.files.some((file: { path: string }) => file.path === "licenses/loginom-ai-agent-pty/inventory.json")).toBe(true)
       const version = Bun.spawnSync([join(destination, rg), "--version"]).stdout.toString()
       expect(version).toStartWith(`ripgrep ${ripgrepPins.version}`)
-      const notices = await Bun.file(join(destination, "licenses/package-docs/inventory.json")).json()
-      expect(notices.packages.some((pkg: { name: string }) => pkg.name === "@zip.js/zip.js")).toBe(true)
-      expect(notices.packages.some((pkg: { name: string }) => pkg.name === "@xmldom/xmldom")).toBe(true)
-      expect(await readFile(join(destination, "licenses/Golos-OFL.txt")))
-        .toEqual(await readFile(join(productSkillsDirectory, "package-docs/assets/fonts/OFL.txt")))
-      const script = join(destination, "skills/package-docs/scripts/package-docs.mjs")
-      const alias = join(root, "docs entry alias")
-      await symlink(dirname(script), alias, process.platform === "win32" ? "junction" : "dir")
-      const environment = { LANG: "C.UTF-8", ...(process.platform === "win32"
-        ? { SystemRoot: process.env.SystemRoot ?? process.env.SYSTEMROOT } : {}) }
-      const skeleton = Bun.spawn([join(destination, manifest.node), "--preserve-symlinks-main", join(alias, "package-docs.mjs"), "skeleton", "--lgp",
-        join(import.meta.dir, "fixtures/package-docs/demo.lgp"), "--directory", root],
-        { cwd: root, env: environment, stdout: "pipe", stderr: "pipe" })
-      const paths = new Response(skeleton.stdout).text()
-      const errors = new Response(skeleton.stderr).text()
-      expect(await skeleton.exited).toBe(0)
-      expect(await errors).toBe("")
-      const report = JSON.parse(await paths).report
-      await writeFile(report, (await readFile(report, "utf8")).replace(/PLACEHOLDER_[A-Z_0-9]+/g, "Описание сценария."))
-      const emit = Bun.spawn([join(destination, manifest.node), script, "emit", "--lgp",
-        join(import.meta.dir, "fixtures/package-docs/demo.lgp"), "--directory", root],
-        { cwd: root, env: environment, stdout: "pipe", stderr: "pipe" })
-      const result = new Response(emit.stdout).text()
-      const failure = new Response(emit.stderr).text()
-      expect(await emit.exited).toBe(0)
-      expect(await failure).toBe("")
-      expect((await readFile(JSON.parse(await result).output)).subarray(0, 8).toString()).toBe("%PDF-1.4")
       for (const path of [
         "loginom-automation/SKILL.md",
         "loginom-automation/references/workflow.md",
-        "package-docs/SKILL.md",
-        "package-docs/assets/fonts/OFL.txt",
+        "loginom-dashboard/SKILL.md",
+        "package-review/SKILL.md",
+        "workflow-refactor/SKILL.md",
+        "workflow-refactor/references/patterns.md",
       ]) {
         expect(await readFile(join(destination, "skills", path)))
           .toEqual(await readFile(join(productSkillsDirectory, path)))
         expect(manifest.files.some((file: { path: string }) => file.path === "skills/" + path)).toBe(true)
       }
     } finally {
-      // The pinned node.exe and rg.exe children above have exited, but Windows
-      // can keep their copied images locked briefly afterwards (EBUSY).
+      // The rg.exe child above has exited, but Windows
+      // can keep its copied image locked briefly afterwards (EBUSY).
       await removeFixture(root)
     }
   },

@@ -36,3 +36,19 @@ test('typed variable source admission refuses foreign workflows, tables, control
 test('rows accepts the same explicit scalar variable source and empty parameters',()=>{
  assert.doesNotThrow(()=>validateVariablesToTableParameters({},'rows',request()));
 });
+
+// D44 live B10 №2: an unchanged run of an existing converter whose variable link already exists (inputs:[], parameters:{},
+// execute, read port 0) was refused for a missing variable_inputs; the agent and the materialize check had to restate it.
+test('D44 an existing converter may omit variable_inputs and keep its graph link; a new one still names its source',()=>{
+ const existing=()=>{const r=request();r.target={kind:'existing',type:'variables.to_table',ref:{document_id:'doc',workflow_id:'wf',node_id:'node'}};return r;};
+ for(const change of [r=>delete r.variable_inputs,r=>r.variable_inputs=[]]){
+  const r=existing();change(r);
+  assert.doesNotThrow(()=>validateVariablesToTableParameters({},'columns',r));
+  assert.doesNotThrow(()=>validateVariablesToTableParameters({},'rows',r));
+ }
+ for(const change of [r=>delete r.variable_inputs,r=>r.variable_inputs=[]]){
+  const r=request();change(r);assert.throws(()=>validateVariablesToTableParameters({},'columns',r),/один явный источник variable_inputs/);
+ }
+ const two=existing();two.variable_inputs.push(two.variable_inputs[0]);
+ assert.throws(()=>validateVariablesToTableParameters({},'columns',two),/один явный источник/);
+});

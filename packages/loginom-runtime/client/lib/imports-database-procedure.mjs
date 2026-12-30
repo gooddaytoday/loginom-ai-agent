@@ -15,7 +15,7 @@ export async function configureDatabaseImportBrowser(page,t,readContext){
   const nativeError=async()=>{
    const error=find(root+';btnError');
    if(await error.count()===1&&await error.isVisible())throw Error('Database import: '+((await error.getAttribute('data-qtip'))??'Loginom refused this wizard page'));
-   const boxes=page.locator('[data-tid="msgbox;cnt"]:visible');
+   const boxes=page.locator('[data-tid^="msgbox"][data-tid$=";cnt"]:not([data-tid$=";cnt;cnt"]):visible');
    if(await boxes.count()===1)throw Error('Database import: '+(await boxes.innerText()).replace(/\s+/g,' ').trim().slice(0,500));
   };
   const wait=async(label,read,until=t.deadline)=>{while(Date.now()<until){await guard();await nativeError();const r=await read();if(r)return r;await page.waitForTimeout(Math.min(80,until-Date.now()));}throw Error('Database import: '+label+' did not settle');};
@@ -69,7 +69,9 @@ export async function configureDatabaseImportBrowser(page,t,readContext){
     const editor=find(wiz+'cmpQueryCM').locator('.CodeMirror');
     // SQL mode becomes active before its editor is rendered on the first switch.
     await wait('SQL editor readiness',async()=>await editor.count()===1&&await editor.isVisible(),Math.min(t.deadline,Date.now()+15000));
-    await click(editor);await page.keyboard.press('Control+A');await page.keyboard.insertText(t.sql);
+    // Control+A only moves the caret on macOS: the new SQL was inserted before
+    // the saved one. Select the editor text with the platform select-all.
+    await click(editor);await page.keyboard.press('ControlOrMeta+A');await page.keyboard.insertText(t.sql);
     s=await wait('SQL text',async()=>{const v=await state();return (v.sql??'').replace(/\r\n/g,'\n')===t.sql?v:null;});
    }
    need(s.connected&&s.sql_mode===(t.mode==='sql')&&(t.mode==='sql'?s.sql.replace(/\r\n/g,'\n')===t.sql:s.table===t.table),'requested source readback differs');

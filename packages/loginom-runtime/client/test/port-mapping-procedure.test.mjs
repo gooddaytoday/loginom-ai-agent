@@ -132,6 +132,16 @@ test('prepared output editor falls back before dispatch if the batch validator r
  assert.ok(f.observations.includes('output field Apply ready'));
  assert.ok(f.observations.includes('native output field after Apply'));
 });
+test('a wholly covered output input is read again until it is visible and only then edited',async()=>{
+ const {configureOutputField}=await import('../lib/port-mapping-procedure.mjs');
+ const f=fieldFixture({prepared:true}),observe=f.channel.observe;let covered=true,looks=0;
+ f.channel.onObserve=(o,s)=>{const input=s.ui.elements.find(e=>e.ref==='ui-name');if(input)input.interaction={state:covered?'point_not_observed':'point_observed'};};
+ // The real channel repeats an observation that is not ready.
+ f.channel.observe=async o=>{try{return await observe(o);}catch(error){if(o.condition!=='bound output field editor'||!covered)throw error;
+  looks++;assert.deepEqual(f.actions,['double_click']);covered=false;return observe(o);}};
+ const result=await configureOutputField(f.channel,f.field);
+ assert.equal(looks,1);assert.equal(result.field.name,'Mapped');assert.deepEqual(f.actions,['double_click','set_wizard_fields','apply_output_column']);
+});
 test('prepared output editor refuses further writes after an uncertain batch',async()=>{
  const {configureOutputField}=await import('../lib/port-mapping-procedure.mjs');
  const failure=new Error('Batch receipt uncertain'),f=fieldFixture({prepared:true,batchFailure:failure});

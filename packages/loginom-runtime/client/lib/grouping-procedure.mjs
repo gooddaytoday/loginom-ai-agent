@@ -1,7 +1,27 @@
 import {resolveGroupingParameters,supportedGroupingMeasure} from './grouping-parameters.mjs';
+import {stepPhase} from './step-progress.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const control=(s,suffix,verb='click')=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+suffix&&e.allowed_actions.includes(verb));need(es.length===1,'Unique grouping control required: '+suffix);return es[0];};
+// An existing Grouping with inline input mapping opens on «Настройка входных столбцов», like Sorting and Reform.
+export async function advanceGroupingInputColumns(channel,request){
+ const inline=s=>request.target.kind==='existing'&&s.prepared_node_context?.verified===true
+  &&s.prepared_node_context.surface==='wizard'&&!s.prepared_node_context.input_port&&!s.prepared_node_context.output_port
+  &&['document_id','workflow_id','node_id'].every(k=>s.prepared_node_context[k]===request.target.ref[k])
+  &&s.wizard?.status==='observed'&&s.wizard.stage==='input_mapping'&&s.wizard.title_status==='observed'
+  &&s.wizard.title==='Настройка входных столбцов'&&s.wizard.owner_context?.status==='observed'
+  &&s.wizard.input_port_context?.status!=='observed'&&s.wizard.port_context?.status!=='observed'
+  &&s.wizard.controls.btnNext?.status==='observed'&&s.wizard.controls.btnNext.enabled===true
+  &&s.wizard.controls.btnPrev?.status==='observed'&&s.wizard.controls.btnPrev.enabled===false
+  &&s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';TuneDataSourceInputPortWizard;btnAddMappingColumn').length===1;
+ const ready=s=>s.wizard?.stage==='grouping'&&s.node_grouping?.verified===true||inline(s);
+ const initial=await channel.observe({condition:'grouping configuration or owned initial input columns',readGrouping:true,ready});
+ if(initial.wizard.stage==='grouping')return;
+ await channel.perform({condition:'advance existing Grouping input columns once',initialObservation:initial,ready:inline,
+  identity:s=>({node_context:s.prepared_node_context,owner:s.wizard.owner_context,root_ref:s.wizard.root_ref}),
+  resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions.includes('wizard_step'));
+   need(es.length===1,'Owned Grouping input-columns Next unavailable');return {verb:'wizard_step',ref:es[0].ref,expected_stage:'grouping'};}});
+}
 export async function configureGrouping(channel,p){
  const ready=s=>s.wizard?.stage==='grouping'&&s.node_grouping?.verified===true;
  const observe=condition=>channel.observe({condition,readGrouping:true,ready});
@@ -53,13 +73,21 @@ export async function configureGrouping(channel,p){
    s=await observe('grouping grid scrolled');const next=s.ui.elements.find(e=>e.scroll?.ref===scroll.ref)?.scroll;need(next&&direction*(next.top-scroll.top)>0,'Grouping grid did not scroll');
   }
  };
- for(const f of [...baseline.keys,...baseline.measures])if(wanted.get(f.name)!==f.disposition){
+ // Loginom's list takes the number of a field for its place: over a gap «Вверх» stands still or doubles a number, and a new
+ // field gets a number in use. Such a role is emptied from its end, where nothing is renumbered, and set up again below.
+ const sparse=baseline.sparse_roles??[],used=[...baseline.keys,...baseline.measures];
+ const leaving=[...used.filter(f=>!sparse.includes(f.disposition)&&wanted.get(f.name)!==f.disposition),...used.filter(f=>sparse.includes(f.disposition)).reverse()];
+ for(const f of leaving){
   const role=f.disposition===6?'group':'measure',s=await select(f.name,role);
   await channel.perform({condition:'remove unrequested grouping field',initialObservation:s,ready,identity:()=>({name:f.name,record_id:f.record_id}),resolve:s=>{
    const e=s.ui.elements.find(e=>e.grouping_field?.field_key===f.name&&e.grouping_field.role===role&&e.allowed_actions.includes('press'));need(e,'Selected grouping field absent');return {verb:'press',ref:e.ref,key:'Delete'};}});
   const after=await observe('grouping field returned to available list');need(after.node_grouping.input_fields.find(x=>x.name===f.name)?.disposition===0,'Grouping removal not applied');
  }
+ const total=plan.keys.length+plan.field_order.length+plan.functions.length;
+ let fieldStep=0;
+ const reportField=()=>stepPhase('configuring','transform.group_data',{kind:'fields',index:++fieldStep,total});
  for(const [names,disposition,role] of [[plan.keys.map(f=>f.name),6,'group'],[plan.field_order,7,'measure']])for(const [index,name] of names.entries()){
+  reportField();
   let s=await observe('requested grouping membership');let f=s.node_grouping.input_fields.find(f=>f.name===name);
   if(f.disposition!==disposition){need(f.disposition===0,'Unexpected grouping role');s=await select(name,'available');
    await channel.perform({condition:'move field into grouping '+role,initialObservation:s,ready,identity:()=>({name,record_id:f.record_id,role}),resolve:s=>({verb:'click',ref:control(s,';GroupDataWizard;frmMoveButtons;btnMove'+(disposition===6?'0':'1')).ref})});
@@ -73,6 +101,7 @@ export async function configureGrouping(channel,p){
   need(f.order===index,'Grouping order mismatch');
  }
  for(const desired of plan.functions){
+  reportField();
   let s=await select(desired.name,'measure'),field=s.node_grouping.input_fields.find(f=>f.name===desired.name);
   const concat=plan.measures.find(m=>m.input.name===desired.name&&m.function==='concat')?.concat;
   const concatMatches=f=>!concat||f.concat.separator===concat.separator&&f.concat.wrapper===concat.wrapper&&f.concat.unique===concat.unique

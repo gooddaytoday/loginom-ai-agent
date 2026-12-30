@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {captureExecutionBaseline,identifyNewExecution,verifyCompletedExecution,selectExecutionChild,verifyFailedExecution,selectFailedExecutionChild,verifyFailedChildExecution} from '../lib/node-execution-evidence.mjs';
+import {continuesHistory,captureExecutionBaseline,identifyNewExecution,verifyCompletedExecution,selectExecutionChild,verifyFailedExecution,selectFailedExecutionChild,verifyFailedChildExecution} from '../lib/node-execution-evidence.mjs';
 const node={document_id:'document',workflow_id:'workflow',node_id:'node'};
 const process=(id,parent=null)=>({process_id:id,parent_id:parent,record_id:'record-'+id,state:'completed',error:false,rendered:true,selected:parent!==null,children_loaded:true});
 const snapshot=(...ps)=>({verified:true,inventory_complete:true,show_completed:true,root_id:'root',node_context:{verified:true,...node},processes:ps});
@@ -83,6 +83,18 @@ test('one oldest completed eviction preserves the unique next execution identity
  before.processes[0].state='pending_or_failed';assert.throws(()=>identifyNewExecution(captureExecutionBaseline(before,node),after));
 });
 
+test('one oldest terminally failed eviction preserves the unique next execution identity',()=>{
+ // Loginom keeps the last 20 top-level groups and evicts a failed one like a completed one.
+ const failed={state:'pending_or_failed',error:true,error_details:'Input file not found',
+  progress_state:{verified:true,state:'failed',terminal:true,can_cancel:false,source:'native_progress_record'}};
+ const before=snapshot({...process('8'),...failed},process('9')),after=snapshot(process('9'),process('10'));
+ assert.equal(identifyNewExecution(captureExecutionBaseline(before,node),after).group_id,'10');
+ const unfinished=structuredClone(before);unfinished.processes[0].progress_state.terminal=false;
+ assert.throws(()=>identifyNewExecution(captureExecutionBaseline(unfinished,node),after));
+ const unverified=structuredClone(before);unverified.processes[0].progress_state.verified=false;
+ assert.throws(()=>identifyNewExecution(captureExecutionBaseline(unverified,node),after));
+});
+
 test('failed launch retains its native group and reason without claiming that the target child executed',async()=>{
  const {verifyFailedExecution}=await import('../lib/node-execution-evidence.mjs');
  const s=structuredClone(next),e=identifyNewExecution(captureExecutionBaseline(initial,node),s);
@@ -113,6 +125,17 @@ test('failed child proof uses native owner and own error, while ordinary group r
  assert.equal(result.owner_verified,true);assert.equal(result.process_id,'2.1');assert.equal(result.process_record_id,'record-2.1');
  assert.equal(result.error.message,'Own JS error');assert.equal(result.error_source,'native_child_error_details');assert.equal(result.output_refreshed,false);
  const ordinary=verifyFailedExecution(e,s);assert.equal(ordinary.owner_verified,undefined);assert.equal(ordinary.error.message,'Aggregated dependency error');
+});
+
+test('omitted diagnostics preserve a terminal child failure with independently verified ownership',()=>{
+ const {s,e,show}=failedChildFixture();
+ const message='[сообщение слишком длинное]';
+ for(const process of s.processes.slice(1))Object.assign(process,{error_details:message,error_details_omitted:true});
+ const child=selectFailedExecutionChild(e,s);
+ const result=verifyFailedChildExecution(e,s,child,show);
+ assert.equal(result.status,'failed');assert.equal(result.owner_verified,true);
+ assert.equal(result.error.message,message);assert.deepEqual(result.error.native.node,e.node);
+ assert.throws(()=>verifyFailedChildExecution(e,s,child,{...show,verified:false}),/Show Node proof/);
 });
 
 for(const [name,change] of Object.entries({
@@ -151,3 +174,22 @@ for(const [name,change] of Object.entries({
 }))test('failed child proof rejects '+name,()=>{
  const f=failedChildFixture();change(f);assert.throws(()=>verifyFailedChildExecution(f.e,f.s,f.child,f.show));
 });
+
+// Loginom keeps the last 20 groups; the rule of one list being the other after a while.
+const root=(id,more={})=>({process_id:String(id),state:'completed',error:false,...more}),roots=(from,to)=>Array.from({length:to-from+1},(_,i)=>root(from+i));
+const running={state:'pending_or_failed',progress_state:{verified:true,terminal:false}},cancelled={state:'pending_or_failed',progress_state:{verified:true,terminal:true}};
+for(const [name,earlier,later,ok,same=()=>true] of [
+ ['the same list',roots(1,20),roots(1,20),true],
+ ['newer finished groups in a list that is not full',roots(1,5),roots(1,7),true],
+ ['the oldest leave a full list',roots(1,20),roots(3,22),true],
+ ['a cancelled oldest group leaves a full list',[root(1,cancelled),...roots(2,20)],roots(2,21),true],
+ ['all groups replaced by newer ones',roots(1,20),roots(21,40),true],
+ ['a list that came only in part',roots(1,20),roots(1,4),false],
+ ['a group lost from a list that is not full',roots(1,5),roots(2,6),false],
+ ['a group lost from the middle',roots(1,20),[...roots(1,9),...roots(11,21)],false],
+ ['a running group came',roots(1,5),[...roots(1,5),root(6,running)],false],
+ ['a running group left',[root(1,running),...roots(2,20)],roots(2,21),false],
+ ['an older number came',roots(5,24),[root(4),...roots(6,24)],false],
+ ['numbers started again',roots(5,24),roots(1,20),false],
+ ['a retained group changed',roots(1,20),roots(1,20),false,p=>p.process_id!=='7'],
+])test('history continues: '+name,()=>assert.equal(continuesHistory(earlier,later,same),ok));

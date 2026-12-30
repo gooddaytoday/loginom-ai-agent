@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {Document,Element,fixtureClock} from './support/workspace-ui-fixture.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
-import {makeVariablePortMappingCode,configureVariablePortMapping} from '../lib/variable-port-mapping.mjs';
+import {makeVariablePortMappingCode,makeVariablePortCancelCode,configureVariablePortMapping} from '../lib/variable-port-mapping.mjs';
 import {decodePortCell} from '../lib/node-port-output.mjs';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 const ref={document_id:'doc',workflow_id:'wf',node_id:'node'};
 const workflow={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]};
 const request=()=>({operation_id:'map',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,target:{kind:'existing',type:'transform.calculator',ref},inputs:[],mode:'expression',parameters:{},
@@ -26,7 +27,7 @@ test('W1 mapping kind has an independent ordinal namespace and table handlers re
 // Execute the serialized production reader against native UI records. The old
 // journals identify the two failures but contain no intermediate inventories;
 // delayed updates below are explicit timing hypotheses, not recorded snapshots.
-function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstable=false,graphDelay=0,type=4,value=7,isNull=false,name='Amount'}={}){
+function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstable=false,graphDelay=0,type=4,value=7,isNull=false,name='Amount',opened=false,busyClick=false,confirm=null,confirmText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет',yesTid=null}={}){
  const clock=fixtureClock(),document=new Document(),components=new Map(),clicks=[];
  document.querySelector=selector=>document.querySelectorAll(selector)[0]??null;
  const root=workflow.prefix+';WizrdMCF',form=root+';TuneVariablesMappingWizard';
@@ -42,6 +43,13 @@ function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstabl
  const grid=components.get(gridEl.id);grid.getStore=()=>store;
  const auto=add(form+';btnAutoSyncThroughColumns',panel),button=components.get(auto.id);button.pressed=true;
  const done=add(root+';btnDone',wizard),close=add(root+';btnClose',wizard);
+ // confirm: the shared MessageBox Close question with this tid prefix (msgbox or msgbox-1); a hidden plain-tid twin must not interfere.
+ let question=null;
+ if(confirm){
+  const twin=add('twin');twin.attrs.role='dialog';twin.style.display='none';twin.innerText='twin';add('msgbox;tlb;yes',twin);
+  question=add('question');question.attrs.role='dialog';question.attrs.class='x-message-box';question.style.display='none';question.innerText=confirmText;
+  add(yesTid??confirm+';tlb;yes',question);add(confirm+';tlb;no',question);
+ }
  const header=cover==='disabled-header'?add(form+';colTargetDelete',panel):null;
  if(header)Object.assign(components.get(header.id),{$className:'Ext.grid.column.Action',disabled:true});
  const mask=cover==='owned-root'?wizard:cover?add('mask',cover==='foreign'?document.body:header??panel,'x-mask'):null;
@@ -60,7 +68,7 @@ function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstabl
  const context=vm.createContext({document,Date:clock.Date,location:{origin:'https://loginom.test'},Ext:{getCmp:id=>components.get(id)},__loginomDockPreparationV1:preparation,
   bg:{app}});
  let pending=null,closed=null;
- const advance=ms=>{clock.advance(ms);if(cover==='owned-root'&&clock.Date.now()>=delay)wizard.attrs.class='';if(mask&&cover==='owned'&&clock.Date.now()>=delay)mask.style.display='none';if(pending&&clock.Date.now()>=pending){button.pressed=false;if(drift)record.data.DisplayValue=8;pending=null;}
+ const advance=ms=>{clock.advance(ms);if(cover==='owned-root'&&clock.Date.now()>=delay)wizard.attrs.class='';if(mask&&cover==='owned'&&clock.Date.now()>=delay)mask.style.display='none';if(pending&&clock.Date.now()>=pending){button.pressed=false;if(busyClick)wizard.attrs.class='';if(drift)record.data.DisplayValue=8;pending=null;}
   if(unstable&&clock.Date.now()>=delay)button.pressed=clock.Date.now()<delay+240&&Math.floor(clock.Date.now()/80)%2===1;
   if(closed!==null&&graphDelay)graphEl.attrs.class=clock.Date.now()>=closed+40&&clock.Date.now()<closed+graphDelay?'bg-mask-message':'';
  };
@@ -68,14 +76,21 @@ function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstabl
  const page={evaluate:async(fn,arg)=>{context.arg=arg;return vm.runInContext('('+fn.toString()+')(arg)',context);},
   waitForTimeout:async ms=>advance(ms),
   waitForFunction:async(fn,arg,{timeout})=>{const end=clock.Date.now()+timeout;while(!await page.evaluate(fn,arg)){if(clock.Date.now()>=end)throw Error('Timeout');advance(40);}},
-  locator:()=>({count:async()=>0}),mouse:{click:async(x,y)=>{
+  locator:selector=>{
+   if(!confirm)return {count:async()=>0};
+   const tid=JSON.parse(selector.match(/^\[data-tid=("(?:[^"\\]|\\.)*")\]/)[1]),found=()=>document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']').filter(e=>e.checkVisibility());
+   return {count:async()=>found().length,click:async()=>{clicks.push(tid);if(tid.endsWith(';tlb;yes')){question.style.display='none';wizard.style.display='none';graphEl.style.display='';card.Controller.FController=graphModel;closed=clock.Date.now();}}};
+  },mouse:{click:async(x,y)=>{
    const e=document.elementFromPoint(x,y);clicks.push(e?.getAttribute('data-tid'));
-   if(e===auto)pending=clock.Date.now()+delay;
+   if(e===auto){pending=clock.Date.now()+delay;if(busyClick)wizard.attrs.class='bg-mask-message';}
+   if(confirm&&e===close){question.style.display='';return;}
    if(e===done||e===close){wizard.style.display='none';graphEl.style.display='';card.Controller.FController=graphModel;closed=clock.Date.now();}
   }}};
  const task={binding:{document_id:'doc',workflow_ref:workflow,node:ref},mapping:{direction:'input',kind:'variables',port:0,autosync:false},origin:'https://loginom.test',build:'7.4.2',operation_id:'map',deadline:10000,read_only:readback};
- const graph=async()=>({verified:true,surface:'graph',locked:false});
- const open=async()=>({status:'SUCCEEDED',effect_possible:true});
+ // opened: a refused mapping already holds this wizard open from its receipt map:port.
+ const graph=async()=>opened&&wizard.checkVisibility()?{verified:true,surface:'wizard',input_port:{opening_operation_id:'map:port'}}
+  :{verified:true,surface:'graph',locked:false};
+ const open=async()=>{if(opened)throw Error('A refused mapping is cancelled without another port opening');return {status:'SUCCEEDED',effect_possible:true};};
  const run=async()=>{context.page=page;context.task=task;context.read=graph;context.open=open;context.decode=decodePortCell;return vm.runInContext('('+configureVariablePortMapping.toString()+')(page,task,read,open,decode)',context);};
  return {run,clicks,task,clock,node,port,wizard,record,source,preparation,closed:()=>closed};
 }
@@ -115,7 +130,7 @@ for(const fault of ['unknown','source-type','index','null-flag','real-precision'
 test('W1 serializes native Date through the W2 civil decoder in the browser timezone',{
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Pinned Chromium required',timeout:30000,
 },async()=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
  try{
   const context=await browser.newContext({timezoneId:'Europe/Moscow'}),page=await context.newPage();
   await page.evaluate(({workflow,ref})=>{
@@ -146,18 +161,24 @@ test('W1 serializes native Date through the W2 civil decoder in the browser time
  }finally{await browser.close();}
 });
 
-test('Calculator waits for the native loading class on its exact wizard root; foreign/Ext/modal masks still refuse',async()=>{
- const f=mappingFixture({cover:'owned-root'}),result=await f.run();
- assert.equal(result.status,'SUCCEEDED',result.error);assert.ok(f.clock.Date.now()>=240);
- for(const fault of ['other-node','ext-mask','dialog']){
+test('any node waits for the native loading class on its exact wizard root; foreign/Ext/modal masks still refuse',async()=>{
+ for(const icon of ['calcdata','sortdata','filterdata']){
+  const f=mappingFixture({cover:'owned-root'});f.node.FIconCls='bg-vendor-icon-'+icon;
+  const result=await f.run();assert.equal(result.status,'SUCCEEDED',result.error);assert.ok(f.clock.Date.now()>=240);
+ }
+ for(const fault of ['ext-mask','dialog']){
   const x=mappingFixture({cover:'owned-root'});
-  if(fault==='other-node')x.node.FIconCls='bg-vendor-icon-sortdata';
   if(fault==='ext-mask')x.wizard.attrs.class+=' x-mask';
   if(fault==='dialog')x.wizard.attrs.role='dialog';
   const r=await x.run();assert.equal(r.status,'AMBIGUOUS',fault);assert.equal(x.clicks.length,0,fault);
  }
 });
 
+test('a Filter control mapping waits while the autosync click keeps its own wizard loading',async()=>{
+ const f=mappingFixture({busyClick:true});f.node.FIconCls='bg-vendor-icon-filterdata';f.port.FSubType=4;f.task.mapping.kind='control';
+ const r=await f.run();assert.equal(r.status,'SUCCEEDED',r.error);assert.equal(r.mapping.autosync,false);
+ assert.equal(f.clicks.filter(t=>t.endsWith(';btnAutoSyncThroughColumns')).length,1);
+});
 test('mapping waits for delayed autosync application without clicking twice',async()=>{
  const f=mappingFixture(),result=await f.run();
  assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(result.mapping.autosync,false);
@@ -221,4 +242,34 @@ test('serialized control W1 readback Cancels without Done or changing native val
  assert.equal(r.verified,true);assert.equal(r.cleanup_complete,true);
  assert.equal(r.mapping.kind,'control');assert.equal(r.mapping.port_guid,'port');
  assert.deepEqual(f.clicks,['MF;TF-1;WizrdMCF;btnClose']);assert.equal(JSON.stringify(f.record),before);assert.notEqual(f.closed(),null);
+});
+
+test('a refused mapping cancel closes only its own open wizard without another opening or edit',async()=>{
+ const binding={document_id:'doc',workflow_ref:workflow,node:ref},mapping={direction:'input',kind:'variables',port:0};
+ assert.match(makeVariablePortCancelCode(binding,{mapping,opening_operation_id:'map:port'}),/"cancel_open":true/);
+ assert.throws(()=>makeVariablePortCancelCode(binding,{mapping,opening_operation_id:'map'}),/Exact variable mapping opening required/);
+ for(const opening of ['map:port','other:port']){
+  const f=mappingFixture({opened:true}),before=JSON.stringify(f.record);
+  Object.assign(f.task,{operation_id:'map:n9',read_only:true,cancel_open:true,opening_operation_id:opening});
+  const r=await f.run();
+  if(opening==='map:port'){
+   assert.equal(r.status,'SUCCEEDED',r.error);assert.equal(r.verified,true);assert.equal(r.cleanup_complete,true);
+   assert.deepEqual(f.clicks,['MF;TF-1;WizrdMCF;btnClose']);assert.notEqual(f.closed(),null);
+  }else{
+   assert.equal(r.status,'NOT_APPLIED');assert.equal(r.cleanup_complete,true);assert.match(r.error,/Owned variable mapping wizard required/);
+   assert.deepEqual(f.clicks,[]);
+  }
+  assert.equal(JSON.stringify(f.record),before);
+ }
+});
+
+// D48b: the read-only cancel of a refused mapping answers the shared MessageBox question; after Loginom's native error box took the
+// plain tid that question is msgbox-1. Only the visible Yes inside the one dialog with the exact text is pressed.
+for(const [confirm,fault] of [['msgbox',null],['msgbox-1',null],['msgbox-1','text'],['msgbox-1','foreign-yes']])
+test('D48b mapping cancel confirmation '+confirm+(fault?' refuses '+fault:' is answered with its own Yes'),async()=>{
+ const f=mappingFixture({opened:true,confirm,...(fault==='text'?{confirmText:'Удалить пакет? Да Нет'}:{}),...(fault==='foreign-yes'?{yesTid:'foreign;tlb;yes'}:{})});
+ Object.assign(f.task,{operation_id:'map:n9',read_only:true,cancel_open:true,opening_operation_id:'map:port'});
+ const r=await f.run();
+ if(fault){assert.notEqual(r.status,'SUCCEEDED');assert.ok(!f.clicks.some(c=>c?.endsWith(';tlb;yes')),JSON.stringify(f.clicks));}
+ else{assert.equal(r.status,'SUCCEEDED',r.error);assert.deepEqual(f.clicks,['MF;TF-1;WizrdMCF;btnClose',confirm+';tlb;yes']);assert.notEqual(f.closed(),null);}
 });

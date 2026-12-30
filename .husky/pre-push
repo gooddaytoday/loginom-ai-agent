@@ -27,12 +27,4 @@ if [ "$scope_status" -eq 10 ]; then
   echo "Docs-only push detected: skipping typecheck (secret scan passed)"
   exit 0
 fi
-if [ "${LOGINOM_NODE_WORKFLOW:-}" = cli ]; then
-  export PATH="$PWD/packages/opencode/node_modules/.bin:$PATH"
-  echo "Checking CLI packages: Core, Agent, Host"
-  (cd packages/core && bun typecheck)
-  (cd packages/opencode && bun typecheck)
-  (cd packages/loginom-host && bun typecheck)
-else
-  bun turbo typecheck --concurrency=2
-fi
+bun run check

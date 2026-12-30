@@ -1,235 +1,222 @@
-// Runs with the installed Node, using only its standard library. The scripted
-// provider chooses a tool; the installed sidecar and Host execute it unchanged.
+// Runs with the installed Node: its standard library and the installed runtime only. Desktop v2 (B4.14c) has no
+// sidecar in the main process; the window's own service is a separate process (`service-desktop.json`, B4.9). This is
+// the part of windows-installed-smoke.ps1 that Windows PowerShell 5.1 does poorly. Each command writes its result as
+// JSON to the last argument; the service password never leaves this process.
+//   resources <resources> <output>                                   every manifest hash, the bundled Chromium
+//   service <registration> <resources> <workspace> <seconds> <output> the service answers; its catalog has the bundled skills
+//   renderer <port> <seconds> <output>                               the renderer loaded the application, not a wizard
+//   close <port> <output>                                            the renderer closes its window, as the user does
 import assert from "node:assert/strict"
-import { createServer } from "node:http"
+import { once } from "node:events"
+import { readFileSync } from "node:fs"
 import { readFile, writeFile } from "node:fs/promises"
+import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
 
-async function main([port, resources, profile, output, seconds]) {
-  const checks = []
-  const result = { checks }
-  const deadline = Date.now() + Number(seconds) * 1000
-  const remaining = () => Math.max(1, deadline - Date.now())
-  const timeout = setTimeout(() => { console.error("SIDECAR_SMOKE_TIMEOUT"); process.exit(1) }, remaining())
-  let socket
-  let session
-  let call
-  let sequence = 0
-  const pending = new Map()
-  let paused
-  const requests = []
-  let providerError
-  const helpManifest = JSON.parse(await readFile(join(resources, "help/help-manifest.json"), "utf8"))
-  const page = helpManifest.files.find(file => /^data\/.+\.md$/.test(file.path))
-  assert.ok(page, "Bundled Help must contain a page")
-  const uri = "viking://resources/loginom-dock/sources/loginom-help/" + page.path
-  const source = (await readFile(join(resources, "help/loginom-help", page.path), "utf8")).trim()
-  assert.ok(source, "Bundled Help page must not be empty")
-  const provider = createServer(async (request, response) => {
-    try {
-      const chunks = []
-      for await (const chunk of request) chunks.push(chunk)
-      const body = JSON.parse(Buffer.concat(chunks).toString())
-      requests.push({ tools: body.tools?.map(tool => tool.function.name) ?? [] })
-      assert.ok(requests.length <= 8, "Unexpected provider loop")
-      const done = body.messages.some(message => message.role === "tool" && message.tool_call_id === "installed-help")
-      const action = body.tools?.length && !done
-      if (action) assert.ok(body.tools.some(tool => tool.function.name === "loginom_read"), "loginom_read must be advertised")
-      const delta = action ? { tool_calls: [{ index: 0, id: "installed-help", type: "function",
-        function: { name: "loginom_read", arguments: JSON.stringify({ uris: uri }) } }] }
-        : { content: "Installed local Help smoke complete." }
-      response.writeHead(200, { "content-type": "text/event-stream" })
-      response.end([
-        { choices: [{ index: 0, delta, finish_reason: null }] },
-        { choices: [{ index: 0, delta: {}, finish_reason: action ? "tool_calls" : "stop" }] },
-      ].map(chunk => `data: ${JSON.stringify({ id: "installed-smoke", object: "chat.completion.chunk", ...chunk })}\n\n`).join("") + "data: [DONE]\n\n")
-    } catch (error) {
-      providerError = error.message
-      response.writeHead(500).end()
-    }
-  })
+// What the renderer shows once the application has loaded: never the 0.4 wizard form.
+const rendererState = `(() => {
+  const root = document.querySelector("#root")
+  if (!root || !root.childElementCount || document.readyState !== "complete") return undefined
+  return {
+    url: location.href.split("?")[0],
+    title: document.title,
+    wizard: !!document.querySelector('[data-component="settings-loginom"]'),
+    text: document.body.innerText.replace(/\\s+/g, " ").trim().slice(0, 120),
+  }
+})()`
 
-  async function inspect(method, params = {}) {
-    const id = ++sequence
-    const response = new Promise((resolve, reject) => pending.set(id, { resolve, reject }))
-    socket.send(JSON.stringify({ id, method, params }))
-    return response
-  }
-  async function evaluate(expression, awaitPromise = true) {
-    const reply = await inspect("Runtime.evaluate", { expression, awaitPromise, returnByValue: true, includeCommandLineAPI: true })
-    if (reply.exceptionDetails) throw Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text)
-    return reply.result?.value
-  }
-  async function check(id, operation) {
-    try {
-      const detail = await operation()
-      checks.push({ id, status: "PASS", detail })
-    } catch (error) {
-      checks.push({ id, status: "FAIL", detail: error.message })
-    }
-  }
+async function main([command, ...args]) {
+  const output = args.at(-1)
 
   try {
-    await new Promise(resolve => provider.listen(0, "127.0.0.1", resolve))
-    const config = {
-      model: "installed-smoke/test-model", enabled_providers: ["installed-smoke"],
-      formatter: false, lsp: false, permission: { "*": "allow" },
-      provider: { "installed-smoke": {
-        name: "Installed smoke", id: "installed-smoke", env: [], npm: "@ai-sdk/openai-compatible",
-        models: { "test-model": { id: "test-model", name: "Installed smoke", attachment: false,
-          reasoning: false, temperature: false, tool_call: true, release_date: "2025-01-01",
-          limit: { context: 100000, output: 10000 }, cost: { input: 0, output: 0 }, options: {} } },
-        options: { apiKey: "local-smoke", baseURL: `http://127.0.0.1:${provider.address().port}/v1` },
-      } },
-    }
-    let targets
-    while (Date.now() < deadline) {
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(Math.min(1000, remaining())) })
-        targets = await response.json()
-        if (targets.length === 1) break
-      } catch {}
-      await new Promise(resolve => setTimeout(resolve, 500))
-    }
-    assert.equal(targets?.length, 1, "Expected one main-process inspector target")
-    socket = new WebSocket(targets[0].webSocketDebuggerUrl)
-    socket.addEventListener("message", event => {
-      const reply = JSON.parse(event.data)
-      if (reply.method === "Debugger.paused") paused?.(reply.params)
-      const request = pending.get(reply.id)
-      if (!request) return
-      pending.delete(reply.id)
-      if (reply.error) request.reject(Error(reply.error.message))
-      else request.resolve(reply.result)
-    })
-    await new Promise((resolve, reject) => {
-      socket.addEventListener("open", resolve, { once: true })
-      socket.addEventListener("error", reject, { once: true })
-    })
-    console.log("INFO installed main inspector connected")
-    // --inspect-brk first waits before Node's own loaders are initialized. Enable
-    // the debugger and let those loaders finish before evaluating the app fixture.
-    await inspect("Debugger.enable")
-    console.log("INFO installed main debugger enabled")
-    const entry = new Promise(resolve => { paused = resolve })
-    await inspect("Runtime.runIfWaitingForDebugger")
-    console.log("INFO installed main released from debugger startup wait")
-    await entry
-    console.log("INFO installed main paused at entry")
-    // Seed an isolated, encrypted, passwordless connection before production
-    // startup restores it. Restoring only starts local Help, never a browser.
-    // No product exports, tool implementations or IPC handlers are replaced.
-    await evaluate(`(() => {
-      const { app, safeStorage } = require('electron');
-      const fs = require('node:fs');
-      const path = require('node:path');
-      process.env.LOGINOM_AI_AGENT_CONFIG_CONTENT = ${JSON.stringify(JSON.stringify(config))};
-      process.env.LOGINOM_AI_AGENT_DISABLE_PROJECT_CONFIG = '1';
-      app.whenReady().then(() => {
-        if (path.resolve(app.getPath('userData')) !== ${JSON.stringify(resolve(profile, "desktop"))}) throw Error('SMOKE_PROFILE_MISMATCH');
-        const directory = path.join(app.getPath('userData'), 'loginom', 'connection');
-        fs.mkdirSync(path.join(directory, 'generations'), { recursive: true });
-        const record = JSON.stringify({ generation: 1, revision: 1, url: 'http://127.0.0.1:1/app/', username: 'installed-smoke',
-          secrets: { encrypted: safeStorage.encryptString(JSON.stringify({ apiKey: '', password: '' })).toString('base64') } });
-        fs.writeFileSync(path.join(directory, 'v040-migration.json'), JSON.stringify({ state: 'complete' }));
-        fs.writeFileSync(path.join(directory, 'connection.json'), record);
-        fs.writeFileSync(path.join(directory, 'generations', '1.json'), record);
-      });
-      return true;
-    })()`, false)
-    await inspect("Debugger.resume")
-    await inspect("Debugger.disable")
-    console.log("INFO installed main resumed with offline profile fixture")
-    let backend
-    while (Date.now() < deadline) {
-      backend = await evaluate(`(async () => {
-        const window = require('electron').BrowserWindow.getAllWindows()[0];
-        if (!window) return null;
-        return window.webContents.executeJavaScript('window.api ? window.api.awaitInitialization() : null').catch(() => null);
-      })()`)
-      if (backend?.url) break
-      await new Promise(resolve => setTimeout(resolve, 500))
-    }
-    assert.ok(backend?.url, "Installed sidecar did not initialize")
-    assert.match(backend.url, /^http:\/\/127\.0\.0\.1:\d+$/)
-    const workspace = join(profile, "workspace")
-    await evaluate(`require('node:fs').mkdirSync(${JSON.stringify(workspace)}, { recursive: true }); true`)
-    call = async (path, method = "GET", body) => {
-      const response = await fetch(`${backend.url}${path}?directory=${encodeURIComponent(workspace)}`, {
-        method, headers: { "content-type": "application/json",
-          authorization: `Basic ${Buffer.from(`${backend.username}:${backend.password}`).toString("base64")}` },
-        ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(remaining()),
-      })
-      assert.ok(response.ok, `${method} ${path}: HTTP ${response.status}`)
-      return response.json()
-    }
-    await check("sidecar-bundled-skills", async () => {
-      const manifest = JSON.parse(await readFile(join(resources, "resource-manifest.json"), "utf8"))
-      const catalog = await call("/skill")
-      result.skills = { catalog }
-      Object.assign(result.skills, checkBundledSkills(manifest, catalog))
-      return `count=${result.skills.actual.length}; ${result.skills.actual.join(", ")}`
-    })
-    await check("sidecar-local-help", async () => {
-      while (Date.now() < deadline) {
-        result.connection = await evaluate(`require('electron').BrowserWindow.getAllWindows()[0].webContents.executeJavaScript('window.api.loginom.status()')`)
-        assert.equal(result.connection.generation, 1, "Encrypted offline fixture was not restored")
-        assert.ok(!result.connection.failure && result.connection.state !== "recoverable-error", "Local Help startup failed")
-        if (result.connection.state === "ready") break
-        await new Promise(resolve => setTimeout(resolve, 500))
-      }
-      assert.equal(result.connection?.state, "ready", "Local Help did not become ready")
-      const agents = await call("/agent")
-      const agent = agents.find(agent => agent.mode === "primary" && !agent.hidden)
-      assert.ok(agent, "Sidecar must expose a primary agent")
-      session = await call("/session", "POST", { title: "Installed local Help smoke" })
-      await call(`/session/${session.id}/message`, "POST", {
-        agent: agent.name, model: { providerID: "installed-smoke", modelID: "test-model" },
-        parts: [{ type: "text", text: "Read one page of bundled local Loginom Help." }],
-      })
-      const messages = await call(`/session/${session.id}/message`)
-      result.help = { uri, messages, providerRequests: requests, providerError }
-      assert.ok(!providerError, providerError)
-      const tool = checkHelpResult(messages, uri, source)
-      return `loginom_read; ${uri}; bytes=${Buffer.byteLength(tool.state.output)}`
-    })
+    await writeFile(output, JSON.stringify(await commands[command](...args.slice(0, -1)), null, 2) + "\n")
   } catch (error) {
-    checks.push({ id: "sidecar-probe", status: "FAIL", detail: error.stack })
-  } finally {
-    result.startupFailures = await readFile(join(profile, "desktop/loginom/knowledge/1/startup-failures.jsonl"), "utf8").catch(() => undefined)
-    if (result.startupFailures) console.error("KNOWLEDGE_STARTUP " + result.startupFailures)
-    if (session && call) await call(`/session/${session.id}`, "DELETE").catch(error => checks.push({ id: "sidecar-session-cleanup", status: "FAIL", detail: error.message }))
-    socket?.close()
-    provider.closeAllConnections()
-    await new Promise(resolve => provider.close(resolve))
-    clearTimeout(timeout)
-    await writeFile(output, JSON.stringify(result, null, 2) + "\n")
+    await writeFile(output, JSON.stringify({ failure: error.message }) + "\n")
+    process.exitCode = 1
   }
-  for (const check of checks) console.log(`${check.status} ${check.id}: ${check.detail}`)
-  if (checks.some(check => check.status === "FAIL")) process.exitCode = 1
 }
 
-export function checkBundledSkills(manifest, catalog) {
-  const expected = manifest.files.flatMap(file => /^skills\/([^/]+)\/SKILL\.md$/.exec(file.path)?.slice(1) ?? []).sort()
+const commands = {
+  async resources(resources) {
+    const { verifyResources } = await import(pathToFileURL(join(resources, "runtime/src/resources.mjs")).href)
+    const verified = await verifyResources(resources)
+    const { chromium } = createRequire(join(resources, "runtime/client/package.json"))("playwright-core")
+
+    const browser = await chromium.launch({
+      executablePath: verified.browserPath,
+      headless: true,
+      chromiumSandbox: true,
+    })
+
+    try {
+      const page = await browser.newPage()
+      await page.setContent("<title>Bundled Chromium</title><p>Offline runtime</p>")
+
+      return {
+        manifestHash: verified.manifestHash,
+        files: verified.verification.hashedFiles,
+        browser: { path: verified.browserPath, version: browser.version(), title: await page.title() },
+      }
+    } finally {
+      await browser.close()
+    }
+  },
+
+  async service(registration, resources, workspace, seconds) {
+    const service = JSON.parse(await readFile(registration, "utf8"))
+    const auth = { authorization: "Basic " + Buffer.from("loginom-ai-agent:" + service.password).toString("base64") }
+    const deadline = Date.now() + Number(seconds) * 1000
+
+    const info = await until("SERVICE_NOT_ANSWERING", deadline, async () => {
+      const response = await fetch(new URL("/api/info", service.url), {
+        headers: auth,
+        signal: AbortSignal.timeout(5000),
+      })
+
+      return response.ok && response.json()
+    })
+
+    if (info.pid !== service.pid) throw Error("SERVICE_PID_MISMATCH")
+    const manifest = JSON.parse(await readFile(join(resources, "resource-manifest.json"), "utf8"))
+
+    // `{ location, data }` of the workspace's Location. The product plugin loads with the Location, so the bundled
+    // skills appear a few seconds after the first request.
+    const skills = await until("BUNDLED_SKILLS_MISSING", deadline, async () => {
+      const response = await fetch(
+        new URL(`/api/skill?location[directory]=${encodeURIComponent(workspace)}`, service.url),
+        {
+          headers: auth,
+          signal: AbortSignal.timeout(10_000),
+        },
+      )
+
+      return response.ok && checkBundledSkills(manifest, (await response.json()).data, resources)
+    })
+
+    // An assistant message is what a model call leaves behind; the smoke sends no prompt.
+    const sessions = await pages(service.url, auth, "/api/session?limit=100")
+
+    const messages = await Promise.all(
+      sessions.map((session) => pages(service.url, auth, `/api/session/${session.id}/message?limit=200`)),
+    )
+
+    const assistantMessages = messages.flat().filter((message) => message.type === "assistant").length
+
+    return {
+      pid: service.pid,
+      port: Number(new URL(service.url).port),
+      version: info.version,
+      skills,
+      sessions: sessions.length,
+      assistantMessages,
+    }
+  },
+
+  async renderer(port, seconds) {
+    return until("RENDERER_NOT_LOADED", Date.now() + Number(seconds) * 1000, () => evaluate(port, rendererState))
+  },
+
+  async close(port) {
+    await evaluate(port, "setTimeout(() => window.close(), 50), true")
+
+    return { closed: true }
+  },
+}
+
+// The service's catalog lists exactly the skills of the installed manifest, each with the body of its installed
+// SKILL.md. The service can use a virtual URI for a skill served from memory.
+export function checkBundledSkills(
+  manifest,
+  catalog,
+  resources,
+  installed = (name) => readFileSync(join(resources, "skills", name, "SKILL.md"), "utf8"),
+) {
+  const expected = manifest.files
+    .flatMap((file) => /^skills\/([^/]+)\/SKILL\.md$/.exec(file.path)?.slice(1) ?? [])
+    .sort()
+
   assert.ok(expected.includes("loginom-automation"), "Manifest must include loginom-automation")
   assert.equal(new Set(expected).size, expected.length, "Duplicate manifest skill")
-  const bundled = catalog.filter(skill => skill.source === "bundled")
-  const actual = bundled.map(skill => skill.name).sort()
-  assert.deepEqual(actual, expected, "Sidecar bundled skill names/count differ from installed manifest")
-  assert.ok(bundled.every(skill => /^[a-f0-9]{64}$/.test(skill.digest)), "Bundled provenance is missing")
+  const key = (path) => path.replaceAll("\\", "/").toLowerCase()
+  const root = key(resources).replace(/\/+$/, "") + "/skills/"
+  const bundled = catalog.filter(
+    (skill) =>
+      key(skill.path).startsWith(root) || (key(skill.path).startsWith("skill://") && expected.includes(skill.name)),
+  )
+  const actual = bundled.map((skill) => skill.name).sort()
+
+  assert.deepEqual(actual, expected, "Service bundled skill names/count differ from the installed manifest")
+  assert.ok(
+    bundled.every(
+      (skill) =>
+        [`${root}${skill.name.toLowerCase()}/skill.md`, `skill://${skill.name.toLowerCase()}/skill.md`].includes(
+          key(skill.path),
+        ) &&
+        skill.content?.trim() &&
+        skill.content === body(installed(skill.name)),
+    ),
+    "A bundled skill must come from its own installed SKILL.md and have its content",
+  )
+
   return { expected, actual }
 }
 
-export function checkHelpResult(messages, uri, source) {
-  const tool = messages.flatMap(message => message.parts).find(part => part.type === "tool" && part.tool === "loginom_read")
-  assert.ok(tool, "Installed sidecar did not execute loginom_read")
-  assert.equal(tool.state.status, "completed", "Help tool failed")
-  assert.ok(tool.state.output?.trim(), "Help tool returned empty output")
-  assert.ok(tool.state.output.includes(uri), "Help result must identify the requested page")
-  assert.ok(source.trim(), "Help source must not be empty")
-  assert.ok(tool.state.output.includes(source.slice(0, 200)), "Help result must contain real page content")
-  return tool
+// The service shows a skill without its frontmatter, matched as the Host does (packages/loginom-host/src/bundled-skills.ts).
+function body(text) {
+  return text.slice((/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(text) ?? [""])[0].length)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main(process.argv.slice(2))
+// Every page of a v2 list, following cursor.next.
+async function pages(base, headers, route, cursor, all = []) {
+  const url = new URL(route, base)
+
+  if (cursor) url.searchParams.set("cursor", cursor)
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) })
+
+  if (!response.ok) throw Error(`${route}: HTTP ${response.status}`)
+  const answer = await response.json()
+  all.push(...answer.data)
+
+  return answer.cursor?.next && answer.data.length ? pages(base, headers, route, answer.cursor.next, all) : all
+}
+
+async function evaluate(port, expression) {
+  const targets = await (
+    await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) })
+  ).json()
+
+  const target = targets.find((item) => item.type === "page" && !item.url.startsWith("devtools://"))
+
+  if (!target) return undefined
+  const socket = new WebSocket(target.webSocketDebuggerUrl)
+
+  try {
+    await once(socket, "open")
+    socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true } }))
+    const [message] = await Promise.race([once(socket, "message"), sleep(5000, [undefined], { ref: false })])
+
+    return message && JSON.parse(message.data).result?.result?.value
+  } finally {
+    socket.close()
+  }
+}
+
+async function until(code, deadline, probe) {
+  let last = ""
+
+  while (Date.now() < deadline) {
+    const value = await probe().catch((error) => {
+      last = error.message
+    })
+
+    if (value) return value
+    await sleep(500)
+  }
+
+  throw Error(last ? `${code}: ${last}` : code)
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href)
+  await main(process.argv.slice(2))

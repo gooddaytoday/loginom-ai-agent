@@ -7,13 +7,15 @@ import {preflightSortingSource,preflightTabularSource} from '../lib/sorting-pref
 import {resolveSortingParameters} from '../lib/sorting-parameters.mjs';
 import {createNodeReadDrivers} from '../lib/node-read-driver.mjs';
 import {resolveCrossTableSchema} from '../lib/crosstable-schema.mjs';
-import {buildNodeReadRequest,alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
+import {buildNodeReadRequest,planNodeRead,alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
 import {applyNode,releaseNodeApply,validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {dispatchNodeApi,nodeApiTools} from '../lib/node-api.mjs';
 import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
 import {javascriptCodeReadback} from '../lib/javascript-code-node.mjs';
 import {restRequestReadback} from '../lib/rest-request-node.mjs';
 import {existingOutputExecution} from '../lib/node-execution-evidence.mjs';
+import {journalCopy} from '../lib/execution-journal.mjs';
+import {showCutSource} from '../lib/node-graph-selection.mjs';
 const node={document_id:'doc',workflow_id:'wf',node_id:'node'};
 const schema=[{index:0,name:'value',label:'Value',type:'real'}];
 const source=()=>({parameters:{contract_revision:'1.0.0',target:{type:'transform.calculator',label:'Calculation'},workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;path',label:'Scenario'}]}},outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{node,cleanup_complete:true,execution:{status:'completed'},output:{ports:[{port:0,schema}]}}}});
@@ -25,6 +27,13 @@ test('output reading preserves the current execution unless Execute is explicitl
  assert.equal(current.target.label,undefined,'A read must not restore an old caption');
  assert.equal(buildNodeReadRequest({...args,execution:'execute'},source()).parameters.execution_policy,'execute');
  assert.equal(buildNodeReadRequest({...args,execution:'execute'},source()).target.label,'Calculation');
+});
+test('a subset read keeps the source defaults separately from the selected output',()=>{
+ const prior=source();
+ prior.outcome.output.output.ports.push({port:1,schema});
+ const {request,defaults}=planNodeRead({...args,read:{ports:[0]}},prior);
+ assert.deepEqual(request.read.ports,[0]);
+ assert.deepEqual(defaults,{ports:[0,1],variablePorts:[]});
 });
 const handlers=new Map([['transform.calculator',{revision:'1',modes:['expression'],validate(){throw Error('Configuration validation must not run');},configure(){throw Error('Configuration must not run');},configurationReadback(){throw Error('No configuration readback');}}]]);
 for(const fault of [null,'cleanup','owner','transport','journal'])test('cancelled JavaScript reread releases only confirmed owned cleanup: '+fault,async()=>{
@@ -111,7 +120,7 @@ for(const active of [true,false])test('production current-output lifecycle '+(ac
  assert.equal(result.status,active?'SUCCEEDED':'FAILED',JSON.stringify(result));
  assert.equal(result.cleanup_complete,true);assert.equal(f.launches,0);assert.equal(f.tableActions,0);
  if(active){assert.equal(result.execution.execution_id,'doc:root:1');assert.equal(result.configuration.status,'not_requested');}
- else{assert.equal(result.pending_phase,null);assert.equal(result.error.code,'NODE_OUTPUT_NOT_FRESH');assert.match(result.next_step.instruction,/explicit request/);}
+ else{assert.equal(result.pending_phase,null);assert.equal(result.error.code,'NODE_OUTPUT_NOT_FRESH');assert.match(result.next_step.instruction,/execution:"execute" and a NEW operation_id/);}
 });
 test('production reread uses its own completed execution and retained mapping without Table',async()=>{
  const request=buildNodeReadRequest(args,source());
@@ -424,7 +433,7 @@ for(const sourcePreview of [true,false])test('production existing JS read admits
  const preflight=vm.runInNewContext('('+preflightSortingSource.toString()+')',{
   preflightTabularSource:vm.runInNewContext('('+preflightTabularSource.toString()+')',{
    need:(ok,message)=>{if(!ok)throw Error(message);},createNodeProcedure:()=>({observe:async()=>state}),
-   managedJavascriptPreviewAdmission,alignReadSchema,makeJavascriptManagedSelectionReadCode:()=>'',
+   managedJavascriptPreviewAdmission,alignReadSchema,journalCopy,showCutSource,makeJavascriptManagedSelectionReadCode:()=>'',
    openNodeSchemaPreview:async()=>({node_preview_schema:{fields:output.schema,inventory_complete:true,node_id:target.node_id,port:0}}),
    closeNodeSchemaPreview:async()=>state,
   }),resolveSortingParameters,

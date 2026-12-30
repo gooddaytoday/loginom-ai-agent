@@ -83,12 +83,13 @@ export async function preflightFilterSource(options,ctx,config){
   need(graph.complete===true&&graph.document_id===request.document_id&&graph.workflow_ref.workflow_id===request.workflow_ref.workflow_id,'Complete filter control source graph required');
   const sources=request.target.kind==='new'||request.bindings?.length&&request.variable_inputs?.some(i=>i.kind==='control')?request.variable_inputs.filter(i=>i.kind==='control').map(i=>i.source.node_id)
    :(graph.variable_links??graph.links??[]).filter(l=>l.kind==='control'&&l.target===request.target.ref.node_id).map(l=>l.source);
+  options.operation.filterControlLinked=sources.length>0||!!request.variable_inputs?.some(i=>i.kind==='control');
   if(request.bindings?.length)need(sources.length===1,'BINDING_PORT_MISMATCH: control input 0 requires one source');
   for(const id of sources){
    const nodes=graph.nodes.filter(n=>n.ref.node_id===id);need(nodes.length===1,'Unique filter control source required');
    const legacy=request.parameters.groups?.flatMap((g,i)=>g.map((c,j)=>({condition:c,parameter:`/groups/${i}/${j}/value`}))).filter(({condition:c})=>isFilterVariable(c.value??c.values))??[];
    if(nodes[0].type==='variables.user'&&request.target.kind==='existing'&&legacy.length){
-    const proof=await preflightBuiltinBindings(options,ctx,config,nodes[0]);
+    const proof=await preflightBuiltinBindings(options,ctx,config,nodes[0],graph);
     const channel=createNodeProcedure({operation:options.operation,execute:options.execute,record:options.onRecord,now:options.now,...config,maxSteps:1024,signal:ctx.signal,
      preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:request.target.ref},
      wrapMutation:(code,p)=>withBrowserReceipt('('+code+')(page)',{...options.receiptOptions(p.id,p.action_key,p.signature),operation_id:p.id})});
@@ -102,7 +103,7 @@ export async function preflightFilterSource(options,ctx,config){
     const error=Error('Filter control variables require an executed source such as Table to variables or Variables calculator. Builtin Scenario variables output 4 is inactive and cannot supply filter values; omit groups, or resend the bound row without value via `bindings`.');
     error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
    }
-   else if(nodes[0].type==='variables.user'&&request.bindings?.length)options.operation.variableBindingSource=await preflightBuiltinBindings(options,ctx,config,nodes[0]);
+   else if(nodes[0].type==='variables.user'&&request.bindings?.length)options.operation.variableBindingSource=await preflightBuiltinBindings(options,ctx,config,nodes[0],graph);
   }
  }
  return preflightTabularSource(options,ctx,config,{required:request.parameters.groups!==undefined,
@@ -110,18 +111,19 @@ export async function preflightFilterSource(options,ctx,config){
 }
 
 export async function prepareFilterInput(options,ctx,{channel}){
- const request=options.operation.nodeApply.request;
+ const request=options.operation.nodeApply.request,explicit=request.mappings?.some(m=>m.kind==='control');
+ const named=request.bindings?.length||request.parameters?.groups?.flat().some(c=>isFilterVariable(c.value??c.values));
  // A new control edge initially exposes NULL local values to the filter
  // wizard. Commit the unchanged W1 mapping first to materialize its source;
  // preserve explicit mappings already completed by the shared driver.
- if(request.target.kind==='new'&&request.finish!=='close'&&request.variable_inputs?.some(i=>i.kind==='control')
-  &&(request.bindings?.length||request.parameters?.groups?.flat().some(c=>isFilterVariable(c.value??c.values)))
-  &&!request.mappings?.some(m=>m.kind==='control')){
+ if(request.target.kind==='new'&&request.finish!=='close'&&request.variable_inputs?.some(i=>i.kind==='control')&&named&&!explicit){
   const mapped=await channel.mapVariablePort({direction:'input',kind:'control',port:0});
-  if(request.bindings?.length)options.operation.variableBindingMapping=mapped.mapping;
+  options.operation.variableBindingMapping=mapped.mapping;
   need(mapped.verified===true&&mapped.cleanup_complete===true&&mapped.independent_readback===true,'Filter control mapping materialization is unconfirmed');
  }
- if(request.target.kind==='existing'&&request.finish!=='close'&&request.bindings?.length&&!request.mappings?.some(m=>m.kind==='control')){
+ // Its wizard shows control variables by label only: the saved mapping supplies their names for bound rows, requested or kept.
+ if(request.target.kind==='existing'&&request.finish!=='close'&&!explicit
+  &&(request.bindings?.length||options.operation.filterControlLinked&&(named||request.parameters?.groups===undefined))){
   const mapped=await channel.readVariablePortMapping({direction:'input',kind:'control',port:0});
   need(mapped.verified===true&&mapped.cleanup_complete===true&&mapped.independent_readback===true,'Saved filter control mapping read is unconfirmed');
   options.operation.variableBindingMapping=mapped.mapping;

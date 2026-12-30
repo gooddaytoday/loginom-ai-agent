@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {finishJavascriptWizardOpening} from '../lib/javascript-owned-opening.mjs';
 import {wizardOpenBinding,boundWizardDeactivationConfirmation,openPreparedWizard} from '../lib/node-wizard-open.mjs';
 import {makeWorkspaceUiCode} from '../lib/workspace-ui.mjs';
 import {workspaceUiCapability} from '../lib/workspace-ui.mjs';
@@ -7,13 +8,22 @@ import vm from 'node:vm';
 import {runInContext} from 'node:vm';
 import {createNodeProcedure} from '../lib/node-procedure.mjs';
 import {readPreparedNodeContext} from '../lib/node-context.mjs';
+import {applyNode} from '../lib/node-apply.mjs';
+import {createTabularTransformNodeSupport} from '../lib/calculator-node.mjs';
+import {createTreeNodeSupport,treeConfigurationReadback} from '../lib/tree-node.mjs';
+import {closePreparedWizard} from '../lib/node-wizard-close.mjs';
+import {TREE_LABEL_SEPARATOR_REQUIRES_COMPOSITE,validateTreeParameters} from '../lib/tree-parameters.mjs';
 import {scriptGraphFixture,clone,build,origin} from './support/workspace-ui-fixture.mjs';
+import {edges,graphEdgeFixture} from './support/graph-edge-fixture.mjs';
 
 // A long source caption overflows into a hidden native pending breadcrumb.
 const hiddenPendingSources=[
  {name:'variables calculator',icon:'calcvariables',label:'Params',wizard:'CalcVariablesWizard;btnAddExpr',stage:'variables_calculator'},
  {name:'text import',icon:'importtextfile',label:'Import',wizard:'ImportTextFilePreviewWizard;edtFileName',stage:'text_import_file'},
- {name:'excel import',icon:'importexcelfile',label:'Book',wizard:'ImportExcelFilePreviewWizard;edtFileName',stage:'excel_import_file'}];
+ {name:'excel import',icon:'importexcelfile',label:'Book',wizard:'ImportExcelFilePreviewWizard;edtFileName',stage:'excel_import_file'},
+ // Hunt run 12d, 2026-12-27: deep in a submodel the crumb of a Join was cut off too. Its question was taken for an unknown window.
+ {name:'join',icon:'joindata',label:'Terms',wizard:'JoinDataWizard;grdSourceColumns;tbl',stage:'join'},
+ {name:'calculator',icon:'calcdata',label:'Debt',wizard:'CalcDataWizard;btnAddExpr',stage:'calculator'}];
 for(const source of hiddenPendingSources)
 for(const fault of [null,'node','document','workflow','native','component','label','hidden','icon','question','button','duplicate','parent'])
 test(source.name+' hidden native pending breadcrumb uses the existing deactivation confirmation: '+fault,async()=>{
@@ -33,7 +43,7 @@ test(source.name+' hidden native pending breadcrumb uses the existing deactivati
  const initial=await page.observe(),settings=initial.ui.elements.find(e=>e.wizard_open),binding=wizardOpenBinding(initial),click=page.mouse.click;
  page.mouse.click=async(...args)=>{await click(...args);
   if(mode==='graph'){
-   mode='question';crumb=page.add('a',pending.tid,fault==='label'?'Other':source.label,undefined,panel);crumb.style.display='none';crumb.id='pending-source';if(fault==='hidden')crumb.attrs.hidden='';page.add('span',null,'',undefined,crumb).attrs.class='bg-vendor-icon-'+(fault==='icon'?'joindata':source.icon);
+   mode='question';crumb=page.add('a',pending.tid,fault==='label'?'Other':source.label,undefined,panel);crumb.style.display='none';crumb.id='pending-source';if(fault==='hidden')crumb.attrs.hidden='';page.add('span',null,'',undefined,crumb).attrs.class='bg-vendor-icon-'+(fault==='icon'?'sorting':source.icon);
    page.context.Ext={getCmp:id=>id===crumb.id&&fault!=='component'?{el:{dom:crumb},_node:{data:{node:native}}}:null};
    mask=page.add('div','MF;TF-1','Загрузка');mask.attrs.class='bg-mask-message';
    dialog=page.add('div',null,'',{x:400,y:200,width:500,height:260});dialog.attrs.class='x-window x-message-box';page.add('h1',null,'Loginom '+build,undefined,dialog).attrs.role='heading';
@@ -48,13 +58,14 @@ test(source.name+' hidden native pending breadcrumb uses the existing deactivati
  };
  const opened=await page.execute({mode:'act',operation_id:'begin',action:{verb:'begin_wizard',ref:settings.ref},snapshot:initial});
  assert.equal(opened.status,fault?'AMBIGUOUS':'SUCCEEDED',String(fault)+JSON.stringify({error:opened.error,pending:opened.output.wizard_pending_owner,navigation:opened.output.workflow_navigation}));assert.equal(page.events.filter(e=>e==='click').length,1);
+ if(fault==='question')assert.match(opened.error.message,/Loginom shows: «.*Удалить пакет\?/);
  if(!fault){
   const s=opened.output,yes=s.ui.elements.find(e=>e.tid==='msgbox;tlb;yes');assert.ok(yes.wizard_deactivation_confirmation);assert.ok(yes.allowed_actions.includes('confirm_wizard_deactivation'));s.node_wizard_confirmation=binding;
   const confirmed=await page.execute({mode:'act',operation_id:'confirm',action:{verb:'confirm_wizard_deactivation',ref:yes.ref},snapshot:s});
   assert.equal(confirmed.status,'SUCCEEDED',JSON.stringify(confirmed.error));assert.equal(confirmed.output.wizard.stage,source.stage);assert.equal(page.events.filter(e=>e==='click').length,2);
  }
 });
-const fixture=()=>{
+const fixture=(box='msgbox')=>{
  const node={verified:true,surface:'graph',document_id:'doc',workflow_id:'flow',node_id:'node',tid:'MF;TF-1;Graph;Import'};
  const path=[{tid:'flow',label:'Scenario'}];
  const state={loginom_build:'7.4.2',prepared_node_context:node,wizard:{status:'absent'},navigation_context:{status:'observed',path},
@@ -62,7 +73,7 @@ const fixture=()=>{
  const binding=wizardOpenBinding(state);
  state.wizard_pending_owner={status:'observed',node:{tid:'flow>Import'},path:[...path,{tid:'flow>Import',label:'Import'},{tid:'flow>Import>Settings',label:'Settings'}]};
  state.ui.dialogs=[{ref:'question',title:'Loginom 7.4.2',text:'Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет'}];
- state.ui.elements=Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).map(([id,label])=>({tid:'msgbox;tlb;'+id,label,signature:{dialog_ref:'question'},allowed_actions:['click']}));
+ state.ui.elements=Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'}).map(([id,label])=>({tid:box+';tlb;'+id,ref:'ui-'+id,label,signature:{dialog_ref:'question'},allowed_actions:['click']}));
  return {state,binding};
 };
 test('deactivation requires the exact prepared graph, workflow, question and three button meanings',()=>{
@@ -94,6 +105,90 @@ test('question discovery cannot replace button verification',()=>{
 });
 test('settings opening requires one control of the prepared graph node',()=>{
  const {state}=fixture();assert.throws(()=>wizardOpenBinding(state));
+});
+
+test('tree separator refusal proves inactivity only from the native Run button for the sole selected node',async t=>{
+ const cases=[
+  {name:'prepared node alone',select:own=>[own],mode:'execute'},
+  {name:'prepared node and another cell',select:(own,other)=>[own,other]},
+  {name:'active node with owner-bound deactivation prompt',select:own=>[own],mode:'deactivate',deactivation:true},
+ ];
+ for(const {name,select,mode,deactivation=false} of cases)await t.test(name,async()=>{
+  const {state}=fixture(),f=scriptGraphFixture('Import','bg-vendor-icon-treetotable'),{page}=f;
+  const context=state.prepared_node_context;
+  context.locked=false;
+  f.node.FGuid=context.node_id;
+  const otherTid='MF;TF-1;Graph;Other';
+  page.add('g',otherTid);
+  f.model.FDiagram.FmxGraph.getSelectionCells=()=>select(f.node.FCell,f.byTid.get(otherTid).FCell);
+  const runTid='MF;TF-1;ModelForm;btnToggleActivateCurrent';
+  const button=page.add('button',runTid,'',{x:400,y:50,width:30,height:25});
+  button.id='run-button';
+  button.attrs['data-qtip']=mode==='deactivate'?'Деактивировать узел':'Выполнить узел (F9)';
+  page.add('span',null,'',{x:405,y:55,width:10,height:10},button).attrs.class=mode==='deactivate'?'bg-icon-stop':'bg-icon-run_current';
+  page.context.Ext={getCmp:id=>id===button.id?{el:{dom:button},disabled:false,tooltip:'Выполнить узел'}:null};
+  const observe=runInContext('('+workspaceUiCapability.toString()+')',page.context);
+  const observation=await observe(page,{expected_build:build,expected_origin:origin,mode:'observe',
+   prepared_node_context:{node:{node_id:context.node_id},workflow_ref:{navigation_path:[],prefix:'MF;TF-1'}}},async()=>context);
+  assert.equal(observation.status,'SUCCEEDED');
+  const run=clone(observation.output.ui.elements.find(e=>e.tid===runTid));
+  assert.equal(run.graph_execution?.mode,mode);
+
+  // Keep the wizard transition in the host fixture and carry over the browser's actual toolbar observation.
+  const path=state.navigation_context.path;
+  const question=structuredClone(state);
+  question.ui.elements[0].ref='yes';
+  state.ui={masks:[],dialogs:[],elements:[run,
+   {ref:'settings',tid:context.tid+';Setting',allowed_actions:['begin_wizard'],wizard_open:{node:{node_label:'Import'},workflow_path:path}}]};
+  delete state.wizard_pending_owner;
+  const owner={tid:'flow>Import',label:'Import'},root='MF;TF-1;WizrdMCF';
+  const wizard={...state,prepared_node_context:{...context,tid:root,surface:'wizard'},
+   wizard:{status:'observed',root_ref:'wizard',root_tid:root,stage:'tree_table',owner_context:{status:'observed',node:owner,
+    path:[...path,owner,{tid:owner.tid+'>Settings',label:'Settings'}]}},
+   node_tree:{verified:true,composite_labels:false,label_separator:'.'},
+   ui:{masks:[],dialogs:[],elements:[{ref:'close',tid:root+';btnClose',allowed_actions:['click']}]}};
+  const gestures=[];
+  let current=state;
+  const channel={
+   async observe({ready,condition}){assert.ok(ready(current),condition);return current;},
+   async perform({resolve,ready,condition}){
+    assert.ok(ready(current),condition);
+    const action=resolve(current);
+    gestures.push([action.verb,action.ref]);
+    if(action.verb==='begin_wizard')current=deactivation?question:wizard;
+    else if(action.verb==='confirm_wizard_deactivation')current=wizard;
+    else current=state;
+   },
+  };
+  const verified={verified:true,cleanup_complete:true,effect_possible:false};
+  const createTransform=vm.runInNewContext('('+createTabularTransformNodeSupport.toString()+')',{
+   calculatorConfigurationReadback:()=>{},calculatorParametersSchema:{},verified:value=>({...verified,...value}),
+   createNodeProcedure:()=>channel,createNodeExecutionProcedure:()=>({prepare:async()=>{}}),openPreparedWizard,
+  });
+  const owned=s=>s.prepared_node_context?.verified&&s.prepared_node_context.surface==='wizard';
+  const createTree=vm.runInNewContext('('+createTreeNodeSupport.toString()+')',{
+   createTabularTransformNodeSupport:createTransform,treeToTableParametersSchema:{},validateTreeParameters,treeConfigurationReadback,
+   owned,ready:s=>owned(s)&&s.node_tree?.verified,closePreparedWizard,TREE_LABEL_SEPARATOR_REQUIRES_COMPOSITE,
+  });
+  const support=createTree({}, {json:false}),operation={id:'tree-separator-open'};
+  const node={document_id:context.document_id,workflow_id:context.workflow_id,node_id:context.node_id};
+  const request={operation_id:operation.id,contract_revision:'1.0.0',document_id:node.document_id,
+   workflow_ref:{workflow_id:node.workflow_id,tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:path},
+   target:{kind:'existing',type:'trees.to_table',ref:node},mode:'selected_nodes',parameters:{label_separator:'_'},
+   inputs:[],mappings:[],finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false},
+   budgets:{configure_ms:1000,execute_ms:1000,total_ms:1000}};
+  const {openWizard,configureCalculator}=support.nodeApplyDriverFactory({operation});
+  const result=await applyNode({request,operation,handlers:support.nodeApplyHandlers,record:async event=>event,now:()=>1,drivers:{
+   verifySource:async()=>verified,prepareTarget:async()=>({...verified,node}),mapPorts:async()=>verified,
+   openWizard,configureCalculator,
+   finish:async()=>assert.fail('Done must not run'),finishGraph:async()=>assert.fail('Graph finish must not run'),
+  }});
+  const inactive=mode==='execute';
+  assert.deepEqual([result.status,result.effect_possible,result.cleanup_complete,result.pending_phase],
+   [inactive?'NOT_APPLIED':'FAILED',!inactive,true,null]);
+  assert.deepEqual(result.error,{code:'REQUEST_REJECTED',message:TREE_LABEL_SEPARATOR_REQUIRES_COMPOSITE});
+  assert.deepEqual(gestures,[['begin_wizard','settings'],...(deactivation?[['confirm_wizard_deactivation','yes']]:[]),['click','close']]);
+ });
 });
 
 for(const fault of [null,'node','component','path','owner TID','caption']){
@@ -280,15 +375,32 @@ for(const fault of ['same-body','foreign-guid','foreign-document','foreign-workf
   assert.deepEqual(f.gestures,fault==='second-replacement'?[{verb:'click',ref:'old-body'},{verb:'click',ref:'fresh-body'}]:[{verb:'click',ref:'old-body'}]);
  });
 
+// Run 05c: the click before had already selected the node, and Loginom drew its controls while the second click was about to act.
+test('a selection refused because the node is already selected opens the settings at once',async()=>{
+ for(const [selected,foreign] of [[true,false],[false,false],[true,true]]){
+  const f=graphEdgeFixture({x:700}),perform=f.channel.perform;let refused=0;
+  f.channel.perform=async options=>{
+   if(refused++)return perform(options);
+   if(selected)await perform(options);
+   const output=await f.channel.observe({condition:'page after the refusal',ready:()=>true});
+   if(foreign)output.prepared_node_context.node_id='foreign';
+   const receipt={status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,phase:'preconditions',trace:[],output,error:{code:'UI_REFERENCE_STALE',message:'Observed control is detached, hidden, disabled, or replaced'}};
+   if(options.reached?.(output))return receipt;
+   throw Object.assign(Error('refused'),{receipt});
+  };
+  if(selected&&!foreign)assert.equal((await openPreparedWizard(f.channel)).verified,true);else await assert.rejects(openPreparedWizard(f.channel),/refused/);
+  assert.equal(f.calls.includes('begin_wizard ;Setting'),selected&&!foreign);
+ }
+});
 // LAB-1619: #1095 cold :33-:35. A cancelled wizard leaves Loginom redrawing the
 // graph; the prepared body is replaced between observation and the selection
 // click. Only the strict no-gesture refusal may rebind the same native body once.
 for(const fault of [null,'twice','effect'])test('reopen selects a body replaced before its click and opens settings once: '+(fault??'none'),async()=>{
  const f=scriptGraphFixture('Import','bg-vendor-icon-importtextfile'),{page}=f;f.node.FGuid='node';Object.assign(page.context,{innerWidth:1000,innerHeight:800});
- const base='MF;TF-1;',panel=page.add('div',base+'NavigationBar;NavigationPanel');const path=[];let chain='',mode='graph';
+ const base='MF;TF-1;',bar={x:0,y:0,width:100,height:20},panel=page.add('div',base+'NavigationBar;NavigationPanel','',bar);const path=[];let chain='',mode='graph';
  for(const label of ['Сервер','Пакеты','Package1','Модуль1','Сценарий']){
-  chain+=(chain?'>':'')+label;const tid=base+'cnrNaviMode;b.s_'+chain;path.push({tid,label});const e=page.add('a',tid,label,undefined,panel);
-  if(label==='Сценарий')page.add('span',null,'',undefined,e).attrs.class='maptree-icon-workflow';
+  chain+=(chain?'>':'')+label;const tid=base+'cnrNaviMode;b.s_'+chain;path.push({tid,label});const e=page.add('a',tid,label,bar,panel);
+  if(label==='Сценарий')page.add('span',null,'',bar,e).attrs.class='maptree-icon-workflow';
  }
  class ModelNodeTreeNode{};page.app.ModelNodeTreeNode=ModelNodeTreeNode;const native=new ModelNodeTreeNode(),workflow={};native.FGuid='node';native.ParentNode=workflow;
  page.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab=()=>({Controller:{FController:f.model,Node:{data:{node:mode==='wizard'?native:workflow}}}});
@@ -335,4 +447,40 @@ for(const fault of [null,'twice','effect'])test('reopen selects a body replaced 
  assert.deepEqual(clicks,[f.tid,f.tid+';Setting'],'one body selection click, then one settings click');
  assert.equal(refresh().length,1);assert.equal(refresh()[0].reason,'prepared_graph_body_replaced');
  assert.equal(stale().length,1);assert.equal(stale()[0].outcome.effect_possible,false);assert.equal(stale()[0].outcome.phase,'preconditions');
+});
+
+// D48b: the private JavaScript opening resolves its Yes button from the same bound question; a numbered msgbox-1 box must not crash the lookup.
+for(const box of ['msgbox','msgbox-1'])for(const fault of [null,'foreign-dialog','extra-dialog'])
+test('D48b private JavaScript opening answers the deactivation question of '+box+(fault?' only for its own dialog: '+fault:''),async()=>{
+ const {state,binding}=fixture(box);
+ if(fault==='foreign-dialog')state.ui.elements[0].signature.dialog_ref='foreign';
+ if(fault==='extra-dialog')state.ui.dialogs.push({ref:'other',title:'Other',text:'Other'});
+ const node=state.prepared_node_context,reference={document_id:'doc',workflow_id:'flow',node_id:'node'};
+ const wizard={wizard:{status:'observed',owner_context:{status:'observed'}},prepared_node_context:{...node,surface:'wizard'},ui:{dialogs:[],masks:[],elements:[]}};
+ let current=state;const actions=[];
+ const channel={observe:async({ready})=>{assert.equal(ready(current),true,'observation returned an unready state');return structuredClone(current);},
+  perform:async({ready,resolve,initialObservation})=>{assert.equal(ready(initialObservation),true);actions.push(resolve(initialObservation));current=wizard;}};
+ const page={evaluate:async()=>({ready:true,deactivation:true})};
+ const lifecycle={openingDispatched:true,confirmation:binding};
+ const open=()=>finishJavascriptWizardOpening(page,{binding:{},node:{id:'node'},reference,prepared:{},deadline:Date.now()+5000,record:async()=>{},channel,lifecycle});
+ if(fault){await assert.rejects(open());assert.deepEqual(actions,[]);return;}
+ const result=await open();
+ assert.equal(result.verified,true);assert.equal(result.deactivation_required,true);
+ assert.deepEqual(actions,[{verb:'confirm_wizard_deactivation',ref:'ui-yes'}]);
+});
+
+// Hunt run 01a: a repeated edit of an existing node stopped twice in phase «open» with UI_REFERENCE_OBSCURED. Zooming to
+// another node had left this one across the right edge: a 5 px sliver of the body and the label had a selection point, so
+// no reveal ran, and the settings button drawn by the selection lay past the window.
+for(const [edge,place] of Object.entries(edges))for(const [name,extra] of Object.entries({unselected:{},'already selected':{selected:true},
+ 'losing its selection with the navigation':{keepsSelection:false},'without ports':{without:[';Input_Data-0',';Output_Data-0']}}))
+ test('settings of a node cut by the edge open after the whole node is shown: '+edge+', '+name,async()=>{
+  const f=graphEdgeFixture({...place,...extra});assert.equal((await openPreparedWizard(f.channel)).verified,true);
+  assert.equal(f.calls.filter(call=>call==='reveal').length<=1,true);assert.equal(f.calls.at(-1),'begin_wizard ;Setting');
+ });
+test('the reported geometry is revealed once and a node in the middle is opened without navigation',async()=>{
+ const cut=graphEdgeFixture(edges.right);await openPreparedWizard(cut.channel);
+ assert.deepEqual(cut.calls,['reveal','click body','begin_wizard ;Setting']);
+ const middle=graphEdgeFixture({x:700});await openPreparedWizard(middle.channel);
+ assert.deepEqual(middle.calls,['click body','begin_wizard ;Setting']);
 });

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {nativeRuntimePins} from './collapse-native-runtime-pins.mjs';
+import {nativeRuntimeProfiles} from './collapse-native-runtime-pins.mjs';
 // Only reflects the actually used objects. Never dispatches a native message.
 // The loaded 7.4.2 build is either the canonical or the compact RPC runtime; it is
 // detected from the page itself (never from the caller) and an unknown or mixed
@@ -42,24 +42,29 @@ export async function bindLoadedNativeRuntime(page,args,collect=collectNativeRun
   need(session,'owned node session missing');
   const capture=eval('('+code+')'),initial=capture(session),stringify=Function.prototype.toString;
   const sources=Object.fromEntries(Object.entries(initial.functions).map(([k,f])=>[k,stringify.call(f)]));
+  // The loaded build's own names; collect() has already chosen exactly one profile.
+  const {profile,slots}=initial;
   const check=(s,message)=>{
    need(document===prep.document&&globalThis.__loginomDockPreparationV1===prep&&s===session,'session/document changed');
-   need(session.$FDisposed===false&&session.$FPendingDisconnect===false&&session.$FTransportStatus===0
-    &&session.$T.FFinished===false&&session.$T.FDisconnected===false&&session.$T.$FSocket?.readyState===1,'session transport not live');
+   need(session[slots.disposed]===false&&session[slots.pendingDisconnect]===false&&session[slots.transportStatus]===0
+    &&session.$T.FFinished===false&&session.$T.FDisconnected===false&&session.$T[slots.socket]?.readyState===1,'session transport not live');
    const current=capture(s);
-   need(initial.objects.every((o,i)=>o===current.objects[i])&&JSON.stringify(initial.constants)===JSON.stringify(current.constants),'runtime objects/constants changed');
+   need(current.profile===profile&&initial.objects.every((o,i)=>o===current.objects[i])&&JSON.stringify(initial.constants)===JSON.stringify(current.constants),'runtime objects/constants changed');
    need(Object.keys(sources).every(k=>initial.functions[k]===current.functions[k]),'critical implementation changed');
-   if(message)for(const [key,fn]of Object.entries(initial.functions))if(key.startsWith('message.'))need(message[key.slice(8)]===fn,'message implementation changed');
+   if(message)for(const [key,fn]of Object.entries(initial.functions))if(key.startsWith('message.'))
+    need(message[slots.message[key.slice(8)]??key.slice(8)]===fn,'message implementation changed');
    return true;
   };
   check(session);
-  globalThis.__loginomDockCollapseRuntimeV1={document,binding_id:a.binding_id,session,check};
-  return {binding_id:a.binding_id,document_id:a.document_id,sources,constants:initial.constants};
+  globalThis.__loginomDockCollapseRuntimeV1={document,binding_id:a.binding_id,session,slots,check};
+  return {binding_id:a.binding_id,document_id:a.document_id,profile,sources,constants:initial.constants};
  },{a:args,code:collect.toString()});
 }
-export function verifyLoadedNativeRuntime(proof,{binding_id,document_id}) {
+export function verifyLoadedNativeRuntime(proof,{binding_id,document_id},profiles=nativeRuntimeProfiles) {
  if(proof?.binding_id!==binding_id||proof.document_id!==document_id)throw Error('Loaded native runtime identity differs');
  const hashes=Object.fromEntries(Object.entries(proof.sources).map(([k,v])=>[k,createHash('sha256').update(v).digest('hex')]));
- if(JSON.stringify(hashes)!==JSON.stringify(nativeRuntimePins.functions)||JSON.stringify(proof.constants)!==JSON.stringify(nativeRuntimePins.constants))throw Error('Loaded critical native implementation differs from supported profile');
+ const pins=Object.hasOwn(profiles,proof.profile)?profiles[proof.profile]:null;
+ if(!pins||Object.keys(hashes).length!==Object.keys(pins.functions).length||Object.entries(hashes).some(([k,v])=>pins.functions[k]!==v)
+  ||JSON.stringify(proof.constants)!==JSON.stringify(pins.constants))throw Error('Loaded critical native implementation differs from supported profile');
  return {binding_id,document_id,functions:hashes,constants:proof.constants};
 }

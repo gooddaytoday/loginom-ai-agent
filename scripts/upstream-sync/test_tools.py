@@ -162,6 +162,119 @@ class ApplyIdentitySince(FixtureCase):
         self.assertIn("`ai.opencode.managed`", text)
 
 
+class ApplyIdentityRules(unittest.TestCase):
+    """B1.4a: what the first run over the OpenCode 2 tree broke, each case taken from the file where it happened."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("apply_identity", HERE / "apply-identity.py")
+        cls.ai = importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.ai)
+
+    def assertKept(self, *texts):
+        for text in texts:
+            self.assertEqual(self.ai.transform(text), text)
+
+    def test_a_property_named_opencode_is_not_a_directory(self):
+        self.assertKept("expect(registered()?.opencode).toBe(first?.opencode)",       # tui/test/keymap.test.tsx
+                        'start("gpt", { openai: [key], ...opencode }, requests)',     # core/test/voice.test.ts
+                        "expect(allThemes().opencode).toBe(theme)", "value!.opencode")
+        self.assertEqual(self.ai.transform('path.join(dir, ".opencode") + " ~/.opencode/bin" + "C:\\\\me\\\\.opencode\\\\bin"'),
+                         'path.join(dir, ".loginom-ai-agent") + " ~/.loginom-ai-agent/bin" + "C:\\\\me\\\\.loginom-ai-agent\\\\bin"')
+
+    def test_a_directory_in_a_regular_expression_or_a_template_is_renamed(self):
+        # gui-plugins/src/details/config-file.ts tests the project root, core/test/config/config.test.ts the watcher paths.
+        self.assertEqual(self.ai.transform(r"!/[\\/]\.opencode[\\/]?$/.test(root.path)"), r"!/[\\/]\.loginom-ai-agent[\\/]?$/.test(root.path)")
+        self.assertEqual(self.ai.transform("path.includes(`${path.sep}.opencode${path.sep}`)"),
+                         "path.includes(`${path.sep}.loginom-ai-agent${path.sep}`)")
+        self.assertKept("Provider.ID.opencode, x.opencode[0]")
+
+    def test_an_escaped_upstream_host_keeps_its_name(self):
+        self.assertKept(r"server.replace(/^https:\/\/console\.opencode\.ai(?=\/|$)/, defaultServer)")   # core/src/console-access.ts
+
+    def test_upstream_urls_and_theme_files_keep_their_names(self):
+        self.assertKept('? "https://formulae.brew.sh/api/formula/opencode.json"',          # cli/src/services/updater.ts
+                        'import opencode from "./assets/v2/opencode.json" with { type: "json" }',   # tui/src/theme/index.ts
+                        "// (mirrors theme/assets/opencode.json) since")
+        self.assertEqual(self.ai.transform('fetch(`${url.origin}/config/opencode.json`); path.join(home, "opencode.db")'),
+                         'fetch(`${url.origin}/config/loginom-ai-agent.json`); path.join(home, "loginom-ai-agent.db")')
+
+    def test_a_name_after_an_escape_is_renamed_like_the_rest(self):
+        # gui-plugins/src/ssh/bootstrap.ts prints the frame end after `\n` and parses it after `\r?\n`.
+        self.assertEqual(self.ai.transform("printf '\\\\nOPENCODE_SSH_REGISTRATION_END\\\\n'\n/OPENCODE_SSH_REGISTRATION_BEGIN\\r?\\nOPENCODE_SSH_REGISTRATION_END/"),
+                         "printf '\\\\nLOGINOM_AI_AGENT_SSH_REGISTRATION_END\\\\n'\n/LOGINOM_AI_AGENT_SSH_REGISTRATION_BEGIN\\r?\\nLOGINOM_AI_AGENT_SSH_REGISTRATION_END/")
+        self.assertKept("VITE_OPENCODE_CHANNEL", "fooOPENCODE_X")
+
+    def test_variables_only_unprocessed_code_reads_keep_their_names(self):
+        self.assertKept("      OPENCODE_ZIG_CPU: baseline",                             # read by process-daemon/build.rs
+                        'echo "OPENCODE_REAL_ZIG=$(command -v zig)" >> "$GITHUB_ENV"',  # read by process-daemon/script/release-bin/zig
+                        "OPENCODE_API_KEY OPENCODE_GO_API_KEY")
+
+    def test_package_configs_their_tests_and_vite_js_are_covered(self):
+        self.assertTrue(self.ai.wants("packages/desktop/electron.vite.config.test.ts"))
+        self.assertTrue(self.ai.wants("packages/app/vite.js"))
+        self.assertFalse(self.ai.wants("packages/app/vite.icons.ts"))   # its placeholders pair with index.html, which is not text here
+        self.assertFalse(self.ai.wants("packages/tui/test/cli/tui/inline-tool-wrap-snapshot.test.tsx"))   # pairs with its .snap
+        self.assertFalse(self.ai.wants("packages/core/drizzle.config.ts"))   # an upstream developer's home path
+
+
+class ApplyIdentityCommand(unittest.TestCase):
+    """B2.7a5–a6: the CLI, TUI and server tell the user to run loginom-ai-agent-cli, not opencode; each case from its file."""
+
+    CLI = "packages/cli/src/x.ts"
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("apply_identity", HERE / "apply-identity.py")
+        cls.ai = importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.ai)
+
+    def assertRenamed(self, path, *texts):
+        for text in texts:
+            self.assertEqual(self.ai.transform(text, path), text.replace("opencode", "loginom-ai-agent-cli"), text)
+
+    def assertKept(self, path, *texts):
+        for text in texts:
+            self.assertEqual(self.ai.transform(text, path), text)
+
+    def test_the_command_in_messages_is_the_product_command(self):
+        self.assertRenamed("packages/cli/src/services/service-config.ts", "throw new Error(`Usage: opencode service get ${selected}`)",
+                           'throw new Error("Usage: opencode service unset env <key>")')
+        self.assertRenamed("packages/cli/src/commands/handlers/pair.ts", 'run `opencode pair --remote` again to retry.", "run `opencode pair`.")',
+                           "run `opencode service set env HTTPS_PROXY <url>`")
+        self.assertRenamed("packages/cli/src/mini.ts", 'fail("opencode mini requires a TTY stdout")')
+        self.assertRenamed("packages/cli/src/commands/handlers/stats.ts", 'style("opencode stats", primary, options.color)')
+        self.assertRenamed("packages/cli/src/commands/handlers/acp.ts", "process.stderr.write(`opencode acp: ${failure}\\n`)")
+        self.assertRenamed("packages/cli/src/commands/handlers/mcp/auth.ts", "Add one with \\`opencode mcp add\\` or in loginom-ai-agent.json")
+        self.assertRenamed("packages/tui/src/util/presentation.ts", 'row("Continue", `opencode -s ${input.session.sessionID}`)')
+        self.assertRenamed("packages/tui/src/mini/splash.ts", "const command = `opencode mini -s ${meta.session_id}`")
+        self.assertRenamed("packages/tui/src/util/error.ts", '"Try: `opencode models` to list available models",')
+        self.assertRenamed("packages/tui/src/feature-plugins/system/stats.tsx", "          opencode / stats\n")
+        self.assertRenamed("packages/tui/src/component/dialog-update.tsx", "Restart closes {Product.name}, then run opencode to use the new version.")
+        self.assertRenamed("packages/tui/src/util/presentation.ts", "`  ${dim}Run ${reset}${bold}opencode${reset}${dim} to use ${reset}`")
+        self.assertRenamed("packages/server/src/process.ts", 'action: "Run `opencode service restart` after checking the service logs.",')
+        self.assertRenamed("packages/tui/test/util/presentation.test.ts", '["  Loginom AI", "  Run opencode to use 2.0.0"]')
+        # right after an escape, as the names of VARIABLE
+        self.assertRenamed(self.CLI, 'throw new Error("Usage:\\nopencode service get <key>")', '"Done.\\nRun opencode to use 2.0.0"')
+
+    def test_names_that_are_not_the_command_keep_their_spelling(self):
+        self.assertKept(self.CLI, 'import { OpenCode } from "@opencode/client/promise"', "gh attestation verify --repo anomalyco/opencode",
+                        'style("opencode.ai", "2", options.color)', 'openUrl("https://opencode.ai/docs")',
+                        'providerID: "opencode"', 'id: "opencode.stats"', 'const APP = "opencode"', "opencode-pty daemon",
+                        "cli-linux-x64/bin/opencode service start",   # the default build's binary is still named opencode
+                        # the command path and the help of the CLI run from source: its root is opencode without the build define
+                        '[["--server", url, "models"], "opencode models"]', '"opencode mcp auth [flags] [<name>]"', '"opencode mcp list"',
+                        # other tasks: the updater (B2.7d), ACP terminal auth (B2.7a7); subcommands outside the list
+                        "Fix the issue above, then run opencode upgrade again.", "Run `opencode auth login` in the terminal",
+                        "Run `opencode --session ses_1`", "(`service`, `opencode serve`, or `--standalone`)", "opencode pairing code",
+                        "how to spawn opencode.", "Run opencode to finish")
+
+    def test_other_packages_keep_the_words(self):
+        line = "Run `opencode pair` to get a new one; `opencode service set remote`."
+        for path in ("packages/app/src/runtime/i18n/en.ts", "packages/core/src/plugin/skill/opencode.md", "packages/gui-plugins/src/pairing/main.ts",
+                     "packages/cli/script/build.ts", ".github/workflows/test.yml", ""):
+            self.assertKept(path, line)
+        self.assertRenamed("packages/tui/test/x.test.ts", line)
+
+
 class GateCase(FixtureCase):
     """Tests of the acceptance gate: each builds a real Git merge, leaves a result the way a person would, and asserts the verdict."""
 
@@ -211,6 +324,19 @@ class GateNewFiles(GateCase):
         fx = self.seed(); fx.resolve({self.PATH: "export const a = 1\n"}, decisions={self.PATH: ("STANDING-7", "product ships its own version")})
         out = self.assertAccepted(fx)
         self.assertIn(f"- {self.PATH}: upstream-added lines missing", out)
+
+
+class GateCommandName(GateCase):
+    """The oracle applies the command rule by the file's path, as apply-identity --since does during a resolution."""
+    HINT = "export const hint = \"Run `opencode pair` to get a new one.\"\n"
+
+    def test_the_resolution_apply_identity_leaves_is_the_oracle(self):
+        fx = self.fx.start(lambda: self.fx.write("keep.txt", "keep\n"), lambda: self.fx.write("fork.txt", "fork\n"),
+                           lambda: [self.fx.write(p, self.HINT) for p in ("packages/server/src/hint.ts", "packages/app/src/hint.ts")])
+        fx.resolve(hook=lambda: fx.identity("--since", fx.fork))
+        self.assertIn("`loginom-ai-agent-cli pair`", (fx.dir / "packages/server/src/hint.ts").read_text())
+        self.assertEqual((fx.dir / "packages/app/src/hint.ts").read_text(), self.HINT)
+        self.assertAccepted(fx)
 
 
 class GateBothSidesChanged(GateCase):
@@ -528,7 +654,7 @@ class OracleIsMechanical(FixtureCase):
         self.assertEqual(o.entries["packages/core/src/a.ts"], mo.tree_entries(str(fx.dir), fx.fork)["packages/core/src/a.ts"])
 
 
-class CatalogCheckUncommittedMerge(FixtureCase):
+class CatalogCase(FixtureCase):
     def seed(self):
         """Upstream has a.txt, b.txt, x.txt; the fork committed a change to a.txt and describes only that in the catalog."""
         fx = self.fx
@@ -549,6 +675,8 @@ class CatalogCheckUncommittedMerge(FixtureCase):
                            capture_output=True, text=True, env=ENV)
         return p.returncode, p.stdout + p.stderr
 
+
+class CatalogCheckUncommittedMerge(CatalogCase):
     def test_passes_when_every_divergence_is_described(self):
         self.seed()
         self.assertEqual(self.check()[0], 0)
@@ -590,6 +718,65 @@ class CatalogCheckUncommittedMerge(FixtureCase):
         fx.write("untracked.txt", "new\n")
         self.check()
         self.assertEqual(fx.git("diff", "--cached", "--name-only"), "")
+
+
+class CatalogCheckPending(CatalogCase):
+    """After the move to OpenCode 2 a fork change of 0.4 may not be back yet: its entry names the task (`pending`) instead of files."""
+
+    def entries(self, *extra):
+        self.fx.write("docs/upstream-sync/catalog.json", json.dumps(
+            {"against": self.upstream, "entries": [{"id": "CAT-01", "paths": ["a.txt"]}, *extra]}))
+        self.fx.write("docs/upstream-sync/catalog.md", "".join(f"## {e} x\n" for e in ["CAT-01", *(x["id"] for x in extra)]))
+
+    def test_duplicate_ids_in_catalog_and_document_are_rejected(self):
+        self.seed()
+        self.entries({"id": "CAT-01", "paths": ["b.txt"]})
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("duplicate ids in catalog.json: CAT-01", out)
+        self.assertIn("duplicate ids in catalog.md: CAT-01", out)
+
+    def test_duplicate_json_keys_are_rejected_with_their_location(self):
+        fx = self.seed()
+        cases = [
+            ('"entries": [], "entries": [{"id": "CAT-01", "paths": ["a.txt"]}]', "catalog.json", "entries"),
+            ('"entries": [{"id": "CAT-01", "paths": ["b.txt"], "paths": ["a.txt"]}]', "CAT-01", "paths"),
+            ('"entries": [{"id": "CAT-01", "paths": ["a.txt"], "notes": {"a.txt": "first", "a.txt": "second"}}]',
+             "CAT-01", "a.txt"),
+        ]
+        for entries, location, key in cases:
+            with self.subTest(key=key):
+                fx.write("docs/upstream-sync/catalog.json", f'{{"against": "{self.upstream}", {entries}}}')
+                code, out = self.check()
+                self.assertEqual(code, 1, out)
+                self.assertIn(location, out)
+                self.assertIn(f"duplicate JSON key {key!r}", out)
+
+    def test_an_entry_without_files_is_stale_unless_it_is_pending(self):
+        self.seed()
+        self.entries({"id": "CAT-02", "paths": ["b.txt"]})
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("entries without divergent files: CAT-02", out)
+        self.entries({"id": "CAT-02", "paths": ["b.txt"], "pending": "B2.4"})
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("CAT-02: 0 (pending: B2.4)", out)
+
+    def test_a_pending_entry_must_name_its_task(self):
+        self.seed()
+        self.entries({"id": "CAT-02", "paths": [], "pending": " "})
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("pending must name a task or stage: CAT-02", out)
+
+    def test_a_pending_entry_that_gets_a_divergent_file_fails(self):
+        fx = self.seed()
+        self.entries({"id": "CAT-02", "paths": ["b.txt"], "pending": "B4"})
+        fx.write("b.txt", lines_with(2, "fork 2"))
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("pending entries with divergent files (describe the change, drop pending): CAT-02", out)
 
 
 class CheckCompatAllow(FixtureCase):

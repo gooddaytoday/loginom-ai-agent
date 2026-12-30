@@ -266,3 +266,12 @@ test('a whole internal page delivers every record with geometry; tool pages stay
   assert.deepEqual(whole.output.ui.elements[7].bounding_box, { x: 7, y: 7 });
   assert.doesNotThrow(() => pages.assertIssued(whole.output.observation_id, { ref: 'ref-89' }));
 });
+
+// A17 №5: the agent continued a paged observation after a node run had cleared it. The refusal tells it to observe again.
+test('a cursor cleared by a Dock action is refused with the way to a new observation', () => {
+  const pages = createObservationPages(), source = fixture();
+  const first = pages.retain(structuredClone(source));
+  pages.clear();
+  for (const read of [c => pages.next(c, source), c => pages.filterForCursor(c), c => pages.kindForCursor(c), c => pages.rootForCursor(c), c => pages.scopeForCursor(c)])
+    assert.throws(() => read(first.output.page.next_cursor), /stale: a Dock action since that observation replaced its pages[\s\S]*Begin a new dock_workspace_observe without cursor/);
+});

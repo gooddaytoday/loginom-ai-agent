@@ -57,6 +57,7 @@ test('runtime admits a large reference without a second copy or bytes in the des
     const store=await createArtifactStore({directory:join(root,'artifacts'),storageDirectories:{inputs:'/user',exports:'/user',packages:'/user'}});
     const artifact=await store.admitReference(reference,{directory:'/user',overwrite:'reject'});
     assert.deepEqual(await store.admitReference(reference,{directory:'/user',overwrite:'reject'}),artifact);
+    assert.deepEqual(store.getUploadTarget(artifact.artifact_id,artifact.upload.grant_id),{name:'source.csv',destination:'/user/source.csv'});
     assert.equal(artifact.bytes,16*1024*1024+1);
     assert.equal(Object.hasOwn(artifact,'snapshot'),false);
     assert.equal(Object.hasOwn(artifact,'data'),false);

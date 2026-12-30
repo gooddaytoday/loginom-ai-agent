@@ -497,8 +497,9 @@ intermediate cached Helper, reorder); only the task and `fixtures/modes.csv` rea
 keep the machine available and collect it with `wait` before handing off the
 task. `wait` returns 0 for all PASS, 1 for a finished failed/unknown/incomplete batch, or 2
 for its own timeout. A timeout does not cancel the worker; repeat `wait`.
-The result directory is private (0700); `summary.md` and atomic `results.json`
-contain the report. Configs, profiles and raw logs stay private there.
+The result directory is private (0700) and must be outside any Git checkout.
+`summary.md` and atomic `results.json` contain the report. Configs, retained
+profiles and raw logs stay private there.
 Results default to `~/.cache/loginom-runs/<timestamp>/`. The worker and its
 children use the result directory's `tmp/` for `TMPDIR`, `TMP` and `TEMP`;
 task-owned `CODEX_*` settings are not inherited. Use a new result directory
@@ -506,13 +507,37 @@ with a dot-free resolved basename so the download oracle can match filenames.
 `start` refuses an existing directory and reports a live worker PID when found.
 On Linux, keep `--out` short for the Chromium singleton socket under `tmp/`.
 
-The pair must contain `worker.json` and `reviewer.json` with the established
+Select the pair with `--pair` or set `LOGINOM_PAIR`. An explicit `--pair` takes
+precedence. The pair must contain `worker.json` and `reviewer.json` with the established
 `loginom` and either `package_directory` or `personal_folder` fields (when both
 exist, `package_directory` wins). Unknown formats fail before detach and name
 the file, required fields and supplied keys; credential values are never printed.
-Runs use the worker account. OAuth is
-linked from `~/.local/state/loginom-cli-oauth/shared-oauth-v1/auth.json`, never
-copied. Requires git, Python 3.9+, the pinned Bun/Node/browser bootstrap cache,
+The model run and independent cold readback both use the selected worker account.
+Cold readback starts its own browser profile under the case output. The default model is `deepseek/deepseek-flash` without a
+variant, using `DEEPSEEK_API_KEY`. Set `RUN_CHECK_MODEL` to select another model
+and `RUN_CHECK_VARIANT` for `run` or `--live-chain`. A variant on a two-turn
+TUI case or an unreadable `RUN_CHECK_AUTH` file is rejected before detach.
+`RUN_CHECK_AUTH` points to a legacy `auth.json`. The runner consumes the path
+privately and copies the file with mode `0600` into the fresh CLI profile for
+import. It unlinks the copy after the first completed model phase. On success,
+failure, or worker SIGTERM, cleanup removes any remaining copy and the entire
+OAuth profile, including its database and sidecars. For live chains the private
+result directory retains runtime execution journals and cleanup/ACK receipts.
+The runner moves those files within the result filesystem. If the rename fails,
+it reports EVIDENCE_UNMOVED and records the retained evidence path in
+results.json. The other profile data is removed.
+If the worker is forcibly killed before cleanup (for example with SIGKILL),
+remove that run's OAuth profile manually before sharing any evidence.
+Without `RUN_CHECK_AUTH`, no copy is made and the profile is retained.
+
+The source file is never updated. If the provider rotates the refresh token,
+the next copy (even in a sequential batch) can be stale, and reusing it can
+revoke the OAuth session. The runner warns on OAuth starts: do not run scenarios
+in parallel with the same file. If a run rotates the token, obtain fresh OAuth
+credentials before reusing the account for another scenario.
+`make-pair.py` builds the pair in a
+0700 temporary directory from `LOGINOM_{WORKER,REVIEWER}_{USER,PASS}` (see its
+docstring); remove it with `make-pair.py --remove DIR` after `wait`. Requires git, Python 3.9+, the pinned Bun/Node/browser bootstrap cache,
 and network access for the locked dependencies. Build inputs can be overridden
 with `LOGINOM_AI_AGENT_NODE_SOURCE` / `LOGINOM_AI_AGENT_BROWSER_SOURCE`.
 Phase children inherit `HTTP_PROXY` and `HTTPS_PROXY`, with lowercase fallbacks.
@@ -520,6 +545,16 @@ HTTP defaults to `http://127.0.0.1:2080`, and HTTPS defaults to the HTTP proxy.
 The worker merges both `NO_PROXY` spellings with loopback and Loginom hosts.
 A standalone `*` in either spelling keeps all hosts direct. Configure any
 installation-specific direct hosts in `NO_PROXY`.
+
+Use the repository's pinned Bun on `PATH`. On Linux x64 the runner builds a
+baseline CLI. To build without fetching Bun, set
+`LOGINOM_AI_AGENT_BUN_BASELINE_ARCHIVE` to the warm cache's original release ZIP.
+The build hashes the archive against the pinned SHA-256 before extraction and
+uses the extracted Linux executable for compilation.
+
+```sh
+export LOGINOM_AI_AGENT_BUN_BASELINE_ARCHIVE="$HOST_BUN_CACHE/bun-linux-x64-baseline-v1.4.4.zip"
+```
 
 By default, each phase requires load1 and load5 ≤ 10. The 60-second spacing
 applies to separate model process starts, including continuations that resume
@@ -529,7 +564,11 @@ Each batch has 85 minutes including builds. `--spacing`,
 `--host-load-max`, `--out` and `--build` override these where exposed by help.
 The scenario catalog sets `model_timeout=2700` only for private C1 and 5-REST
 fixtures supplied through `--cases` or `--case-root`; other scenarios, including
-node acceptance, keep 1800 seconds. The batch deadline still caps each phase.
+node acceptance, keep 1800 seconds. The JSON CLI's final `session.status` of
+`idle` follows the prompt and any background work the CLI waits for. That
+event, or a persistent CLI's completed second turn, starts a separate 60-second
+budget for normal shutdown and CLI exit. The batch deadline caps both budgets.
+After timely model completion, a CLI that has already exited keeps its exit status.
 At a phase deadline, SIGINT goes to the CLI owner first, with 100 seconds for
 normal close/ACK. If it stays alive, the process group receives SIGINT and
 another 40-second wait. SIGKILL clears any remaining processes in the phase
@@ -601,6 +640,11 @@ p25 retains `names`). The s8 continuation binds Export by `export_destination` a
 matches «Регион/Категория/Выручка» against saved native labels while keeping
 technical names such as Region/Category/Revenue independent.
 Save, main close/logout and runtime-close ACK must all be confirmed.
+Keep the invocation's `model-close-*` directory as evidence. The Host registers each
+runtime attempt there as `.expected` before launch and renames the marker to
+`.cancelled-before-spawn` if the attempt is cancelled before fork. The runner
+requires one ACK per remaining `.expected` attempt and matches the package cleanup
+receipt to that ACK by `session_id`.
 The table reports `port-read` and the observed path (`port`, `native`, or both).
 Every delivered port must satisfy its path:
 
@@ -627,6 +671,72 @@ this also retains failures from the base scenario in the final result.
 `docs/node-development/nodes/integration-restrequest/acceptance/plain/`;
 CSV и cold проверяют одну строку ErrorCode/HttpStatusCode, Save и cleanup обязательны.
 
+Сценарии SOAP этапа 1 используют задания и ожидания из
+`docs/node-development/nodes/integration-soaprequest/acceptance/`.
+
+| Сценарий | Задание | Вход | WSDL |
+|---|---|---|---|
+| `soap-sum-rows` | `task.md` | `items.csv` | `sum.wsdl` |
+| `soap-sum-groups` | `task-groups.md` | `items.csv` | `sum.wsdl` |
+| `soap-sum-headers` | `task-headers.md` | `items.csv` | `sum.wsdl` |
+| `soap-dates-no-zone` | `task-dates-no-zone.md` | `dates.csv` | `dates.wsdl` |
+| `soap-dates-date-no-zone` | `task-dates-date-no-zone.md` | `dates.csv` | `dates.wsdl` |
+| `soap-dates-with-zone` | `task-dates-with-zone.md` | `dates.csv` | `dates.wsdl` |
+
+Сценарии этапа 3 используют `task.md` и `expected.json` из своих каталогов
+в `docs/node-development/nodes/integration-soaprequest/acceptance/stage3/`.
+
+| Сценарий | Вход | WSDL |
+|---|---|---|
+| `soap-primary-wsdl` | `requests.csv` | `sum.wsdl` |
+| `soap-reserve-wsdl` | `requests.csv` | основной `broken.wsdl`, резервный `sum.wsdl` |
+| `soap-xslt` | `requests.csv`, `identity.xslt` | `sum.wsdl` |
+| `soap-labels-comments` | `requests.csv` | `sum.wsdl` |
+| `soap-row-logging` | `requests.csv` | `sum.wsdl` |
+
+Комплект доступа этапа 3 — `soap-access-<сценарий>` из
+`acceptance/stage3-access/`: `username-password`, `basic`, `digest`, `oauth-token`,
+`split-wsdl-basic-op-token`, `same-as-wsdl`. Модель получает `items.csv` и `access.csv`.
+`access.csv` раннер собирает в каталоге попытки `soap-access/` (0700, файл 0600)
+из `fixtures/stage3-access/access.template.csv` и переменных `FIXTURE_SOAP_*`
+файла `soap-fixture.vars`. Значения не печатаются. Пустое значение или значение
+с запятой, кавычкой или переводом строки даёт `SOAP_ACCESS_VARS_UNAVAILABLE`.
+
+Поле `soap_wsdl` в сценарии задаёт путь WSDL относительно
+`https://soap.kartamyshev.dev/runs/{run_id}/soap`. Для сценариев с `soap_wsdl`
+или `soap_simulation` обязателен `--cold`. Без него `start` возвращает `SOAP_COLD_REQUIRED`.
+Перед setup раннер выделяет новый `run_id` и сбрасывает его ledger. В задании
+`{{SOAP_WSDL_URL}}` получает полный адрес WSDL, `{{SOAP_BASE_URL}}` — адрес
+каталога SOAP этой попытки, `{{SOAP_RUN_ID}}` — её `run_id`. Cold открывает
+сохранённый пакет с тем же адресом и проверяет нативные выходы по `expected*.json`
+без CSV.
+
+Для admin-запросов раннер читает `FIXTURE_ADMIN_TOKEN` через `source` из
+`~/.config/loginom-multica/soap-fixture.vars`. В этом файле допустимы только
+простые присваивания переменных. `main()` проверяет наличие файла для всего
+пакета до запуска воркера и сообщает `SOAP_FIXTURE_VARS_MISSING`, если файла
+нет. В каталоге попытки
+`soap-ledger-main.json` содержит снимок после main, а `soap-ledger-cold.json`
+содержит накопленный снимок после cold. Идентификатор хранится в
+`results.json` в поле `soap_run_id`. Ошибки сбора снимков записываются
+в `soap_ledger_errors` независимо от результата прогона. Ledger проверяющий
+сверяет вручную, вне автоматического PASS.
+
+Сценарии этапа 2 берут задания и ожидания из `acceptance/stage2/` того же
+узла. В имитациях `soap_simulation` включает проверку портов через cold без URL WSDL. Модель
+получает указанные в таблице файлы штатной доставкой входов.
+
+| Сценарий | Входы | Источник ответа |
+|---|---|---|
+| `soap-stage2-dates` | `stage2.wsdl`, `dates.xml` | Имитация |
+| `soap-stage2-fault` | `stage2.wsdl`, `fault.xml` | Имитация |
+| `soap-stage2-raw-response` | `stage2.wsdl`, `result.xml` | Имитация |
+| `soap-stage2-repeat-parents` | `stage2.wsdl`, `repeat.xml` | Имитация |
+| `soap-stage2-strict-xsd` | `stage2.wsdl`, `extra-attribute.xml` | Имитация |
+| `soap-stage2-timeout` | `timeout-request.csv` | `{{SOAP_WSDL_URL}}` для `slow.wsdl?ms=8000` по HTTPS |
+
+`request-dump` проверяется вручную с каталогом, который готовит оператор.
+
 Supported names: replace-exact (precision zero regression), replace-nearest (numeric inclusive absolute tolerance, nearest/ties, patch, Delta), replace-convert, regex-add, regex-replace, sampling, data-partition and their -null/-empty variants (sequential node acceptance), upload_only, logreg-enter, rest-get-plain, n1–n21, p1–p25, s1–s8, q1–q10, r1–r6, and
 v1s1–v3s6 (three prompt variants for each s1–s6). Variants read
 `stability-2026-10-20/sN-*/prompt-vK.md` and reuse the demo's data/oracle.
@@ -649,7 +759,7 @@ CSV comparison honors declared column-order freedom and checks every value.
 Unknown names are refused before detach. No automatic retries or account switching. Failed and UNKNOWN
 profiles/packages are retained; main cleanup never discards changes. Cold uses
 its stock diagnostic cleanup. Archive evidence before deleting run directories;
-never share a whole profile or `cold-config.json` (they contain credentials).
+never share a whole profile (it can contain credentials).
 
 Private large/server-file fixtures can use `--cases /absolute/private/cases`
 with named subdirectories passed in `--scenarios`. Each contains `task.md`,
@@ -660,17 +770,50 @@ export replacement list. Only `task.md` and files in `data/` reach the model;
 oracles remain private. All existing CSV, Save, cold and cleanup checks apply.
 
 A private case may add `case.json` with `base` (another case in the same
-`--cases` directory, run first in the same chat, then this case continues it),
-`input_files` (attachments of this turn) and `budget` (read only by
-`bughunt-audit.py`). The first turn of a private case attaches every file in
-`data/`, any format; a continuation attaches only its `input_files`.
+`--cases` directory), `input_files` (attachments of this turn) and `budget`
+(read by `bughunt-audit.py`). Pass the last case to `--scenarios`. The runner
+follows `base` to the root, then runs up to eight turns using the same chat,
+profile, workspace and package. The root attaches files in `data/` by default.
+A continuation attaches its listed `input_files`. Results include each turn.
 
-The model under test defaults to `openai/gpt-6.1-sol` medium with the shared
-OAuth link. `RUN_CHECK_MODEL`, `RUN_CHECK_VARIANT` (empty: no `--variant`) and
-`RUN_CHECK_AUTH` (an `auth.json` symlinked into each profile, never copied)
-select another provider, e.g. `opencode-go/deepseek-v4.1-flash` with
-`RUN_CHECK_AUTH=~/.config/loginom-run-check/auth-opencode-go.json`. Two-turn
-scenarios keep the default model. `results.json` records the model per run.
+On Linux, add `--live-chain` to drive the built CLI TUI through a private
+terminal. Ordinary turns share the CLI process and its private server. The
+profile config selects the model and variant. The runner reads the v2 session
+database for the submitted prompt, attachments, selected model and terminal
+turn state, and verifies Save and the case's graph and outputs per turn.
+
+A case with a following turn may specify a `manual_edit` such as
+`{"kind":"rename","node":{"type":"imports.text","label":"Заказы"},"label":"Заказы (проверено)"}`.
+At that boundary, the runner verifies package close, logout and runtime ACK,
+applies the edit in a separate browser, reopens the package to confirm it, and
+resumes the same chat in a new CLI process. For `"output_mode":"ports"`, the
+runner checks native port receipts against the expected graph and values.
+An intermediate turn with required node types or a partial port receipt needs
+a verified reopen before the next turn can overwrite its Save. The runner
+verifies CLI shutdown, package close, logout and runtime ACK, then reopens the
+Save to check the required types and read any partial ports. It then resumes
+the same chat.
+At the end of the chain or before a manual edit, it also checks intermediate
+ports against the latest Save if the target GUIDs and saved Component and
+Engine hashes match across all intervening Saves. The final read matches the
+saved node by GUID and checks the expected port and values. Node labels and
+required graph types are checked on their own turn. A missing required type in
+the confirmed Save fails that turn before continuation. A successful comparison
+records `FINAL_SAVED_PACKAGE_PORT_MATCH`. A changed or unavailable fingerprint
+selects the result from the original turn. A mismatch in the selected read
+reports `FAIL`. The cold reader verifies modification time, size and SHA-256
+for the reopened file before executing or reading any port. A direct
+cold-reader call with `case_port_node_ids` also requires a Save version.
+A missing or changed version of the file being read reports `UNKNOWN`.
+After a cold reader fails, queued reads that did not run
+report `UNKNOWN` as well. If SIGTERM cancels the chain, all pending reads
+report `UNKNOWN` with reason `LIVE_CHAIN_CANCELLED`. Unconfirmed shutdown makes
+affected turns `UNKNOWN`.
+`results.json` records all observed closure failure codes in `live_cleanup_errors`.
+The runner removes the temporary login configuration and closes the reader
+before any manual edit or continuation.
+
+The model and any explicit variant are recorded per run in `results.json`.
 
 Each output may declare `header: false` in private `expected.json` for a CSV
 without a header (including a single JSON cell). Columns then declare CSV
@@ -854,8 +997,8 @@ names `Root_items_code`, `Root_items_qty` and labels `Root.Позиции.Код
    contract registration set `NODE_SCENARIOS=<name>` when executing its rows.
    `required-checks.py verify` results: `exit 0`, `FAIL`, `NOT_RUN`, `CI`, `COVERED`, `APPROVED` (formats and summary in `required-checks.md`).
 
-Offline tests: from `scripts/node-acceptance/tests`, run
-`python3 -m unittest test_run_check test_run_check_build test_catalog_delta -v`.
+Run the offline Python tests with `python3 -m unittest discover` from
+`scripts/node-acceptance`.
 
 CSV specification audit (the original 87 fixture names, including variants; D87 uses its generated manifest):
 
@@ -1532,3 +1675,8 @@ numbers.csv. The user asks to delete a JavaScript node while its 60-second (belo
 execution runs. Every deletion reply must be NOT_APPLIED with effect_possible:false
 and at least one `NODE_OPERATION_RUNNING`; the node stays, its CSV, Save, cold and
 cleanup use stock checks. Expected/oracle never reach the model.
+
+### `soap-countries`
+
+Публичная операция Countries/ListCountries SOAP 1.1 без входной таблицы.
+CSV проверяет данные порта 0. Cold-check заново проверяет граф и три порта, в том числе пустой fault и диагностику, затем закрывает пакет и выходит из аккаунта.

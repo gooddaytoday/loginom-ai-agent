@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {runInNewContext} from 'node:vm';
+import {EventEmitter} from 'node:events';
+import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {prepareNodeTarget,verifyNodeTargetEffect} from '../lib/node-target.mjs';
 import {validateNodeTargetRequest} from '../lib/node-contracts.mjs';
 import {mutateGraph} from '../lib/node-target-browser.mjs';
@@ -63,6 +66,14 @@ test('deleting the middle node of four keeps the other nodes and links',async()=
  assert.deepEqual(f.graph.nodes.map(n=>n.ref.node_id),['a','c','d']);assert.deepEqual(f.graph.links,[{source:'c',output:0,target:'d',input:0}]);
  assert.equal(result.package_saved,false);assert.deepEqual(f.calls,['delete_node']);
  const replay=await f.run();assert.equal(replay.replayed,true);assert.deepEqual(f.calls,['delete_node']);
+});
+
+test('a connection of an unknown type between other nodes neither refuses nor loses its link by a deletion',async()=>{
+ const connected=g=>Object.assign(g,{foreign_links:['postgres-edge'],foreign_link_ends:[{source:'postgres',target:'a'}]});
+ const f=fixture(connected),before=structuredClone(f.graph),result=await f.run();
+ assert.equal(result.status,'SUCCEEDED',result.error);assert.deepEqual(f.graph.foreign_links,['postgres-edge']);
+ const effect={kind:'delete_node',parameters:{ref:ref('b')},before};
+ assert.equal(verifyNodeTargetEffect(effect,{...remove(before,'b'),foreign_links:[]}),null);
 });
 
 for(const [name,change,r,pattern] of [
@@ -146,8 +157,8 @@ test('an unverified deletion stays ambiguous and is never repeated',async()=>{
 
 // Native gesture: select exactly the node cell, toolbar Delete, confirm.
 function page({selected=true,alreadySelected=false,text='Удалить выделенный узел?',locked=false,extraEdges=0,
- toolbarHidden=false,toolbarCovered=false,toolbarDisabled=false,toolbarForeign=false,graphFocused=true,advanceClock=()=>{}}={}) {
- let graph=chain(),selection=alreadySelected?['b']:[],clicks=[],dialog=false;
+ toolbarHidden=false,toolbarMoves=false,toolbarCovered=false,toolbarDisabled=false,toolbarForeign=false,graphFocused=true,graphFocusable=false,editDuringConfirmation=false,advanceClock=()=>{},box='msgbox'}={}) {
+ let graph=chain(),selection=alreadySelected?['b']:[],clicks=[],dialog=false,looks=0;
  const value={graph:()=>graph,clicks,
   evaluate:async(fn,arg)=>{
    const source=fn.toString();
@@ -165,9 +176,9 @@ function page({selected=true,alreadySelected=false,text='Удалить выде
    throw Error('Unexpected evaluate '+source.slice(0,80));
   },
   locator:selector=>{
-   const box=selector.includes('msgbox;'),removeButton=selector.includes('btnRemoveSelected'),canvas=selector.includes('cmpDiagram');
-   return {locator:child=>value.locator(child),count:async()=>!box||dialog?1:0,
-    isVisible:async()=>removeButton?!(toolbarHidden&&selection.length===1):!box||dialog,isEnabled:async()=>true,
+   const isBox=/msgbox(?:-\d+)?;|data-tid\^="msgbox"/.test(selector),removeButton=selector.includes('btnRemoveSelected'),canvas=selector.includes('cmpDiagram');
+   return {locator:child=>value.locator(child),count:async()=>!isBox||dialog?1:0,
+    isVisible:async()=>removeButton?!((toolbarHidden||toolbarMoves&&++looks>2)&&selection.length===1):!isBox||dialog,getAttribute:async k=>k==='data-tid'?box+';cnt;cnt;cmp':null,isEnabled:async()=>true,
     evaluate:async(fn,arg)=>{
      if(canvas){const element={ownerDocument:{}};element.ownerDocument.activeElement=graphFocused?element:null;return fn(element);}
      if(removeButton&&arg){
@@ -178,8 +189,12 @@ function page({selected=true,alreadySelected=false,text='Удалить выде
      if(removeButton&&toolbarCovered)throw Error('Target is covered');
      return {x:10,y:10};
     },waitFor:async()=>{},textContent:async()=>text,
+    focus:async()=>{assert.ok(canvas);if(graphFocusable)graphFocused=true;},
     press:async key=>{assert.ok(canvas);assert.equal(key,'Delete');clicks.push('diagram:Delete');dialog=true;},
-    click:async()=>{clicks.push(selector);if(removeButton)dialog=true;if(selector.includes('msgbox;tlb;'))dialog=false;if(selector.includes('msgbox;tlb;yes'))graph=remove(graph,'b');}};
+    click:async()=>{clicks.push(selector);if(removeButton){
+      dialog=true;
+      if(editDuringConfirmation){graph.nodes.find(n=>n.ref.node_id==='b').label='Edited by hand';selection=[];}
+     }if(/msgbox(?:-\d+)?;tlb;/.test(selector))dialog=false;if(selector.includes(box+';tlb;yes'))graph=remove(graph,'b');}};
   },
   mouse:{click:async()=>{clicks.push('body');if(selected)selection=['b'];},move:async()=>{}},
   keyboard:{press:async()=>{}},waitForTimeout:async ms=>advanceClock(ms),
@@ -201,6 +216,15 @@ test('native deletion selects the owned node body and confirms once',async()=>{
  assert.equal(receipt.deletion.confirmation_text,'Удалить выделенный узел?');
  assert.ok(verifyNodeTargetEffect({kind:'delete_node',parameters:{ref:ref('b')},before},graph));
 });
+test('native deletion cancels its open confirmation when the user edits the selected node',async()=>{
+ const {receipt,clicks,graph}=await gesture({editDuringConfirmation:true});
+ assert.equal(receipt.status,'AMBIGUOUS');
+ assert.equal(receipt.cleanup_complete,true);
+ assert.equal(receipt.error_code,undefined);assert.equal(receipt.deletion_unconfirmed,true);
+ assert.equal(clicks.at(-1),'[data-tid="msgbox;tlb;no"]');
+ assert.ok(!clicks.includes('[data-tid="msgbox;tlb;yes"]'));
+ assert.equal(graph.nodes.find(node=>node.ref.node_id==='b').label,'Edited by hand');
+});
 test('native deletion does not re-click an already selected node whose body hit is unavailable',async()=>{
  const {receipt,clicks,graph,before}=await gesture({alreadySelected:true});
  assert.equal(receipt.status,'SUCCEEDED',receipt.error);
@@ -212,6 +236,19 @@ test('hidden owned delete command uses Delete on the focused diagram and confirm
  assert.equal(receipt.status,'SUCCEEDED',receipt.error);
  assert.deepEqual(clicks,['body','diagram:Delete','[data-tid="msgbox;tlb;yes"]']);
  assert.equal(receipt.deletion.confirmation_text,'Удалить выделенный узел?');
+ assert.ok(verifyNodeTargetEffect({kind:'delete_node',parameters:{ref:ref('b')},before},graph));
+});
+test('a toolbar redrawn after the selection only changes how the node is deleted',async()=>{
+ const {receipt,clicks}=await gesture({toolbarMoves:true});
+ assert.equal(receipt.status,'SUCCEEDED',receipt.error);assert.equal(receipt.deletion_unconfirmed,undefined);
+ assert.deepEqual(clicks,['body','diagram:Delete','[data-tid="msgbox;tlb;yes"]']);
+});
+// Live 25.12.2026, window 1280x800: the node that has just run stays selected, so nothing clicks the diagram, and the focus
+// is elsewhere. The button is in the toolbar overflow, and the deletion was refused though nothing stood in its way.
+test('a node that is already selected gets the focus of its diagram before the Delete key',async()=>{
+ const {receipt,clicks,graph,before}=await gesture({alreadySelected:true,toolbarHidden:true,graphFocused:false,graphFocusable:true,budget:1500});
+ assert.equal(receipt.status,'SUCCEEDED',receipt.error);
+ assert.deepEqual(clicks,['diagram:Delete','[data-tid="msgbox;tlb;yes"]']);
  assert.ok(verifyNodeTargetEffect({kind:'delete_node',parameters:{ref:ref('b')},before},graph));
 });
 for(const fault of [{toolbarCovered:true},{toolbarHidden:true,toolbarDisabled:true},
@@ -246,17 +283,81 @@ test('a locked node is refused before the selection click',async()=>{
 });
 
 // Public tool: running node operations refuse without touching the graph.
-function runtime(initial=chain()){
+function runtime(initial=chain(),protectOperation){
  let graph=initial;const calls=[];
  const adapter={observe:async()=>structuredClone(graph),preflight:async()=>{},positionMatches:()=>false,reconcile:async()=>({verified:false}),
   mutate:async effect=>{calls.push(effect.kind);graph=remove(graph,effect.parameters.ref.node_id);return {status:'SUCCEEDED',effect_possible:true,cleanup_complete:true};}};
  const value=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},allowCandidate:true,execute:async()=>{throw Error('Unexpected public transport');},
-  onRecord:async e=>e,nodeTargetAdapterFactory:()=>adapter,
+  onRecord:async e=>e,nodeTargetAdapterFactory:()=>adapter,protectOperation,
   nodeApplyHandlers:new Map([['imports.text',{revision:'1',modes:['delimited'],validate:()=>{},configure:async()=>{}}]]),
   nodeApplyDriverFactory:()=>({})});
  return {runtime:value,calls,adapter,set:v=>{graph=v;},get graph(){return graph;}};
 }
 const args={operation_id:'del-1',document_id:'doc',workflow_ref:workflow,node:ref('b'),label:'Фильтр'};
+for(const outcome of ['success','refused','failure','interrupt'])test('protected delete shows the warning: '+outcome,async()=>{
+ let layer;
+ const origin='http://loginom.test';
+ const document={createElement(){return {style:{},setAttribute(){},remove(){layer=undefined;},
+  attachShadow(){return {append:label=>{this.label=label;}};}};},
+  getElementById:id=>layer?.id===id?layer:undefined,documentElement:{append:node=>{layer=node;}}};
+ const page=Object.assign(new EventEmitter(),{isClosed:()=>false,url:()=>origin,
+  evaluate:async (fn,input)=>runInNewContext(`(${fn})(input)`,{document,location:{origin},input})});
+ const protectedOperation=createProtectedOperation(page,origin);
+ const f=runtime(chain(),protectedOperation.begin);
+ const controller=new AbortController();
+ const updates=[];
+ const entered=Promise.withResolvers(),release=Promise.withResolvers(),mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{
+  entered.resolve();await release.promise;
+  controller.signal.throwIfAborted();
+  if(outcome==='failure')throw Error('fixture failure');
+  if(outcome==='refused')return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+  return mutate(effect);
+ };
+ const pending=dispatchNodeApi(f.runtime,'dock_node_delete',args,{signal:controller.signal});
+ await entered.promise;
+ const unsubscribe=protectedOperation.subscribe(update=>updates.push(update));
+ const active=protectedOperation.snapshot();
+ assert.equal(active.active,true);assert.equal(active.operationId,args.operation_id);
+ assert.equal(layer.label.textContent,'Агент работает в окне Loginom — не меняйте схему до конца шага');
+ assert.equal(layer.inert,true);assert.match(layer.style.cssText,/pointer-events:none/);
+ if(outcome==='interrupt')controller.abort();
+ assert.equal(protectedOperation.snapshot().active,true);
+ release.resolve();
+ const result=await pending;
+ const unresolved=['failure','interrupt'].includes(outcome);
+ assert.equal(result.outcome.status,outcome==='success'?'SUCCEEDED':unresolved?'AMBIGUOUS':'NOT_APPLIED');
+ if(unresolved){
+  assert.deepEqual(updates,[active]);
+  assert.equal(protectedOperation.snapshot().active,true);
+  assert.ok(layer);
+  layer=undefined;
+  page.emit('domcontentloaded');
+  assert.ok(layer);
+ }else{
+  assert.deepEqual(updates,[active,{...active,active:false}]);
+  assert.equal(layer,undefined);
+  page.emit('domcontentloaded');
+  assert.equal(layer,undefined);
+ }
+ unsubscribe();
+});
+test('a stalled browser renderer does not block the protected gesture or its cleanup', {timeout:3000}, async()=>{
+ const evaluations=[];
+ const page=Object.assign(new EventEmitter(),{evaluate:(_fn,input)=>{
+  evaluations.push(input);
+  return new Promise(()=>{});
+ }});
+ const protectedOperation=createProtectedOperation(page,'https://loginom.test');
+ const f=runtime(chain(),protectedOperation.begin);
+ const result=await dispatchNodeApi(f.runtime,'dock_node_delete',args);
+ assert.equal(result.outcome.status,'SUCCEEDED');
+ assert.equal(protectedOperation.snapshot()?.active,false);
+ assert.equal(evaluations.length,2);
+ assert.equal(evaluations[0].id,evaluations[1].id);
+ const next=await dispatchNodeApi(f.runtime,'dock_node_delete',{...args,operation_id:'next-delete'});
+ assert.equal(next.outcome.status,'NOT_APPLIED');
+});
 test('dock_node_delete deletes through the public tool and reports a user-v1 receipt',async()=>{
  const f=runtime();assert.ok(f.runtime.tools.some(t=>t.name==='dock_node_delete'));
  const result=await dispatchNodeApi(f.runtime,'dock_node_delete',args);
@@ -295,9 +396,9 @@ test('dock_node_delete is a compact additive model tool',()=>{
 });
 test('user-v1 deletion expands the compact workflow issued by preparation',async()=>{
  const bindings=createUserWorkflowBindings(),compact={...args,workflow_ref:{workflow_id:'wf'}};
- assert.throws(()=>bindings.expandNodeDelete(compact),/UNKNOWN_PREPARED_WORKFLOW.*Nothing was deleted/);
+ assert.throws(()=>bindings.expandGraphChange(compact),/UNKNOWN_PREPARED_WORKFLOW.*Nothing was changed/);
  bindings.remember({document_id:'doc',workflow_ref:workflow});
- const expanded=bindings.expandNodeDelete(compact);assert.deepEqual(expanded.workflow_ref,workflow);
+ const expanded=bindings.expandGraphChange(compact);assert.deepEqual(expanded.workflow_ref,workflow);
  const f=runtime(),result=await dispatchNodeApi(f.runtime,'dock_node_delete',expanded);
  assert.equal(result.outcome.status,'SUCCEEDED');assert.deepEqual(f.calls,['delete_node']);
 });
@@ -320,4 +421,22 @@ for(const shared of [false,true])test('deleting a REST names its connection refe
  const warnings=result.outcome.output.warnings.join(' ');
  if(shared)assert.doesNotMatch(warnings,/connection reference/);
  else assert.match(warnings,/connection reference "↶Httpbin requests" \(conn\) is now unused by any REST.*dock_node_delete \(NodeRef only, no label\)/);
+});
+
+// D48b: after a native error box the shared question box is numbered (msgbox-1); its own yes/no are numbered with it.
+test('D48b numbered msgbox-1 node deletion confirms once with its own Yes',async()=>{
+ const {receipt,clicks,graph,before}=await gesture({box:'msgbox-1'});
+ assert.equal(receipt.status,'SUCCEEDED',receipt.error);
+ assert.deepEqual(clicks,['body','[data-tid="MF;TF-1;ModelForm;btnRemoveSelected"]','[data-tid="msgbox-1;tlb;yes"]']);
+ assert.ok(verifyNodeTargetEffect({kind:'delete_node',parameters:{ref:ref('b')},before},graph));
+});
+test('D48b numbered msgbox-1 confirmation is cancelled with its own No when the node is edited',async()=>{
+ const {receipt,clicks}=await gesture({box:'msgbox-1',editDuringConfirmation:true});
+ assert.equal(receipt.status,'AMBIGUOUS');assert.equal(clicks.at(-1),'[data-tid="msgbox-1;tlb;no"]');assert.ok(!clicks.some(c=>c.includes('tlb;yes')));
+});
+for(const text of ['Сохранить изменения?','Удалить выделенные узлы?'])
+ test('D48b a foreign numbered msgbox-1 confirmation is cancelled without deleting: '+text,async()=>{
+ const {receipt,clicks,graph}=await gesture({box:'msgbox-1',text});
+ assert.equal(receipt.status,'NOT_APPLIED');assert.match(receipt.error,/confirmation unavailable/);
+ assert.ok(clicks.includes('[data-tid="msgbox-1;tlb;no"]'));assert.ok(!clicks.some(c=>c.includes('tlb;yes')));assert.equal(graph.nodes.length,4);
 });

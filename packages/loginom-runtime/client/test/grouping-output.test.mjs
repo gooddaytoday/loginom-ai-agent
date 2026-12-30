@@ -79,6 +79,12 @@ function outputChannel(){
  }};
  return {config,params,native,channel,actions,mapping:{autosync:false,fields:['Segment','Group','OtherTotal','MeanAmount','TextRows'].map(name=>({source:{kind:'configured_field',name},...(name==='Segment'?{excluded:true}:{})}))}};
 }
+// Hunt finding 110: Loginom gives an excluded record the name as its label, so a key with a label of its own seemed not to be excluded.
+test('a key whose label differs from its name can be excluded',async()=>{
+ const f=outputChannel();for(const list of [f.config.keys,f.native.source_fields,f.native.target_fields,f.native.target_fields.map(t=>t.source)])for(const x of list)if(x.name==='Segment')x.label='Сегмент клиента';
+ const r=await configureGroupingOutput(f.channel,f.config,f.params,f.mapping);
+ assert.deepEqual(r.native_mapping.target_fields.filter(t=>t.excluded).map(t=>[t.name,t.label]),[['Segment','Segment']]);
+});
 test('Grouping reconfiguration completes edits and autosync before creating the excluded group',async()=>{
  const f=outputChannel();const result=await configureGroupingOutput(f.channel,f.config,f.params,f.mapping);
  assert.equal(result.verified,true);assert.equal(f.native.autosync,false);

@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import { inspectNodeTarget, prepareNodeTarget, releaseNodeTarget, verifyNodeTargetEffect } from '../lib/node-target.mjs';
 import { describeNodeTypes, validateNodeTargetRequest } from '../lib/node-contracts.mjs';
-import {journalCopy} from '../lib/execution-journal.mjs';
+import {createExecutionJournal,journalCopy} from '../lib/execution-journal.mjs';
 const ref = id => ({ document_id: 'doc', workflow_id: 'wf', node_id: id });
 const workflow = { workflow_id: 'wf', tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', prefix: 'MF;TF-1', navigation_path: [{tid:'path',label:'Scenario'}] };
 const source = { ref: ref('source'), type: 'imports.text', label: 'Source', position: {x:8,y:8}, inputs: [], outputs: [0] };
@@ -42,6 +45,76 @@ function fixture() {
   }};
  return {adapter,operation,calls,events,get graph(){return graph;},run:(r=request())=>prepareNodeTarget({request:r,operation,adapter,record:async e=>{events.push(e);return e;}})};
 }
+// Loginom writes both captions into the tid of a connection and of an execution-order link, and the reader sorts by tid.
+function drawForeign(graph,links){
+ const label=id=>graph.nodes.find(n=>n.ref.node_id===id).label.replaceAll(' ','_');
+ const read=links.map(([source,output,target,input])=>({tid:'MF;TF-1;Graph;'+label(source)+'|'+output+'|'+label(target)+'|'+input,source,target})).sort((a,b)=>a.tid<b.tid?-1:1);
+ graph.foreign_links=read.map(l=>l.tid);graph.foreign_link_ends=read.map(({source,target})=>({source,target}));
+}
+function linkedFixture(){
+ const f=fixture(),links=[['server','Output_Connection-0','import','Input_Connection-0'],['source','Output_Order','import','Input_Order'],['server','Output_Connection-0','other','Input_Connection-0']];
+ for(const [id,label] of [['import','Импорт'],['server','Сервер'],['other','Другой импорт']])f.graph.nodes.push({ref:ref(id),type:'imports.database',label,position:{x:8,y:8},inputs:[],outputs:[0]});
+ drawForeign(f.graph,links);let after=()=>{};
+ f.adapter.mutate=async effect=>{
+  f.calls.push(effect.kind);f.graph.nodes.find(n=>n.ref.node_id===effect.parameters.ref.node_id).label=effect.parameters.label;
+  drawForeign(f.graph,links);after(f.graph,links);return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+ };
+ return {...f,graph:f.graph,then:change=>{after=change;},rename:(id,label)=>f.run({...request(),inputs:[],target:{kind:'existing',type:'imports.database',ref:ref(id),label}})};
+}
+for(const [id,label] of [['import','Ящик'],['server','Архив продаж'],['other','Архив']])test('a node keeps its connection and order links through a rename: '+id,async()=>{
+ const f=linkedFixture(),result=await f.rename(id,label);
+ assert.equal(result.status,'SUCCEEDED',result.error);assert.deepEqual(f.calls,['rename']);assert.equal(result.node.label,label);
+});
+for(const [name,change] of [
+ ['its own link is gone',(g,links)=>drawForeign(g,links.slice(1))],
+ ['its own link leads elsewhere',(g,links)=>drawForeign(g,[['server','Output_Connection-0','source','Input_Connection-0'],...links.slice(1)])],
+ ['its own link uses another port',(g,links)=>drawForeign(g,[['server','Output_Connection-0','import','Input_Connection-1'],...links.slice(1)])],
+ ['a link of other nodes changed',(g,links)=>drawForeign(g,links.slice(0,2))],
+ ['the ends are unknown',g=>{delete g.foreign_link_ends;}],
+])test('a rename is not confirmed when '+name,async()=>{
+ const f=linkedFixture();f.then(change);const result=await f.rename('import','Ящик');
+ assert.equal(result.status,'AMBIGUOUS');assert.deepEqual(f.calls,['rename']);
+});
+test('manual graph edit after baseline and before the first gesture refuses the step without a write',async()=>{
+ const f=fixture();
+ const result=await prepareNodeTarget({request:request(),operation:f.operation,adapter:f.adapter,record:async e=>{
+  if(e.phase==='node_target_checkpoint')f.graph.nodes[0].label='Edited by hand';
+  return e;
+ }});
+ assert.equal(result.status,'NOT_APPLIED');
+ assert.equal(result.error_code,'NODE_GRAPH_CONFLICT');
+ assert.equal(result.partial_effect,false);
+ assert.deepEqual(f.calls,[]);
+ assert.equal(f.graph.nodes[0].label,'Edited by hand');
+});
+test('manual graph edit after an admitted create retains the new node and stops before any later gesture',async()=>{
+ const f=fixture(),mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{
+  const receipt=await mutate(effect);
+  f.graph.nodes[0].label='Edited by hand';
+  return receipt;
+ };
+ const result=await f.run();
+ assert.equal(result.status,'AMBIGUOUS');
+ assert.equal(result.error_code,undefined);
+ assert.deepEqual(f.calls,['create']);
+ assert.deepEqual(f.graph.nodes.map(node=>node.label),['Edited by hand','Union']);
+});
+test('node target saves its graph when the journal has already learned a node label as a secret',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'dock-target-journal-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const f=fixture(),record=createExecutionJournal({directory,metadata:{}});
+ const secret='Customer source label';
+ await record({phase:'node_apply_prepared',request:{parameters:{soap:{connection:{wsdl_auth:{secret}}}}}});
+ f.graph.nodes[0].label=secret;
+ const result=await prepareNodeTarget({request:request(),operation:f.operation,adapter:f.adapter,record});
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.equal(f.graph.nodes[0].label,secret);
+ const lines=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+ const checkpoint=lines.findLast(e=>e.phase==='node_target_checkpoint');
+ assert.equal(checkpoint.target_state.final_graph.nodes[0].label,'[redacted]');
+});
+
 test('failed native marker records fresh topology privately without node labels or URLs',async()=>{
  const f=fixture();f.graph.nodes[0].label='https://private.invalid/?token=secret';
  const mutate=f.adapter.mutate;
@@ -72,6 +145,38 @@ for(const uncertain of [-1,0,1])test('variable union first native caption change
  const result=await f.run(r);assert.equal(result.status,uncertain>=0?'AMBIGUOUS':'SUCCEEDED',result.error);
  if(uncertain>=0){await f.run(r);assert.deepEqual(f.calls,Array(uncertain+1).fill('connect'));assert.equal(f.graph.variable_links.length,uncertain+1);}
  else {assert.deepEqual(f.calls,['connect','connect']);assert.equal(f.graph.variable_links.length,2);}
+});
+test('a delayed native Union caption permits the next verified variable link',async()=>{
+ const f=fixture();
+ f.graph.interaction_ready=true;
+ f.graph.foreign_links=[];
+ f.graph.nodes[0].variable_outputs=[{kind:'variables',port:0,port_guid:'source-var'}];
+ f.graph.nodes.push({...structuredClone(f.graph.nodes[0]),ref:ref('right'),label:'Right',
+  variable_outputs:[{kind:'variables',port:0,port_guid:'right-var'}]});
+ f.graph.nodes.push({ref:ref('union'),type:'variables.column_union',label:'Соединение (переменные)',inputs:[],outputs:[],
+  variable_inputs:[0,1].map(port=>({kind:'variables',port,port_guid:'input-'+port})),
+  variable_outputs:[{kind:'variables',port:0,port_guid:'out'}]});
+ const observe=f.adapter.observe;
+ let delayed;
+ f.adapter.observe=async()=>{
+  const previous=delayed;delayed=undefined;
+  return previous??observe();
+ };
+ f.adapter.mutate=async effect=>{
+  const edge=effect.parameters.edge;
+  f.calls.push(effect.kind);
+  (f.graph.variable_links??=[]).push({...edge,source_port_guid:edge.input===0?'source-var':'right-var',target_port_guid:'input-'+edge.input});
+  if(edge.input===0)delayed=structuredClone(f.graph);
+  f.graph.nodes[2].label=edge.input===0?'amount':'amount, enabled';
+  return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+ };
+ const result=await f.run({document_id:'doc',workflow_ref:workflow,
+  target:{kind:'existing',type:'variables.column_union',ref:ref('union')},inputs:[],
+  variable_inputs:['source','right'].map((id,input)=>({source:ref(id),output:0,input,kind:'variables'}))});
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.equal(result.node.label,'amount, enabled');
+ assert.deepEqual(f.calls,['connect','connect']);
+ assert.equal(f.graph.variable_links.length,2);
 });
 for(const replacement of ['source','output'])test('existing text export refuses '+replacement+' replacement without advising a second export',async()=>{
  const f=fixture();
@@ -459,6 +564,314 @@ for(const fault of ['none','incomplete_receipt','changed_graph','wrong_id'])test
  else{assert.equal(result.status,'AMBIGUOUS');assert.ok(f.operation.targetPhase.pending);assert.equal(f.graph.links.length,0);}
 });
 
+// D40 live P08 №6 (Beta 2, ses_d81b3f512ffecPW13jXyDy9p7g, calc-sample): the new Calculator's DOM was rebound twice during
+// the link drag, the drag lost its native connection owner and ended AMBIGUOUS (applying, mouse released, cleanup done)
+// with no link made. The apply stayed AMBIGUOUS «Graph effect needs reconciliation» and recover refused «Original target
+// effect remains unresolved». An unchanged complete graph proves the drag changed nothing: refuse it and repeat it once.
+const lostDragOwner=effect=>({action_key:'link.create',operation_id:effect.id,status:'AMBIGUOUS',phase:'applying',effect_possible:true,cleanup_complete:true,
+ error:{code:'CAPABILITY_ERROR',message:'page.evaluate: Error: Link validation drag owner changed: connection_first,source_cell; observed={"graph_mouse_down":true,"connection_first":false,"source_cell":false,"delegation_mouse_down":true,"graph_mouse_down_value":true,"delegation_mouse_down_value":true}\n    at eval'}});
+for(const fault of ['none','moved','cleanup_missing','link_made','owner_seen'])test('D40 a released link drag that changed nothing is refused and repeated: '+fault,async()=>{
+ const f=fixture(),mutate=f.adapter.mutate;let dragged=0;
+ f.graph.interaction_ready=true;
+ f.adapter.mutate=async effect=>{
+  if(effect.kind==='connect'&&!dragged++){
+   if(fault==='moved')f.graph.nodes[0].position={x:f.graph.nodes[0].position.x+40,y:f.graph.nodes[0].position.y};
+   if(fault==='link_made'){await mutate(effect);}
+   const r={...lostDragOwner(effect),cleanup_complete:fault!=='cleanup_missing'};
+   // A handler that still had its source could have made a link: no graph comparison settles it.
+   if(fault==='owner_seen')r.error={...r.error,message:r.error.message.replace('"source_cell":false','"source_cell":true')};
+   return r;
+  }
+  return mutate(effect);
+ };
+ const result=await f.run();
+ if(fault==='none'){
+  assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(f.graph.links.length,3);assert.equal(f.calls.filter(k=>k==='create').length,1);
+  assert.equal(f.operation.targetPhase.refusals.length,1);assert.equal(f.operation.targetPhase.refusals[0].receipt.native_status,'AMBIGUOUS');
+ }else if(fault==='link_made'){
+  assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(f.operation.targetPhase.refusals?.length??0,0);
+ }else{assert.equal(result.status,'AMBIGUOUS');assert.ok(f.operation.targetPhase.pending);}
+});
+// Hunt run 08a, 2026-12-27: in a big scheme the press on the source port did not start the native drag. The link was not drawn,
+// the scheme stayed as it was, and still the step was unknown for good and every release was refused.
+const releasedDrag=effect=>({...lostDragOwner(effect),output:{},trace:[{event:'port_drag_attempt'},{event:'mouse_released'},{event:'action_failed'}],
+ error:{code:'CAPABILITY_ERROR',message:'page.evaluate: Error: Link validation drag owner changed: graph_mouse_down,connection_first; observed={"graph_mouse_down":false,"connection_first":false,"source_cell":true,"delegation_mouse_down":true,"graph_mouse_down_value":false,"delegation_mouse_down_value":true}'}});
+function releasedDragFixture(fault){
+ const f=fixture(),mutate=f.adapter.mutate,observe=f.adapter.observe,waits=[];let dragged=0,late,looks=0;
+ f.graph.interaction_ready=true;f.graph.nodes[0].locked=false;
+ f.adapter.wait=async ms=>{waits.push(ms);};
+ f.adapter.observe=async(...args)=>{
+  if(dragged===1&&late&&++looks===2){const edge=late;late=undefined;await mutate(edge);}
+  const g=await observe(...args);
+  if(fault==='never_ready'&&dragged===1)g.interaction_ready=false;
+  if(fault==='incomplete'&&dragged===1)g.complete=false;
+  return g;
+ };
+ f.adapter.mutate=async effect=>{
+  if(effect.kind!=='connect'||dragged++){const done=await mutate(effect);for(const n of f.graph.nodes)n.locked=false;return done;}
+  const receipt=releasedDrag(effect);
+  if(fault==='drawn')await mutate(effect);
+  if(fault==='drawn_late')late=effect;
+  if(fault==='moved')f.graph.nodes[0].position={x:f.graph.nodes[0].position.x+40,y:f.graph.nodes[0].position.y};
+  if(fault==='foreign_link')f.graph.links.push({source:'source',output:1,target:effect.parameters.edge.target,input:0});
+  if(fault==='not_released')receipt.trace=[{event:'port_drag_attempt'}];
+  if(fault==='cleanup_missing')receipt.cleanup_complete=false;
+  f.receipt=receipt;return receipt;
+ };
+ return {...f,waits,dragged:()=>dragged,get receipt(){return f.receipt;}};
+}
+for(const fault of ['absent','drawn','drawn_late','moved','foreign_link','never_ready','incomplete','not_released','cleanup_missing'])
+test('a finished link drag is judged by the scheme itself: '+fault,async()=>{
+ const f=releasedDragFixture(fault),result=await f.run();
+ if(['absent','drawn','drawn_late'].includes(fault)){
+  assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(f.calls.filter(k=>k==='create').length,1);
+  assert.equal(f.graph.links.length,3);assert.equal(new Set(f.graph.links.map(e=>JSON.stringify(e))).size,3);
+  assert.equal(f.operation.targetPhase.refusals?.length??0,fault==='absent'?1:0);
+  assert.equal(f.waits.length>=2,fault==='absent',JSON.stringify(f.waits));
+ }else{assert.equal(result.status,'AMBIGUOUS');assert.ok(f.operation.targetPhase.pending);}
+});
+for(const fault of ['absent','drawn','foreign_link'])test('a release settles a stopped link drag by the scheme and names the absent link: '+fault,async()=>{
+ const f=releasedDragFixture(fault==='absent'?'never_ready':fault);
+ if(fault==='drawn'){const mutate=f.adapter.mutate;f.adapter.mutate=async effect=>{const r=await mutate(effect);if(effect.kind==='connect')throw Error('lost reply');return r;};}
+ await f.run();
+ const pending=f.operation.targetPhase.pending;assert.equal(pending.kind,'connect');
+ const {operation}=f,id=operation.targetPhase.targetId;
+ f.adapter.reconcile=async()=>({completed:true,verified:true,cleanup_complete:true,receipt:f.receipt});
+ f.adapter.observe=async()=>structuredClone(f.graph);
+ f.adapter.verifyWorkflow=async()=>({verified:true,status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow});
+ operation.nodeApply={request:request(),phases:[],pending:{phase:'target'}};
+ const release=()=>releaseNodeTarget({operation,adapter:f.adapter,record:async e=>e,deadline:Date.now()+10000});
+ if(fault==='foreign_link'){await assert.rejects(release(),/remains unresolved/);return;}
+ const proof=await release();
+ assert.equal(proof.verified,true);assert.equal(proof.node.node_id,id);assert.equal(operation.targetPhase.pending,null);
+ // The other two inputs of the request were not reached yet and are named as well.
+ const {edge}=pending.parameters,named=proof.warnings.some(w=>w.includes('no link from output '+edge.output+' of «Source» ('+edge.source+') to input '+edge.input+' of this node'));
+ assert.equal(named,fault==='absent',JSON.stringify(proof.warnings));assert.equal(proof.warnings.length,fault==='absent'?3:2);
+});
+test('a release names an absent variable link and never one that is drawn or runs through an encoder',async()=>{
+ const release=async({drawn=[],rest})=>{
+  const f=fixture(),type=rest?'integration.rest_request':'transform.union_data';f.graph.interaction_ready=true;f.graph.nodes.push({ref:ref('target'),type,label:'Target',inputs:[0,1],outputs:[0]});
+  for(const n of f.graph.nodes)n.locked=false;
+  f.graph.links.push({source:'source',output:0,target:'target',input:0});
+  f.graph.variable_links=drawn.map(kind=>({source:'source',output:4,target:'target',input:0,kind}));
+  f.adapter.observe=async()=>structuredClone(f.graph);
+  f.adapter.verifyWorkflow=async()=>({verified:true,status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow});
+  const r={...request(),target:{kind:'existing',type,ref:ref('target')},inputs:[{source:ref('source'),output:0,input:rest?1:0}],
+   variable_inputs:['variables','control'].map(kind=>({source:ref('source'),output:4,input:0,kind}))};
+  const operation={...f.operation,targetPhase:{targetId:'target',receipts:[],last_graph:structuredClone(f.graph)},nodeApply:{request:r,phases:[],pending:{phase:'target'}}};
+  return (await releaseNodeTarget({operation,adapter:f.adapter,record:async e=>e,deadline:Date.now()+10000})).warnings;
+ };
+ assert.deepEqual(await release({drawn:['variables','control']}),[]);
+ const missing=await release({drawn:['variables']});
+ assert.equal(missing.length,1,JSON.stringify(missing));assert.match(missing[0],/no link from output 4 of «Source» \(source\) to control input 0 of this node/);
+ assert.deepEqual(await release({drawn:['variables','control'],rest:true}),[]);
+});
+// Run 08b: a new node dropped past its place in the corner of a large scheme. The drag that had to correct it changed nothing,
+// the step called its outcome unknown and the conversation was locked for good. The place of a node is cosmetic.
+const wantedPlace={x:2968,y:1288},droppedAt={x:2680,y:1144};
+const idleDrag={status:'AMBIGUOUS',effect_possible:true,error:'Readiness timeout: graph_effect_visible_and_drag_idle',cleanup_complete:true,
+ move_geometry:{before:{scale:0.7513148009015777,grid_size:8,grid_enabled:true,scale_grid:false,translate:{x:0,y:0},scroll:{x:1217,y:397}},
+  after:{scale:0.7513148009015777,grid_size:8,grid_enabled:true,scale_grid:false,translate:{x:0,y:0},scroll:{x:999,y:293}}}};
+function misplacedNode(fault){
+ const f=fixture(),mutate=f.adapter.mutate,waits=[],observe=f.adapter.observe;let moves=0,pendingPlace;
+ f.graph.interaction_ready=true;f.graph.nodes[0].locked=false;
+ f.graph.nodes.push({ref:ref('other'),type:'imports.text',label:'Other',position:fault==='never_covering'?{x:2720,y:1160}:{x:2300,y:900},inputs:[],outputs:[0],locked:false});
+ const target=()=>f.graph.nodes.find(n=>n.ref.node_id==='target');
+ f.adapter.wait=async ms=>{waits.push(ms);if(pendingPlace&&waits.length===1)target().position=pendingPlace;};
+ f.adapter.positionMatches=(n,p)=>Math.abs(n.position.x-p.x)<0.1&&Math.abs(n.position.y-p.y)<0.1;
+ f.adapter.mutate=async effect=>{
+  const p=effect.parameters;
+  if(effect.kind==='create'){f.calls.push('create');f.graph.nodes.push({ref:ref('target'),type:p.type,label:'Union',position:droppedAt,inputs:[0,1],outputs:[0],locked:false});return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};}
+  if(effect.kind==='rename'){f.calls.push('rename');target().label=p.label;return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};}
+  if(effect.kind!=='move')return mutate(effect);
+  f.calls.push('move');moves++;
+  if(fault==='unreachable')return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:'Requested position and the target node do not fit the reachable canvas',placement_refusal:{kind:'unreachable_move_destination',suggested_position:{x:2800,y:1200}}};
+  if(fault==='once'&&moves===2||fault==='completed'){target().position=p.position;return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};}
+  if(fault.startsWith('elsewhere'))target().position={x:2840,y:1200};
+  if(fault==='covering')target().position={x:2340,y:930};
+  if(fault==='late')pendingPlace=p.position;
+  if(fault==='foreign')f.graph.nodes[0].label='Changed by a person';
+  if(fault==='not_ready')f.graph.interaction_ready=false;
+  if(fault==='elsewhere_completed')return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+  return {...structuredClone(idleDrag),...(fault==='cleanup_missing'?{cleanup_complete:false}:{})};
+ };
+ const r={...request(),target:{kind:'new',type:'transform.union_data',label:'Target',position:wantedPlace},inputs:[{source:ref('source'),output:0,input:0}]};
+ return {f,r,waits,target,observe};
+}
+const placeWarning=(from,to)=>'The new node stands at '+JSON.stringify(from)+' instead of the requested '+JSON.stringify(to)+'. Its place changes nothing in the calculation, and it covers no other node.';
+for(const [fault,moves,place] of [['completed',1,wantedPlace],['once',2,wantedPlace],['late',1,wantedPlace],['never',2,droppedAt],['unreachable',1,droppedAt],
+ ['elsewhere',1,{x:2840,y:1200}],['elsewhere_completed',1,{x:2840,y:1200}]])
+test('a finished drag of a new node never stops the step: '+fault,async()=>{
+ const {f,r,target}=misplacedNode(fault),result=await f.run(r);
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['create','rename',...Array(moves).fill('move'),'connect']);
+ assert.deepEqual(target().position,place);assert.equal(f.operation.targetPhase.pending,null);assert.equal(result.node.label,'Target');
+ assert.deepEqual(result.warnings??[],place===wantedPlace?[]:[placeWarning(place,wantedPlace)]);
+ // The saved state remembers the accepted place: the same request again presses nothing.
+ assert.equal((await f.run(r)).replayed,true);assert.equal(f.calls.filter(c=>c==='move').length,moves);
+});
+for(const fault of ['covering','never_covering'])test('a new node over another node is named, and nothing stays pending: '+fault,async()=>{
+ const {f,r}=misplacedNode(fault),result=await f.run(r);
+ assert.notEqual(result.status,'SUCCEEDED');assert.equal(result.pending,null);assert.equal(result.cleanup_complete,true);assert.equal(result.node_id,'target');
+ assert.match(result.error,/covers «Other»/);assert.ok(!f.calls.includes('connect'));
+});
+for(const fault of ['foreign','not_ready','cleanup_missing'])test('a drag whose scheme cannot be trusted stays unknown: '+fault,async()=>{
+ const {f,r}=misplacedNode(fault),result=await f.run(r);
+ assert.equal(result.status,'AMBIGUOUS');assert.equal(f.operation.targetPhase.pending?.kind,'move');assert.equal(f.calls.filter(c=>c==='move').length,1);
+});
+for(const fault of ['never','elsewhere','foreign'])test('inspection and release settle a stopped drag of a new node: '+fault,async()=>{
+ const {f,r}=misplacedNode(fault),mutate=f.adapter.mutate;let kept;
+ f.adapter.mutate=async effect=>{const receipt=await mutate(effect);if(effect.kind!=='move')return receipt;kept=receipt;throw Error('lost reply');};
+ assert.equal((await f.run(r)).status,'AMBIGUOUS');assert.equal(f.operation.targetPhase.pending.kind,'move');
+ f.adapter.reconcile=async()=>({completed:true,verified:true,cleanup_complete:true,receipt:kept});
+ f.adapter.verifyWorkflow=async()=>({verified:true,status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow});
+ f.operation.nodeApply={request:r,phases:[],pending:{phase:'target'}};
+ const release=()=>releaseNodeTarget({operation:f.operation,adapter:f.adapter,record:async e=>e,deadline:Date.now()+10000});
+ if(fault==='foreign'){await assert.rejects(release(),/remains unresolved/);return;}
+ const proof=await release();
+ assert.equal(proof.node.node_id,'target');assert.equal(f.operation.targetPhase.pending,null);assert.equal(f.calls.filter(c=>c==='move').length,1);
+ assert.ok(proof.warnings.some(w=>w.includes('no link from output 0')),JSON.stringify(proof.warnings));
+});
+// The other gestures wait for their effect in the same way. An unchanged scheme after that wait says that nothing happened.
+for(const [kind,times] of [['create',1],['rename',3],['remove_link',1],['add_input',1],['delete_node',1],['reveal_control',1]])test('a gesture that waited in vain leaves nothing unknown: '+kind,async()=>{
+ const f=fixture(),mutate=f.adapter.mutate,waits=[];f.graph.interaction_ready=true;f.adapter.wait=async ms=>{waits.push(ms);};
+ const run=()=>{f.adapter.mutate=async effect=>{if(effect.kind!==kind)return mutate(effect);f.calls.push(effect.kind);
+  return {status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true,error:'Readiness timeout: graph_effect_visible_and_drag_idle'};};};
+ let r=request();
+ if(kind==='remove_link'){f.graph.nodes.push({ref:ref('old'),type:'imports.text',label:'Old',position:{x:8,y:400},inputs:[],outputs:[0]},{ref:ref('target'),type:'transform.union_data',label:'Target',position:{x:160,y:160},inputs:[0,1],outputs:[0]});
+  f.graph.nodes.splice(1,2,f.graph.nodes[2],f.graph.nodes[1]);f.graph.links.push({source:'old',output:0,target:'target',input:0});
+  r={...r,target:{kind:'existing',type:'transform.union_data',ref:ref('target')},inputs:[{source:ref('source'),output:0,input:0,replace_existing:true}]};}
+ if(kind==='delete_node'){f.graph.nodes[0].locked=false;r={document_id:'doc',workflow_ref:workflow,target:{kind:'delete',ref:ref('source')},inputs:[]};}
+ if(kind==='reveal_control'){f.graph.nodes[0].variable_outputs=[{kind:'variables',port:4,port_guid:'source-var'}];
+  r={...r,target:{kind:'new',type:'transform.union_data',position:{x:160,y:160}},inputs:[],variable_inputs:[{source:ref('source'),output:4,input:0,kind:'control'}]};}
+ run();const result=await f.run(r);
+ assert.notEqual(result.status,'SUCCEEDED');assert.equal(f.operation.targetPhase.pending,null,result.error);assert.match(result.error,/refused before effect/);
+ assert.equal(f.calls.filter(c=>c===kind).length,times);
+});
+// Live 28.12: Loginom itself drew a link from the selected source of the third input to input 0 of the new node. Its removal was stopped
+// after the selection and before the delete command. The scheme had not changed, yet neither the inspection nor the release could
+// finish the step, and the conversation was locked with a finished node on the scheme.
+const unconfirmed={status:'AMBIGUOUS',effect_possible:true,deletion_unconfirmed:true,cleanup_complete:true,
+ error:'Owned link selection or graph changed before deletion: the delete command changed (toolbar → unavailable)'};
+function autoLinked(fault){
+ const f=fixture(),mutate=f.adapter.mutate;let removals=0;f.graph.interaction_ready=true;f.graph.nodes[0].locked=false;f.adapter.wait=async()=>{};
+ f.graph.nodes.push(...['second','third'].map(id=>({...structuredClone(source),ref:ref(id),label:id,locked:false})));
+ const target=()=>f.graph.nodes.find(n=>n.ref.node_id==='target'),done={status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+ f.adapter.mutate=async effect=>{
+  const p=effect.parameters;
+  if(effect.kind==='create'){f.calls.push('create');f.graph.links.push({source:'third',output:0,target:'target',input:0});
+   f.graph.nodes.push({ref:ref('target'),type:p.type,label:'Union',position:p.position,inputs:[0,1],outputs:[0],locked:false});return done;}
+  if(effect.kind==='rename'){f.calls.push('rename');target().label=p.label;return done;}
+  if(effect.kind==='add_input'){f.calls.push('add_input');target().inputs.push(p.input);return done;}
+  if(effect.kind!=='remove_link'||fault==='once'&&removals++)return mutate(effect);
+  if(fault==='removed'){await mutate(effect);return structuredClone(unconfirmed);}
+  f.calls.push('remove_link');
+  if(fault==='foreign')f.graph.nodes[0].label='Changed by a person';
+  if(fault==='confirmed'){const {deletion_unconfirmed,...receipt}=unconfirmed;return receipt;}
+  return {...structuredClone(unconfirmed),...(fault==='cleanup_missing'?{cleanup_complete:false}:{})};
+ };
+ const r={...request(),inputs:['source','second','third'].map((id,input)=>({source:ref(id),output:0,input}))};
+ return {f,r};
+}
+for(const [fault,removals] of [['once',2],['removed',1]])test('a link that Loginom drew itself is removed after a stopped selection: '+fault,async()=>{
+ const {f,r}=autoLinked(fault),result=await f.run(r);
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['create','rename',...Array(removals).fill('remove_link'),'connect','connect','add_input','connect']);
+ assert.deepEqual(f.graph.links.map(l=>[l.source,l.input]),[['source',0],['second',1],['third',2]]);
+});
+test('a removal that never gets past the selection leaves a known node and nothing pending',async()=>{
+ const {f,r}=autoLinked('never'),result=await f.run(r);
+ assert.equal(result.status,'AMBIGUOUS');assert.equal(result.pending,null);assert.equal(result.cleanup_complete,true);assert.equal(result.node_id,'target');
+ assert.match(result.error,/refused before effect: Owned link selection/);assert.equal(f.calls.filter(c=>c==='remove_link').length,2);assert.ok(!f.calls.includes('connect'));
+});
+test('a node whose deletion was never confirmed stays, is not deleted again and leaves nothing pending',async()=>{
+ const f=fixture();f.graph.interaction_ready=true;f.graph.nodes[0].locked=false;f.adapter.wait=async()=>{};
+ f.adapter.mutate=async({kind})=>{f.calls.push(kind);return {...unconfirmed,error:'Single node confirmation or selection changed'};};
+ const result=await f.run({document_id:'doc',workflow_ref:workflow,target:{kind:'delete',ref:ref('source')},inputs:[]});
+ assert.equal(result.status,'NOT_APPLIED');assert.equal(result.pending,null);assert.deepEqual(f.calls,['delete_node']);assert.equal(f.graph.nodes.length,1);
+});
+for(const fault of ['foreign','cleanup_missing','confirmed'])test('a removal whose outcome the scheme cannot tell stays unknown and is not repeated: '+fault,async()=>{
+ const {f,r}=autoLinked(fault),result=await f.run(r);
+ assert.equal(result.status,'AMBIGUOUS');assert.equal(f.operation.targetPhase.pending?.kind,'remove_link');assert.equal(f.calls.filter(c=>c==='remove_link').length,1);
+});
+// D74 (the owner's «Факт по дням» step): a new node drawn over the input port of the next one. The held link found no
+// native target, was released over none and changed nothing, yet it stayed unresolved and closed the chat for writes.
+const offTarget=(effect,native_target=false)=>({action_key:'link.create',operation_id:effect.id,status:'AMBIGUOUS',phase:'applying',effect_possible:true,cleanup_complete:true,
+ output:{},error:{code:'CAPABILITY_ERROR',message:'Validated link target is no longer ready'},
+ trace:[{event:'port_drag_attempt'},{event:'link_target_not_ready',state:'ready',native_target},{event:'mouse_released'}]});
+function coveredInput(){
+ const f=fixture();f.graph.interaction_ready=true;f.graph.nodes[0].position={x:120,y:120};
+ f.graph.nodes.push({ref:ref('target'),type:'transform.group_data',label:'Fact',position:{x:304,y:120},inputs:[0],outputs:[0],locked:false});
+ f.graph.nodes.push({ref:ref('middle'),type:'transform.calculator',label:'Middle',position:{x:248,y:112},inputs:[0],outputs:[0],locked:false});
+ f.graph.links.push({source:'source',output:0,target:'target',input:0},{source:'source',output:0,target:'middle',input:0});
+ const r={document_id:'doc',workflow_ref:workflow,target:{kind:'existing',type:'transform.group_data',ref:ref('target')},inputs:[{source:ref('middle'),output:0,input:0,replace_existing:true}]};
+ return {f,r};
+}
+test('D74 a link to an input covered by another node moves the target to a free place and is drawn there',async()=>{
+ const {f,r}=coveredInput(),mutate=f.adapter.mutate,chosen=[];
+ f.adapter.choosePosition=async value=>{chosen.push(value.target.kind);return {x:424,y:248};};
+ f.adapter.mutate=async effect=>{if(effect.kind==='connect'&&f.graph.nodes[1].position.x===304){f.calls.push('covered');return offTarget(effect);}return mutate(effect);};
+ const result=await f.run(r);
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['remove_link','covered','covered','covered','move','connect']);
+ assert.deepEqual(chosen,['existing']);
+ assert.deepEqual(f.graph.nodes[1].position,{x:424,y:248});
+ assert.ok(f.graph.links.some(e=>e.source==='middle'&&e.target==='target'));
+ assert.equal(f.graph.links.length,2,'other links stay');
+});
+test('D74 a target that stays covered gets its previous link back and stays resolved',async()=>{
+ const {f,r}=coveredInput(),mutate=f.adapter.mutate;
+ f.adapter.choosePosition=async()=>({x:424,y:248});
+ f.adapter.mutate=async effect=>effect.kind==='connect'&&effect.parameters.edge.source==='middle'?offTarget(effect):mutate(effect);
+ const result=await f.run(r);
+ assert.equal(result.pending,null);assert.match(result.error,/the replaced link was restored/);
+ assert.ok(f.graph.links.some(e=>e.source==='source'&&e.target==='target'));
+});
+for(const fault of ['none','moved','cleanup_missing','link_made','other_port','old_receipt'])test('D74 an off-target release is settled only by an unchanged graph: '+fault,async()=>{
+ const {f,r}=coveredInput(),mutate=f.adapter.mutate,waits=[];f.adapter.wait=async ms=>{waits.push(ms);};
+ f.adapter.mutate=async effect=>{
+  if(effect.kind!=='connect')return mutate(effect);
+  if(fault==='moved')f.graph.nodes[2].position={x:8,y:8};
+  if(fault==='link_made')f.graph.links.push(effect.parameters.edge);
+  const receipt=offTarget(effect,fault==='other_port');
+  if(fault==='cleanup_missing')receipt.cleanup_complete=false;
+  if(fault==='old_receipt')receipt.trace=[{event:'mouse_released'}];
+  return receipt;
+ };
+ const result=await f.run(r);
+ if(fault==='none'){assert.equal(result.pending,null,'nothing is left to reconcile');assert.deepEqual(waits,[]);}
+ // Without the capability's own report the scheme has to stay unchanged through several looks.
+ else if(['other_port','old_receipt'].includes(fault)){assert.equal(result.pending,null);assert.ok(waits.length>=2);}
+ else if(fault!=='link_made'){assert.equal(result.status,'AMBIGUOUS');assert.notEqual(result.pending,null,'an unproved release stays pending');}
+});
+test('D74 a new node goes to the place the layout chose, also when the request named a covered one',async()=>{
+ const f=fixture();f.adapter.choosePosition=async value=>{assert.deepEqual(value.target.position,{x:160,y:160});return {x:304,y:248};};
+ const result=await f.run();
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.graph.nodes[1].position,{x:304,y:248});assert.ok(!f.calls.includes('move'),'and is not moved back');
+});
+test('D74 a chosen place outside the reachable canvas gives way to the measured free one',async()=>{
+ const f=fixture(),mutate=f.adapter.mutate;f.adapter.choosePosition=async()=>({x:5584,y:120});
+ f.adapter.mutate=async effect=>{
+  if(effect.kind!=='create'||effect.parameters.position.x!==5584)return mutate(effect);
+  f.calls.push('refused');return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:'Requested position is outside the reachable canvas',placement_refusal:{suggested_position:{x:960,y:376}}};
+ };
+ const result=await f.run();
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls.slice(0,2),['refused','create']);assert.deepEqual(f.graph.nodes[1].position,{x:960,y:376});
+});
+for(const changed of [false,true])test('D40 inspection settles a lost released link drag only on an unchanged graph: '+changed,async()=>{
+ const {inspectNodeTarget}=await import('../lib/node-target.mjs');
+ const f=fixture(),mutate=f.adapter.mutate;let receipt;
+ f.graph.interaction_ready=true;
+ f.adapter.mutate=async effect=>{if(effect.kind==='connect'&&!receipt){receipt=lostDragOwner(effect);throw Error('lost reply');}return mutate(effect);};
+ await f.run();f.adapter.reconcile=async()=>({completed:true,verified:false,cleanup_complete:true,receipt});
+ if(changed)f.graph.nodes[0].label='changed';
+ const count=f.calls.length;const result=await inspectNodeTarget({request:f.request,operation:f.operation,adapter:f.adapter,record:async e=>e,deadline:Date.now()+1000});
+ assert.equal(f.calls.length,count);assert.equal(!!f.operation.targetPhase.pending,changed);assert.equal(result.resume_available===true,!changed);
+ if(!changed){assert.equal((await f.run()).status,'SUCCEEDED');assert.equal(f.calls.filter(x=>x==='create').length,1);}
+});
+
 for(const complete of [true,false])test('read-only inspection resolves only confirmed precondition refusal '+complete,async()=>{
  const {inspectNodeTarget}=await import('../lib/node-target.mjs');
  const f=fixture(),mutate=f.adapter.mutate;let receipt;
@@ -500,11 +913,48 @@ for(const mutation of ['different source','different output','foreign encoder','
  const before=structuredClone(f.graph),result=await f.run(r);assert.equal(result.status,'NOT_APPLIED');
  assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);
 });
+test('D19 keeps the raw REST input when the encoder link cannot share the canvas',async()=>{
+ const {f,r,raw}=restReplacementFixture(),before=structuredClone(f.graph),probes=[];
+ f.adapter.probeLink=async effect=>{probes.push(effect.parameters.edge);return {reachable:false,reason:'link_ports_unreachable',error:'Link endpoint ports are unreachable: {}'};};
+ const result=await f.run(r);assert.equal(result.status,'NOT_APPLIED');assert.match(result.error,/existing link was kept/);
+ assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);assert.ok(f.graph.links.some(e=>JSON.stringify(e)===JSON.stringify(raw)));
+ assert.deepEqual(probes,[{source:'encoder',output:0,target:'rest',input:0}]);
+});
 test('D19 lost disconnect reply remains uncertain and is never repeated',async()=>{
  const {f,r}=restReplacementFixture(),mutate=f.adapter.mutate;
  f.adapter.mutate=async e=>{await mutate(e);throw Error('lost reply');};
  assert.equal((await f.run(r)).status,'AMBIGUOUS');assert.equal((await f.run(r)).status,'AMBIGUOUS');
  assert.deepEqual(f.calls,['remove_link']);assert.ok(f.operation.targetPhase.pending);
+});
+
+// Owner, 2026-12-24: another query list of a ready REST. The encoder made for the new list takes the place of the old one.
+const oldLabel='URL query encoding '+'d'.repeat(32);
+function retiredEncoderFixture(change=()=>{}){
+ const {f,r}=restReplacementFixture();
+ f.graph.nodes.push({ref:ref('old'),type:'programming.javascript',label:oldLabel,position:{x:320,y:8},inputs:[0],outputs:[0]});
+ f.graph.foreign_links=[];f.graph.links=[{source:'source',output:0,target:'old',input:0},{source:'old',output:0,target:'rest',input:0},{source:'source',output:0,target:'encoder',input:0}];
+ f.operation.restQueryInput={edge:{source:'old',output:0,target:'rest',input:0},encoder:ref('encoder'),retired:ref('old'),delete_retired:true};
+ const mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{if(effect.kind!=='delete_node')return mutate(effect);
+  f.calls.push('delete '+effect.parameters.ref.node_id);const id=effect.parameters.ref.node_id;
+  f.graph.nodes=f.graph.nodes.filter(n=>n.ref.node_id!==id);f.graph.links=f.graph.links.filter(e=>e.source!==id&&e.target!==id);return {status:'SUCCEEDED',effect_possible:true,cleanup_complete:true};};
+ change(f);return {f,r};
+}
+test('the encoder of a new query list replaces the one it generated before and removes it',async()=>{
+ const {f,r}=retiredEncoderFixture(),result=await f.run(r);assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['remove_link','connect','delete old']);
+ assert.deepEqual(f.graph.links,[{source:'source',output:0,target:'encoder',input:0},{source:'encoder',output:0,target:'rest',input:0}]);
+ assert.equal(f.graph.nodes.some(n=>n.ref.node_id==='old'),false);assert.equal(f.operation.restQueryInput.deleted,true);
+});
+test('an encoder of an earlier session is unlinked but stays: the user could have edited its code',async()=>{
+ const {f,r}=retiredEncoderFixture(f=>{f.operation.restQueryInput.delete_retired=false;}),result=await f.run(r);assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['remove_link','connect']);assert.ok(f.graph.nodes.some(n=>n.ref.node_id==='old'));assert.equal(f.operation.restQueryInput.deleted,undefined);
+});
+for(const [name,change] of Object.entries({'a node of the user':f=>{f.graph.nodes.find(n=>n.ref.node_id==='old').label='Parse';},'an encoder of another table':f=>{f.graph.links[0].source='rest';},
+ 'an encoder that feeds another node':f=>{f.graph.links.push({source:'old',output:0,target:'encoder',input:1});}}))
+test('nothing is unlinked or deleted when the retired encoder is '+name,async()=>{
+ const {f,r}=retiredEncoderFixture(change),before=structuredClone(f.graph),result=await f.run(r);
+ assert.equal(result.status,'NOT_APPLIED');assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);
 });
 
 // LAB-1904 c-r5/model.stdout:82→87: the union was rewired to the new REST before
@@ -559,7 +1009,10 @@ test('add_only link ownership is the native GUID recorded at drop',()=>{
 });
 
 for(const fault of ['none','inspect','inspect foreign edit','release','foreign edit','first link changed','explicit label',
- 'resume explicit label','other explicit label','other caption','other receipt','incomplete cleanup','missing rewritten link']){
+ 'resume explicit label','other explicit label','other caption','other receipt','incomplete cleanup','missing rewritten link',
+ 'late caption','late caption foreign edit',
+ // D74 puts the new node beside its source, so Loginom draws the first link itself and no link.create receipt exists.
+ 'auto first link','auto first link foreign edit','auto first link other source']){
  test('LAB-2082 second Join input with native caption change: '+fault,async()=>{
   const ref=node_id=>({document_id:'doc',workflow_id:'wf',node_id});
   const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',
@@ -574,7 +1027,7 @@ for(const fault of ['none','inspect','inspect foreign edit','release','foreign e
   const r={document_id:'doc',workflow_ref:workflow,target:{kind:'new',type:'transform.join_data',position:{x:400,y:208}},inputs:[
    {source:ref('source'),output:0,input:0},{source:ref('customers'),output:0,input:1},
   ]};
-  const explicitLabel=fault==='explicit label'||fault==='resume explicit label';
+  const explicitLabel=['explicit label','resume explicit label','late caption','late caption foreign edit'].includes(fault);
   if(explicitLabel)r.target.label='Слияние';
   if(fault==='other explicit label')r.target.label='Ручное слияние';
   const tid=(label,caption,input)=>workflow.prefix+`;Graph;${label}|Output_Data-0|${caption}|Input_Data-${input}`;
@@ -591,6 +1044,7 @@ for(const fault of ['none','inspect','inspect foreign edit','release','foreign e
    if(effect.kind==='create'){
     graph.nodes.push({ref:ref('target'),type:effect.parameters.type,label:'Слияние',position:effect.parameters.position,
       inputs:[0,1],outputs:[0],locked:false});
+    if(fault.startsWith('auto first link'))graph.links.push({source:'source',output:0,target:'target',input:0});
     return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
    }
    const target=graph.nodes[2];
@@ -602,28 +1056,54 @@ for(const fault of ['none','inspect','inspect foreign edit','release','foreign e
    const receipt={action_key:'link.create',operation_id:effect.id,cleanup_complete:true,effect_possible:true};
    if(effect.parameters.edge.input===0)return {...receipt,status:'SUCCEEDED',phase:'verified',
     output:{link_ref:{kind:'link',tid:tid('Заказы','Слияние',0)}}};
+   if(fault.startsWith('late caption')){
+    beforeSecond=structuredClone(graph);
+    target.label='Левое';
+    if(fault==='late caption foreign edit')graph.nodes[0].label='Ручная правка';
+    return {...receipt,status:'SUCCEEDED',phase:'verified'};
+   }
    // Windows 608/588: the original first edge now has a different DOM TID,
    // alongside the second edge. The independent graph keeps the first GUID pair.
    target.label=fault==='other caption'?'Правое':'Левое';
    target.dom_epoch=4;
-   if(fault==='foreign edit'||fault==='inspect foreign edit')graph.nodes[0].label='Ручная правка';
+   if(['foreign edit','inspect foreign edit','auto first link foreign edit'].includes(fault))graph.nodes[0].label='Ручная правка';
    if(fault==='first link changed')graph.links[0]={...graph.links[0],source:'customers'};
    secondReceipt={...receipt,status:'AMBIGUOUS',phase:'applying',output:{reason:'unrelated graph changed',
     added_links:[tid('Заказы','Левое',0),tid('Клиенты','Левое',1)],added_ports:[]}};
    if(fault==='other receipt')secondReceipt.operation_id='other';
    if(fault==='incomplete cleanup')secondReceipt.cleanup_complete=false;
    if(fault==='missing rewritten link')secondReceipt.output.added_links.shift();
+   if(fault==='auto first link other source')secondReceipt.output.added_links[0]=tid('Клиенты','Левое',0);
    if(['inspect','inspect foreign edit','release','resume explicit label'].includes(fault))beforeSecond=structuredClone(effect.before);
    return secondReceipt;
   };
   const apply=()=>prepareNodeTarget({request:r,operation,adapter,record:async e=>e});
   const result=await apply();
-  if(fault==='none'||fault==='explicit label'){
+  if(fault==='late caption foreign edit'){
+   assert.equal(result.status,'AMBIGUOUS');
+   assert.equal(result.error_code,undefined);
+   assert.equal(graph.nodes[0].label,'Ручная правка');
+   assert.deepEqual(calls,['create','connect','connect']);
+   return;
+  }
+  if(['none','explicit label','late caption'].includes(fault)){
    assert.equal(result.status,'SUCCEEDED',result.error);
    assert.equal(result.node.ref.node_id,'target');
    assert.equal(operation.targetPhase.final_graph.nodes[2].label,explicitLabel?'Слияние':'Левое');
    assert.deepEqual(calls,explicitLabel?['create','connect','connect','rename']:['create','connect','connect']);
    assert.deepEqual(result.links.map(edge=>[edge.source,edge.input]),[['source',0],['customers',1]]);
+   return;
+  }
+  if(fault==='auto first link'){
+   assert.equal(result.status,'SUCCEEDED',result.error);
+   assert.equal(operation.targetPhase.final_graph.nodes[2].label,'Левое');
+   assert.deepEqual(calls,['create','connect']);
+   assert.deepEqual(result.links.map(edge=>[edge.source,edge.input]),[['source',0],['customers',1]]);
+   return;
+  }
+  if(fault.startsWith('auto first link')){
+   assert.deepEqual(calls,['create','connect']);
+   assert.equal(result.status,'AMBIGUOUS');
    return;
   }
   assert.deepEqual(calls,fault==='other explicit label'?['create','rename','connect','connect']:['create','connect','connect']);
@@ -665,3 +1145,34 @@ for(const fault of ['none','inspect','inspect foreign edit','release','foreign e
   }
  });
 }
+
+// Run 12d: input 3 of a collapsed block was refused by the type table, which knows one input, and the block was taken apart for it.
+function block(inputs=[0,1,2]){
+ const f=fixture();f.graph.nodes.push({ref:ref('block'),type:'control.supernode',label:'Расчёт',position:{x:300,y:8},inputs,outputs:[0],locked:false},
+  {...structuredClone(source),ref:ref('new'),label:'New'});
+ for(const input of inputs.slice(0,2))f.graph.links.push({source:'source',output:0,target:'block',input});
+ const mutate=f.adapter.mutate;f.adapter.mutate=async e=>{if(e.kind==='remove_link'){f.calls.push(e.kind);const p=e.parameters.edge;f.graph.links=f.graph.links.filter(l=>l.target!==p.target||l.input!==p.input);return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};}return mutate(e);};
+ return {...f,graph:f.graph,replace:(input,more={})=>f.run({document_id:'doc',workflow_ref:workflow,target:{kind:'existing',type:'control.supernode',ref:ref('block')},inputs:[{source:ref('new'),output:0,input,replace_existing:true}],...more})};
+}
+for(const input of [1,2])test('an input of a submodel is replaced or connected by its number: '+input,async()=>{
+ const f=block(),result=await f.replace(input);
+ assert.equal(result.status,'SUCCEEDED',result.error);assert.deepEqual(f.calls,input===1?['remove_link','connect']:['connect']);
+ assert.deepEqual(f.graph.links.find(l=>l.input===input),{source:'new',output:0,target:'block',input});
+ assert.equal(f.graph.links.length,input===1?2:3);
+});
+test('a submodel input that does not exist is refused before any gesture and the existing ones are named',async()=>{
+ const f=block(),result=await f.replace(3);
+ assert.deepEqual([result.status,result.partial_effect,f.calls],['NOT_APPLIED',false,[]]);
+ assert.match(result.error,/Target tabular input does not exist: input 3.*0 \(from «Source», output 0\), 1 \(from «Source», output 0\), 2 \(not connected\)/);
+});
+test('a new submodel and other types keep the inputs of their type, and the refusal names them',()=>{
+ const r=(target,input)=>({document_id:'doc',workflow_ref:workflow,target,inputs:[{source:ref('source'),output:0,input}]});
+ assert.throws(()=>validateNodeTargetRequest(r({kind:'new',type:'control.supernode'},1)),/Target tabular input does not exist: input 1.*has input 0$/);
+ assert.throws(()=>validateNodeTargetRequest(r({kind:'existing',type:'transform.join_data',ref:ref('join')},2)),/Target tabular input does not exist: input 2.*has inputs 0, 1$/);
+});
+test('a refusal of the page reaches the model without the stack of its evaluation',async()=>{
+ const f=block();f.adapter.mutate=async()=>({status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+  error:'locator.evaluate: Error: Owned link has no reachable curve point\n    at eval (eval at evaluate (:367:30), <anonymous>:6:15)\n    at UtilityScript.evaluate (<anonymous>:369:16)\n    at UtilityScript.<anonymous> (<anonymous>:1:44)'});
+ const result=await f.replace(1);
+ assert.equal(result.error,'Graph gesture refused before effect: Owned link has no reachable curve point');
+});

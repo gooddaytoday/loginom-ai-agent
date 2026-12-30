@@ -8,13 +8,22 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 
 // Retained mappings admit the owner only. The caller must still read a newly
 // opened, complete native preview; retained configuration is not fresh data.
-export function managedJavascriptPreviewAdmission(history,binding,port){
+export function managedJavascriptPreviewAdmission(history,binding,port,scriptsRun=[]){
  const owner=node=>['document_id','workflow_id','node_id'].every(k=>node?.[k]===binding.node[k]);
  need(binding.document_id===binding.node.document_id&&binding.workflow_ref.workflow_id===binding.node.workflow_id,
   'Managed JavaScript preview owner differs');
+ // The runtime itself ran this script as the source of the edit: that run is the latest, and its fresh output names the fields.
+ const run=scriptsRun.findLast(r=>owner(r.node));
+ if(run){
+  need(run.output.port===0&&run.output.fresh===true&&run.output.execution_id===run.execution_id&&run.output.port_guid===port.port_guid
+   &&port.index===0&&port.native_index===0&&port.active===true,'Managed JavaScript preview requires the same freshly executed native output zero');
+  return {source_operation_id:run.operation_id,execution_id:run.execution_id,schema:run.output.schema};
+ }
  need(Array.isArray(history),'Managed JavaScript history unavailable');
  const matches=history.filter(item=>owner(item.request?.target?.ref)||owner(item.outcome?.output?.node));
- need(matches.length>0&&matches.every(item=>Number.isSafeInteger(item.sequence))
+ need(matches.length>0,'The JavaScript node that feeds this one has not been run in this session, so its fields are not confirmed. '
+  +'Run it first with its saved settings: dock_node_apply on it with mode:"script", parameters:{}, inputs:[], finish:"execute", read.ports:[0] and a NEW operation_id');
+ need(matches.every(item=>Number.isSafeInteger(item.sequence))
   &&new Set(matches.map(item=>item.sequence)).size===matches.length,'Managed JavaScript history is ambiguous');
  // Existing output reads prove data freshness, not a new source admission.
  // Opening the source wizard can deactivate that output even on discard.

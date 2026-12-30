@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAutoCorrelationNodeSupport} from '../lib/auto-correlation-node.mjs';
-import {AUTO_CORRELATION_EMPTY_INPUT,readAutoCorrelationSourceRowCount} from '../lib/auto-correlation-preflight.mjs';
+import {AUTO_CORRELATION_EMPTY_INPUT,readAutoCorrelationSourceRowCount,readAutoCorrelationRowCount} from '../lib/auto-correlation-preflight.mjs';
 
 function sourceFixture({rows,kind='new',finish='execute',active=true,parameters={autocorrelation:{field:'X',lag_count:12}}}){
  const node={document_id:'doc',workflow_id:'flow',node_id:'series'},tid='MF;TF;Graph;Series',root='MF;TF;ModelForm;PreviewWindow';
@@ -80,6 +80,35 @@ test('row count reads only the owned settled preview cache',()=>{
   dc.FDataSource.$FHelper.$FRowCount=0;dt.FDataSourceStore.loading=true;assert.equal(readAutoCorrelationSourceRowCount(b).reason,'row_count_loading');
   dt.FDataSourceStore.loading=false;assert.equal(readAutoCorrelationSourceRowCount({...b,port_guid:'other'}).reason,'row_count_preview_binding');
  }finally{Object.assign(globalThis,saved);}
+});
+
+// D10 (live A08, lab-3 3 of 3): the loaded Preview of a 120-row Import kept only minified helper fields, so the
+// row count never settled and the new Autocorrelation waited the whole 10-minute budget, ignoring cancellation.
+test('D10 row count of a loaded preview whose native helper keeps no readable row count',()=>{
+ const node={FGuid:'series',data:{}},port={FGuid:'series-output',parent:node},el={id:'ds',checkVisibility:()=>true};
+ let total=120;
+ const dt={FTotalRowCount:120,FDataSourceStore:{loading:false,isLoading:()=>false,getTotalCount:()=>total}},dc={FModelNode:node.data,FDataTable:dt,FDataSource:{$FHelper:{$c:1,FBaseProxy:{}}}};
+ const saved={bg:globalThis.bg,Ext:globalThis.Ext,document:globalThis.document};
+ globalThis.bg={app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:{FPreviewManager:{FPreviewVisible:true,FPreviewForm:{FCurrentPreviewNode:node,FCurrentPreviewPort:port}}}}})}}}}}}};
+ globalThis.Ext={getCmp:id=>id==='ds'?{Controller:dc}:null};
+ globalThis.document={querySelectorAll:s=>s==='[data-tid="MF;TF;ModelForm;PreviewWindow;PreviewForm;DataSetForm"]'?[el]:[]};
+ try{
+  const b={node_id:'series',prefix:'MF;TF',port_guid:'series-output'};
+  assert.deepEqual(readAutoCorrelationSourceRowCount(b),{verified:true,row_count:120});
+  total=100;assert.equal(readAutoCorrelationSourceRowCount(b).reason,'row_count_unsettled');
+ }finally{Object.assign(globalThis,saved);}
+});
+test('D10 an unsettled row count is refused within its own bound and the wait stops on cancellation',async()=>{
+ let clock=0,reads=0;
+ const now=()=>clock,delay=async ms=>{clock+=ms;},execute=async()=>{reads++;return {verified:false,reason:'row_count_unsettled'};};
+ const args={execute,binding:{node:{node_id:'series'},workflow_ref:{prefix:'MF;TF'}},port:{port_guid:'series-output'},deadline:600000,now,delay};
+ await assert.rejects(readAutoCorrelationRowCount(args),/row count is unavailable.*row_count_unsettled.*No node was created/);
+ assert.ok(clock<=30000,'waited '+clock+' ms');
+ const controller=new AbortController(),reason=Error('Local node cancellation requested');
+ clock=0;reads=0;
+ await assert.rejects(readAutoCorrelationRowCount({...args,signal:controller.signal,execute:async()=>{if(++reads===2)controller.abort(reason);return {verified:false,reason:'row_count_loading'};}}),
+  error=>error===reason);
+ assert.equal(reads,2);
 });
 
 test('guard text is the execution error fixed in the acf-empty expected before runs',async()=>{

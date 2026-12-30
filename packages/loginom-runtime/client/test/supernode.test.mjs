@@ -6,6 +6,9 @@ import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
 import vm from 'node:vm';
 import {readSupernodeVariablesBrowser,readSupernodeBrowser} from '../lib/supernode-context.mjs';
+import {configureSupernodeBrowser} from '../lib/supernode-procedure.mjs';
+import {supernodeConfigurationReadback} from '../lib/supernode-readback.mjs';
+import {nodeApplyResultSchema} from '../lib/node-result-schema.mjs';
 import {nodeApiTools} from '../lib/node-api.mjs';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
@@ -24,6 +27,13 @@ test('Supernode boundary crosses the complete public apply schema and installed 
  assert.doesNotThrow(()=>validateActionParameters(schema,request));
  assert.doesNotThrow(()=>validateNodeApplyRequest(request,nodeApplyHandlers));
  assert.throws(()=>validateNodeApplyRequest({...request,target:{kind:'new',type:'transform.calculator'},mode:'expression'},nodeApplyHandlers));
+});
+
+test('any numbered table input of an existing Supernode passes the public schema and the production preflight',()=>{
+ const r={...request,target:{kind:'existing',type:'control.supernode',ref},parameters:{},inputs:[{source:{...ref,node_id:'outer'},output:0,input:3,replace_existing:true}]};
+ const {nodeApplyHandlers}=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'});
+ assert.doesNotThrow(()=>validateActionParameters(nodeApiTools.find(t=>t.name==='dock_node_apply').inputSchema,r));
+ assert.doesNotThrow(()=>validateNodeApplyRequest(r,nodeApplyHandlers));
 });
 
 test('integer variable boundary passes the public schema and production preflight',()=>{
@@ -54,8 +64,9 @@ test('native output boundary passes executor admission without enabling executio
  assert.doesNotThrow(()=>validateNodeApplyRequest(r,support.nodeApplyHandlers));
  let probes=0,browserCalls=0;
  const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,
-  ...support,execute:async()=>{browserCalls++;throw Error('Unexpected browser effect');},
-  nodeTargetAdapterFactory:()=>({observe:async()=>{probes++;throw Error('native-boundary-probe');}}),onRecord:async e=>e});
+  ...support,execute:async code=>{if(!code.includes('function closeClientErrorWindow'))browserCalls++;throw Error('Unexpected browser effect');},
+  nodeTargetAdapterFactory:()=>({verifyWorkflow:async value=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:value.document_id,workflow_ref:value.workflow_ref}),
+   observe:async()=>{probes++;throw Error('native-boundary-probe');}}),onRecord:async e=>e});
  const result=await runtime.runNodeApply(r);
  assert.ok(probes>0,JSON.stringify(result));
  assert.match(result.error.message,/native-boundary-probe/);
@@ -114,17 +125,39 @@ test('a newly added automatic name is read as empty until the owned editor assig
  const result=portGrid([{Name:'',DisplayName:'Таблица 1',SocketType:0,Optional:false,Caption:'Таблица',VendorGUID:'05969d66-64f2-4d9f-b714-a2c9821461db'},emptyGroup(1)]);
  assert.equal(result.verified,true);assert.equal(result.ports[0].name,'');
 });
-test('unknown placeholders and additional native sockets refuse instead of hiding ports',()=>{
+const tablePort=(SocketType,DisplayName,Name='')=>({Name,DisplayName,SocketType,Optional:false,Caption:'Таблица',VendorGUID:SocketType?'d2278de3-ce0b-407b-9839-c05d14a1debe':'05969d66-64f2-4d9f-b714-a2c9821461db'});
+test('unknown placeholders refuse and additional native sockets are read, not hidden',()=>{
  assert.equal(portGrid([{...emptyGroup(0),VendorGUID:'foreign'},emptyGroup(1)]).verified,false);
- const input={Name:'Input',DisplayName:'Input',SocketType:0,Optional:false,Caption:'Таблица',VendorGUID:'05969d66-64f2-4d9f-b714-a2c9821461db'};
- assert.equal(portGrid([input,{...input,Name:'Input2',DisplayName:'Input2'}]).verified,false);
+ // Live 26.12.2026: «Свернуть узлы в подмодель» draws several ports without names, and connecting such a submodel to
+ // another source waited for its wizard until the deadline.
+ const grouped=portGrid([tablePort(0,'Входной источник данных'),tablePort(1,'Выходной набор данных'),tablePort(1,'Соответствуют условию')]);
+ assert.equal(grouped.verified,true);assert.deepEqual(Array.from(grouped.ports,p=>[p.direction,p.kind,p.name,p.label]),
+  [['input','table','','Входной источник данных'],['output','table','','Выходной набор данных'],['output','table','','Соответствуют условию']]);
+ assert.equal(portGrid(Array.from({length:11},(_,i)=>tablePort(1,'Выход '+i))).verified,false);
+});
+for(const [name,ports,parameters,ok] of [
+ ['three ports without names are read back when nobody edits them',[tablePort(0,'Вход'),tablePort(1,'Выход 1'),tablePort(1,'Выход 2')],{},true],
+ ['a source inside the submodel leaves no input',[emptyGroup(0),tablePort(1,'Выход')],{},true],
+ ['two named outputs and no input are not an input and an output',[emptyGroup(0),tablePort(1,'Продажи','Sales'),tablePort(1,'Цены','Prices')],{},true],
+ ['a submodel without outputs is refused',[tablePort(0,'Вход'),emptyGroup(1)],{},false],
+ ['another boundary is never drawn over these ports',[tablePort(0,'Вход'),tablePort(1,'Выход 1'),tablePort(1,'Выход 2')],{boundary},false],
+])test('configuring a ready submodel: '+name,async()=>{
+ const context={...ref,verified:true,surface:'wizard'},binding={document_id:'doc',workflow_ref:request.workflow_ref,node:ref};
+ const page={evaluate:async()=>true,locator:()=>assert.fail('nothing is pressed')};
+ const result=await configureSupernodeBrowser(page,{binding,origin:'https://app.loginom.ai',build:'7.4.2',deadline:Date.now()+5000,parameters:{...parameters,mode:'tabular_boundary'}},
+  async()=>context,async()=>({...portGrid(ports),node_context:context}));
+ if(!ok){assert.equal(result.status,'NOT_APPLIED');assert.equal(result.effect_possible,false);return;}
+ assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(result.effect_possible,false);assert.equal(result.configuration.boundary,undefined);
+ const phase=(name,value={})=>({phase:name,status:'verified',receipt_id:'op:'+name,value:{verified:true,cleanup_complete:true,...value}});
+ const readback=supernodeConfigurationReadback({operation_id:'op',node:ref,phases:[phase('configure',{configuration:result.configuration,validation:{status:'accepted_by_loginom_next'}}),phase('node_finish',{settings_applied:true}),phase('output_mapping'),phase('finish')]});
+ assert.deepEqual(JSON.parse(JSON.stringify(readback.ports.map(p=>[p.direction,p.label]))),ports.filter(p=>p.Name!==null).map(p=>[p.SocketType?'output':'input',p.DisplayName]));
+ validateActionParameters(nodeApplyResultSchema.properties.configuration.properties.readback,readback);
 });
 
 test('observed ordinary variable socket is additive; output variables stay refused',()=>{
  const variable={Name:'Params',DisplayName:'Параметры',SocketType:0,Optional:true,Caption:'Переменные',VendorGUID:'ba746e45-732e-4115-b420-f8f645b94c8d'};
  assert.equal(portGrid([variable,emptyGroup(1)]).ports[0].kind,'variables');
  assert.equal(portGrid([{...variable,SocketType:1}]).verified,false);
- assert.equal(portGrid([variable,{...variable,Name:'More'}]).verified,false);
 });
 
 test('saved variable inventory accepts only complete source collections and exact socket ownership',()=>{

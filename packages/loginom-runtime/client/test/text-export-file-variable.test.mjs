@@ -225,3 +225,22 @@ test('bound export readback names the variable and validates against the publish
  const result={operation_id:'export',status:'SUCCEEDED',effect_possible:true,phases:[],node,execution:{status:'not_requested',execution_id:null},output:{status:'not_refreshed',evidence_ref:null,ports:[]},package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:'applied',readback}};
  const v=validate(result);assert.equal(v.valid,true,v.errorMessage);
 });
+
+// D16 live A18 (Beta 1, 8ccc2d6e91): P4s keeps «P4s-output-0.csv» relative to the package. Relinking its export on the
+// agent copy (finish done, no destination) refused «An exact absolute Loginom storage path is required» without a route.
+test('D16 a retained package-relative export destination refuses before any gesture with the exports-folder route',async()=>{
+ let gestures=0,closed=0;
+ const channel={observe:async()=>({wizard:{stage:'text_export_params'},ui:{elements:[]}}),perform:async()=>{gestures++;throw Error('Unexpected gesture');}};
+ const values={...paramsValues(null),destination:{value:'P4s-output-0.csv',display:'P4s-output-0.csv',tid:'d',variable:false}};
+ const options={operation:{id:'rel'},storageDirectories:directories,targetOrigin:'https://example.test',
+  execute:async code=>{if(code.includes('exportNext'))throw Error('Unexpected Next');return {verified:true,stage:'text_export_params',values};},
+  onRecord:async e=>e,receiptOptions:id=>({id}),close:async()=>{closed++;return {cleanup_complete:true,draft_discarded:true,settings_applied:false};}};
+ for(const finish of ['done','execute']){
+  const ctx={document_id:'doc',workflow_ref:workflow,node,deadline:Date.now()+5000,finish,mode:'delimited'};
+  const error=await configureTextExport(channel,{},ctx,options).then(()=>null,e=>e);
+  assert.ok(error,finish);
+  assert.equal(error.nodePhaseRefusal.verification,'text_export_unsupported_retained',finish);
+  assert.equal(error.message,'Saved export destination «P4s-output-0.csv» is relative to the package: Loginom would write it beside the package. Dock writes exports only to an absolute path in the exports folder /u/out. Submit parameters.destination with an absolute path there (for example /u/out/P4s-output-0.csv) and tell the user the new file location; nothing was changed.',finish);
+ }
+ assert.equal(gestures,0);assert.equal(closed,2);
+});

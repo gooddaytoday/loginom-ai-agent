@@ -1,5 +1,7 @@
 const need=(ok,code,parameter='')=>{if(!ok)throw Error(code+': '+parameter);};
 const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+// The verified control port mapping of this operation: an explicit one from its input phase, otherwise the one its node read.
+export const controlVariableMapping=operation=>operation.nodeApply?.phases?.find(p=>p.phase==='input_mapping')?.value?.variable_mappings?.find(m=>m.kind==='control')??operation.variableBindingMapping;
 export const variableBindingsSchema={
  type:'array',maxItems:32,description:'Optional parameter bindings; omit the bound literal. Read binding_schema from the node card. Omit/[] preserves saved bindings; no unbind.',
  items:{type:'object',additionalProperties:false,required:['parameter','variable'],properties:{

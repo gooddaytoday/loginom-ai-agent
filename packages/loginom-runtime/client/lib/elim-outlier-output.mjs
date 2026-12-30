@@ -1,6 +1,9 @@
+// A saved node keeps its own column order, which may differ from the order its input shows after the source has run again.
 export function alignElimOutlierOutput(columns,expected){
- if(columns.length!==expected.length||columns.some((c,i)=>['name','label','type'].some(k=>c[k]!==expected[i][k])))throw Error('Outlier: output schema/order differs from current input');
- return columns.map((c,i)=>({...c,data_kind:expected[i].data_kind}));
+ const fields=new Map(expected.map(f=>[f.name,f]));
+ if(columns.length!==expected.length||new Set(columns.map(c=>c.name)).size!==columns.length
+  ||columns.some(c=>['label','type'].some(k=>c[k]!==fields.get(c.name)?.[k])))throw Error('Outlier: output schema differs from current input');
+ return columns.map(c=>({...c,data_kind:fields.get(c.name).data_kind}));
 }
 export async function readElimOutlierOutputs(channel,read,ctx,mapped){
  const ports=[];

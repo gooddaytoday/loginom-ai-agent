@@ -1,0 +1,943 @@
+import type { ConversationSkillDraft } from "@loginom-ai-agent/loginom-agent/conversation-skill"
+import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
+import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
+import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
+import {
+  builtinContext,
+  BuiltinProviderSetup,
+  BuiltinSlot,
+  Page,
+  PermissionDock,
+  QuestionRenderer,
+  ShellNavigation,
+  type NavigationProjectActions,
+  TimelineInstructionSource,
+  ToolRenderer,
+  subscribeBuiltinDeepLinks,
+  type NavigationActivity,
+  type NavigationSession,
+  type ProviderSetupProps,
+  type ShellNavigationInput,
+} from "@opencode/plugin/gui/builtin"
+import { Button } from "@opencode/ui/button"
+import { Card, CardTitle } from "@opencode/ui/card"
+import { uuid } from "@opencode/util/uuid"
+import { Option, Schema } from "effect"
+import { batch, createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
+import { unwrap } from "solid-js/store"
+import setupAppVerified from "./app-verified"
+import closeConversation from "./close-conversation"
+import { dashboardAction, improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
+import { packageRequest, registerComposer } from "./composer"
+import {
+  DashboardLink,
+  PackagePicker,
+  type MessageRequest,
+  type PackageAction,
+  type PackageInput,
+  type PackageSelection,
+  type RemotePackageSelection,
+} from "./contract"
+import { registerConversationSkill } from "./conversation-skill"
+import { registerDashboardCard } from "./dashboard-card"
+import { registerDashboardPanel } from "./dashboard-panel"
+import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
+import setupDecisions from "./decisions"
+import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
+import { registerFilesAndSteps } from "./files-and-steps"
+import type definition from "./index"
+import { restoreLocalPackage, savedLocalPackagePath, saveLocalPackagePath } from "./local-package"
+import { transitionUploadWarning, type UploadWarningEvent, type UploadWarnings } from "./machine"
+import { createMessageRequests } from "./message-request"
+import { openModelServer } from "./model-server-dialog"
+import { modelServerSetupID } from "./model-server-setup"
+import { createNavigationActions } from "./navigation-actions"
+import { askNewProject, type NewProject } from "./new-project"
+import { createProjectMemory, fillProject } from "./project-memory"
+import setupPackageSchema from "./package-schema/renderer"
+import type { SidebarActions } from "./sidebar-actions"
+import { registerNodeContext } from "./node-context-renderer"
+import { registerNumberTable } from "./number-table"
+import { remember } from "./package-model"
+import { watchPackageSelection, watchPackageVariables } from "./package-selection"
+import PermissionPrompt from "./permission-dock"
+import { permissionDescription } from "./permission-model"
+import { LoginomRepeatDock } from "./repeat-dock"
+import { registerPackageWindows } from "./package-windows"
+import { profileDirectory, profileService } from "./profile-service"
+import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
+import { registerStartScreen } from "./start-screen"
+import { createCopyComparisons } from "./package-changes-again"
+import setupPackageChanges from "./package-changes-renderer"
+import { createReplacementRequests } from "./package-changes-replacements"
+import { setupPackageReview } from "./package-review-renderer"
+import { registerStepFailure } from "./step-failure/register"
+import { createStepProtection } from "./step-busy"
+import { registerSteps } from "./step-renderer"
+import { registerWorkLine } from "./work-line"
+import { registerTurnInterruption } from "./turn-interruption"
+import setupTurnPresentation from "./turn-presentation"
+import windowSetup from "./window-renderer"
+import { createConnection } from "./connection"
+
+const decodeLink = Schema.decodeUnknownOption(DashboardLink)
+
+const activityLabels: Record<NavigationActivity, Parameters<SidebarText>[0]> = {
+  input: "conversationWaiting",
+  running: "conversationRunning",
+  idle: "conversationNavigation",
+}
+
+function Navigation(props: {
+  input: ShellNavigationInput
+  text: SidebarText
+  actions: SidebarActions
+  create(project: NewProject, signal: AbortSignal): Promise<void>
+  renderAttention: ComponentProps<typeof ConversationSidebar>["renderAttention"]
+}) {
+  const loose = createMemo(() => props.input.sessions.filter((session) => session.hiddenProject))
+
+  const projects = createMemo(() => {
+    const sessions = new Map<string, NavigationSession[]>()
+
+    for (const session of props.input.sessions) {
+      if (session.hiddenProject) continue
+      const conversation = sessions.get(session.directory)
+
+      if (conversation) conversation.push(session)
+      else sessions.set(session.directory, [session])
+    }
+
+    return props.input.projects.map((project) => ({
+      ...project,
+      conversations: sessions.get(project.directory) ?? [],
+    }))
+  })
+
+  createKeyed(
+    () => {
+      const status = folderActivity([...loose(), ...projects().flatMap((project) => project.conversations)])
+
+      return { status, label: props.text(activityLabels[status]) }
+    },
+    ({ status, label }) => props.input.announce(status, label),
+    { equals: (previous, next) => previous.status === next.status && previous.label === next.label },
+  )
+
+  return (
+    <ConversationSidebar
+      projects={projects()}
+      conversations={loose()}
+      text={props.text}
+      actions={props.actions}
+      onCreate={props.create}
+      onLoadProjectSessions={props.input.loadProjectSessions}
+      onOpenProject={props.input.openProject}
+      onNewConversation={props.input.openDraft}
+      onOpenConversation={props.input.openSession}
+      renderAttention={props.renderAttention}
+    />
+  )
+}
+
+const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  // Blocks under an answer stand in the order of these calls; this one speaks about the answer itself.
+  setupDecisions(ctx)
+  setupAppVerified(ctx)
+  ctx.add(TimelineInstructionSource, "api/loginom-profile")
+
+  const failure = registerStepFailure(ctx)
+  registerTurnInterruption(ctx, failure)
+  const protection = createStepProtection(() => ctx.sessions.current())
+  const replacements = createReplacementRequests()
+  const operationActive = () => protection.active() !== undefined
+  // The package schema needs the connection, and the package windows need the schema. Connection
+  // polling reads the windows through this holder, so a refresh during setup cannot hit a TDZ binding.
+  const packageWindows = { open: () => false, inSight: (_sessionID: string) => true }
+  const connection = createConnection(ctx, () => packageWindows.open() || operationActive())
+  const packageSchema = setupPackageSchema(ctx, replacements, connection.packageViewConnection, connection.watchDiagramConnection)
+  registerSteps(ctx, protection, failure.confirmed, packageSchema, (sessionID) => packageWindows.inSight(sessionID))
+  registerFilesAndSteps(ctx)
+  const comparisons = createCopyComparisons(ctx)
+  setupPackageReview(ctx, packageSchema, connection.packageViewConnection, comparisons)
+  setupPackageChanges(
+    ctx, packageSchema, replacements, connection.packageViewConnection, connection.packageViewConnectionPending, comparisons,
+  )
+  closeConversation(ctx)
+  registerNodeContext(ctx)
+  const requests = createMessageRequests(ctx)
+  registerNumberTable(ctx, packageSchema, requests)
+  setupTurnPresentation(ctx)
+
+  // The product runs on Desktop; a browser keeps the timeline's own live rows.
+  if (ctx.desktop) registerWorkLine(ctx, protection, (sessionID) => packageWindows.inSight(sessionID))
+  windowSetup(ctx)
+  Object.assign(packageWindows, registerPackageWindows(ctx, operationActive, packageSchema))
+
+  const [draftPrompt, setDraftPrompt] = createSignal<{
+    server: string
+    sessionID: string
+    prompt: string
+  }>()
+
+  const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
+  const router = builtinContext(ctx).router
+  let openingPackageAction = false
+
+  // The next new conversation opens with the choice of a file.
+  const choosingFile = createSignal(false)
+
+  // Asked on a page without a message field: back to the field it was opened from, or a new one.
+  const ask = (request: MessageRequest) => {
+    requests.send(request)
+
+    // The packages page knows the field it was opened from; opened from the sidebar it has none.
+    if (activePackages()?.ownerPath) return ctx.commands.run("common.goBack")
+    builtinContext(ctx).layout.draft({ server: request.server, prompt: "" })
+  }
+
+  const openPackageAction = async (action: typeof improveAction, selection: RemotePackageSelection) => {
+    const server = ctx.servers.get(selection.connection.server)
+
+    if (!server || openingPackageAction) return
+    openingPackageAction = true
+
+    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)])
+    const path = router.path()
+
+    try {
+      const directory = await profileDirectory(server, signal)
+
+      if (ctx.signal.aborted || router.path() !== path) return
+
+      if (!directory) throw Error("Loginom conversation directory unavailable")
+
+      const session = await server.client.session.create(
+        { title: `${ctx.t(action.packageLabel)} · ${selection.package.name}`, agent: "build", location: { directory } },
+        { signal },
+      )
+
+      if (ctx.signal.aborted || router.path() !== path) return
+      setOpened({ server: server.id, sessionID: session.id, selection })
+      const prompt = ctx.t(`${action.packageLabel}Prompt`, { path: JSON.stringify(selection.package.path) })
+      setDraftPrompt({ server: server.id, sessionID: session.id, prompt })
+      builtinContext(ctx).tabs.open({ server: server.id, id: session.id }, {
+        focus: true,
+        onUnavailable: () => {
+          if (opened()?.sessionID === session.id) setOpened(undefined)
+
+          if (draftPrompt()?.sessionID === session.id) setDraftPrompt(undefined)
+        },
+      })
+    } catch {
+      if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
+    } finally {
+      openingPackageAction = false
+    }
+  }
+
+  const packageAction = (action: typeof reviewAction | typeof dashboardAction | typeof improveAction): PackageAction => ({
+    id: action.id,
+    get title() {
+      return ctx.t(action.packageLabel)
+    },
+    get description() {
+      return ctx.t(`catalog.item.${action.id}.description`)
+    },
+    run(input) {
+      if (input.kind !== "loginom") return
+
+      const request = packageRequest(ctx, action.id, input)
+
+      if (request) return ask(request)
+      void openPackageAction(improveAction, input)
+    },
+  })
+
+  createKeyed(ctx.use(PackagePicker), (picker) => {
+    if (!stageDEntriesEnabled()) return
+
+    for (const action of [reviewAction, dashboardAction, improveAction])
+      onCleanup(picker.register(packageAction(action)))
+  })
+
+  ctx.add(BuiltinSlot, {
+    at: "composer.above",
+    render(input) {
+      createKeyed(
+        () => {
+          const draft = draftPrompt()
+
+          if (!draft || input.isNewSession || input.server !== draft.server) return
+          const session = ctx.sessions.current()
+
+          if (session?.id !== draft.sessionID || session.server.id !== draft.server) return
+          const screen = ctx.screen.current()
+
+          if (screen) return { draft, screen }
+        },
+        ({ draft, screen }) => {
+          setDraftPrompt(undefined)
+          screen.composer.insert(draft.prompt)
+          screen.composer.focus()
+        },
+      )
+
+      return null
+    },
+  })
+  ctx.add(ToolRenderer, {
+    tool: "loginom_dock_prepare",
+    get title() {
+      return ctx.t("permissionDeniedBySettings")
+    },
+    separate: true,
+    matches: (status, metadata) => status === "error" && metadata.permissionRefusal === "denied",
+    handlesFailure: (metadata) => metadata.permissionRefusal === "denied",
+    render: () => (
+      <Card variant="error" class="flex flex-col items-start gap-2">
+        <CardTitle variant="error">{ctx.t("permissionDeniedBySettings")}</CardTitle>
+        <Button size="small" variant="outline" onClick={() => ctx.layout.settings("permissions")}>
+          {ctx.t("permissionsOpen")}
+        </Button>
+      </Card>
+    ),
+  })
+  const ModelServer = lazy(() => import("./model-server"))
+
+  ctx.add(BuiltinProviderSetup, {
+    id: modelServerSetupID,
+    get title() {
+      return ctx.t("modelServerTitle")
+    },
+    matchesProvider: isModelServerID,
+    edit: {
+      get title() {
+        return ctx.t("modelServerEdit")
+      },
+      run: (client, provider, directory) =>
+        openModelServer(ctx, { client, directory, provider: provider.id, keyOnly: provider.keyOnly }),
+    },
+    removal: {
+      get title() {
+        return ctx.t("modelServerRemove")
+      },
+      async run(client, provider, directory, signal) {
+        const confirmed = await ctx.dialogs.confirm({
+          title: ctx.t("modelServerRemove"),
+          description: ctx.t("modelServerRemoveConfirm", { server: provider.name }),
+          confirm: ctx.t("modelServerRemove"),
+          danger: true,
+        })
+
+        if (!confirmed || signal.aborted) return false
+
+        try {
+          const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
+
+          while (!signal.aborted) {
+            const result = await client
+              .rpc(ModelServerRpc)
+              .remove(
+                { providerID: provider.id },
+                {
+                  location: directory ? { directory } : undefined,
+                  signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+                },
+              )
+
+            if (result.ok) return true
+
+            if (result.issue !== "modelServerRemoveProfileFailed") break
+
+            if (signal.aborted) return false
+
+            const retry = await ctx.dialogs.confirm({
+              title: ctx.t("modelServerRemoveProfileFailed"),
+              confirm: ctx.t("modelServerRemoveRetry"),
+            })
+
+            if (!retry) return false
+          }
+        } catch {}
+
+        if (!signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("modelServerRemoveFailed") })
+
+        return false
+      },
+    },
+    render: bindPlugin((props: ProviderSetupProps) => (
+      <Suspense>
+        <ModelServer {...props} />
+      </Suspense>
+    )),
+  })
+
+  const Catalog = lazy(() => import("./catalog-page"))
+  const NewSkill = lazy(() => import("./new-skill-page"))
+  const [conversationDraft, setConversationDraft] = createSignal<{ id: string; draft: ConversationSkillDraft }>()
+
+  registerConversationSkill(ctx, (draft) => {
+    const id = uuid()
+    setConversationDraft({ id, draft })
+    builtinContext(ctx).router.openPage("new-skill", new URLSearchParams({ draft: id }))
+  })
+
+  registerDashboardCard(ctx)
+  registerDashboardPanel(ctx)
+
+  const Picker = lazy(() => import("./package-picker"))
+  const Packages = lazy(() => import("./packages-page"))
+
+  const [uploadWarnings, setUploadWarnings] = createSignal<UploadWarnings>(new Map())
+
+  const packagesPath = `/page/${ctx.id}/packages`
+
+  const activePackages = createMemo(() => {
+    const [path, search] = ctx.router.path().split("?", 2)
+
+    if (path !== packagesPath) return
+
+    return { ownerPath: new URLSearchParams(search).get("from") ?? undefined }
+  })
+
+  function updateUploadWarning(event: UploadWarningEvent) {
+    setUploadWarnings((current) => transitionUploadWarning(current, event))
+  }
+
+  const history = ctx.stores.recent
+  const [connectionCheck, setConnectionCheck] = createSignal(0)
+  const [selected, setSelected] = createSignal<PackageSelection>()
+  const desktop = builtinContext(ctx).desktop
+  const [savedPath, setSavedPath] = createSignal(desktop ? savedLocalPackagePath() : undefined)
+  const [actions, setActions] = createSignal<readonly PackageAction[]>([])
+
+  function selectPackage(entry?: PackageSelection, localPath?: string) {
+    const path = desktop && entry?.kind === "file" ? localPath ?? desktop.pathForFile?.(entry.file) : undefined
+
+    if (desktop) saveLocalPackagePath(path)
+    batch(() => {
+      setSelected(entry)
+      setSavedPath(path)
+    })
+  }
+
+  function open(options: {
+    action?: PackageAction
+    showPage?: () => void
+    upload?: { ownerPath: string | undefined; file?: File }
+    select?: (input: PackageSelection) => void
+  }) {
+    ctx.dialogs.open((dialog) => (
+      <Suspense>
+        <Picker
+          title={
+            options.action
+              ? ctx.t("packages.actionTitle", { action: options.action.title })
+              : ctx.t(options.upload ? "packages.fromComputer" : "packages.pickFromLoginom")
+          }
+          upload={!!options.upload}
+          initialFile={options.upload?.file}
+          acceptsFile={options.action?.acceptsFile ?? !options.action}
+          chooseLocal={options.action?.chooseLocal}
+          recent={(account) => history.value.accounts[account] ?? []}
+          refreshSelection={() => {
+            setConnectionCheck((value) => value + 1)
+
+            connection.refreshFromPicker()
+          }}
+          connectionVersion={connection.version()}
+          connectionCard={() => connection.pickerCard(() => open(options), dialog.close)}
+          close={dialog.close}
+          onUploadInterrupted={() => {
+            if (ctx.signal.aborted || !options.upload) return
+
+            // Browser Back can leave the upload dialog open after Packages unmounts.
+            const { ownerPath } = options.upload
+            const page = activePackages()
+
+            updateUploadWarning({
+              type: "interrupted",
+              ownerPath,
+              surface: page && page.ownerPath === ownerPath ? "packages" : "conversation",
+            })
+          }}
+          showPage={options.showPage}
+          select={(input) => {
+            if (input.kind === "loginom") {
+              history.update((draft) => {
+                const usage = {
+                  package: input.package,
+                  usedAt: Date.now(),
+                }
+
+                const recent = options.action ? { ...usage, action: options.action.title } : usage
+                const account = input.connection.key
+                draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
+              })
+            }
+
+            dialog.close()
+            options.action?.run(input)
+            options.select?.(input)
+          }}
+        />
+      </Suspense>
+    ))
+  }
+
+  const pick = (select: (input: PackageInput) => void, showPage: () => void) =>
+    open({ select, showPage })
+
+  ctx.provide(PackagePicker, {
+    open: (action) => open({ action }),
+    pick,
+    register(action) {
+      setActions((list) => [...list.filter((item) => item.id !== action.id), action])
+
+      return () => setActions((list) => list.filter((item) => item !== action))
+    },
+  })
+
+  const run = (action: PackageAction, selection: RemotePackageSelection) => {
+    const { package: entry, connection } = selection
+    history.update((draft) => {
+      const items = draft.accounts[connection.key]
+
+      if (items?.some((item) => item.package.path === entry.path))
+        draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
+    })
+
+    action.run(selection)
+  }
+
+  registerComposer(ctx, {
+    actions,
+    refresh: connectionCheck,
+    choose: (select, showPage) => open({ select, showPage }),
+    selected,
+    showDiagram: selectPackage,
+    opened,
+    clearOpened: () => setOpened(undefined),
+    run,
+    requests,
+    choosingFile,
+  })
+  registerStartScreen(ctx, requests)
+
+  ctx.add(BuiltinSlot, {
+    at: "composer.above",
+    render: (input) => (
+      <Show when={uploadWarnings().get(ctx.router.path()) === "conversation"}>
+        <div class="pointer-events-none absolute inset-x-0 z-10 -mt-2 flex -translate-y-full items-center gap-2 rounded-lg border border-border-weak-base bg-surface-base px-3 py-2 text-13-regular text-v2-state-fg-danger">
+          <p role="alert" class="flex-1">{ctx.t("packages.uploadUncertain")}</p>
+          <ctx.ui.IconButton
+            icon="close"
+            label={ctx.t("packages.dismissUploadWarning")}
+            class="pointer-events-auto shrink-0"
+            onClick={() => {
+              updateUploadWarning({ type: "cleared", ownerPath: ctx.router.path() })
+              input.focusEditor()
+            }}
+          />
+        </div>
+      </Show>
+    ),
+  })
+
+  ctx.add(Page, {
+    id: "packages",
+    get title() {
+      return ctx.t("packages.title")
+    },
+    render: () => {
+      const restored = restoreLocalPackage(() => {
+        const path = selected() ? undefined : savedPath()
+
+        if (!path) return
+        const server = ctx.servers.list().map((id) => ctx.servers.get(id)).find((candidate) => candidate?.local)
+
+        return { client: server?.client, path }
+      })
+
+      const current = () => selected() ?? restored().selection
+
+      const guard = watchPackageSelection(ctx, current, (next) => selectPackage(next), connectionCheck)
+      const variables = watchPackageVariables(ctx, guard)
+
+      return (
+        <Suspense>
+          <Packages
+            selected={guard.visible()}
+            emptyHint={ctx.t(restored().emptyHint)}
+            uploadInterrupted={uploadWarnings().has(activePackages()?.ownerPath)}
+            actions={actions()}
+            choose={() => open({ select: selectPackage })}
+            upload={(file) => {
+              const ownerPath = activePackages()?.ownerPath
+
+              updateUploadWarning({ type: "cleared", ownerPath })
+              open({ upload: { ownerPath, file }, select: selectPackage })
+            }}
+            variables={variables}
+            run={run}
+          />
+        </Suspense>
+      )
+    },
+  })
+
+  ctx.add(Page, {
+    id: "catalog",
+    nav: { icon: "grid-plus" },
+    get title() {
+      return ctx.t("catalog.title")
+    },
+    render: () => (
+      <Suspense>
+        <Catalog
+          dashboard={{
+            fromFile() {
+              choosingFile[1](true)
+              ctx.layout.draft({ prompt: "" })
+            },
+            fromPackage: () => open({ action: packageAction(dashboardAction) }),
+          }}
+        />
+      </Suspense>
+    ),
+  })
+
+  ctx.add(Page, {
+    id: "new-skill",
+    get title() {
+      return ctx.t("catalog.own.new")
+    },
+    render() {
+      const currentDraft = () => {
+        const draft = conversationDraft()
+        const id = new URLSearchParams(ctx.router.path().split("?")[1]).get("draft")
+
+        return draft?.id === id ? draft.draft : undefined
+      }
+
+      return (
+        <Suspense>
+          <Show when={currentDraft()} keyed fallback={<NewSkill />}>
+            {(draft) => <NewSkill fromConversation={draft} />}
+          </Show>
+        </Suspense>
+      )
+    },
+  })
+
+  ctx.add(PermissionDock, {
+    id: "loginom",
+    matches: (request) => permissionDescription(request) !== undefined,
+    get waiting() {
+      return ctx.t("permissionWaiting")
+    },
+    render: (input) => <PermissionPrompt {...input} />,
+  })
+
+  const Diagnostics = lazy(() => import("./diagnostics-page"))
+  const Instructions = lazy(() => import("./instructions"))
+
+  ctx.add(SettingsPage, {
+    id: "loginom",
+    group: "work",
+    order: 10,
+    icon: "arrow-up-right",
+    get title() {
+      return ctx.t("title")
+    },
+    render: connection.renderSettings,
+  })
+  ctx.add(SettingsPage, {
+    id: "diagnostics",
+    group: "application",
+    order: 40,
+    icon: "checklist",
+    get title() {
+      return ctx.t("diagnostics.title")
+    },
+    render: (input) => (
+      <Suspense>
+        <Diagnostics workspace={input.workspace} />
+      </Suspense>
+    ),
+  })
+
+  if (ctx.desktop) {
+    const folders = ctx.main(ManagedFolders)
+    const ProjectPage = lazy(() => import("./project-page"))
+    const memory = createProjectMemory()
+    const server = createMemo(() => profileService(ctx))
+
+    const createProject = async (
+      actions: NavigationProjectActions,
+      requested: string,
+      attempt: AbortSignal,
+      open: boolean,
+    ) => {
+      const signal = AbortSignal.any([attempt, ctx.signal])
+      const names = await actions.projectNames(signal)
+      signal.throwIfAborted()
+
+      const name = availableProjectName(requested, names)
+
+      const project = await allocateManagedFolder(
+        folders.project(name),
+        (directory) => {
+          signal.throwIfAborted()
+
+          return actions.createProject({ directory, name, signal, open })
+        },
+        actions.forgetProject,
+      )
+
+      return { directory: project.directory, title: name }
+    }
+
+    const toastError = (title: string) => ctx.toast.show({ variant: "error", title })
+
+    // For the ways of creating a project that do not land on its page.
+    const tellUnfilled = (filled: Awaited<ReturnType<typeof fillProject>>) => {
+      if (filled.instructionsFailed) toastError(ctx.t("instructionsSaveFailed"))
+
+      void filled.documents.then((names) => {
+        if (names.length) toastError(ctx.t("newProjectDocumentsFailed", { names: names.join(", ") }))
+      })
+    }
+
+    ctx.add(ShellNavigation, {
+      newProject: (actions) =>
+        askNewProject({
+          open: (render) => ctx.dialogs.open(render),
+          text: (key, params) => ctx.t(key, params),
+          pathForFile: builtinContext(ctx).desktop?.pathForFile,
+          async create(project, signal) {
+            const created = await createProject(actions, project.name, signal, false)
+            tellUnfilled(await fillProject(memory, folders, created.directory, project))
+
+            return created.directory
+          },
+        }),
+      get newSessionTitle() {
+        return ctx.t("newConversation")
+      },
+      sidebarShortcut: "mod+b",
+      projectPage: (input) => (
+        <Suspense>
+          <ProjectPage input={input} folders={folders} memory={memory} />
+        </Suspense>
+      ),
+      render: (input) => {
+        const actions = createNavigationActions(
+          ctx,
+          input,
+          folders,
+          (name, signal, open) => createProject(input, name, signal, open),
+          async (directory, content) => void tellUnfilled(await fillProject(memory, folders, directory, content)),
+        )
+
+        return (
+          <Navigation
+            input={input}
+            text={(key, params) => ctx.t(key, params)}
+            actions={actions}
+            renderAttention={(session) => (
+              <failure.Attention server={server()?.id} sessionID={session().id} busy={session().activity !== "idle"} />
+            )}
+            create={async (project, signal) => {
+              const created = await createProject(input, project.name, signal, false)
+              const filled = await fillProject(memory, folders, created.directory, project)
+
+              // The page shows the documents that were not added.
+              if (filled.instructionsFailed) toastError(ctx.t("instructionsSaveFailed"))
+
+              if (!signal.aborted) input.openProject(created.directory)
+            }}
+          />
+        )
+      },
+      async draft({ directory, draftID, hidden, register, forget, signal }) {
+        if (directory && !hidden) return directory
+
+        const active = AbortSignal.any([signal, ctx.signal])
+
+        const draft = await allocateManagedFolder(
+          folders.draftDirectory(draftID),
+          async (directory) => {
+            active.throwIfAborted()
+            await register({ directory, hidden: true })
+            active.throwIfAborted()
+          },
+          forget,
+        )
+
+        return draft.directory
+      },
+      async discardDraft(input) {
+        const options = { signal: ctx.signal }
+
+        if (await folders.isDraftDirectory(input.directory, options)) await input.forget()
+      },
+      prepare({ hidden, prompt, register, forget }) {
+        if (!hidden) return
+
+        return () =>
+          allocateManagedFolder(
+            folders.conversation(conversationTitle(prompt, ctx.t("newConversation"))),
+            (directory) => register({ directory, hidden: true }),
+            forget,
+          )
+      },
+    })
+  }
+
+  ctx.add(SettingsPage, {
+    id: "instructions",
+    group: "work",
+    order: 40,
+    icon: "file-document",
+    get title() {
+      return ctx.t("instructionsTitle")
+    },
+    render: () => (
+      <Suspense>
+        <Instructions />
+      </Suspense>
+    ),
+  })
+
+  const Permissions = lazy(() => import("./permissions-page"))
+  ctx.add(SettingsPage, {
+    id: "permissions",
+    group: "work",
+    order: 50,
+    icon: "lock",
+    get title() {
+      return ctx.t("permissionsTitle")
+    },
+    render: (input) => (
+      <Suspense>
+        <Permissions workspace={input.workspace} />
+      </Suspense>
+    ),
+  })
+
+  ctx.add(QuestionRenderer, {
+    matches: (request) => request.metadata?.loginomRepeat === true,
+    render: (props) => <LoginomRepeatDock {...props} />,
+  })
+
+  const Network = lazy(() => import("./network"))
+
+  ctx.add(SettingsPage, {
+    id: "network",
+    group: "work",
+    order: 60,
+    icon: "globe",
+    get title() {
+      return ctx.t("network.title")
+    },
+    get entries() {
+      return [
+        { id: "network-mode", title: ctx.t("network.mode"), keywords: ctx.t("network.keywords") },
+        { id: "network-proxy", title: ctx.t("network.proxy") },
+        { id: "network-port", title: ctx.t("network.port") },
+        ...(ctx.desktop
+          ? [
+              { id: "settings-system-proxy", title: ctx.t("proxy.title") },
+              { id: "network-updates", title: ctx.t("network.updates") },
+            ]
+          : []),
+      ]
+    },
+    render: (input) => (
+      <Suspense>
+        <Network
+          connection={{ live: connection.live, watch: connection.watchDiagramConnection }}
+          target={input.target}
+        />
+      </Suspense>
+    ),
+  })
+
+  if (!ctx.desktop) return
+
+  const Dashboard = lazy(() => import("./dashboard"))
+
+  const [store, setStore] = ctx.storage.memory<{ dashboard: DashboardState }>("dashboard", {
+    initial: { dashboard: { nextAttempt: 1 } },
+  })
+
+  const dashboard: DashboardStore = {
+    state: () => store.dashboard,
+    dispatch(event) {
+      const previous = unwrap(store.dashboard)
+      const next = transitionDashboard(previous, event)
+
+      if (next === previous) return
+
+      setStore((draft) => {
+        draft.dashboard = next
+      })
+
+      return next
+    },
+  }
+
+  ctx.add(Page, {
+    id: "dashboard",
+    get title() {
+      return ctx.t("dashboard")
+    },
+    render: () => (
+      <Suspense>
+        <Show
+          when={dashboard.state().current?.link}
+          keyed
+          fallback={
+            <p class="p-4" role="status">
+              {ctx.t("dashboardOpenStudio")}
+            </p>
+          }
+        >
+          {(link) => <Dashboard link={link} dashboard={dashboard} />}
+        </Show>
+      </Suspense>
+    ),
+  })
+
+  onCleanup(subscribeBuiltinDeepLinks(dashboardLinkChannel, (data) => {
+    const decoded = decodeLink(data)
+
+    if (Option.isNone(decoded)) return
+
+    const link = decoded.value
+
+    if ("code" in link) {
+      const issue =
+        link.code === "DASHBOARD_SNAPSHOT_UNAVAILABLE" || link.code === "DASHBOARD_SNAPSHOT_INVALID"
+          ? "dashboardSnapshotGone"
+          : link.code === "LOGINOM_CONFIG_REQUIRED"
+            ? "dashboardConnect"
+            : "dashboardOpenFailed"
+
+      if (router.path().split("?")[0] === `/page/${ctx.id}/dashboard`) {
+        if (dashboard.dispatch({ type: "link.failed", id: link.id, issue })) return
+      }
+
+      ctx.toast.show({ variant: "error", title: ctx.t(issue) })
+
+      return
+    }
+
+    dashboard.dispatch({ type: "link.opened", link })
+    router.openPage("dashboard")
+  }))
+}
+
+export default setup

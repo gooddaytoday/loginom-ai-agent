@@ -23,6 +23,11 @@ export async function preflightVariablesColumnUnion(options,ctx,config){
  const {operation,execute,onRecord,now,receiptOptions}=options,request=operation.parameters;
  const graph=await createNodeTargetBrowserAdapter({execute,origin:config.targetOrigin,build:config.targetBuild}).observe(request,ctx.deadline);
  const inputs=resolveVariablesColumnUnionInputs(request,graph),outputs=[];
+ // This node reads its sources from their last run, and the scenario variables are never run.
+ if(inputs.some(i=>graph.nodes.find(n=>n.ref.node_id===i.source.node_id)?.type==='variables.user')){
+  const error=Error('Variables union: «Переменные сценария» cannot be its direct source. Read them with a variables.calculator node (variable_inputs from their output 4) and use the output 0 of that executed node here');
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+ }
  const channelFor=node=>createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:2048,...config,signal:ctx.signal,
   preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node},
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
@@ -58,18 +63,22 @@ export async function preflightVariablesColumnUnion(options,ctx,config){
   if(manual){
    await driver.prepare({keepConsoleOpen:true});
    const snapshot=await channel.observe({condition:'existing source execution for manual type preflight',readProcesses:true,ready:s=>s.node_processes?.verified===true});
-   execution=variablesColumnUnionSourceExecution(snapshot.node_processes,input.source);
+   const ran=snapshot.node_processes.processes.some(p=>p.owner?.verified===true&&p.owner.node_id===input.source.node_id);
    const close=s=>s.ui.elements.filter(e=>['ConsoleForm;btnClose','MF;ConsoleForm;btnClose'].includes(e.tid)&&e.allowed_actions.includes('click'));
-   await channel.perform({condition:'close read-only source history',initialObservation:snapshot,ready:s=>close(s).length===1,identity:()=>input.source,resolve:s=>({verb:'click',ref:close(s)[0].ref})});
-  }else{
-   await driver.prepare();await finishConfiguredGraph(channel,driver,'execute',input.source);execution=await driver.waitCompleted();
+   try{if(ran)execution=variablesColumnUnionSourceExecution(snapshot.node_processes,input.source);}
+   finally{await channel.perform({condition:'close read-only source history',initialObservation:snapshot,ready:s=>close(s).length===1,identity:()=>input.source,resolve:s=>({verb:'click',ref:close(s)[0].ref})});}
+  }
+  // A source that never ran is executed once, as automatic mapping always does.
+  if(!execution){
+   const run=manual?createNodeExecutionProcedure(channel,input.source,{allowDeactivate:true}):driver;
+   await run.prepare();await finishConfiguredGraph(channel,run,'execute',input.source);execution=await run.waitCompleted();
   }
   const read=await channel.readVariablePort({port:input.output,execution});outputs.push(read.output);
  }
  validateVariablesColumnUnionInventory(outputs);
  if(manual){
   const after=await createNodeTargetBrowserAdapter({execute,origin:config.targetOrigin,build:config.targetBuild}).observe(request,ctx.deadline);
-  const domain=g=>({...g,nodes:g.nodes.map(({dom_epoch,...n})=>n)});
+  const domain=({dom_epoch,...g})=>({...g,nodes:g.nodes.map(({dom_epoch,...n})=>n)});
   if(JSON.stringify(domain(graph))!==JSON.stringify(domain(after)))throw Error('Variables union source graph changed during read-only preflight');
   await onRecord({phase:'node_variables_union_preflight',operation_id:operation.id,graph_before:graph,graph_after:after,outputs,settings_changed:false});
   try{validateVariablesColumnUnionFields(request.parameters,outputs);}catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}

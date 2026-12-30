@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {validateVariablesColumnUnionParameters,validateVariablesColumnUnionFields} from '../lib/variables-coluniondatavar-parameters.mjs';
+import {validateVariablesColumnUnionParameters,validateVariablesColumnUnionFields,validateVariablesColumnUnionInventory} from '../lib/variables-coluniondatavar-parameters.mjs';
 import {variablesColumnUnionSourceExecution} from '../lib/variables-coluniondatavar-preflight.mjs';
 import {configureVariablesColumnUnion,readVariablesColumnUnionMapping,readVariablesColumnUnionSourceEditor} from '../lib/variables-column-union-procedure.mjs';
 import {variablesColumnUnionConfigurationReadback} from '../lib/variables-coluniondatavar-readback.mjs';
@@ -123,7 +123,7 @@ test('manual mapping reads complete reciprocal local records, ordered sources an
 });
 test('manual mapping refuses filtered, loading, unsupported and nonreciprocal records',()=>{
  for(const change of [f=>f.stores[0].isLoading=()=>true,f=>f.sources[0].data.ConnectedRecord=null,
-  f=>f.targets[0].data.DataType=2,f=>f.stores[1].getCount=()=>99,
+  f=>f.targets[0].data.DataType=6,f=>f.stores[1].getCount=()=>99,
   f=>f.stores[0].getData=()=>({items:f.sources,getSource:()=>({items:[...f.sources,{}]})})]){
   const f=mappingFixture();change(f);assert.equal(f.read().verified,false);
  }
@@ -144,10 +144,31 @@ test('source editor uses native isXType, binds its active record and selects dup
 });
 test('manual union refuses ambiguous sources, duplicate names, unsupported types and incomplete fields before mutation',()=>{
  for(const change of [p=>p.column_union.fields=[],p=>p.column_union.fields[0].input=2,
-  p=>p.column_union.fields[0].type='datetime',p=>delete p.column_union.fields[0].source,
+  p=>p.column_union.fields[0].type='variant',p=>delete p.column_union.fields[0].source,
   p=>p.column_union.fields[1].name='RIGHT_AMOUNT',p=>p.column_union.fields[0].extra=true,
   p=>p.column_union.fields.push({...p.column_union.fields[0],name:'other'}),
   p=>p.column_union.mapping='automatic']){
   const p=parameters();change(p);assert.throws(()=>validateVariablesColumnUnionParameters(p,'append_variables'));
  }
+});
+
+// D45 live A10: the union refused a datetime source variable (report_date), although the other variable nodes read
+// datetime. A datetime source and manual field follow the civil datetime rule: to milliseconds, no zone; an unverified
+// display (DST ambiguity) or another shape is still refused before any change.
+test('D45 the union admits datetime sources and manual fields as civil datetime to milliseconds',()=>{
+ const date=(value,extra={})=>({name:'report_date',label:'report_date',type:'datetime',cell:{type:'datetime',is_null:false,value,representation:'local_datetime',precision:'millisecond',timezone:'unspecified',...extra}});
+ const inventory=variables=>[{complete:true,count:variables.length,variables},{complete:true,count:1,variables:[{name:'n',label:'n',type:'integer',cell:{type:'integer',is_null:false,value:'2',precision:'exact_integer'}}]}];
+ assert.doesNotThrow(()=>validateVariablesColumnUnionInventory(inventory([date('2026-11-07T23:59:58.123'),{name:'empty',label:'empty',type:'datetime',cell:{type:'datetime',is_null:true,value:null}}])));
+ for(const bad of [date('2026-11-07T23:59:58'),date('2026-11-07 23:59:58.123'),date(1794268798123),
+  {...date(undefined),cell:{type:'datetime',is_null:false,display_text:'2026-11-01T01:30:00.000',representation:'formatted_display',precision:'unverified'}}])
+  assert.throws(()=>validateVariablesColumnUnionInventory(inventory([bad])),/unsafe or unsupported source value/);
+ assert.throws(()=>validateVariablesColumnUnionInventory(inventory([{...date('2026-11-07T23:59:58.123'),type:'variant',cell:{type:'variant',is_null:false,value:'x'}}])),/unsupported source variable type/);
+ const p=parameters();p.column_union.fields[0]={input:0,source:'report_date',name:'report_date',label:'Дата отчёта',type:'datetime'};
+ assert.doesNotThrow(()=>validateVariablesColumnUnionParameters(p,'append_variables'));
+ assert.doesNotThrow(()=>validateVariablesColumnUnionFields({column_union:{fields:[p.column_union.fields[0]]}},[{variables:[{name:'report_date',type:'datetime'}]},{variables:[]}]));
+ assert.throws(()=>validateVariablesColumnUnionFields({column_union:{fields:[{...p.column_union.fields[0],type:'string'}]}},[{variables:[{name:'report_date',type:'datetime'}]},{variables:[]}]),/не меняет тип: datetime → string/);
+ const f=mappingFixture();f.sources[1].data.DataType=2;f.targets[1].data.DataType=2;
+ const read=f.read();assert.equal(read.verified,true);
+ assert.deepEqual(Array.from(read.fields,x=>[x.name,x.type]),[['right_amount','integer'],['left_text','datetime']]);
+ assert.equal(read.sources[1].type,'datetime');
 });

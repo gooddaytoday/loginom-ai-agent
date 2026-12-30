@@ -7,13 +7,15 @@ import { createRequire } from 'node:module';
 import { executableExists, privateDirectory } from './platform.mjs';
 import {createArtifactStore} from './artifacts.mjs';
 import {browserDownloadScript,browserDownloadsPath} from './browser-downloads.mjs';
-import {browserLaunch} from './browser-launch.mjs';
+import {pageSha256Script} from './page-sha256.mjs';
+import {browserLaunch, chromiumFeatureOptions, prepareBrowserProfile} from './browser-launch.mjs';
+import {browserNetworkArguments} from './browser-network.mjs';
 
 const require = createRequire(import.meta.url);
 const packagePath = (name) => require.resolve(`${name}/package.json`);
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'));
 
-export async function createSession(config, { headless = false, managed = null } = {}) {
+export async function createSession(config, { headless = false, managed = null, desktopWindow, windowBounds, network } = {}) {
   const expectedNode = (await readFile(new URL('../.node-version', import.meta.url), 'utf8')).trim();
   if (process.versions.node !== expectedNode) throw new Error(`Dock requires Node.js ${expectedNode}`);
   if (!['darwin', 'linux', 'win32'].includes(process.platform)) throw new Error('Dock supports macOS, Linux and Windows');
@@ -24,10 +26,13 @@ export async function createSession(config, { headless = false, managed = null }
   const directory = managed?.directory ?? join(config.stateDir, 'sessions', id);
   const profile = join(directory, 'browser-profile');
   const artifacts = join(directory, 'artifacts');
+  const downloadsPath = browserDownloadsPath(directory);
   await privateDirectory(config.stateDir);
-  for (const path of [directory, profile, artifacts, browserDownloadsPath(directory)]) {
+  for (const path of [directory, profile, artifacts, downloadsPath]) {
     await mkdir(path, { recursive: true, mode: 0o700 });
   }
+  // Managed MCP receives an already running context whose profile loginBrowser prepared.
+  if (!managed) await prepareBrowserProfile(profile, downloadsPath);
   const browserRoot = managed?.browserRoot ?? join(config.stateDir, 'runtime', 'browsers');
   if (!managed) process.env.PLAYWRIGHT_BROWSERS_PATH = browserRoot;
   const { chromium } = await import('playwright-core');
@@ -59,11 +64,11 @@ export async function createSession(config, { headless = false, managed = null }
     '../../plugins/loginom-dock-hermes/skills/loginom/SKILL.md']);
   const browserConfig = join(directory, 'playwright.json');
   const downloadScript = join(directory, 'browser-downloads.js');
-  await writeFile(downloadScript, browserDownloadScript(config.loginomUrl), { mode: 0o600 });
+  await writeFile(downloadScript, browserDownloadScript(config.loginomUrl) + '\n' + pageSha256Script(config.loginomUrl), { mode: 0o600 });
   // Let visible Loginom use the actual maximized window. A fixed emulated
   // viewport stays small even when the native window is enlarged. Headless
   // checks retain a deterministic size; live geometry guards still apply.
-  const launch = browserLaunch(headless);
+  const launch = browserLaunch(headless, process.platform, process.env, desktopWindow, windowBounds);
   const browserViewport = launch.viewport;
   const browserWindowMode = launch.windowMode;
   // Executor actions own explicit readiness and pre-gesture guards. MCP's
@@ -71,8 +76,8 @@ export async function createSession(config, { headless = false, managed = null }
   const executorMode = ['executor-preview', 'executor-replay'].includes(config.mode);
   await writeFile(browserConfig, JSON.stringify({
     browser: { browserName: 'chromium', userDataDir: profile, initScript: [downloadScript],
-      launchOptions: { executablePath, headless, downloadsPath:browserDownloadsPath(directory), ...(managed ? { chromiumSandbox: true } : {}),
-        args: ['--no-proxy-server', ...launch.args] }, contextOptions: { viewport: browserViewport } },
+      launchOptions: { executablePath, headless, downloadsPath, ...(managed ? { chromiumSandbox: true } : {}),
+        ...await chromiumFeatureOptions([...browserNetworkArguments(network), ...launch.args]) }, contextOptions: { viewport: browserViewport } },
     // Keep the browser catalog independent of page-provided WebMCP tools.
     webmcp: false,
     capabilities: ['core', 'vision'], outputDir: artifacts,

@@ -1,4 +1,3 @@
-import { Product } from "@loginom-ai-agent/product"
 import { logo, wordmarkAccentAnsi } from "../logo"
 
 const reset = "\x1b[0m"
@@ -24,13 +23,20 @@ function wordmark(pad = "") {
   })
 }
 
-export function sessionEpilogue(input: { title: string; sessionID?: string }) {
-  const weak = (text: string) => `${dim}${text.padEnd(10, " ")}${reset}`
+export type SessionEpilogue = { readonly title: string; readonly sessionID?: string }
+
+// Printed after the TUI closes.
+export function epilogue(input: { readonly session?: SessionEpilogue; readonly updatedVersion?: string }) {
+  if (!input.session && !input.updatedVersion) return
+  const row = (label: string, value: string) => `  ${dim}${label.padEnd(10, " ")}${reset}${bold}${value}${reset}`
   return [
     ...wordmark("  "),
     "",
-    `  ${weak("Session")}${bold}${input.title}${reset}`,
-    `  ${weak("Continue")}${bold}${Product.cliExecutable} -s ${input.sessionID}${reset}`,
-    "",
+    ...(input.updatedVersion
+      ? [`  ${dim}Run ${reset}${bold}loginom-ai-agent-cli${reset}${dim} to use ${reset}${bold}${input.updatedVersion}${reset}`, ""]
+      : []),
+    ...(input.session
+      ? [row("Session", input.session.title), row("Continue", `loginom-ai-agent-cli -s ${input.session.sessionID}`), ""]
+      : []),
   ].join("\n")
 }

@@ -9,7 +9,7 @@ export const REFORM_CACHE=Object.freeze({disabled:'Отключено',on_activa
 // A reference names a current configured field, never its non-unique label.
 // Resolve the whole patch against one baseline before any editor is opened.
 export function validateReformChanges(p) {
- need(object(p,['changes','caching'])&&Array.isArray(p.changes)&&p.changes.length<=128,'Bounded reform changes required');
+ need(object(p,['changes','caching'])&&Array.isArray(p.changes)&&p.changes.length<=128,'Bounded reform changes required: parameters.changes with at most 128 entries, changes:[] when no field setting changes');
  need(p.caching===undefined||Object.hasOwn(REFORM_CACHE,p.caching),'Unsupported reform caching');
  const selected=new Set();
  for(const c of p.changes) {

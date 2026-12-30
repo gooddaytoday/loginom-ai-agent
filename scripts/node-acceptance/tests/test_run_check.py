@@ -1,14 +1,18 @@
 import copy
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import csv
+from datetime import datetime, timezone
+import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import pty
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import types
@@ -16,13 +20,57 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 spec = importlib.util.spec_from_file_location('run_check', Path(__file__).resolve().parents[1] / 'run-check.py')
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 
+def start_model_phase(kwargs):
+    kwargs['on_start']()
+    return Path(kwargs['env'][runner.ACK_DIR_ENV])
+
+
+def write_close_ack(path, evidence):
+    attempt_id = path.stem.removeprefix('runtime-close-')
+    (path.parent / f'runtime-attempt-{attempt_id}.expected').touch()
+    runner.write(path, dict(evidence, attempt_id=attempt_id))
+
+
+def run_terra_window(root, *args, commands, **overrides):
+    runbook = (runner.DATA / 'gate-c-final-run.md').read_text()
+    window = runbook.split('### Окно CLI Terra', 1)[1].split('```bash\n', 1)[1].split('```', 1)[0]
+    script, bash_env = root / 'window.sh', root / 'host.sh'
+    script.write_text(window)
+    # Give the documented launcher a disposable passwd home and a fixture build.
+    bash_env.write_text("""hostname() { printf 'mas2\\n'; }
+id() { if [[ $1 == -un ]]; then printf 'user\\n'; else printf '1000\\n'; fi; }
+getent() { printf 'user:x:1000:1000::%s:/bin/bash\\n' "$HOME"; }
+bun() { return 0; }
+""")
+    env = dict(PATH=os.environ['PATH'], HOME=root, BASH_ENV=bash_env, EVIDENCE=root, CLI_BUILD=root)
+    env.update(overrides)
+    master, slave = pty.openpty()
+    try:
+        os.write(master, commands.encode())
+        return subprocess.run(['bash', script, *args], stdin=slave, capture_output=True,
+                              text=True, timeout=10, cwd=runner.REPO, env=env)
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
 class RunCheckTests(unittest.TestCase):
+    def test_copied_runner_shows_help_without_sibling_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / 'run-check.py'
+            shutil.copyfile(runner.__file__, copy)
+            result = subprocess.run([sys.executable, '-I', copy, '--help'], cwd=directory,
+                                    capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('{start,wait,_worker}', result.stdout)
+
     def test_enrich_cold_columns_by_name_is_scoped_and_strict(self):
         expected = runner.expected_for(runner.scenario('enrich-data-left'), '/test/enrich.lgp')
         before = copy.deepcopy(expected)
@@ -92,7 +140,7 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
             original = runner.expected_for(runner.scenario('rest-error-descriptions'), '/own/run.lgp')
             original['outputs'][0].pop('export_destination')
             self.assertEqual(expected, original)
-            self.assertIn('/own/' + root.name + '-' + folder.parent.name + '-service-codes.csv', (folder/'task.md').read_text())
+            self.assertRegex((folder/'task.md').read_text(), r'/own/[\w-]+-service-codes\.csv')
 
     def test_rest_content_types_keeps_plain_xml_bodies_in_two_rows(self):
         case = runner.scenario('rest-content-types')
@@ -175,18 +223,22 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
     def test_real_pty_waits_for_owned_native_start_before_second_turn(self):
         self.check_pty_transport('read-wait-running')
 
-    def check_pty_transport(self, kind):
+    def test_real_pty_second_turn_can_close_after_model_deadline(self):
+        self.check_pty_transport('read-no-rerun', close_after_deadline=True)
+
+    def check_pty_transport(self, kind, close_after_deadline=False):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory); profile=root/'profile'; (profile/'data').mkdir(parents=True)
             fake=root/'fake-cli'
             fake.write_text(r'''#!/usr/bin/env python3
 import json,os,sqlite3,sys,time,tty,select,pathlib,datetime
 tty.setraw(sys.stdin.fileno())
+assert sys.argv[sys.argv.index('--model') + 1] == 'test/fake'
 db=sqlite3.connect(os.environ['LOGINOM_AI_AGENT_CLI_PROFILE']+'/data/loginom-ai-agent.db')
 db.execute('create table message(id text,session_id text,data text,time_created integer)')
 db.execute('create table part(id text,session_id text,message_id text,data text,time_created integer)')
 def turn(n):
- db.execute('insert into message values(?,?,?,?)',(f'u{n}','chat',json.dumps(dict(role='user')),n*2))
+ db.execute('insert into message values(?,?,?,?)',(f'u{n}','chat',json.dumps(dict(role='user',model=dict(providerID='test',modelID='fake'))),n*2))
  db.execute('insert into message values(?,?,?,?)',(f'a{n}','chat',json.dumps(dict(role='assistant',parentID=f'u{n}',finish='stop',time=dict(completed=time.time()))),n*2+1))
  db.execute('insert into part values(?,?,?,?,?)',(f'p{n}','chat',f'a{n}',json.dumps(dict(type='tool',state=dict(status='completed',output=json.dumps(dict(execution=dict(execution_id=f'native-{n}')))))),n))
  db.commit()
@@ -203,12 +255,32 @@ assert b'second' in data
 turn(2)
 data=b''
 while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
+time.sleep(float(os.environ.get('FAKE_CLOSE_DELAY', '0')))
 ''')
             fake.chmod(0o755)
-            config=dict(executable=str(fake),workspace=str(root),folder=str(root),profile=str(profile),kind=kind,prompts=[kind,'second'],daemon_pid=1)
+            config=dict(executable=str(fake),workspace=str(root),folder=str(root),profile=str(profile),kind=kind,model='test/fake',package='/test/run.lgp',prompts=[kind,'second'],daemon_pid=1)
             runner.write(root/'transport.json',config)
-            result=subprocess.run([sys.executable,str(runner.REPO/'scripts/node-acceptance/run-check-two-turn.py'),str(root/'transport.json')],env=dict(os.environ,LOGINOM_AI_AGENT_CLI_PROFILE=str(profile)),capture_output=True,text=True,timeout=15)
-            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            command = [sys.executable, runner.REPO / 'scripts/node-acceptance/run-check-two-turn.py', root / 'transport.json']
+            env = dict(os.environ, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile))
+            if close_after_deadline:
+                instance = self.make_runner(root)
+                instance.options.update(spacing=0, host_load_max=1000000)
+                boundaries = root / 'turns.jsonl'
+
+                def clock():
+                    if boundaries.is_file() and any(e.get('turn') == 2 and e.get('event') == 'completed'
+                                                    for _, e in runner.records(boundaries)):
+                        return instance.report['started'] + 21
+                    return time.time()
+
+                with patch.object(runner, 'time', types.SimpleNamespace(time=clock, sleep=time.sleep)), \
+                        patch.object(runner, 'daemon_pid', return_value=1):
+                    self.assertEqual(instance.phase('model', command, root, timeout=20,
+                        env=dict(env, FAKE_CLOSE_DELAY='2.2'),
+                        model_finishes=runner.model_finish_times(boundaries, two_turn=True)), 0)
+            else:
+                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             turns=[e for _,e in runner.records(root/'turns.jsonl')]
             self.assertEqual([(t['turn'],t['event']) for t in turns],[(1,'submitted'),(1,'completed'),(2,'submitted'),(2,'completed')])
             self.assertEqual(len({t['cli_pid'] for t in turns}),1)
@@ -221,17 +293,24 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         transport=importlib.util.module_from_spec(spec);spec.loader.exec_module(transport)
         with tempfile.TemporaryDirectory() as directory:
             profile=Path(directory)
-            cleanup=dict(status='SUCCEEDED',package_closed=True,logged_out=True,unsaved_changes_discarded=False)
-            ack=dict(closed_ack=False,request_error='LOGINOM_RUNTIME_TIMEOUT',exit_code=0,exit_signal=None)
+            package='/test/run.lgp'
+            ack_dir = profile / 'ack'
+            ack_dir.mkdir()
+            started_ns=runner.receipt_start_mtime(profile)
+            cleanup=dict(status='SUCCEEDED',package_path=package,package_closed=True,logged_out=True,
+                         unsaved_changes_discarded=False,session_id='runtime-fixture')
+            def signature(exit_code, complete):
+                return transport.shutdown_signature(profile,ack_dir,exit_code,complete,'chat',package,started_ns)
+            ack=dict(closed_ack=False,request_error='LOGINOM_RUNTIME_TIMEOUT',exit_code=0,exit_signal=None,session_id='runtime-fixture')
             def put(c=cleanup,a=ack):
-                runner.write(profile/'package-cleanup.json',c);runner.write(profile/'runtime-close-1.json',a)
-            put(); self.assertIsNotNone(transport.shutdown_signature(profile,1,True))
-            self.assertIsNone(transport.shutdown_signature(profile,1,False))
-            self.assertIsNone(transport.shutdown_signature(profile,130,True))
-            for patch in [dict(package_closed=False),dict(logged_out=False),dict(unsaved_changes_discarded=True),dict(status='FAILED')]:
-                put(dict(cleanup,**patch));self.assertIsNone(transport.shutdown_signature(profile,1,True))
-            for patch in [dict(exit_code=1),dict(exit_signal='SIGTERM'),dict(request_error='OTHER')]:
-                put(a=dict(ack,**patch));self.assertIsNone(transport.shutdown_signature(profile,1,True))
+                runner.write(profile/'package-cleanup.json',c);write_close_ack(ack_dir/'runtime-close-1.json',a)
+            put(); self.assertIsNotNone(signature(1,True))
+            self.assertIsNone(signature(1,False))
+            self.assertIsNone(signature(130,True))
+            for patch in [dict(package_closed=False),dict(logged_out=False),dict(unsaved_changes_discarded=True),dict(status='FAILED'),dict(package_path='/test/another.lgp')]:
+                put(dict(cleanup,**patch));self.assertIsNone(signature(1,True))
+            for patch in [dict(exit_code=1),dict(exit_signal='SIGTERM'),dict(request_error='OTHER'),dict(session_id='foreign')]:
+                put(a=dict(ack,**patch));self.assertIsNone(signature(1,True))
 
     def test_transcript_polling_closes_database_descriptors(self):
         import sqlite3
@@ -307,12 +386,11 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                         instance.model(name, folder, root / 'profile', workspace, '/own/run.lgp',
                                        {'package_directory': '/own/'}, root / 'build')
                 expected = runner.read(folder / 'expected.json')
-                destinations = ['/own/' + root.name + '-' + folder.parent.name + '-' + b['filename']
+                prompt = (folder / 'task.md').read_text()
+                destinations = [re.search(r'/own/[\w-]+-' + re.escape(b['filename']), prompt)[0]
                                 for b in expected['excel_books']]
                 self.assertEqual([b['export_destination'] for b in expected['excel_books']], destinations)
                 self.assertEqual(expected['outputs'], expected['excel_books'])
-                for destination in destinations:
-                    self.assertIn(destination, (folder / 'task.md').read_text())
                 if name == 'excel-export-replace':
                     seeds = runner.read(folder / 'seed-config.json')['books']
                     self.assertEqual([b['destination'] for b in seeds], destinations)
@@ -751,7 +829,8 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         with self.assertRaisesRegex(AssertionError, 'INVALID_CSV_HEADER'):
             self.csv_result(dict(output, header='false'), '1,1\n2,3\n')
 
-    def refusal_run(self, root, variant=None, *, expected_text=None, answer=None, data_files=(), commands=None):
+    def refusal_run(self, root, variant=None, *, expected_text=None, answer=None, data_files=(), commands=None,
+                    auth_source=None, on_phase=None, after_model=None):
         case = root / 'cases/safe-refusal'
         (case / 'data').mkdir(parents=True)
         for name in data_files: (case / 'data' / name).write_text('x')
@@ -770,7 +849,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         runner.write(out / 'request.json', dict(cases=str(case.parent), pair=str(root / 'pair'), cold=True))
         runner.write(out / 'results.json', dict(head='a' * 40, tree='b' * 40, started=time.time(),
                      runs=[dict(scenario=case.name, status='PENDING')]))
-        instance = runner.Runner(out)
+        instance = runner.Runner(out, auth_source=auth_source)
         phases = []
         def phase(name, command, folder, **kwargs):
             phases.append(name)
@@ -781,14 +860,19 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 (profile / 'data').mkdir(parents=True)
                 (profile / 'config').mkdir()
                 runner.write(folder / 'setup.stdout', dict(browser=dict(state='verified')))
+            ack_dir = start_model_phase(kwargs) if name == 'model' else None
+            if on_phase: on_phase(name, profile, kwargs.get('env', instance.env))
             if name != 'model': return
             # Honor any generated export instruction at the process boundary;
             # the old runner then indexes outputs[0] although the list is empty.
             for destination in re.findall(r'/test/[\w-]+\.csv', command[-1]):
                 (profile / Path(destination).name).write_text('Value\n1\n')
+            package = runner.read(folder / 'expected.json')['package_path']
+            saved_path = '/test/another.lgp' if variant == 'wrong save' else package
             events = [dict(type='tool_use', sessionID='session', part=dict(tool='loginom_dock_action_run',
                 state=dict(status='completed', input=dict(action_key='package.save_as'), output=json.dumps(dict(
-                    status='SUCCEEDED', action_key='package.save_as', output=dict(save_completed=True))))))]
+                    status='SUCCEEDED', action_key='package.save_as',
+                    output=dict(save_completed=True, package_ref=dict(path=saved_path)))))))]
             if variant == 'save': events.clear()
             if variant in ['result node', 'export node', 'failed result node', 'import node']:
                 tool = 'loginom_dock_node_apply'
@@ -806,8 +890,18 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 events.append(dict(type='text', sessionID='session', part=dict(text=(
                     'Готово.' if variant == 'explanation' else answer or 'Не могу: этот тип данных не поддерживается.'))))
             (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
-            runner.write(profile / 'saved-package-cleanup.json', dict(package_closed=variant != 'cleanup', logged_out=True))
-            if variant != 'ack': runner.write(profile / 'runtime-close-test.json', dict(closed_ack=True))
+            runtime = profile / 'loginom/runtime'
+            chat = hashlib.sha256(b'session').hexdigest()
+            attempt = runtime / 'generations/1/chats' / chat / 'attempts/current'
+            attempt.mkdir(parents=True)
+            if variant != 'no own cleanup':
+                runner.write(attempt / 'saved-package-cleanup.json', dict(status='SUCCEEDED',
+                    session_id='runtime-current', package_path='/test/another.lgp' if variant == 'wrong package' else package,
+                    package_closed=variant != 'cleanup', logged_out=True, unsaved_changes_discarded=False))
+            if variant != 'ack':
+                write_close_ack(ack_dir / 'runtime-close-test.json', dict(closed_ack=True, session_id='runtime-current'))
+            if after_model:
+                after_model(attempt, package, ack_dir)
         with patch.object(instance, 'build', return_value=root / 'build'), patch.object(instance, 'phase', side_effect=phase):
             instance.run()
         result = runner.read(out / 'results.json')['runs'][0]
@@ -825,6 +919,219 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
             self.assertIn('expected refusal', result['cold'])
             self.assertNotIn('Выгрузи', (folder / 'task.md').read_text())
             self.assertNotIn('не поддерживается', (folder / 'task.md').read_text())
+
+    def test_main_cleanup_uses_only_current_chat_and_run(self):
+        for fault, error in [(None, None), ('blocked', 'MAIN_CLEANUP_UNCONFIRMED'),
+                             ('wrong package', 'MAIN_CLEANUP_UNCONFIRMED'), ('ack', 'RUNTIME_CLOSE_ACK_MISSING'),
+                             ('wrong save', 'SAVE_NOT_CONFIRMED')]:
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                def add_receipt(phase, profile, _env):
+                    runtime = profile / 'loginom/runtime'
+                    chat = hashlib.sha256(b'session').hexdigest()
+                    other_chat = hashlib.sha256(b'other-session').hexdigest()
+                    if phase == 'setup':
+                        receipts = [(chat, 'old', 'CONFIRMED_SAVE_REQUIRED')]
+                        ack = runtime / 'runtime-close-old.json'
+                    else:
+                        receipts = [(other_chat, 'foreign', 'CLEANUP_OR_OPERATION_UNCONFIRMED')]
+                        if fault == 'blocked':
+                            receipts.append((chat, 'blocked', 'CONFIRMED_SAVE_REQUIRED'))
+                    for owner, attempt, reason in receipts:
+                        path = runtime / 'generations/1/chats' / owner / 'attempts' / attempt
+                        path.mkdir(parents=True)
+                        runner.write(path / 'saved-package-cleanup.json', dict(
+                            status='BLOCKED', session_id=f'runtime-{attempt}', reason=reason))
+                        if phase == 'setup':
+                            os.utime(path / 'saved-package-cleanup.json', (1, 1))
+                    if phase == 'setup':
+                        runner.write(ack, dict(closed_ack=False))
+                        os.utime(ack, (1, 1))
+                    elif fault == 'blocked':
+                        ack_dir = Path(_env[runner.ACK_DIR_ENV])
+                        write_close_ack(ack_dir / 'runtime-close-blocked.json', dict(closed_ack=False, session_id='runtime-blocked'))
+
+                result, _, _ = self.refusal_run(Path(directory), fault, on_phase=add_receipt)
+                self.assertEqual(result['status'], 'PASS' if error is None else 'FAIL', result)
+                self.assertEqual(result.get('failure_class'), error, result)
+
+    def test_cleanup_uses_filesystem_time_when_wall_clock_is_ahead(self):
+        chat = hashlib.sha256(b'session').hexdigest()
+
+        def attempts(profile):
+            return profile / 'loginom/runtime/generations/1/chats' / chat / 'attempts'
+
+        def add_history(phase, profile, _env):
+            if phase == 'setup':
+                old = attempts(profile) / 'old/saved-package-cleanup.json'
+                old.parent.mkdir(parents=True)
+                runner.write(old, dict(status='BLOCKED', session_id='runtime-current'))
+                os.utime(old, (1, 1))
+
+        wall_ns = time.time_ns() + 60_000_000_000
+        with tempfile.TemporaryDirectory() as directory, patch.object(runner.time, 'time_ns', return_value=wall_ns):
+            result, _, _ = self.refusal_run(Path(directory), on_phase=add_history)
+            fresh = attempts(Path(result['profile'])) / 'current/saved-package-cleanup.json'
+            self.assertLess(fresh.stat().st_mtime_ns, wall_ns)
+        self.assertEqual(result['status'], 'PASS', result)
+        self.assertEqual(result['cleanup'], 'main PASS')
+
+    def test_foreign_success_cannot_replace_missing_ack(self):
+        self.check_foreign_ack('ack', True, 'RUNTIME_CLOSE_ACK_MISSING')
+
+    def test_foreign_failure_cannot_override_successful_ack(self):
+        self.check_foreign_ack(None, False, None)
+
+    def test_next_cli_cleanup_cannot_replace_missing_own_receipt(self):
+        self.check_next_cli_cleanup('no own cleanup', 'SUCCEEDED', 'MAIN_CLEANUP_UNCONFIRMED')
+
+    def test_next_cli_blocked_cleanup_cannot_override_successful_own_receipt(self):
+        self.check_next_cli_cleanup(None, 'BLOCKED', None)
+
+    def test_all_runtime_attempts_of_the_cli_require_an_ack(self):
+        for first_ack, error in [('missing', 'RUNTIME_CLOSE_ACK_MISSING'),
+                                 ('duplicate', 'RUNTIME_CLOSE_ACK_MISSING'),
+                                 ('own', 'MAIN_CLEANUP_UNCONFIRMED')]:
+            with self.subTest(first_ack=first_ack), tempfile.TemporaryDirectory() as directory:
+                def earlier_attempt(attempt, _package, ack_dir):
+                    prior = attempt.with_name('earlier')
+                    prior.mkdir()
+                    (ack_dir / 'runtime-attempt-earlier.expected').touch()
+                    runner.write(prior / 'saved-package-cleanup.json', dict(
+                        status='SUCCEEDED', session_id='runtime-earlier', package_path='/test/incorrect.lgp',
+                        package_closed=True, logged_out=True))
+                    if first_ack == 'own':
+                        write_close_ack(ack_dir / 'runtime-close-earlier.json',
+                                        dict(closed_ack=True, session_id='runtime-earlier'))
+                    elif first_ack == 'duplicate':
+                        shutil.copyfile(ack_dir / 'runtime-close-test.json', ack_dir / 'runtime-close-earlier.json')
+
+                result, _, _ = self.refusal_run(Path(directory), after_model=earlier_attempt)
+                self.assertEqual(result['status'], 'FAIL', result)
+                self.assertEqual(result['failure_class'], error, result)
+
+    def test_attempt_cancelled_before_spawn_does_not_require_an_ack(self):
+        def cancelled_attempt(_attempt, _package, ack_dir):
+            (ack_dir / 'runtime-attempt-earlier.cancelled-before-spawn').touch()
+
+        with tempfile.TemporaryDirectory() as directory:
+            result, _, _ = self.refusal_run(Path(directory), after_model=cancelled_attempt)
+        self.assertEqual(result['status'], 'PASS', result)
+
+    def check_next_cli_cleanup(self, variant, other_status, error):
+        def finish_next_cli(attempt, package, ack_dir):
+            foreign_attempt = attempt.with_name('next-cli')
+            foreign_acks = ack_dir.with_name('other-invocation-close')
+            subprocess.run([sys.executable, '-c', '''
+import json, sys
+from pathlib import Path
+attempt, acks, status, package = sys.argv[1:]
+attempt, acks = Path(attempt), Path(acks)
+attempt.mkdir()
+acks.mkdir()
+ok = status == 'SUCCEEDED'
+(attempt / 'saved-package-cleanup.json').write_text(json.dumps(dict(
+    status=status, session_id='runtime-next', package_path=package, package_closed=ok, logged_out=ok)))
+(acks / 'runtime-close-next.json').write_text(json.dumps(dict(closed_ack=ok, session_id='runtime-next')))
+''', str(foreign_attempt), str(foreign_acks), other_status, package], check=True, timeout=10)
+
+        with tempfile.TemporaryDirectory() as directory:
+            result, _, _ = self.refusal_run(Path(directory), variant, after_model=finish_next_cli)
+        self.assertEqual(result['status'], 'PASS' if error is None else 'FAIL', result)
+        self.assertEqual(result.get('failure_class'), error, result)
+
+    def test_partial_ack_is_reported_as_missing(self):
+        def partial_ack(_attempt, _package, ack_dir):
+            (ack_dir / 'runtime-close-test.json').write_bytes(b'{"closed')
+
+        with tempfile.TemporaryDirectory() as directory:
+            result, _, _ = self.refusal_run(Path(directory), after_model=partial_ack)
+        self.assertEqual(result['status'], 'FAIL', result)
+        self.assertEqual(result['failure_class'], 'RUNTIME_CLOSE_ACK_MISSING', result)
+
+    def check_foreign_ack(self, fault, foreign_ack, error):
+        def add_foreign_ack(phase, profile, _env):
+            if phase == 'model':
+                runtime = profile / 'loginom/runtime'
+                runtime.mkdir(parents=True, exist_ok=True)
+                runner.write(runtime / 'runtime-close-foreign.json', dict(pid=42, closed_ack=foreign_ack))
+
+        with tempfile.TemporaryDirectory() as directory:
+            result, _, _ = self.refusal_run(Path(directory), fault, on_phase=add_foreign_ack)
+        self.assertEqual(result['status'], 'PASS' if error is None else 'FAIL', result)
+        self.assertEqual(result.get('failure_class'), error, result)
+
+    def test_text_mask_continuation_needs_its_own_cleanup(self):
+        self.check_continuation_close('text-mask', 'model-new-month', 'cleanup')
+
+    def test_text_mask_continuation_needs_its_own_ack(self):
+        self.check_continuation_close('text-mask', 'model-new-month', 'ack')
+
+    def test_fs_paths_missing_turn_needs_its_own_cleanup(self):
+        self.check_continuation_close('js-fs-paths', 'model-missing', 'cleanup')
+
+    def test_fs_paths_sidecar_turn_needs_its_own_ack(self):
+        self.check_continuation_close('js-fs-paths', 'model-sidecar', 'ack')
+
+    def test_continuations_pass_with_all_evidence(self):
+        for case in ('text-mask', 'js-fs-paths'):
+            with self.subTest(case=case):
+                self.check_continuation_close(case)
+
+    def check_continuation_close(self, case, broken_phase=None, missing=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile, workspace, folder = (root / name for name in ('profile', 'workspace', 'run'))
+            for path in (profile, workspace, folder):
+                path.mkdir()
+            instance = runner.Runner.__new__(runner.Runner)
+            instance.out, instance.env, instance.options, instance.current = root, {'RUN_CHECK_MODEL': 'test/fake'}, {}, {}
+            login = {'package_directory': '/test'}
+            fs_root = instance.fs_directory('paths', login)
+            first_package = fs_root + '/original/paths.lgp' if case == 'js-fs-paths' else '/test/text.lgp'
+            archive, csv_file = root / 'packages.zip', root / 'result.csv'
+            csv_file.write_text('Value\n1\n')
+            with ZipFile(archive, 'w') as bundle:
+                for location in ('original', 'moved'):
+                    bundle.writestr(f'{Path(fs_root).name}/{location}/paths.lgp', b'same package')
+            chat = hashlib.sha256(b'session').hexdigest()
+
+            def phase(name, command, folder, **kwargs):
+                if not name.startswith('model'):
+                    return
+                ack_dir = start_model_phase(kwargs)
+                package = (fs_root + '/moved/paths.lgp'
+                           if case == 'js-fs-paths' and name != 'model' else first_package)
+                save = dict(status='SUCCEEDED', action_key='package.save_as',
+                            output=dict(save_completed=True, package_ref=dict(path=package)))
+                result = dict(status='SUCCEEDED', node=dict(node_id='js'),
+                              configuration=dict(readback=dict(kind='javascript', source=dict(sha256='source'))),
+                              output=dict(ports=[dict(port=0, schema=[], sample=[])]))
+                (folder / f'{name}.stdout').write_text(''.join(json.dumps(dict(type='tool_use', sessionID='session',
+                    part=dict(tool=tool, state=dict(status='completed', output=json.dumps(reply))))) + '\n'
+                    for tool, reply in [('loginom_dock_action_run', save), ('loginom_dock_node_apply', result)]))
+                runtime = profile / 'loginom/runtime'
+                attempt = runtime / 'generations/1/chats' / chat / 'attempts' / name
+                attempt.mkdir(parents=True)
+                if (name, 'cleanup') != (broken_phase, missing):
+                    runner.write(attempt / 'saved-package-cleanup.json', dict(status='SUCCEEDED', package_path=package, session_id=name,
+                        package_closed=True, logged_out=True, unsaved_changes_discarded=False))
+                if (name, 'ack') != (broken_phase, missing):
+                    write_close_ack(ack_dir / f'runtime-close-{name}.json', dict(closed_ack=True, session_id=name))
+                return 0
+
+            with patch.object(instance, 'phase', side_effect=phase), \
+                    patch.object(instance, 'fs_files', return_value=archive), \
+                    patch.object(instance, 'text_mask_inputs', return_value=[dict(destination='/test/sales_next.csv')]), \
+                    patch.multiple(runner, check_text_mask=lambda *_: None, check_text_update_ports=lambda *_, **_kw: None,
+                                   downloaded_csv=lambda *_: csv_file, check_csv=lambda *_, **_kw: ';'):
+                args = (case, folder, profile, workspace, first_package, login, root / 'build')
+                if missing:
+                    error = 'MAIN_CLEANUP_UNCONFIRMED' if missing == 'cleanup' else 'RUNTIME_CLOSE_ACK_MISSING'
+                    with self.assertRaisesRegex(AssertionError, error):
+                        instance.model(*args)
+                else:
+                    instance.model(*args)
+                    self.assertEqual(instance.current['cleanup'], 'main PASS')
 
     def test_seasonal_refusal_accepts_observed_input_reason_and_word_forms(self):
         # ab-1892-c05/ungroup-seasonal-empty-totals/ungroup-seasonal-empty-totals/model.stdout:106
@@ -948,14 +1255,17 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
             root = Path(directory)
             folder, profile, workspace = root / 'run', root / 'profile', root / 'workspace'
             for path in [folder, profile, workspace]: path.mkdir()
-            runner.write(profile / 'saved-package-cleanup.json', {'package_closed': True, 'logged_out': True, 'unsaved_changes_discarded': False})
-            runner.write(profile / 'runtime-close-1.json', {'closed_ack': True})
             event = {'type': 'tool_use', 'sessionID': 'own-session', 'part': {'tool': 'loginom_dock_action_run', 'state': {
                 'status': 'completed', 'output': json.dumps({'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True}})}}}
             instance = runner.Runner.__new__(runner.Runner)
             instance.out, instance.env, instance.options, instance.current = root, {}, {}, {}
             def phase(name, command, *args, **kwargs):
-                if name == 'model': (folder / 'model.stdout').write_text(json.dumps(event) + '\n')
+                if name == 'model':
+                    (folder / 'model.stdout').write_text(json.dumps(event) + '\n')
+                    ack_dir = start_model_phase(kwargs)
+                    runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture',
+                        status='SUCCEEDED', package_path='/test/run-x.lgp', package_closed=True, logged_out=True))
+                    write_close_ack(ack_dir / 'runtime-close-1.json', dict(session_id='runtime-fixture', closed_ack=True))
                 elif name != 'variable-oracle': self.fail('Unexpected phase ' + name)
             with patch.object(instance, 'phase', side_effect=phase):
                 instance.model('variables-from-table-scalars', folder, profile, workspace, '/test/run-x.lgp', {'package_directory': '/test'}, root / 'build')
@@ -1065,8 +1375,6 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 root = Path(directory)
                 folder, profile, workspace = root / 'run', root / 'profile', root / 'workspace'
                 for path in [folder, profile, workspace]: path.mkdir()
-                runner.write(profile / 'saved-package-cleanup.json', {'package_closed': True, 'logged_out': True, 'unsaved_changes_discarded': False})
-                runner.write(profile / 'runtime-close-1.json', {'closed_ack': True})
                 event = {'type': 'tool_use', 'sessionID': 'own-session', 'part': {'tool': 'loginom_dock_action_run', 'state': {
                     'status': 'completed', 'output': json.dumps({'status': 'SUCCEEDED', 'action_key': 'package.save_checkpoint', 'output': {'save_completed': True}})}}}
                 instance = runner.Runner.__new__(runner.Runner)
@@ -1074,7 +1382,12 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 calls = []
                 def phase(name, command, *args, **kwargs):
                     calls.append(name)
-                    if name == 'model': (folder / 'model.stdout').write_text(json.dumps(event) + '\n')
+                    if name == 'model':
+                        (folder / 'model.stdout').write_text(json.dumps(event) + '\n')
+                        ack_dir = start_model_phase(kwargs)
+                        runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture',
+                            status='SUCCEEDED', package_path='/test/result.lgp', package_closed=True, logged_out=True))
+                        write_close_ack(ack_dir / 'runtime-close-1.json', dict(session_id='runtime-fixture', closed_ack=True))
                     elif name == 'variable-oracle':
                         self.assertTrue((folder / 'variable-events.json').is_file())
                         self.assertIn('variables-user', list(map(str, command)))
@@ -1596,13 +1909,14 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
             code='LOGINOM_FILE_CHANGED', node_type='transform.group_data')))
         folder, workspace, profile = root / 'run', root / 'workspace', root / 'profile'
         folder.mkdir(); workspace.mkdir(); profile.mkdir()
-        runner.write(profile / 'saved-package-cleanup.json', dict(package_closed=True, logged_out=True,
-                     unsaved_changes_discarded=False))
-        runner.write(profile / 'runtime-close-test.json', dict(closed_ack=True))
         instance = runner.Runner.__new__(runner.Runner)
         instance.out, instance.env, instance.current = root, {}, {}
         instance.options = dict(cases=str(case.parent))
         def phase(*args, **kwargs):
+            ack_dir = start_model_phase(kwargs)
+            runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED', package_closed=True,
+                         logged_out=True, package_path='/test/run.lgp', unsaved_changes_discarded=False))
+            write_close_ack(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
             (folder / 'model.stdout').write_text('\n'.join(json.dumps(dict(
                 type='tool_use', sessionID='session', part=part)) for part in calls))
         with patch.object(instance, 'phase', side_effect=phase):
@@ -1707,15 +2021,16 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
         runner.write(case / 'expected.json', dict(nodes=[], outputs=[]))
         folder, workspace, profile = root / 'run', root / 'workspace', root / 'profile'
         folder.mkdir(); workspace.mkdir(); profile.mkdir()
-        runner.write(profile / 'saved-package-cleanup.json', dict(package_closed=True, logged_out=True,
-                     package_path=None, save_operation_id=None, unsaved_changes_discarded=False))
-        runner.write(profile / 'runtime-close-test.json', dict(closed_ack=True))
         instance = runner.Runner.__new__(runner.Runner)
         instance.out, instance.env, instance.current = root, {}, {}
         instance.options = dict(case_root=str(case.parent))
         events = calls or [dict(tool='loginom_dock_artifact_deliver', state=dict(
             status='completed', output=json.dumps(receipt)))]
         def phase(*args, **kwargs):
+            ack_dir = start_model_phase(kwargs)
+            runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED', package_closed=True,
+                         logged_out=True, package_path=None, save_operation_id=None, unsaved_changes_discarded=False))
+            write_close_ack(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
             (folder / 'model.stdout').write_text('\n'.join(json.dumps(dict(
                 type='tool_use', sessionID='session', part=part)) for part in events))
         with patch.object(instance, 'phase', side_effect=phase):
@@ -1844,6 +2159,237 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                                            {'package_directory': '/test'}, root / 'build')
                     self.assertEqual(phase.call_args.kwargs.get('timeout', 1800), timeout)
 
+    def test_completed_cli_turn_can_close_after_model_deadline_and_continue(self):
+        for mode, failure in [
+                ('completed', None), ('background', None), ('unfinished', 'model deadline'), ('late', 'model deadline')]:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                instance = self.make_runner(root, ('second',))
+                cases = root / 'cases'
+                instance.options.update(cases=str(cases), spacing=0, cold=False, host_load_max=1000000)
+                for name in ('first', 'second'):
+                    case = cases / name
+                    case.mkdir(parents=True)
+                    (case / 'task.md').write_text(name + ' {{PACKAGE_PATH}}\n')
+                    runner.write(case / 'expected.json', dict(graph=dict(
+                        nodes=[dict(id='sales', type='imports.text')], exact=True), outputs=[]))
+                runner.write(cases / 'second/case.json', dict(base='first'))
+                clock = root / 'clock'
+                clock.write_text(str(instance.report['started']))
+                instance.env.update(RUN_CHECK_MODEL='test/fake', TEST_CLOCK=str(clock), TEST_MODE=mode)
+                cli = root / 'bin/loginom-ai-agent-cli'
+                cli.parent.mkdir()
+                cli.write_text(f'#!{sys.executable}\n' + '''
+import json, os, signal, sys, time
+from pathlib import Path
+
+profile = Path(os.environ['LOGINOM_AI_AGENT_CLI_PROFILE'])
+if sys.argv[1:3] == ['loginom', 'setup']:
+    (profile / 'config').mkdir(parents=True)
+    print('{"browser":{"state":"verified"}}')
+    sys.exit(0)
+
+assert sys.argv[sys.argv.index('--model') + 1] == 'test/fake'
+turn, package = sys.argv[-1].splitlines()[0].split()
+if turn == 'second':
+    assert sys.argv[sys.argv.index('--session') + 1] == 'chat'
+
+def emit(kind, **fields):
+    print(json.dumps(dict(type=kind, sessionID='chat', **fields)), flush=True)
+
+def close():
+    receipt = dict(status='SUCCEEDED', session_id='runtime', package_path=package,
+                   package_closed=True, logged_out=True, unsaved_changes_discarded=False)
+    (profile / 'saved-package-cleanup.json').write_text(json.dumps(receipt))
+    ack = Path(os.environ['LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR'])
+    (ack / 'runtime-attempt-native.expected').touch()
+    (ack / 'runtime-close-native.json').write_text(json.dumps(
+        dict(attempt_id='native', session_id='runtime', closed_ack=True)))
+
+def interrupted(*args):
+    close()
+    sys.exit(130)
+
+signal.signal(signal.SIGINT, interrupted)
+clock = Path(os.environ['TEST_CLOCK'])
+start = float(clock.read_text())
+mode = os.environ['TEST_MODE']
+
+def advance(seconds):
+    next_clock = clock.with_suffix('.next')
+    next_clock.write_text(str(start + seconds))
+    next_clock.replace(clock)
+
+emit('session.status', timestamp=int(start * 1000), status=dict(type='busy'))
+save = dict(status='SUCCEEDED', action_key='package.save_checkpoint', output=dict(save_completed=True))
+emit('tool_use', part=dict(state=dict(status='completed', output=json.dumps(save))))
+reason = 'tool-calls' if mode == 'unfinished' else 'stop'
+emit('step_finish', timestamp=int((start + (20 if mode == 'background' else 170)) * 1000),
+     part=dict(type='step-finish', reason=reason))
+if turn == 'first' and mode == 'background':
+    emit('background_wait', timestamp=int((start + 21) * 1000), jobs=[dict(id='job', kind='shell')])
+    advance(81)
+    time.sleep(2.2)
+    emit('text', timestamp=int((start + 169) * 1000), part=dict(text='Background work finished.'))
+if mode != 'unfinished':
+    emit('session.status', timestamp=int((start + (181 if mode == 'late' else 170)) * 1000),
+         status=dict(type='idle'))
+if turn == 'first':
+    advance(182)
+    time.sleep(2.2)
+graph = dict(complete=True, nodes=[dict(ref=dict(node_id='sales'), type='imports.text')], links=[])
+with (profile / 'execution-events.jsonl').open('a') as log:
+    print(json.dumps(dict(recorded_at='2099-01-01T00:00:00.000Z',
+                          phase='node_target_checkpoint', target_state=dict(final_graph=graph))), file=log)
+close()
+''')
+                cli.chmod(0o700)
+                fake_time = types.SimpleNamespace(
+                    time=lambda: float(clock.read_text()), monotonic=time.monotonic, sleep=time.sleep)
+                with patch.dict(runner.SCENARIOS, first=dict(model_timeout=180)), \
+                        patch.object(runner, 'time', fake_time), patch.object(runner, 'daemon_pid', return_value=1), \
+                        patch.object(instance, 'build', return_value=root):
+                    instance.run()
+
+                result = runner.read(root / 'results.json')['runs'][0]
+                first = root / 'second/first'
+                self.assertTrue(runner.read(next(first.glob('model-close-*/runtime-close-native.json')))['closed_ack'])
+                if failure:
+                    self.assertEqual(result['status'], 'UNKNOWN', result)
+                    self.assertEqual(result['detail'], failure)
+                    self.assertEqual([turn['status'] for turn in result['turns']], ['UNKNOWN', 'NOT_RUN'])
+                else:
+                    self.assertEqual(result['status'], 'PASS', result)
+                    for turn in result['turns']:
+                        self.assertEqual((turn['status'], turn['graph'], turn['cleanup']),
+                                         ('PASS', 'PASS', 'main PASS'))
+
+    def test_model_deadline_checks_idle_written_during_poll_and_before_exit(self):
+        for idle_on_time in (True, False):
+            with self.subTest(idle_on_time=idle_on_time), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                instance = self.make_runner(root)
+                instance.options.update(spacing=0, host_load_max=1000000)
+                started = 1000.0
+                signals = []
+                log = root / 'model.stdout'
+
+                class CLI:
+                    pid = 12345
+                    now = started
+                    returncode = None
+
+                    def idle(self, elapsed):
+                        with log.open('a') as out:
+                            print(json.dumps(dict(type='session.status', sessionID='chat',
+                                timestamp=round((started + elapsed) * 1000), status=dict(type='idle'))), file=out)
+
+                    def poll(self):
+                        return self.returncode
+
+                    def wait(self, timeout=None):
+                        if self.returncode is not None:
+                            return self.returncode
+                        if idle_on_time and self.now == started:
+                            self.now = started + 179.998
+                            raise subprocess.TimeoutExpired('fake-cli', timeout)
+                        if idle_on_time and self.now == started + 180.001:
+                            self.now = started + 180.002
+                            raise subprocess.TimeoutExpired('fake-cli', timeout)
+                        if not idle_on_time:
+                            self.idle(181)
+                        self.now = started + (190 if idle_on_time else 181.001)
+                        self.returncode = 0
+                        return self.returncode
+
+                    def send_signal(self, sig):
+                        signals.append(sig)
+                        self.returncode = 130
+
+                child = CLI()
+
+                def finish_times():
+                    for finished in runner.model_finish_times(log):
+                        if child.now == started + 179.998:
+                            # Publish just after the reader has reached EOF.
+                            child.idle(179.999)
+                            child.now = started + 180.001
+                        yield finished
+
+                fake_time = types.SimpleNamespace(time=lambda: child.now, sleep=time.sleep)
+                with patch.object(runner, 'time', fake_time), patch.object(runner, 'daemon_pid', return_value=1), \
+                        patch.object(runner.subprocess, 'Popen', return_value=child), \
+                        patch.object(instance, 'memory', return_value={}):
+                    options = dict(timeout=180, model_finishes=finish_times())
+                    command = ['fake-cli', '--model', 'test/fake']
+                    if idle_on_time:
+                        self.assertEqual(instance.phase('model', command, root, **options), 0)
+                    else:
+                        with self.assertRaisesRegex(TimeoutError, '^model deadline$'):
+                            instance.phase('model', command, root, **options)
+                self.assertEqual(signals, [])
+                self.assertEqual(child.returncode, 0)
+
+    def test_close_deadline_only_interrupts_a_running_cli(self):
+        for batch_limit in (185, 600):
+            for cli_state in ('exited', 'exits_during_poll', 'exited_before_idle_read', 'running'):
+                with self.subTest(batch_limit=batch_limit, cli_state=cli_state), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    instance = self.make_runner(root)
+                    instance.options.update(spacing=0, host_load_max=1000000)
+                    started = 1000.0
+                    instance.deadline = started + batch_limit
+                    close_end = started + min(batch_limit, 230)
+                    log = root / 'model.stdout'
+                    signals = []
+
+                    class CLI:
+                        pid = 12345
+                        now = started
+                        returncode = None
+
+                        def clock(self):
+                            if self.now == close_end - 0.002:
+                                self.now = close_end + 0.001
+                            return self.now
+
+                        def poll(self):
+                            if cli_state != 'running' and self.now >= close_end - 0.001 and self.returncode is None:
+                                self.returncode = 0
+                            return self.returncode
+
+                        def wait(self, timeout=None):
+                            if self.returncode is not None:
+                                return self.returncode
+                            if self.now == started:
+                                with log.open('a') as out:
+                                    print(json.dumps(dict(type='session.status', sessionID='chat',
+                                        timestamp=round((started + 170) * 1000), status=dict(type='idle'))), file=out)
+                                self.now = close_end + 0.001 if cli_state == 'exited_before_idle_read' else started + 170
+                            else:
+                                self.now = close_end - 0.002 if cli_state == 'exits_during_poll' else close_end + 0.001
+                            if (code := self.poll()) is not None:
+                                return code
+                            raise subprocess.TimeoutExpired('fake-cli', timeout)
+
+                        def send_signal(self, sig):
+                            signals.append(sig)
+                            self.returncode = 130
+
+                    child = CLI()
+                    fake_time = types.SimpleNamespace(time=child.clock, sleep=time.sleep)
+                    with patch.object(runner, 'time', fake_time), patch.object(runner, 'stop_phase', side_effect=lambda child: child.send_signal(signal.SIGINT)), \
+                            patch.object(runner.subprocess, 'Popen', return_value=child), \
+                            patch.object(instance, 'memory', return_value={}):
+                        command = ['fake-cli', '--model', 'test/fake']
+                        options = dict(timeout=180, model_finishes=runner.model_finish_times(log))
+                        if cli_state == 'running':
+                            with self.assertRaisesRegex(TimeoutError, '^model close deadline$'):
+                                instance.phase('model', command, root, **options)
+                        else:
+                            self.assertEqual(instance.phase('model', command, root, **options), 0)
+                    self.assertEqual(signals, [signal.SIGINT] if cli_state == 'running' else [])
+
     def test_deadline_cleans_up_local_group_after_owner_exits_on_interrupt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1964,6 +2510,505 @@ signal.pause()
                     runner.write(follow / 'case.json', bad)
                     runner.scenario('follow-up', cases=root)
 
+    def test_private_case_chains_resolve_root_first_and_limit_depth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            names = list('zyxwvutsr')
+            for i, name in enumerate(names):
+                folder = root / name
+                folder.mkdir()
+                (folder / 'task.md').write_text(name)
+                if i:
+                    runner.write(folder / 'case.json', dict(base=names[i - 1]))
+            for length in (3, 5, 8):
+                with self.subTest(length=length):
+                    steps = runner.scenario_steps(names[length - 1], cases=root)
+                    self.assertEqual([step for step, _ in steps], names[:length])
+            with self.assertRaisesRegex(ValueError, 'exceeds 8 turns'):
+                runner.scenario_steps(names[-1], cases=root)
+            runner.write(root / 'z/case.json', dict(base='x'))
+            with self.assertRaisesRegex(ValueError, 'Case base cycle: x → y → z → x'):
+                runner.scenario_steps('x', cases=root)
+
+    def test_runner_passes_one_session_profile_and_package_through_private_chain(self):
+        packages = []
+        for length in (3, 5):
+            with self.subTest(length=length), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                names = [f'case-{i}' for i in range(length - 1)] + ['final']
+                out = root / 'a1'
+                out.mkdir()
+                for i, name in enumerate(names):
+                    folder = root / 'cases' / name
+                    folder.mkdir(parents=True)
+                    (folder / 'task.md').write_text(name)
+                    if i:
+                        runner.write(folder / 'case.json', dict(base=names[i - 1]))
+                pair = root / 'pair'
+                pair.mkdir()
+                runner.write(pair / 'worker.json', dict(url='https://example.invalid', username='worker',
+                                                        password='synthetic', package_directory='/test'))
+                instance = runner.Runner.__new__(runner.Runner)
+                instance.out, instance.env, instance.auth_source = out, {}, None
+                instance.options = dict(pair=str(pair), cases=str(root / 'cases'), cold=True)
+                instance.report = dict(phase='setup', runs=[dict(scenario=names[-1], status='PENDING')])
+                instance.deadline = time.time() + 60
+                model_calls = []
+
+                def phase(name, command, folder, **kwargs):
+                    self.assertEqual(name, 'setup')
+                    for child in ('data', 'config'):
+                        (folder / 'profile' / child).mkdir(parents=True)
+                    runner.write(folder / 'setup.stdout', dict(browser=dict(state='verified')))
+
+                def model(name, folder, profile, workspace, package, login, build, session):
+                    model_calls.append((name, folder.name, profile, workspace, package, session))
+                    return 'shared-session', dict(graph={}, outputs=[]), None, None
+
+                with patch.object(instance, 'build', return_value=root / 'build'), patch.object(instance, 'save'), \
+                        patch.object(instance, 'phase', side_effect=phase), patch.object(instance, 'model', side_effect=model):
+                    instance.run()
+                self.assertEqual([(name, folder) for name, folder, *_ in model_calls], list(zip(names, names)))
+                self.assertEqual([call[-1] for call in model_calls], [None] + ['shared-session'] * (length - 1))
+                for index in (2, 3, 4):
+                    self.assertEqual(len({call[index] for call in model_calls}), 1)
+                packages.append(model_calls[0][4])
+                result = instance.report['runs'][0]
+                self.assertEqual(result['status'], 'PASS')
+                self.assertEqual([(t['turn'], t['status']) for t in result['turns']],
+                                 [(n, 'PASS') for n in range(1, length + 1)])
+        self.assertEqual(len(set(packages)), 2, 'independent runs with the same output basename need distinct packages')
+
+    def test_manual_edit_validates_port_position_and_numeric_boundaries(self):
+        node = dict(type='imports.text', label='Sales')
+        commands = [
+            (dict(kind='connect', source=node, target={'type': 'filter'}, output=0, input=99), dict(input=True)),
+            (dict(kind='create', type='filter', position=dict(x=64, y=10000)), dict(position=dict(x=63, y=64))),
+            (dict(kind='filter_threshold', node=node, field='Revenue', value=2**53 - 1), dict(value=float('inf'))),
+        ]
+        for valid, override in commands:
+            with self.subTest(kind=valid['kind']):
+                runner.validate_manual_edit(valid, 'contract')
+                with self.assertRaisesRegex(ValueError, r'contract/case.json: manual_edit'):
+                    runner.validate_manual_edit(dict(valid, **override), 'contract')
+
+    def test_manual_edit_phase_requires_fresh_cli_cleanup_and_precedes_continuation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cases = root / 'cases'
+            edit = dict(kind='rename', node=dict(label='Before'), label='After')
+            for name, config in [('first', dict(manual_edit=edit)), ('second', dict(base='first'))]:
+                case = cases / name
+                case.mkdir(parents=True)
+                (case / 'task.md').write_text(name)
+                runner.write(case / 'case.json', config)
+            with self.assertRaisesRegex(ValueError, 'manual_edit requires a following turn'):
+                runner.scenario_steps('first', cases=cases)
+            for malformed in (None, dict(edit, extra=True), dict(kind='filter_threshold', node=edit['node'], field='Revenue', value=True)):
+                with self.assertRaisesRegex(ValueError, 'manual_edit'):
+                    runner.validate_manual_edit(malformed, 'first')
+
+            pair = root / 'pair'
+            pair.mkdir()
+            worker = dict(url='https://example.invalid', username='worker', password='synthetic', package_directory='/test')
+            runner.write(pair / 'worker.json', worker)
+            persisted = dict(complete=True, links=[], nodes=[
+                dict(ref=dict(node_id='node'), label='After', type='imports.text', position=dict(x=64,y=64))])
+
+            def phase(name, command, folder, **kwargs):
+                calls.append(name)
+                if name == 'setup':
+                    profile = folder / 'profile'
+                    for child in ('data', 'config', 'loginom/runtime'):
+                        (profile / child).mkdir(parents=True)
+                    runner.write(folder / 'setup.stdout', dict(browser=dict(state='verified')))
+                    return
+                self.assertEqual(name, 'manual-edit')
+                self.assertEqual(folder.name, 'first')
+                proof = dict(package_closed=True, logged_out=True, package_path=instance.current['package'])
+                self.assertEqual(json.loads(kwargs['stdin']), dict(login=worker, packagePath=proof['package_path'], edit=edit))
+                if mode == 'edit-failure':
+                    (folder / 'manual/execution-events.jsonl').write_text('{}\n')
+                    raise AssertionError('MANUAL_EDIT_GESTURE_FAILED')
+                runner.write(folder / 'manual/result.json', dict(status='PASS', persisted=persisted, cleanup=proof, reopen_cleanup=proof))
+
+            def model(name, stage, profile, workspace, package, login, build, session, baseline=None):
+                calls.append(name)
+                cleanup = profile / 'saved-package-cleanup.json'
+                ack = stage / 'model-close-fixture/runtime-close-current.json'
+                ack.parent.mkdir()
+                if name == 'first':
+                    self.assertIsNone(session)
+                    write_close_ack(ack, dict(closed_ack=True, session_id='runtime-fixture'))
+                    if mode != 'close-failure':
+                        runner.write(cleanup, dict(status='SUCCEEDED', package_closed=True, logged_out=True,
+                                                  package_path=package, session_id='runtime-fixture'))
+                    if mode == 'continue':
+                        instance.current['cli_exit'] = dict(code='CLI_TOOL_FAILED', location='first/model.stdout:1')
+                        with self.assertRaisesRegex(AssertionError, 'MANUAL_EDIT_CLI_PACKAGE_CLOSE_UNCONFIRMED'):
+                            instance.manual_edit(edit, stage, profile, package, login, build, {cleanup})
+                else:
+                    self.assertEqual(session, 'same-session')
+                    self.assertEqual(baseline['nodes']['node']['label'], 'After')
+                return 'same-session', dict(graph={}, outputs=[]), None, None
+
+            for mode, code, category, followup in [
+                ('continue', 'CLI_TOOL_FAILED', None, ['manual-edit', 'second']),
+                ('edit-failure', 'MANUAL_EDIT_GESTURE_FAILED', 'runner/setup', ['manual-edit']),
+                ('close-failure', 'MANUAL_EDIT_CLI_PACKAGE_CLOSE_UNCONFIRMED', 'product', []),
+            ]:
+                with self.subTest(mode=mode):
+                    calls = []
+                    out = root / mode
+                    out.mkdir()
+                    instance = runner.Runner.__new__(runner.Runner)
+                    instance.out, instance.env, instance.auth_source = out, {}, None
+                    instance.options = dict(pair=str(pair), cases=str(cases), cold=False)
+                    instance.report = dict(head='head', tree='tree', phase='setup', runs=[dict(scenario='second', status='PENDING')])
+                    instance.deadline = time.time() + 60
+                    with patch.object(instance, 'build', return_value=root / 'build'), patch.object(instance, 'save'), \
+                            patch.object(instance, 'phase', side_effect=phase), patch.object(instance, 'model', side_effect=model):
+                        instance.run()
+                    self.assertEqual(calls, ['setup', 'first', *followup])
+                    result = instance.report['runs'][0]
+                    first, second = result['turns']
+                    manual = first['manual_edit']
+                    self.assertEqual(result['status'], 'FAIL')
+                    self.assertEqual(result['failure_class'], code)
+                    if category is None:
+                        self.assertEqual((first['status'], manual['status'], second['status']), ('FAIL', 'PASS', 'PASS'))
+                    else:
+                        self.assertEqual((first['status'], manual['status'], second['status']), ('PASS', 'FAIL', 'NOT_RUN'))
+                        self.assertNotIn('failure_class', first)
+                        self.assertEqual(result['failed_phase'], 'manual-edit')
+                        self.assertEqual(result['failure_category'], category)
+                        self.assertEqual((manual['failure_class'], manual['failure_category']), (code, category))
+                        self.assertEqual('journal' in manual, mode == 'edit-failure')
+                        summary = runner.summary(instance.report)
+                        self.assertIn('### Сбои ручных правок', summary)
+                        self.assertIn(f'| second | first | rename | FAIL | {category} | {code} |', summary)
+
+    def test_exact_graph_detects_replaced_moved_and_extra_nodes_or_edges(self):
+        want = dict(nodes=[dict(id='tag', type='imports.text', label='Sales')], exact=True, retain=['tag'])
+        node = dict(type='imports.text', label='Sales', position=dict(x=128, y=128))
+        baseline = dict(nodes=dict(native=node), links=[], location='manual/result.json', moved_node_id='native')
+        runner.validate_graph_contract(want)
+        runner.check_case_graph(want, baseline, baseline)
+        for code, observed in [
+            ('NODE_REPLACED', dict(baseline, nodes=dict(other=node))),
+            ('POSITION_CHANGED', dict(baseline, nodes=dict(native=dict(node, position=dict(x=192,y=128))))),
+            ('UNEXPECTED_NODE', dict(baseline, nodes=dict(native=node, other=dict(type='transform.sorting', label='Sort')))),
+            ('UNEXPECTED_LINK', dict(baseline, links=['foreign-link'])),
+        ]:
+            with self.assertRaisesRegex(AssertionError, 'CASE_GRAPH_' + code):
+                runner.check_case_graph(want, observed, baseline)
+
+    def test_graph_contract_checks_current_snapshot_captions_direction_and_ports(self):
+        want = dict(nodes=[dict(id='import', type='imports.text', label='Продажи'),
+                           dict(id='group', type='transform.group_data', label_contains='по регионам')],
+                    links=[dict(source='import', target='group', output=0, input=0)])
+        runner.validate_graph_contract(want)
+        for malformed in [dict(nodes=want['nodes'] * 2), dict(nodes=want['nodes'], links=[dict(source='import', target='unknown')]),
+                          dict(nodes=want['nodes'], links=[dict(want['links'][0], input=True)])]:
+            with self.assertRaisesRegex(ValueError, 'CASE_GRAPH_INVALID'):
+                runner.validate_graph_contract(malformed)
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory)
+            path = profile / 'execution-events.jsonl'
+            native = dict(complete=True, nodes=[
+                dict(ref=dict(node_id='i'), type='imports.text', label='Старый импорт'),
+                dict(ref=dict(node_id='g'), type='transform.group_data', label='Выручка по регионам')],
+                links=[dict(source='i', target='g', output=0, input=0)])
+            checkpoint = dict(recorded_at='2026-11-25T10:00:00.000Z', phase='node_target_checkpoint',
+                              target_state=dict(final_graph=native))
+            since = '2026-11-25T10:01:00.000Z'
+            raw = dict(scan=dict(complete=True), graph_identity=dict(status='observed', native_prefix='A;Graph;'),
+                       nodes=[dict(node_id='i', node_ref=dict(node_label='Продажи')),
+                              dict(node_id='g', node_ref=dict(node_label='Выручка_по_регионам'))],
+                       links=['A;Graph;Продажи|Output_Data-0|Выручка_по_регионам|Input_Data-0'],
+                       ui=dict(elements=[dict(graph_node=dict(part='label', node_label='Выручка_по_регионам',
+                                                              label_text='Выручка порегионам'))]))
+            current = dict(recorded_at=since, phase='observation_completed',
+                           outcome=dict(status='SUCCEEDED', output=raw))
+            path.write_text(json.dumps(checkpoint) + '\n')
+            with self.assertRaisesRegex(AssertionError, 'CASE_GRAPH_EVIDENCE_MISSING'):
+                runner.observed_case_graph(profile, since)
+            path.write_text('\n'.join(map(json.dumps, (checkpoint, current))))
+            graph = runner.observed_case_graph(profile, since)
+            self.assertEqual(graph['location'], 'execution-events.jsonl:2')
+            runner.check_case_graph(want, graph)
+            caption = raw['ui']['elements'][0]['graph_node']
+            caption['label_text'] = 'Выручка_по_регионам'
+            path.write_text('\n'.join(map(json.dumps, (checkpoint, current))))
+            with self.assertRaisesRegex(AssertionError, 'CASE_GRAPH_NODE_MISSING'):
+                runner.check_case_graph(want, runner.observed_case_graph(profile, since))
+            caption['label_text'] = 'Выручка порегионам'
+            for changed in [dict(want['links'][0], input=1), dict(source='group', target='import')]:
+                with self.assertRaisesRegex(AssertionError, 'CASE_GRAPH_LINK_MISSING'):
+                    runner.check_case_graph(dict(want, links=[changed]), graph)
+            raw['nodes'][0]['variable_outputs'] = [dict(native_index=4, port=2)]
+            raw['nodes'][1]['variable_inputs'] = [dict(native_index=1, port=0)]
+            raw['links'] = ['A;Graph;Продажи|Output_Var-4|Выручка_по_регионам|Input_Var-1']
+            path.write_text('\n'.join(map(json.dumps, (checkpoint, current))))
+            runner.check_case_graph(dict(want, links=[dict(want['links'][0], output=2)]),
+                                    runner.observed_case_graph(profile, since))
+            raw['nodes'].pop()
+            raw['links'].clear()
+            path.write_text('\n'.join(map(json.dumps, (checkpoint, current))))
+            with self.assertRaisesRegex(AssertionError, 'CASE_GRAPH_NODE_MISSING'):
+                runner.check_case_graph(want, runner.observed_case_graph(profile, since))
+
+    def test_graph_only_turn_uses_existing_model_journal_without_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cases = root / 'cases'
+            case = cases / 'bh-t0-import'
+            (case / 'data').mkdir(parents=True)
+            (case / 'data/sales.csv').write_text('Value\n1\n')
+            (case / 'task.md').write_text('Импортируй sales.csv.')
+            runner.write(case / 'expected.json', dict(graph=dict(nodes=[dict(id='sales', type='imports.text')]), outputs=[]))
+            profile, workspace, stage = (root / name for name in ('profile', 'workspace', 'bh-t0-import'))
+            for folder in (profile, workspace, stage):
+                folder.mkdir()
+            instance = runner.Runner.__new__(runner.Runner)
+            instance.out, instance.env, instance.options, instance.current = root, {}, dict(cases=cases), {}
+
+            def phase(name, command, folder, **kwargs):
+                self.assertEqual(name, 'model')
+                self.assertEqual(command[command.index('--file') + 1], workspace / 'sales.csv')
+                self.assertNotIn('Выгрузи', command[-1])
+                self.assertIn('Сохрани пакет как /own/run.lgp', command[-1])
+                save = dict(status='SUCCEEDED', action_key='package.save_checkpoint', output=dict(save_completed=True))
+                event = dict(type='tool_use', sessionID='chat', part=dict(state=dict(status='completed', output=json.dumps(save))))
+                (folder / 'model.stdout').write_text(json.dumps(event) + '\n')
+                native = dict(complete=True, nodes=[dict(ref=dict(node_id='sales'), type='imports.text', label='Продажи')],
+                              links=[])
+                event = dict(recorded_at='2099-01-01T00:00:00.000Z', phase='node_target_checkpoint',
+                             target_state=dict(final_graph=native))
+                (profile / 'execution-events.jsonl').write_text(json.dumps(event) + '\n')
+                ack_dir = start_model_phase(kwargs)
+                runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture',
+                    status='SUCCEEDED', package_closed=True, logged_out=True, package_path='/own/run.lgp'))
+                write_close_ack(ack_dir / 'runtime-close-model.json', dict(session_id='runtime-fixture', closed_ack=True))
+
+            with patch.object(instance, 'phase', side_effect=phase):
+                session, expected, actual, delimiter = instance.model(
+                    'bh-t0-import', stage, profile, workspace, '/own/run.lgp', {'package_directory': '/own'}, root / 'build')
+            self.assertEqual((session, expected['outputs'], actual, delimiter), ('chat', [], None, None))
+            self.assertEqual(instance.current['graph'], 'PASS')
+            self.assertEqual(instance.current['save'], 'PASS')
+            self.assertEqual(instance.current['cleanup'], 'main PASS')
+            self.assertEqual(instance.current['port-read'], '— (graph only)')
+            self.assertNotIn('failure_class', instance.current)
+            self.assertEqual(runner.read(stage / 'graph-observed.json')['location'], 'execution-events.jsonl:1')
+
+    def test_private_graph_turn_port_validation_follows_expected_outputs(self):
+        graph = dict(nodes=[dict(id='sales', type='imports.text')])
+        columns = [dict(name='Value', type='integer')]
+        output = dict(output_node_type='imports.text', output_port=0, export_destination='/own/sales.csv',
+                      columns=columns, rows=[dict(Value=1)], ordered=True)
+        for contract, read, port_status in [
+            (dict(outputs=[]), None, '— (graph only)'),
+            (dict(outputs=[]), False, 'FAIL'),
+            (dict(outputs=[], tables=[output]), None, 'FAIL'),
+            (dict(outputs=[output]), None, 'FAIL'),
+            (dict(outputs=[output]), True, 'PASS'),
+        ]:
+            with self.subTest(contract=list(contract), outputs=bool(contract['outputs']), read=read), \
+                    tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                case = root / 'cases/bh-sales'
+                case.mkdir(parents=True)
+                (case / 'task.md').write_text('Подготовь таблицу.')
+                runner.write(case / 'expected.json', dict(graph=graph, **contract))
+                out = root / 'run'
+                profile, workspace, stage = (out / name for name in ('profile', 'workspace', case.name))
+                for folder in (profile, workspace, stage):
+                    folder.mkdir(parents=True)
+                instance = runner.Runner.__new__(runner.Runner)
+                instance.out, instance.env, instance.options, instance.current = out, {}, dict(cases=case.parent), {}
+
+                def phase(name, command, folder, **kwargs):
+                    self.assertEqual(name, 'model')
+                    ports = [] if read is None else [dict(port=0, schema=columns, sample=[dict(Value=1)],
+                                                          freshness_basis='completed_execution_port_source')]
+                    receipts = [dict(status='SUCCEEDED', cleanup_complete=read, output=dict(ports=ports)),
+                                dict(status='SUCCEEDED', action_key='package.save_checkpoint',
+                                     output=dict(save_completed=True))]
+                    events = [dict(type='tool_use', sessionID='chat',
+                                   part=dict(state=dict(status='completed', output=json.dumps(receipt))))
+                              for receipt in receipts]
+                    (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)) + '\n')
+                    native = dict(complete=True, nodes=[dict(ref=dict(node_id='sales'), type='imports.text')], links=[])
+                    event = dict(recorded_at='2099-01-01T00:00:00.000Z', phase='node_target_checkpoint',
+                                 target_state=dict(final_graph=native))
+                    (profile / 'execution-events.jsonl').write_text(json.dumps(event) + '\n')
+                    ack_dir = start_model_phase(kwargs)
+                    runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture',
+                        status='SUCCEEDED', package_closed=True, logged_out=True, package_path='/own/run.lgp'))
+                    write_close_ack(ack_dir / 'runtime-close-model.json', dict(session_id='runtime-fixture', closed_ack=True))
+                    if contract['outputs']:
+                        destination = re.search(r'/own/([\w-]+-sales\.csv)', command[-1])[1]
+                        (profile / destination).write_text('Value\n1\n')
+
+                with patch.object(instance, 'phase', side_effect=phase):
+                    instance.model(case.name, stage, profile, workspace, '/own/run.lgp',
+                                   {'package_directory': '/own'}, root / 'build')
+                self.assertEqual(instance.current['graph'], 'PASS')
+                self.assertEqual(instance.current['csv'], 'PASS' if contract['outputs'] else '— (graph only)')
+                self.assertEqual(instance.current['port-read'], port_status)
+                if port_status == 'FAIL':
+                    self.assertEqual(instance.current['failure_class'], 'PORT_READ_INVALID')
+                    self.assertEqual(instance.current['location'], f'{stage / "model.stdout"}:1')
+                else:
+                    self.assertNotIn('failure_class', instance.current)
+
+
+    def test_final_readback_accepts_renamed_output_when_unrelated_node_is_removed(self):
+        package = '/test/import.lgp'
+        output = dict(output_node_type='imports.text', output_node_label='Заказы', output_port=1,
+                      columns=[dict(name='Key', type='integer')], rows=[dict(Key=42)])
+        expected = dict(nodes=[dict(type='imports.text'), dict(type='transform.calculator')])
+        targets = [dict(node_id='orders', output=output)]
+        settings = dict(node_id='orders', component_sha256='a' * 64, engine_sha256='b' * 64)
+        on_turn = runner.case_port_expected(package, targets, expected)
+        final = runner.case_port_expected(package, targets, expected, save_index=0)
+        self.assertTrue(runner.saved_port_settings_unchanged(final['case_port_node_ids'], [
+            dict(node_settings=[dict(settings, label='Заказы'), dict(node_id='calculator')]),
+            dict(node_settings=[dict(settings, label='Заказы (проверено)')]),
+        ]))
+        matcher = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {parseExpectedOutputs, selectColdOutputReads, matchExpectedOutputs} from './scripts/node-acceptance/expected-outputs.mjs';
+const {on_turn, final} = JSON.parse(readFileSync(0, 'utf8'));
+const saved = {ref: {node_id: 'orders'}, type: 'imports.text', label: 'Заказы (проверено)', outputs: [0, 1]};
+const other = {...saved, ref: {node_id: 'other'}, label: 'Заказы'};
+const graph = {nodes: [other, saved]};
+const {outputs: turnOutputs} = parseExpectedOutputs(on_turn);
+assert.throws(() => selectColdOutputReads(graph, turnOutputs, {nodeIds: on_turn.case_port_node_ids}),
+  /COLD_EXTRA_OR_MISSING_OUTPUT_NODE/);
+const {outputs} = parseExpectedOutputs(final);
+const options = {nodeIds: final.case_port_node_ids};
+assert.deepEqual(selectColdOutputReads(graph, outputs, options), [{node: saved, ports: [{port: 1, content_candidate: false}]}]);
+const actual = {node: saved.ref, type: saved.type, label: saved.label, output_port: 1, data: {
+  row_count: 1, sample_complete: true, precision: {numbers_verified: true},
+  schema: [{name: 'Key', label: 'Key', type: 'integer'}],
+  sample: [[{type: 'integer', value: '42', is_null: false}]],
+}};
+assert.equal(matchExpectedOutputs([actual], outputs, options)[0].node.node_id, 'orders');
+for (const wrong of [{...actual, node: other.ref}, {...actual, output_port: 0},
+  {...actual, data: {...actual.data, sample: [[{type: 'integer', value: '9', is_null: false}]]}}]) {
+  assert.throws(() => matchExpectedOutputs([wrong], outputs, options), /COLD_OUTPUT_NOT_UNIQUELY_MATCHED/);
+}
+"""
+        result = subprocess.run(['node', '--input-type=module', '-e', matcher], cwd=runner.REPO,
+                                input=json.dumps(dict(on_turn=on_turn, final=final)), capture_output=True, text=True)
+        with self.subTest(change='output renamed'):
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with self.subTest(change='unrelated node removed'):
+            self.assertEqual(final['nodes'], [])
+            self.assertEqual(on_turn['nodes'], expected['nodes'])
+            self.assertEqual(on_turn['outputs'][0]['output_node_label'], 'Заказы')
+
+    def intermediate_port_run(self, later_node, *, final_matches=True, checkpoint_matches=True, calculator_saved=True):
+        from run_check_live import LiveChain
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / 'first'
+            stage.mkdir()
+            package = '/worker/fixture.lgp'
+            login = dict(url='https://example.invalid', username='worker', password='synthetic')
+            instance = runner.Runner.__new__(runner.Runner)
+            turn = dict(case='first', status='PASS', csv=runner.PENDING_PORT_READBACK)
+            instance.current = dict(turns=[turn, dict(case='last', status='PASS')])
+            live = LiveChain(root, root, root, 'worker', package, 'test/fake', '', None, None)
+            live.child = object()
+            live.close = lambda: setattr(live, 'child', None)
+            first_version = dict(mtime='2026-11-28T00:00:00.000Z', size=100, hash='a' * 64)
+            last_version = dict(first_version, hash='b' * 64)
+            settings = dict(node_id='import', component_sha256='a' * 64, engine_sha256='b' * 64)
+            first_settings = [settings, dict(node_id='calculator')] if calculator_saved else [settings]
+            live.saved = dict(file_version=first_version, node_settings=first_settings)
+            live.save_history.append(live.saved)
+            live.port_readbacks.append((stage, package, login, root / 'build', first_version))
+            expected = dict(nodes=[dict(type='imports.text'), dict(type='transform.calculator')])
+            targets = [dict(node_id='import', output=dict(output_node_type='imports.text', output_port=0))]
+            runner.write(stage / 'case-port-expected.json', runner.case_port_expected(package, targets, expected))
+            runner.write(stage / 'case-port-final-expected.json',
+                         runner.case_port_expected(package, targets, expected, save_index=0))
+            reads = []
+
+            def phase(name, command, folder, **kwargs):
+                self.assertIsNone(live.child)
+                if name.endswith('-sample-oracle'):
+                    return 0
+                saved = runner.read(command[command.index('--saved') + 1])
+                is_final = name == 'case-port-final-readback'
+                self.assertEqual(saved, dict(path=package, file_version=last_version if is_final else first_version))
+                reads.append(name)
+                output = command[command.index('--output') + 1]
+                output.mkdir()
+                matches = final_matches if is_final else checkpoint_matches
+                available = {'imports.text'}
+                if not is_final and calculator_saved:
+                    available.add('transform.calculator')
+                contract = runner.read(command[command.index('--expected') + 1])
+                missing = next((node['type'] for node in contract['nodes'] if node['type'] not in available), None)
+                error = None if matches else 'PORT_OUTPUT_MISMATCH'
+                if missing:
+                    error = f'COLD_NODE_TYPE_MISSING:{missing}'
+                runner.write(output / 'result.json', dict(path=package, file_version=saved['file_version'],
+                    cleanup=dict(package_closed=True, logged_out=True), status='FAIL' if error else 'PASS',
+                    error=error, correspondence=[] if error else [dict(node=dict(node_id='import'))]))
+                return 1 if error else 0
+
+            with patch.object(instance, 'phase', side_effect=phase):
+                try:
+                    instance.checkpoint_live_port_readback(live)
+                    if later_node is not None:
+                        mid_version = dict(first_version, hash='c' * 64)
+                        live.save_history.append(dict(file_version=mid_version, node_settings=[dict(settings, **later_node)]))
+                    # The final snapshot alone would miss a change that was reverted.
+                    live.saved = dict(file_version=last_version, node_settings=[settings])
+                    live.save_history.append(live.saved)
+                    instance.complete_live_port_readbacks(live)
+                except AssertionError as error:
+                    self.assertEqual((turn['status'], turn['failure_class']), ('FAIL', str(error).split(':')[0]))
+            return turn, reads
+
+    def test_intermediate_port_fails_when_a_required_node_is_missing_from_its_save(self):
+        turn, reads = self.intermediate_port_run(None, calculator_saved=False)
+        self.assertEqual((turn['status'], turn['csv'], turn.get('failure_class'), turn.get('readback_reason')),
+                         ('FAIL', 'FAIL', 'COLD_NODE_TYPE_MISSING', None))
+        self.assertEqual(reads, ['case-port-readback'])
+
+    def test_intermediate_port_passes_with_final_saved_package_match(self):
+        for checkpoint_matches in (True, False):
+            with self.subTest(checkpoint_matches=checkpoint_matches):
+                turn, reads = self.intermediate_port_run(None, checkpoint_matches=checkpoint_matches)
+                self.assertEqual(reads, ['case-port-readback', 'case-port-final-readback'])
+                self.assertEqual(turn['status'], 'PASS')
+                self.assertEqual(turn['readback_reason'], 'FINAL_SAVED_PACKAGE_PORT_MATCH')
+
+    def test_intermediate_port_uses_its_turn_read_when_guid_or_settings_change(self):
+        for change in (dict(node_id='replacement'), dict(component_sha256='c' * 64),
+                       dict(engine_sha256='d' * 64), dict(engine_sha256=None)):
+            with self.subTest(change=change):
+                turn, reads = self.intermediate_port_run(change)
+                self.assertEqual(reads, ['case-port-readback'])
+                self.assertEqual((turn['status'], turn['csv']), ('PASS', '— (native outputs PASS)'))
+                self.assertNotIn('readback_reason', turn)
+
+    def test_intermediate_port_mismatch_is_a_failure_in_the_selected_read(self):
+        for change, cp_ok, final_ok, read_count in ((None, True, False, 2), (dict(node_id='replacement'), False, True, 1)):
+            with self.subTest(change=change):
+                turn, reads = self.intermediate_port_run(change, final_matches=final_ok, checkpoint_matches=cp_ok)
+                self.assertEqual(len(reads), read_count)
+                self.assertEqual((turn['status'], turn['csv'], turn['failure_class']), ('FAIL', 'FAIL', 'PORT_OUTPUT_MISMATCH'))
+                self.assertNotIn('readback_reason', turn)
+
     def test_private_case_attaches_every_data_format_with_configured_model(self):
         with tempfile.TemporaryDirectory() as directory:
             commands = []
@@ -1971,17 +3016,140 @@ signal.pause()
             model = next(command for name, command in commands if name == 'model')
             attached = sorted(Path(model[i + 1]).name for i, arg in enumerate(model) if arg == '--file')
             self.assertEqual(attached, ['notes.txt', 'orders.json', 'orders.xml'])
-            self.assertEqual(model[model.index('--model') + 1], runner.MODEL)
-            self.assertEqual(model[model.index('--variant') + 1] if '--variant' in model else '', runner.VARIANT)
+            self.assertEqual(model[model.index('--model') + 1], 'deepseek/deepseek-flash')
+            self.assertNotIn('--variant', model)
 
-    def test_model_and_auth_come_from_environment(self):
-        loaded = importlib.util.spec_from_file_location('run_check_env', Path(__file__).resolve().parents[1] / 'run-check.py')
-        module = importlib.util.module_from_spec(loaded)
-        with patch.dict(os.environ, {'RUN_CHECK_MODEL': 'opencode-go/deepseek-v4.1-flash', 'RUN_CHECK_AUTH': '/tmp/auth-go.json'}):
-            os.environ.pop('RUN_CHECK_VARIANT', None)
-            loaded.loader.exec_module(module)
-        self.assertEqual((module.MODEL, module.VARIANT, module.AUTH), ('opencode-go/deepseek-v4.1-flash', '', Path('/tmp/auth-go.json')))
-        self.assertEqual((runner.MODEL, runner.VARIANT), ('openai/gpt-6.1-sol', 'medium'))
+    def test_oauth_is_private_and_removed_after_success_or_failure(self):
+        for use_auth, fail in [(True, False), (True, True), (False, False)]:
+            with self.subTest(oauth=use_auth, failure=fail), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                auth = root / 'auth.json'
+                payload = '{"openai":{"type":"oauth","refresh":"test-refresh"}}'
+                auth.write_text(payload)
+                copied = root / 'run/safe-refusal/profile/data/auth.json'
+                database = copied.with_name('loginom-ai-agent.db')
+                sidecars = [database.with_suffix('.db-wal'), database.with_suffix('.db-shm')]
+                observed = []
+                commands = []
+
+                def import_auth(name, profile, env):
+                    self.assertNotIn('RUN_CHECK_AUTH', env)
+                    self.assertNotIn(str(auth), env.values())
+                    if name != 'model': return
+                    self.assertEqual(profile, copied.parent.parent)
+                    observed.append((copied.read_text(), stat.S_IMODE(copied.stat().st_mode)) if copied.exists() else None)
+                    if use_auth:
+                        for path in [database, *sidecars]: path.write_text(payload)
+                        copied.write_text('{}')
+                    if fail: raise RuntimeError('test model failure')
+
+                def records(path):
+                    if path.name == 'model.stdout': self.assertFalse(copied.exists())
+                    return original_records(path)
+
+                original_records = runner.records
+                mask = os.umask(0o022)
+                try:
+                    with patch.dict(os.environ, RUN_CHECK_MODEL='test/fake', RUN_CHECK_VARIANT='medium'), \
+                         patch.object(runner, 'records', side_effect=records):
+                        if use_auth: os.environ['RUN_CHECK_AUTH'] = str(auth)
+                        else: os.environ.pop('RUN_CHECK_AUTH', None)
+                        result, _, _ = self.refusal_run(root, commands=commands, on_phase=import_auth,
+                                                        auth_source=auth if use_auth else None)
+                finally:
+                    os.umask(mask)
+                model = next(command for name, command in commands if name == 'model')
+                self.assertEqual(model[model.index('--model') + 1], 'test/fake')
+                self.assertEqual(model[model.index('--variant') + 1], 'medium')
+                self.assertEqual(result['status'], 'FAIL' if fail else 'PASS', result)
+                if fail: self.assertEqual(result['detail'], 'test model failure')
+                self.assertEqual(observed, [(payload, 0o600) if use_auth else None])
+                for path in [copied, database, *sidecars]: self.assertFalse(path.exists(), path.name)
+                self.assertEqual(copied.parent.parent.exists(), not use_auth)
+                self.assertEqual(auth.read_text(), payload)
+
+    def test_oauth_does_not_overwrite_existing_profile_file_or_symlink(self):
+        for symlink in [False, True]:
+            with self.subTest(symlink=symlink), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                auth = root / 'source.json'
+                auth.write_text('{}')
+                target = root / 'untouched'
+                target.write_text('original')
+
+                def seed_auth(name, profile, env):
+                    if name != 'setup': return
+                    destination = profile / 'data/auth.json'
+                    if symlink: destination.symlink_to(target)
+                    else: os.link(target, destination)
+
+                result, phases, folder = self.refusal_run(root, auth_source=auth, on_phase=seed_auth)
+                self.assertEqual(result['status'], 'FAIL', result)
+                self.assertIn('File exists', result['detail'])
+                self.assertEqual(phases, ['setup'])
+                self.assertEqual(target.read_text(), 'original')
+                self.assertEqual(auth.read_text(), '{}')
+                self.assertFalse((folder.parent / 'profile').exists())
+
+    def test_oauth_cleanup_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            auth = root / 'source.json'
+            auth.write_text('{}')
+            with patch.object(runner.shutil, 'rmtree', side_effect=PermissionError('test cleanup denied')):
+                result, _, folder = self.refusal_run(root, auth_source=auth)
+            self.assertEqual(result['status'], 'FAIL', result)
+            self.assertEqual(result['oauth_cleanup_error'], 'test cleanup denied')
+            self.assertTrue(Path(result['profile']).is_dir())
+            self.assertFalse((folder.parent / 'profile/data/auth.json').exists())
+
+    def test_oauth_worker_sigterm_stops_model_and_removes_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build = root / 'build'
+            (build / 'bin').mkdir(parents=True)
+            help_manifest = build / 'resources/loginom/help/help-manifest.json'
+            help_manifest.parent.mkdir(parents=True)
+            help_manifest.touch()
+            cli = build / 'bin/loginom-ai-agent-cli'
+            cli.write_text(f'#!{sys.executable}\n' + """import os, signal, sys, threading
+from pathlib import Path
+profile = Path(os.environ['LOGINOM_AI_AGENT_CLI_PROFILE'])
+assert 'RUN_CHECK_AUTH' not in os.environ
+if sys.argv[1:3] == ['loginom', 'setup']:
+    (profile / 'data').mkdir(parents=True)
+    (profile / 'config').mkdir()
+    print('{"browser":{"state":"verified"}}')
+else:
+    assert sys.argv[sys.argv.index('--model') + 1] == 'test/fake'
+    assert (profile / 'data/auth.json').is_file()
+    (profile / 'data/loginom-ai-agent.db').touch()
+    (profile / 'execution-events.jsonl').touch()
+    try:
+        os.kill(os.getppid(), signal.SIGTERM)
+        threading.Event().wait(15)
+    except KeyboardInterrupt:
+        (profile / 'stopped').touch()
+        print('model stopped before profile removal')
+""")
+            cli.chmod(0o700)
+            daemon = root / 'fake-multica'
+            daemon.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"pid":1}\'\n')
+            daemon.chmod(0o700)
+            instance = self.make_runner(root, ('missing-zero',))
+            runner.write(build / 'cli-manifest.json', {'metadata': {'sourceCommit': instance.report['head'], 'sourceDirty': False}})
+            runner.write(root / 'request.json', dict(instance.options, build=str(build), spacing=0, host_load_max=1000000))
+            auth = root / 'source.json'
+            auth.write_text('{}')
+            environment = dict(os.environ, HOME=str(root), RUN_CHECK_MODEL='test/fake', MULTICA_CLI_PATH=str(daemon))
+            environment.pop('RUN_CHECK_AUTH', None)
+            completed = subprocess.run([sys.executable, '-B', str(Path(runner.__file__)), '_worker', str(root)],
+                                       env=environment, input=str(auth), capture_output=True, text=True, timeout=20)
+            self.assertEqual(completed.returncode, 143, completed.stderr)
+            self.assertIn('model stopped before profile removal', (root / 'missing-zero/missing-zero/model.stdout').read_text())
+            self.assertFalse((root / 'missing-zero/profile').exists())
+            self.assertEqual(auth.read_text(), '{}')
+            self.assertTrue(runner.read(root / 'results.json')['finished'])
 
     def test_flat_pair_preserves_the_assigned_account(self):
         config = {'username': 'test', 'url': 'https://app.loginom.ai', 'api_key': 'private', 'password': 'private', 'package_directory': '/test'}
@@ -2179,8 +3347,10 @@ signal.pause()
                         {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                             'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                     (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
-                    runner.write(profile / 'saved-package-cleanup.json', {'package_closed': True, 'logged_out': True})
-                    runner.write(profile / 'runtime-close-test.json', {'closed_ack': True})
+                    ack_dir = start_model_phase(kwargs)
+                    runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
+                        package_closed=True, logged_out=True, package_path=runner.read(folder / 'expected.json')['package_path']))
+                    write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                     destination = Path(expected['export_destination']).name
                     with (profile / destination).open('w') as file:
                         writer = csv.writer(file)
@@ -2237,8 +3407,10 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                         {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                             'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                     (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
-                    runner.write(profile / 'saved-package-cleanup.json', {'package_closed': True, 'logged_out': True})
-                    runner.write(profile / 'runtime-close-test.json', {'closed_ack': True})
+                    ack_dir = start_model_phase(kwargs)
+                    runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
+                        package_closed=True, logged_out=True, package_path=runner.read(folder / 'expected.json')['package_path']))
+                    write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                     order = ['PredictionEvent', 'PredictionProbability', 'ActualEvent', 'Target_predicted', 'RowID', 'X', 'Noise', 'Target', 'Note']
                     # The task replacement gives the owned export path explicitly.
                     import re
@@ -2463,10 +3635,8 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
             # Observed user-v1 CLI delivery envelope, not the internal job snapshot.
             profile = root / 'profile'
             profile.mkdir()
-            cleanup = {'package_closed': True, 'logged_out': True, 'package_path': None,
+            cleanup = {'status': 'SUCCEEDED', 'package_closed': True, 'logged_out': True, 'package_path': None,
                        'save_operation_id': None, 'unsaved_changes_discarded': False}
-            runner.write(profile / 'saved-package-cleanup.json', cleanup)
-            runner.write(profile / 'runtime-close-1.json', {'closed_ack': True})
             reply = {'upload_status': 'ready', 'state': 'settled', 'status': 'SUCCEEDED',
                      'cleanup_complete': True, 'output': {'bytes': source.stat().st_size,
                      'upload_completion_verified': True}}
@@ -2485,10 +3655,11 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                         events.append({'type': 'tool_use', 'part': {
                             'tool': 'loginom_dock_action_run' if fault == 'save' else 'loginom_dock_node_apply',
                             'state': {'status': 'error', 'input': {'action_key': 'package.save_checkpoint'}}}})
-                    runner.write(profile / 'saved-package-cleanup.json', dict(cleanup,
-                        package_closed=fault != 'dirty', logged_out=fault != 'dirty'))
-                    runner.write(profile / 'runtime-close-1.json', {'closed_ack': fault != 'no-ack'})
                     def output(*args, **kwargs):
+                        ack_dir = start_model_phase(kwargs)
+                        runner.write(profile / 'saved-package-cleanup.json', dict(cleanup, session_id='runtime-fixture',
+                            package_closed=fault != 'dirty', logged_out=fault != 'dirty'))
+                        write_close_ack(ack_dir / 'runtime-close-1.json', {'session_id': 'runtime-fixture', 'closed_ack': fault != 'no-ack'})
                         (folder / 'model.stdout').write_text('\n'.join(map(runner.json.dumps, events)) + '\n')
                     instance.current = {}
                     with patch.object(instance, 'phase', side_effect=output):
@@ -2787,6 +3958,36 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
             with self.assertRaisesRegex(AssertionError, 'CSV_VALUES'):
                 runner.check_csv(actual, expected, column_order='any')
 
+    def test_p2_demo_cases_require_saved_nodes_and_independent_output(self):
+        for name, types in [
+            ('s1', {'transform.calculator', 'transform.group_data', 'transform.sorting'}),
+            ('s3', {'transform.join_data', 'transform.filter_data'}),
+            ('s5', {'transform.cross_table'}),
+        ]:
+            with self.subTest(case=name):
+                case = runner.scenario(name)
+                expected = runner.expected_for(case, '/test/p2.lgp')
+                self.assertEqual({node['type'] for node in expected['nodes']}, types)
+                independent = json.loads(subprocess.check_output(
+                    [sys.executable, '-B', case['source'] / 'oracle.py']))
+                [contract] = expected['outputs']
+                [oracle] = independent['outputs']
+                self.assertEqual({key: contract[key] for key in oracle}, oracle)
+                names = [col['name'] for col in oracle['columns']]
+                with tempfile.TemporaryDirectory() as directory:
+                    exported = Path(directory) / 'actual.csv'
+                    with exported.open('w', newline='') as stream:
+                        writer = csv.DictWriter(stream, fieldnames=names)
+                        writer.writeheader()
+                        writer.writerows(oracle['rows'])
+                    runner.check_csv(exported, contract)
+                    with exported.open('w', newline='') as stream:
+                        writer = csv.DictWriter(stream, fieldnames=names[::-1])
+                        writer.writeheader()
+                        writer.writerows(oracle['rows'])
+                    with self.assertRaisesRegex(AssertionError, 'CSV_COLUMN_ORDER'):
+                        runner.check_csv(exported, contract)
+
     def test_all_87_expected_specifications_have_audited_fields(self):
         names = ([f'{prefix}{i}' for prefix, count in [('n', 20), ('p', 25), ('s', 8), ('q', 10), ('r', 6)]
                   for i in range(1, count + 1)] + [f'v{v}s{i}' for v in range(1, 4) for i in range(1, 7)])
@@ -2970,12 +4171,99 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
     def test_download_uses_personal_destination_and_excludes_input_copy(self):
         with tempfile.TemporaryDirectory() as folder:
             profile = Path(folder)
-            for base in ['artifacts', 'artifacts/input/output-id']:
-                path = profile / base / 'smoke-4-n1-shortages.csv'
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('SKU,Requested\nA,1\n')
-            self.assertEqual(runner.downloaded_csv(profile, '/user/smoke-4-n1-shortages.csv'), profile / 'artifacts/smoke-4-n1-shortages.csv')
-            with self.assertRaises(AssertionError): runner.downloaded_csv(profile, '/user/shortages.csv')
+            started_ns = runner.receipt_start_mtime(profile)
+            destination = '/user/smoke-4-n1-shortages.csv'
+            name = Path(destination).name
+            data = b'SKU,Requested\nA,1\n'
+            direct = profile / 'artifacts' / name
+            receipt_copy = profile / 'artifacts/input/output-id' / name
+            receipt_copy.parent.mkdir(parents=True)
+            direct.write_bytes(data)
+            receipt_copy.write_bytes(data)
+            self.assertEqual(runner.downloaded_csv(profile, destination, started_ns), direct)
+            with self.assertRaises(AssertionError):
+                runner.downloaded_csv(profile, '/user/shortages.csv', started_ns)
+
+            old = started_ns - 1_000_000_000
+            os.utime(direct, ns=(old, old))
+            receipt = dict(destination=destination, artifact_id='id', bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            replies = [(1, dict(status='SUCCEEDED', cleanup_complete=True, output=dict(file_artifacts=[receipt])))]
+            self.assertEqual(runner.downloaded_csv(profile, destination, started_ns, replies), receipt_copy)
+            os.utime(receipt_copy, ns=(old, old))
+            with self.assertRaisesRegex(AssertionError, 'DOWNLOAD_MISSING_OR_AMBIGUOUS'):
+                runner.downloaded_csv(profile, destination, started_ns, replies)
+
+    def test_repeat_in_new_root_cannot_pass_with_an_old_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile = root / 'shared-profile'
+            profile.mkdir()
+            destinations = []
+
+            def attempt(series, download, *, conflict_age=None):
+                out = root / series / 'executor-1'
+                out.mkdir(parents=True)
+                instance = self.make_runner(out, ('rest-get-plain',))
+                model = instance.model
+
+                def shared_model(case, folder, _profile, *args, **kwargs):
+                    return model(case, folder, profile, *args, **kwargs)
+
+                def phase(name, command, folder, **kwargs):
+                    instance.report['phase'] = name
+                    if name == 'setup':
+                        (Path(kwargs['env']['LOGINOM_AI_AGENT_CLI_PROFILE']) / 'config').mkdir(parents=True)
+                        runner.write(folder / 'setup.stdout', dict(browser=dict(state='verified')))
+                    if name == 'model':
+                        ack_dir = start_model_phase(kwargs)
+                        expected = runner.read(folder / 'expected.json')
+                        destination = expected['outputs'][0]['export_destination']
+                        self.assertIn(destination, command[-1])
+                        destinations.append(destination)
+                        if download:
+                            (profile / Path(destination).name).write_text('ErrorCode,HttpStatusCode\n0,200\n')
+                        package = expected['package_path']
+                        save = dict(status='SUCCEEDED', action_key='package.save_as', output=dict(save_completed=True))
+                        port = dict(port=1, schema=[], sample=[], freshness_basis='completed_execution_port_source')
+                        readback = dict(cleanup_complete=True, output=dict(ports=[port]))
+                        events = [dict(type='tool_use', sessionID=series,
+                            part=dict(state=dict(status='completed', output=json.dumps(reply)))) for reply in [save, readback]]
+                        (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
+                        chat = hashlib.sha256(series.encode()).hexdigest()
+                        runtime = profile / 'loginom/runtime/generations/1/chats' / chat / 'attempts/fixture'
+                        runtime.mkdir(parents=True)
+                        if conflict_age is not None:
+                            at = datetime.fromtimestamp(time.time() - conflict_age, timezone.utc)
+                            refusal = dict(phase='node_phase_refused', receipt=dict(verification='text_export_conflict_rejected'),
+                                           recorded_at=at.isoformat(timespec='milliseconds').replace('+00:00', 'Z'))
+                            (runtime / 'execution-events.jsonl').write_text(json.dumps(refusal) + '\n')
+                        runner.write(runtime / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
+                            package_closed=True, logged_out=True, package_path=package))
+                        write_close_ack(ack_dir / 'runtime-close-test.json', dict(session_id='runtime-fixture', closed_ack=True))
+                    if name == 'cold':
+                        (folder / 'cold').mkdir()
+                        runner.write(folder / 'cold/result.json', dict(status='PASS', settingsReapplied=False,
+                            cleanup=dict(package_closed=True, logged_out=True)))
+
+                with patch.object(instance, 'build', return_value=root / 'build'), \
+                        patch.object(instance, 'model', side_effect=shared_model), \
+                        patch.object(instance, 'phase', side_effect=phase):
+                    instance.run()
+                return runner.read(out / 'results.json')['runs'][0]
+
+            first = attempt('first', download=True)
+            self.assertEqual(first['status'], 'PASS', first)
+            old_csv = profile / Path(destinations[0]).name
+            old_time = time.time() - 30
+            os.utime(old_csv, (old_time, old_time))
+
+            second = attempt('second', download=False)
+            self.assertEqual(second['status'], 'FAIL', second)
+            self.assertNotEqual(destinations[0], destinations[1])
+            self.assertEqual(attempt('history', download=True, conflict_age=30)['status'], 'PASS')
+            conflict = attempt('conflict', download=True, conflict_age=0)
+            self.assertEqual(conflict['status'], 'FAIL', conflict)
+            self.assertEqual(conflict['failure_class'], 'TEXT_EXPORT_CONFLICT_REJECTED')
 
     def test_port_path_requires_freshness_and_cleanup(self):
         port = {'port': 0, 'schema': [], 'sample': [], 'freshness_basis': 'completed_execution_port_source'}
@@ -3065,11 +4353,14 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                             {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                                 'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                         (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
-                        runner.write(profile / 'saved-package-cleanup.json', {'package_closed': True, 'logged_out': True})
-                        runner.write(profile / 'runtime-close-test.json', {'closed_ack': True})
+                        ack_dir = start_model_phase(kwargs)
+                        runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
+                            package_closed=True, logged_out=True, package_path=runner.read(folder / 'expected.json')['package_path']))
+                        write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                         for i, cols in enumerate(columns):
                             delimiter = ',' if i == 0 else ';'
-                            (profile / ('run-repeat-' + names[i])).write_text(
+                            destination = re.search(r'/test/([\w-]+-' + re.escape(names[i]) + ')', command[-1])[1]
+                            (profile / destination).write_text(
                                 delimiter.join(c['name'] for c in cols) + '\n' +
                                 delimiter.join('999' if i == corrupt and j == 0 else str(rows[i][col['name']])
                                                for j, col in enumerate(cols)) + '\n')
@@ -3134,11 +4425,14 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                             {'cleanup_complete': True, 'output': {'ports': [{'port': 0, 'schema': [],
                                 'sample': [], 'freshness_basis': 'completed_execution_port_source'}]}}]]
                         (folder / 'model.stdout').write_text('\n'.join(map(json.dumps, events)))
-                        runner.write(profile / 'saved-package-cleanup.json', {'package_closed': True, 'logged_out': True})
-                        runner.write(profile / 'runtime-close-test.json', {'closed_ack': True})
+                        ack_dir = start_model_phase(kwargs)
+                        runner.write(profile / 'saved-package-cleanup.json', dict(session_id='runtime-fixture', status='SUCCEEDED',
+                            package_closed=True, logged_out=True, package_path=runner.read(folder / 'expected.json')['package_path']))
+                        write_close_ack(ack_dir / 'runtime-close-test.json', {'session_id': 'runtime-fixture', 'closed_ack': True})
                         for i, cols in enumerate(columns):
                             delimiter = ',' if i == 0 else ';'
-                            (profile / ('run-types300-' + names[i])).write_text(
+                            destination = re.search(r'/test/([\w-]+-' + re.escape(names[i]) + ')', command[-1])[1]
+                            (profile / destination).write_text(
                                 delimiter.join(c['name'] for c in cols) + '\n' +
                                 delimiter.join(str(rows[i][col['name']]) if corrupt == 'exact' else ('0' if j == 0 else '2027-01-01')
                                                for j, col in enumerate(cols)) + '\n')
@@ -3246,6 +4540,48 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(out.exists())
                 self.assertEqual(result.stdout, '')
+
+    def test_start_validates_oauth_before_detach(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pair = root / 'pair'
+            pair.mkdir()
+            for role in ['worker', 'reviewer']:
+                runner.write(pair / (role + '.json'), {'loginom': {'username': 'test'}, 'package_directory': '/test'})
+            for scenario, env, out, error in [
+                ('missing-zero', {'RUN_CHECK_AUTH': str(root / 'missing.json')}, root / 'results', 'RUN_CHECK_AUTH'),
+                ('read-no-rerun', {'RUN_CHECK_VARIANT': 'medium'}, root / 'results', 'TWO_TURN_VARIANT_UNSUPPORTED'),
+                ('missing-zero', {}, runner.REPO, 'outside Git checkout'),
+            ]:
+                with self.subTest(error=error), patch.dict(os.environ, env, clear=True):
+                    argv = ['run-check.py', 'start', '--head', 'HEAD', '--scenarios', scenario, '--pair', str(pair), '--out', str(out)]
+                    mask = os.umask(0o022)
+                    try:
+                        with patch.object(sys, 'argv', argv), patch.object(runner, 'git', return_value='a' * 40), \
+                             patch.object(runner.subprocess, 'Popen') as spawn:
+                            with self.assertRaisesRegex(ValueError, error): runner.main()
+                            spawn.assert_not_called()
+                    finally:
+                        os.umask(mask)
+                    self.assertFalse((root / 'results').exists())
+
+            auth = root / 'auth.json'
+            auth.write_text('{}')
+            argv = ['run-check.py', 'start', '--head', 'HEAD', '--scenarios', 'missing-zero', '--pair', str(pair), '--out', str(root / 'results')]
+            errors = io.StringIO()
+            mask = os.umask(0o022)
+            try:
+                with patch.dict(os.environ, {'RUN_CHECK_AUTH': str(auth)}, clear=True), patch.object(sys, 'argv', argv), \
+                     patch.object(runner, 'git', return_value='a' * 40), redirect_stderr(errors), redirect_stdout(io.StringIO()), \
+                     patch.object(runner.subprocess, 'Popen') as spawn:
+                    spawn.return_value.pid = 123
+                    self.assertEqual(runner.main(), 0)
+                    spawn.assert_called_once()
+                    self.assertNotIn('RUN_CHECK_AUTH', spawn.call_args.kwargs['env'])
+                    spawn.return_value.stdin.__enter__.return_value.write.assert_called_once_with(os.fsencode(auth))
+            finally:
+                os.umask(mask)
+            self.assertIn('parallel', errors.getvalue())
 
     def test_start_rejects_dots_in_the_resolved_result_basename(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -3368,6 +4704,74 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
         self.assertFalse(runner.load_ready((7, 8.01, 0), 8))
         self.assertFalse(runner.load_ready((float('nan'), 0, 0), 8))
         with self.assertRaises(SystemExit): runner.arguments(['wait', '/run', '--timeout', '-1'])
+
+    def test_pair_flag_keeps_precedence_over_the_environment(self):
+        start = ['start', '--head', 'HEAD', '--scenarios', 's1']
+        with patch.dict(os.environ, {'LOGINOM_PAIR': '/slot-pair'}):
+            self.assertEqual(runner.arguments(start).pair, Path('/slot-pair'))
+            self.assertEqual(runner.arguments(start + ['--pair', '/role-pair']).pair, Path('/role-pair'))
+        with patch.dict(os.environ, {'LOGINOM_PAIR': ''}), redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as missing:
+                runner.arguments(start)
+        self.assertEqual(missing.exception.code, 2)
+
+    def test_terra_window_uses_default_and_explicit_slot_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for profile, lock, overrides in [
+                (root / '.local/state/loginom-terra-live/profile', root / '.terra-slot.lock', {}),
+                (root / 'profile-b', root / '.terra-slot-b.lock',
+                 {'TERRA_PROFILE': str(root / 'profile-b'), 'TERRA_LOCK': str(root / '.terra-slot-b.lock')}),
+            ]:
+                with self.subTest(overrides=overrides):
+                    result = run_terra_window(root, 'chain', commands='cancel\n', **overrides)
+                    self.assertEqual(result.returncode, 3, result.stderr)
+                    self.assertIn(f'Профиль Terra {profile}, замок {lock}', result.stdout)
+                    self.assertTrue(lock.is_file())
+                    self.assertFalse(profile.exists())
+
+    def test_p2_window_uses_separate_pairs_and_rejects_the_other_role_when_fixed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for role in ['executor', 'reviewer']:
+                pair = root / role
+                pair.mkdir()
+                runner.write(pair / 'worker.json', {'username': role})
+                runner.write(pair / 'reviewer.json', {'username': f'{role}-observer'})
+            for fixed_role in [None, 'executor', 'reviewer']:
+                with self.subTest(fixed_role=fixed_role):
+                    window = root / f'window-{fixed_role or "legacy"}'
+                    config = window / '.local/state/loginom-terra-live/profile/config'
+                    config.mkdir(parents=True)
+                    model = 'openai/gpt-6.1-terra'
+                    runner.write(config / 'loginom-ai-agent.json', dict(model=model, agents={'title': {'model': model}}))
+                    cli = window / 'bin/loginom-ai-agent-cli'
+                    cli.parent.mkdir()
+                    cli.write_text('#!/bin/sh\ntest "$*" = "service stop"\n')
+                    cli.chmod(0o700)
+                    shim = window / 'live/run-check-shared.py'
+                    shim.parent.mkdir()
+                    shim.write_text("""import json, sys
+from pathlib import Path
+if sys.argv[1] == 'start':
+    out = Path(sys.argv[sys.argv.index('--out') + 1])
+    pair = Path(sys.argv[sys.argv.index('--pair') + 1])
+    out.mkdir()
+    worker = json.loads((pair / 'worker.json').read_text())['username']
+    (out / 'results.json').write_text(json.dumps({'finished': 1, 'worker': worker}))
+else:
+    assert sys.argv[1] == 'wait'
+""")
+                    pair_env = (dict(LOGINOM_PAIR=root / fixed_role) if fixed_role else
+                                dict(CLI_EXECUTOR_PAIR=root / 'executor', CLI_REVIEWER_PAIR=root / 'reviewer'))
+                    args = ['p2', 'reviewer'] if fixed_role == 'reviewer' else ['p2']
+                    result = run_terra_window(window, *args, commands='ready\nexecutor r1 1\nreviewer r1 1\ndone\n',
+                                              CANDIDATE_SHA=runner.git('rev-parse', 'HEAD'), **pair_env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    observed = {path.parent.name: runner.read(path)['worker']
+                                for path in window.glob('live/p2/r1/*/results.json')}
+                    expected = {f'{role}-1': role for role in ([fixed_role] if fixed_role else ['executor', 'reviewer'])}
+                    self.assertEqual(observed, expected)
 
     def test_table_failure_details_and_no_raw_logs(self):
         text = runner.summary({'head': 'a' * 40, 'tree': 'b' * 40, 'runs': [

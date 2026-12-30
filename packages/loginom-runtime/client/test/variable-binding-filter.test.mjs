@@ -122,6 +122,23 @@ test('an existing literal slot binds by saved row identity with a validated pend
  assert.deepEqual(actions,[{verb:'click',ref:'value-ref'}]);
  assert.equal(f.native.rows[0].record_id,'native-row');assert.equal(f.native.rows[0].value,0);
 });
+test('a saved literal operand is bound through the native Value cell editor',async()=>{
+ const f=inventory(),base='owned;FilterDataWizard;FilterDataPanel;VariantPropEdit',clicked=[];
+ Object.assign(f.native,{input_fields:[{name:'Amount',type:'integer'}],editor:null});f.native.control_variables[0].value=5;
+ Object.assign(f.native.rows[0],{field:{kind:'input_field',name:'Amount'},operator_code:2,value:0,variable_mode:0,cells:{value:'owned-value'}});
+ const e=(ref,tid,extra={})=>({ref,tid,allowed_actions:['click'],signature:{tag:'div'},identity:{},...extra});
+ const s={wizard:{stage:'row_filter',root_tid:'owned',root_ref:'root'},node_filter:f.native,ui:{elements:[e('cell','owned-value')]}};
+ const next={
+  // Recorded on Loginom 7.4.2: the value cell opens an editor whose field is Value, not the CompareValue of its record.
+  cell:()=>{f.native.editor={record_id:'native-row',field:'Value'};s.ui.elements.push(e('switch',base+';SwitchButton'));},
+  switch:()=>s.ui.elements.push(e('picker',base+';VariableControl;trg_picker')),
+  picker:()=>s.ui.elements.push(e('option','option',{filter_cell:{record_id:'native-row',part:'variable_option',variable_name:'Limit'}})),
+  option:()=>s.ui.elements.push(e('input','input',{allowed_actions:['press'],signature:{tag:'input'},identity:{anchor_tid:base+';VariableControl'}})),
+  input:()=>Object.assign(f.native.rows[0],{variable_mode:1,value:{kind:'variable',name:'Limit'}})};
+ const channel={observe:async o=>{assert.ok(o.ready(s),o.condition);return structuredClone(s);},perform:async o=>{const {ref}=o.resolve(s);clicked.push(ref);next[ref]();}};
+ const r=await configureSavedFilterBindings(channel,{},[binding],structuredClone(f.native));
+ assert.deepEqual(clicked,['cell','switch','picker','option','input']);assert.deepEqual(r.configuration.rows[0].value,{kind:'variable',name:'Limit'});
+});
 test('existing binding preparation requests independent read-only W1 mapping',async()=>{
  const f=inventory(),calls=[],request={target:{kind:'existing'},finish:'done',bindings:[binding],mappings:[],inputs:[],variable_inputs:[],parameters:{}};
  const operation={nodeApply:{request}};

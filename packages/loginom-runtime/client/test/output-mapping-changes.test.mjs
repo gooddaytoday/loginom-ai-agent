@@ -29,8 +29,14 @@ test('native expansion preserves exclusions and enforces collision/inclusion rul
  const mapping={direction:'output',port:0,changes:[edit('A',{name:'Renamed'})]};
  assert.deepEqual(resolveConfiguredOutputMapping(mapping,configured,native).fields.map(f=>f.name),['Renamed','B']);
  assert.throws(()=>resolveConfiguredOutputMapping({...mapping,changes:[edit('A',{name:'B'})]},configured,native),/Duplicate/);
- const excluded=resolveConfiguredOutputMapping({...mapping,changes:[edit('A',{excluded:true})]},configured,native);
+ const exclusion={...mapping,changes:[edit('A',{excluded:true})]};
+ const excluded=resolveConfiguredOutputMapping(exclusion,configured,native);
  assert.deepEqual(excluded.fields.map(f=>f.excluded),[true,false]);
+ for(const [source,target,expected] of [[true,false,'true, target.required=false'],[false,true,'false, target.required=true'],[undefined,false,'unverified, target.required=false']]){
+  sources[0].required=source;
+  native.target_fields[0].required=target;
+  assert.throws(()=>resolveConfiguredOutputMapping(exclusion,configured,native),{message:'Required or unverified output fields cannot be excluded (source.required='+expected+')'});
+ }
  assert.throws(()=>resolveConfiguredOutputMapping({...mapping,fields:[],changes:undefined},configured,native),/every configured/);
 });
 test('calculator preflight expands changes while still rejecting incomplete full layouts',()=>{

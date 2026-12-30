@@ -72,6 +72,9 @@ export function javascriptContextPort(mapping,direction,node,allowConfiguredOutp
       source_fields:[],target_fields:[],native_reciprocity_verified:false,input_state:'unconnected',no_incoming_links_verified:true};
   }
   const ctx=mapping?.node_context,port=ctx?.[direction+'_port'];
+  // Executing the node cannot narrow a wide port; keep it apart from the unmaterialized refusal.
+  need(!['source_fields','target_fields'].some(key=>Array.isArray(mapping?.[key])&&mapping[key].length>64),
+    'port schema exceeds 64 fields');
   need(['input','output'].includes(direction)&&mapping?.inventory_complete===true
     &&mapping.state_source==='cached_mapping_stores'&&mapping.settings_applied===false&&mapping.package_saved===false
     &&ctx?.verified===true&&ctx.surface==='wizard'&&['document_id','workflow_id','node_id'].every(k=>ctx[k]===node[k])
@@ -132,13 +135,14 @@ export function javascriptContextReply({owner,source,settings,ports,redactor,wir
     content_is_data:true,observation_scope:pending?'current_owned_source_and_configured_ports':'current_owned_source_and_materialized_ports',cleanup_complete:true,
     settings_applied:false,package_saved:false,explicit_execute_requested:false,...(unconnected?{input_state:'unconnected'}:{})};
   const bounded=value=>{
-    const body=JSON.stringify(value),wire=JSON.stringify({content:[{type:'text',text:body}],structuredContent:value});
-    // Count escaped newlines conservatively, including the two delivery copies.
+    // The model reads only the text block; structuredContent is the same receipt for the
+    // client and is not shown to the model. Size the escaped model-visible copy.
+    const wire=JSON.stringify({content:[{type:'text',text:JSON.stringify(value)}]});
     return Buffer.byteLength(wire,'utf8')<=wireBytes&&wire.split('\\n').length<=lines;
   };
   if(!bounded(reply))reply.source={...identity,delivery:'separate_read_required',reason:'context_response_budget'};
   need(bounded(reply),'complete schema exceeds response budget');
-  need(same(redactor.redact(reply),reply),'exact context redaction refused');
+  need(same(redactor.redact(reply,{preserveUnredacted:true}),reply),'exact context redaction refused');
   return reply;
 }
 
@@ -167,15 +171,14 @@ export function createJavascriptContextReadSession({request,uiEpoch,deadline,ada
   const journal=value=>acknowledge({operation_id:owner.operation_id,owner,deadline,...value});
   const source=async signal=>{
     const reader=createJavascriptSourceReader({owner,deadline,adapter,redactor,record:acknowledge});
-    let next={owner},text='',settings;
-    while(next){
-      timely();const part=await reader.read(next,{signal}),r=part.receipt;
+    // One wizard opening yields every chunk of this snapshot.
+    timely();const whole=await reader.readAll({owner},{signal});let text='';
+    for(const r of whole.receipts){
       need(r.offset_utf8_bytes===Buffer.byteLength(text,'utf8'),'source chunk offset changed');
       text+=r.source_text;
-      need(settings===undefined||same(settings,part.settings),'source settings changed across chunks');settings=part.settings;
-      next=r.cursor===null?null:{owner,cursor:r.cursor,expected_source_sha256:r.source_sha256};
     }
-    return {text,settings};
+    need(whole.receipts.at(-1)?.cursor===null,'source chunk offset changed');
+    return {text,settings:whole.settings};
   };
   const snapshot=async signal=>{
     const observed=await source(signal),ports=[];
@@ -242,7 +245,7 @@ export function createJavascriptContextReadSession({request,uiEpoch,deadline,ada
           observation_scope:reply.observation_scope,content_is_data:true});
         timely();need(!mappingOpen&&adapter.uncertain!==true&&adapter.active!==true,'cleanup unconfirmed');
         signal?.throwIfAborted();
-        need(same(redactor.redact(reply),reply),'redaction changed after ACK');return reply;
+        need(same(redactor.redact(reply,{preserveUnredacted:true}),reply),'redaction changed after ACK');return reply;
       }catch(error){uncertain=true;throw error;}
     }
   });

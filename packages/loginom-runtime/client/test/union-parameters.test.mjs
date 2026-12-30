@@ -71,3 +71,12 @@ test('two-stage union resets reserved automatic destinations for each joined tab
  const mappings=resolveUnionTables(p,[...schemas,schemas[1]]);
  assert.deepEqual(mappings[1],{...mappings[0],port:2});
 });
+
+// Hunt finding 110: Loginom keeps a main field that a field of another table is joined to. The request was refused only after the
+// settings had gone in. A main field that nothing is joined to can be excluded (measured on 7.4.2, 27.12.2026).
+test('excluding a main field that is joined is refused before anything is changed, any other field can be excluded',()=>{
+ const parameters=valid();parameters.tables[0].fields.find(f=>f.main==='Note').main=null;
+ const run=(...names)=>validateUnionSchemas({...request,parameters,mappings:[{direction:'output',port:0,changes:names.map(name=>({source:{kind:'configured_field',name},excluded:true}))}]},schemas);
+ assert.throws(()=>run('Code','Note'),error=>/Code cannot be excluded/.test(error.message)&&/main table/.test(error.message)&&!/Note/.test(error.message));
+ assert.doesNotThrow(()=>run('Note','Memo','Extra'));
+});

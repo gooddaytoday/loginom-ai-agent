@@ -73,6 +73,7 @@ test('C4 result retains variable identity separately from a literal header value
   query_parameters:[],headers:[{name:'X-Lab-Cycle',value:{variable:'Cycle'}},{name:'X-Literal',value:'fixed'}],
   receipt_ids:['op:configure','op:node_finish'],package_persistence_verified:false}};
  assert.equal(validate(r).valid,true);
+ r.configuration.readback.notes=['The saved connection «Echo» was changed in place.'];assert.equal(validate(r).valid,true,'what the agent still has to tell or delete');
  r.configuration.readback.headers[0].value={variable:'Cycle',value:'first'};
  assert.equal(validate(r).valid,false);
 });

@@ -11,7 +11,9 @@ export function verifyJoinOutputSync(before,after){
  const missing=b.source_fields.filter(s=>!linked.has(s.field_id));need(missing.length>0,'Join synchronization requires missing fields');
  verifyCalculatorInlineSync(b,a,missing);return true;
 }
-export async function ensureJoinOutputComplete(channel,state){
+// A full layout names its columns itself; the common mapping procedure then adds those that are new.
+export async function ensureJoinOutputComplete(channel,state,{fields}={}){
+ if(fields)return state;
  const before=state.node_mapping,linked=new Set(before.target_fields.map(f=>(f.source??f.exclusion_source)?.record_id));
  need(!linked.has(undefined)&&linked.size===before.target_fields.length,'Join retained output links are incomplete');
  const missing=before.source_fields.filter(s=>!linked.has(s.record_id));if(!missing.length)return state;

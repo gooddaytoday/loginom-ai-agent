@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createCalculatorNodeSupport} from '../lib/calculator-node.mjs';
 import {createTabularTransformNodeSupport} from '../lib/calculator-node.mjs';
 import {captureExecutionBaseline,identifyNewExecution} from '../lib/node-execution-evidence.mjs';
+import {advanceCalculatorInputColumns} from '../lib/calculator-procedure.mjs';
 import vm from 'node:vm';
 test('Close skips the input wizard entirely, including its otherwise implicit Done',async()=>{
  let browserCalls=0;const support=createCalculatorNodeSupport({targetOrigin:'https://example.test',targetBuild:'7.4.2'});
@@ -28,6 +29,7 @@ test('Calculator execution captures history after Preview and port commits',asyn
   createNodeProcedure:()=>channel,
   createNodeExecutionProcedure:()=>({async prepare(){this.baseline=captureExecutionBaseline(history(),node);prepares.push(this.baseline);}}),
   selectPreparedGraphNode:async()=>{},openPreparedWizard:async()=>{surface='wizard';},
+  advanceCalculatorInputColumns,
   configureCalculator:async()=>({configuration:{expressions:[{name:'Twice',formula:'Value * 2'}]}}),
   previewCalculator:async()=>{roots.push('2','3');return {status:'accepted_by_loginom_preview'};},
   control:(s)=>s.ui.elements[0],finishedImportSurface:()=>({}),
@@ -39,5 +41,6 @@ test('Calculator execution captures history after Preview and port commits',asyn
  await driver.openWizard(ctx);await driver.configureCalculator(ctx,{expressions:[]});surface='graph';
  const finish=await driver.finishGraph('execute',ctx);
  assert.equal(finish.group_id,'4');
- assert.deepEqual(prepares.map(p=>p.roots.map(r=>r.process_id)),[['1'],['1','2','3']]);
+ // Its own preview makes any earlier baseline useless, and in a long chat each one costs several seconds.
+ assert.deepEqual(prepares.map(p=>p.roots.map(r=>r.process_id)),[['1','2','3']]);
 });

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+               xmlns:t="urn:loginom:acceptance:soap:stage2">
+  <soap:Body>
+    <t:InspectResponse>
+      <t:Batch>
+        <t:BatchId>batch-A</t:BatchId>
+        <t:Line><t:Score>1.25</t:Score></t:Line>
+        <t:Line><t:Score>2.50</t:Score></t:Line>
+      </t:Batch>
+    </t:InspectResponse>
+  </soap:Body>
+</soap:Envelope>

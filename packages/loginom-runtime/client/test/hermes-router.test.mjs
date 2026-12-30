@@ -36,7 +36,7 @@ async function fixture(t,options={}){
 test('native router bootstrap reserves preparation for an activated scenario skill',async t=>{
  const f=await fixture(t);
  assert.match(f.client.getInstructions(),/activate.*loginom-automation/i);
- assert.match(f.client.getInstructions(),/Help, diagnostics, and package reports do not require/i);
+ assert.match(f.client.getInstructions(),/Help and diagnostics do not require/i);
  assert.deepEqual(f.created,['discovery']);
 });
 test('two GUI conversations retain separate sessions and artifacts across turns',async t=>{

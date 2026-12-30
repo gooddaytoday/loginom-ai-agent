@@ -1,0 +1,576 @@
+{
+  "scope": "Bun Node 26.3.0 compatibility headers after its documented openssl/uv exclusions, plus exact Node source LICENSE; separate from the Node 24.19.0 host",
+  "sourceArchives": [
+    {
+      "url": "https://nodejs.org/dist/v26.3.0/node-v26.3.0-headers.tar.gz",
+      "sha256": "fca113c5d5add8bfb1aa31129a24acb8d49aa69ab3c22a2cc569aec88960526d"
+    },
+    {
+      "url": "https://nodejs.org/dist/v26.3.0/node-v26.3.0.tar.gz",
+      "sha256": "a3350c1adda81e921c1dae03cbdf0547c29b5ec43b5e00ac66f043a5c76bc74c"
+    }
+  ],
+  "checksumUrl": "https://nodejs.org/dist/v26.3.0/SHASUMS256.txt",
+  "checksumSha256": "77508a2192b9a80cdd5c0fd36cc423799db92d791703651a9afabe738797effb",
+  "buildScript": "https://raw.githubusercontent.com/oven-sh/bun/38afee6c84fcf48c0edb2466aa4b27d287a59c30/scripts/build/deps/nodejs-headers.ts",
+  "reportedNodeVersion": "26.3.0",
+  "archiveSha256": "6e0aca4a9f647f5608873c98c8da574b6d62468d22c17106981bbe396f2e3bc4",
+  "transform": "Sorted USTAR regular files, uid/gid/mtime=0, mode=0644, gzip mtime=0; contents unchanged",
+  "entries": [
+    {
+      "path": "LICENSE",
+      "bytes": 157606,
+      "sha256": "148eacf7863ef4329224a29398623077200a27194aa075569faf4a0a85566ca5"
+    },
+    {
+      "path": "include/node/common.gypi",
+      "bytes": 29346,
+      "sha256": "761e431bfe261beb71216238e678d6635a29a5a7bb2aeb9064919fde64bfa64e"
+    },
+    {
+      "path": "include/node/config.gypi",
+      "bytes": 20426,
+      "sha256": "3f899d92cf587d454b141d95439f9efc8989593444d6533da8fce565553cab25"
+    },
+    {
+      "path": "include/node/cppgc/allocation.h",
+      "bytes": 11534,
+      "sha256": "68ab91824ec63d5b7a3d679eefca271d0679a1a44f56a5bf0ba20cc0ad10fc2f"
+    },
+    {
+      "path": "include/node/cppgc/common.h",
+      "bytes": 643,
+      "sha256": "3c64e8f6eb258720401ec5079869c2148213f72f6d4d4df6df89d546b07a2c1a"
+    },
+    {
+      "path": "include/node/cppgc/cross-thread-persistent.h",
+      "bytes": 15185,
+      "sha256": "f022a640cee07780b3d42d1c22c1da1d260a87d73cbca435e59f32f155b1ca73"
+    },
+    {
+      "path": "include/node/cppgc/custom-space.h",
+      "bytes": 2454,
+      "sha256": "e07586be071fa0bc194efd585b0c9e483bb332049ee12693de27801879b9c868"
+    },
+    {
+      "path": "include/node/cppgc/default-platform.h",
+      "bytes": 2268,
+      "sha256": "8b19c860a0a7a2fcb635f728831b10c3c2dd1870c5b3f35f76bcd61b8b600901"
+    },
+    {
+      "path": "include/node/cppgc/explicit-management.h",
+      "bytes": 3370,
+      "sha256": "17772b2437ac8463b95dd331c2e7be371f3bb89c933c7cff0bfc09a254d94106"
+    },
+    {
+      "path": "include/node/cppgc/garbage-collected.h",
+      "bytes": 3528,
+      "sha256": "d8f031f6fc0b0fea3a32c5f9cfe2e423246898f5985316856c25d5c37b6f3b82"
+    },
+    {
+      "path": "include/node/cppgc/heap-consistency.h",
+      "bytes": 12019,
+      "sha256": "0df4c398bbe23e984fc552ffc6193483d1766eaa99057e9e318a7d51b4c7d836"
+    },
+    {
+      "path": "include/node/cppgc/heap-handle.h",
+      "bytes": 1289,
+      "sha256": "29e12945e9bc2b6382e97d1527b19d858e54c75149a09107c29bffa53f3c8ad9"
+    },
+    {
+      "path": "include/node/cppgc/heap-state.h",
+      "bytes": 2632,
+      "sha256": "9e4ac38fc7e351a3138c3c99e5ea6a09e61e6ddd8b02b4fc2e48100199e9dadc"
+    },
+    {
+      "path": "include/node/cppgc/heap-statistics.h",
+      "bytes": 4284,
+      "sha256": "cca7a1c2d5aec04b3029055444a77701590592cafcd3efb9ebdab0f8395d531c"
+    },
+    {
+      "path": "include/node/cppgc/heap.h",
+      "bytes": 5834,
+      "sha256": "2afd83536f15879b859f9f12ca341aff9c462aa541769d0744025daefd92f5a9"
+    },
+    {
+      "path": "include/node/cppgc/internal/api-constants.h",
+      "bytes": 2543,
+      "sha256": "89e1a1f72924384af58eec1d3a7937aaec17773490f47b135d54f2daaa8a8260"
+    },
+    {
+      "path": "include/node/cppgc/internal/atomic-entry-flag.h",
+      "bytes": 1763,
+      "sha256": "270e86353643206f2a15023f7c8b9d0d6f16393f8407b48b006fba1e45068ff9"
+    },
+    {
+      "path": "include/node/cppgc/internal/base-page-handle.h",
+      "bytes": 1393,
+      "sha256": "fe5fee5093005e6a1f2eaf408a324d558c58c1a382f5fa3512c7ec6a1fc8f3bc"
+    },
+    {
+      "path": "include/node/cppgc/internal/caged-heap-local-data.h",
+      "bytes": 3584,
+      "sha256": "1c3db27ea1b6996400a501fb61901ae6ec6f425f1261dc4f99d9ebf7b21d937d"
+    },
+    {
+      "path": "include/node/cppgc/internal/caged-heap.h",
+      "bytes": 2086,
+      "sha256": "2416fb184f0e202c79937ec646f5327a790adf7e88f9a0cfd4a8c5bb7692d8cc"
+    },
+    {
+      "path": "include/node/cppgc/internal/compiler-specific.h",
+      "bytes": 1532,
+      "sha256": "b2d551452c8ac212b56712341d3c5c4238a56c2aed77e646e9a8580fcc2ce809"
+    },
+    {
+      "path": "include/node/cppgc/internal/conditional-stack-allocated.h",
+      "bytes": 1229,
+      "sha256": "bdf7c12a28ab8042f1144cc2012f7427e6c425361132f2daad7d9aa3b46bc746"
+    },
+    {
+      "path": "include/node/cppgc/internal/finalizer-trait.h",
+      "bytes": 2638,
+      "sha256": "83620e9d7059fda204238f13200ee466125f0882de7ba9807e5319a83fca99ff"
+    },
+    {
+      "path": "include/node/cppgc/internal/gc-info.h",
+      "bytes": 6379,
+      "sha256": "75ec6700a9e34905cf764f031743b83c4b4c4fea0bc8e483cb0fbeb733707e40"
+    },
+    {
+      "path": "include/node/cppgc/internal/logging.h",
+      "bytes": 1718,
+      "sha256": "3255ec56f149e5380f6e4757103c78c20e3bfb44ceda26f4bdba19f5ace4463d"
+    },
+    {
+      "path": "include/node/cppgc/internal/member-storage.h",
+      "bytes": 11221,
+      "sha256": "060bdec6d59781942ff8757763807692b3433d8f7c92695594c93dc3590d1d36"
+    },
+    {
+      "path": "include/node/cppgc/internal/name-trait.h",
+      "bytes": 4437,
+      "sha256": "3b80428a4bedce448e6741ccadc4354d00e7f681763b03e81d089eb59d040a3f"
+    },
+    {
+      "path": "include/node/cppgc/internal/persistent-node.h",
+      "bytes": 6206,
+      "sha256": "295ca9840be82bdfe276b452ae97ea86e085ef7541dea3bbf2228f983d4d4f54"
+    },
+    {
+      "path": "include/node/cppgc/internal/pointer-policies.h",
+      "bytes": 9995,
+      "sha256": "af8521e1b21ac5bae17596a2d5757283e823f2103a2c3bb779d8e7b535f3f959"
+    },
+    {
+      "path": "include/node/cppgc/internal/write-barrier.h",
+      "bytes": 19548,
+      "sha256": "25444565b9c2f4dae373cc25b69e72ca411cffe87e7a4a985c4f8e5b310144dd"
+    },
+    {
+      "path": "include/node/cppgc/liveness-broker.h",
+      "bytes": 2396,
+      "sha256": "4390c573e7a792598e1f7d4d000ba345d0d3d627cf98c6f9f4094ef106084ccb"
+    },
+    {
+      "path": "include/node/cppgc/macros.h",
+      "bytes": 2053,
+      "sha256": "c9b0848f9493424ddea9c1ebf968c9ffefe0ebe0998c0acbf1d22488cb70007b"
+    },
+    {
+      "path": "include/node/cppgc/member.h",
+      "bytes": 25782,
+      "sha256": "51cf046fc73fce7a5ded42bf305d84c27bfcec57131b697deaec2c634a943c28"
+    },
+    {
+      "path": "include/node/cppgc/name-provider.h",
+      "bytes": 2629,
+      "sha256": "6eb0507058fa913e5f7d16e9057cf7cbc1749af9c1b83ad3a8d878628c2640d4"
+    },
+    {
+      "path": "include/node/cppgc/object-size-trait.h",
+      "bytes": 1643,
+      "sha256": "b595c4cb82e4923f67cf207382b518751667be55ee86086b6b8eedaf5baa1b35"
+    },
+    {
+      "path": "include/node/cppgc/persistent.h",
+      "bytes": 13859,
+      "sha256": "ea638e558367dc9102b2c7311d907fa4cf0bb01a2ad06cf297cee7074fb5af34"
+    },
+    {
+      "path": "include/node/cppgc/platform.h",
+      "bytes": 6361,
+      "sha256": "8ae503ba7bd7ea8e73c80fc8b92af71b6d8a272db349351f8e814300a33d581f"
+    },
+    {
+      "path": "include/node/cppgc/prefinalizer.h",
+      "bytes": 2944,
+      "sha256": "a166ad493a02e382acb093bfd56425ac177504aedcc650ac4dd37f7de38ce56b"
+    },
+    {
+      "path": "include/node/cppgc/process-heap-statistics.h",
+      "bytes": 1009,
+      "sha256": "97831f0ab6b7b7932fcf045b15ca66289eaf9a3218850a6672b7253e59846d44"
+    },
+    {
+      "path": "include/node/cppgc/sentinel-pointer.h",
+      "bytes": 1208,
+      "sha256": "13f78abbe810a9959bb2126a5ca4de7795fe0c7b21c18a261cd278bfa4035fd7"
+    },
+    {
+      "path": "include/node/cppgc/source-location.h",
+      "bytes": 414,
+      "sha256": "aadb7df97fbe5320787b16ae01d0de46f95054846908406b3ec72914b48942fa"
+    },
+    {
+      "path": "include/node/cppgc/testing.h",
+      "bytes": 3033,
+      "sha256": "d7e6d067eb779d41fc790854dcb2d8e8f58af3a7595979000c8929c83bde86e1"
+    },
+    {
+      "path": "include/node/cppgc/trace-trait.h",
+      "bytes": 3452,
+      "sha256": "ed7b74bcb3e5a706f511d27aae21d37c31605e42223339ae66596c910f547f9a"
+    },
+    {
+      "path": "include/node/cppgc/type-traits.h",
+      "bytes": 8675,
+      "sha256": "493513a2ef75e6e7c80ae3f425f7b88966b020e9a7068c464179b49cd730c48f"
+    },
+    {
+      "path": "include/node/cppgc/visitor.h",
+      "bytes": 19280,
+      "sha256": "3e7c1e187e39e59627e3eaaa05a990fa02d28a8cce941f4c34b803ae03fda616"
+    },
+    {
+      "path": "include/node/js_native_api.h",
+      "bytes": 33158,
+      "sha256": "8808ef8899a1691411928ef5dd7dae0537aedc93d3a34e223b2d89692e79c788"
+    },
+    {
+      "path": "include/node/js_native_api_types.h",
+      "bytes": 8335,
+      "sha256": "c12406a8c0036aefdb66b98065fc88e2e7a053c1f274deef33af6c26c099b933"
+    },
+    {
+      "path": "include/node/libplatform/libplatform-export.h",
+      "bytes": 886,
+      "sha256": "3c488969cd90904d8b201c0a2492e9a354f0acf251e3b1e78a5447b47c4cf39a"
+    },
+    {
+      "path": "include/node/libplatform/libplatform.h",
+      "bytes": 4506,
+      "sha256": "505c159596da96cdffa0d8f6467061b4218bb86a1de37133b96b88bf2d106253"
+    },
+    {
+      "path": "include/node/libplatform/v8-tracing.h",
+      "bytes": 11335,
+      "sha256": "c49cabb408699379e58f7da92ab1b4638ca3ce3d657612c0f13f0dc964ee1077"
+    },
+    {
+      "path": "include/node/node.h",
+      "bytes": 73097,
+      "sha256": "2b3f750ca425cfe15003b7881733d8a4e07428cc7dc3fd9bf41253ecb73d1f6e"
+    },
+    {
+      "path": "include/node/node_api.h",
+      "bytes": 10370,
+      "sha256": "2d4560831e525b47b060ec8a0864ab73993df9e20215ce9f0fe7b24cd31af32a"
+    },
+    {
+      "path": "include/node/node_api_types.h",
+      "bytes": 1930,
+      "sha256": "a25356630d3058f0a0c8937d9f297e9471e037fda58c2696d8a505c2bd99cb00"
+    },
+    {
+      "path": "include/node/node_buffer.h",
+      "bytes": 3684,
+      "sha256": "48077ade87e863a88e75a74c61fd948cb9ae16d7546cc5d61e1207fc95a7ac48"
+    },
+    {
+      "path": "include/node/node_object_wrap.h",
+      "bytes": 3951,
+      "sha256": "c10ba86018cbac83d05fdff6fde3e98df369dad3dc2efaa66cbb1c1ed52ccc42"
+    },
+    {
+      "path": "include/node/node_version.h",
+      "bytes": 4239,
+      "sha256": "6591d501dd62aaf87c9e80c670036c6ca318179c6a5a162fa1385e4f9889e84c"
+    },
+    {
+      "path": "include/node/v8-array-buffer.h",
+      "bytes": 22199,
+      "sha256": "db3a060e19d552e536aa33f4c46812a517556ac4bc7ad13591f58d5822dc434a"
+    },
+    {
+      "path": "include/node/v8-callbacks.h",
+      "bytes": 19787,
+      "sha256": "7a2f65e19cbf4ff06f2f79e15d4055372d1237371f984094bce290233aacfff5"
+    },
+    {
+      "path": "include/node/v8-container.h",
+      "bytes": 5959,
+      "sha256": "30c8fce13776a8b02e0268f55ba604a0cc359f28b91bcda84c07e7d87343e1e6"
+    },
+    {
+      "path": "include/node/v8-context.h",
+      "bytes": 22337,
+      "sha256": "3d1c6dc951e53ddf2a54a2d8f14628325654c2448fdbfa26396791214c2cd08b"
+    },
+    {
+      "path": "include/node/v8-cppgc.h",
+      "bytes": 5966,
+      "sha256": "112b01dbcd87a407e1e4efe467641a1da2cce2d233b2c1fe9582998205a9ba19"
+    },
+    {
+      "path": "include/node/v8-data.h",
+      "bytes": 1924,
+      "sha256": "76ebd7d3820d867df031e8a2c9c8301da4036d2e558b4eba3543db6ce87463fc"
+    },
+    {
+      "path": "include/node/v8-date.h",
+      "bytes": 1439,
+      "sha256": "bcb25002ce911e826fe66fc8f788d3c70b17d77713cce8a43851c3fcf1390130"
+    },
+    {
+      "path": "include/node/v8-debug.h",
+      "bytes": 6761,
+      "sha256": "29434eafa8400eb4497531862746419e4229b72b335058e581469855e51bbf59"
+    },
+    {
+      "path": "include/node/v8-embedder-heap.h",
+      "bytes": 1654,
+      "sha256": "94317e3b040d721f21867d5a5333fa5aa2850d0228df4c2301ac93070fa1aa61"
+    },
+    {
+      "path": "include/node/v8-embedder-state-scope.h",
+      "bytes": 1493,
+      "sha256": "8ac9da5d0502946981ecadec567a9e6658bb97591da5e585a3247cc7ccf924c3"
+    },
+    {
+      "path": "include/node/v8-exception.h",
+      "bytes": 9831,
+      "sha256": "79437751a7eae34557bcbb7f0f9a1f6f4f3498811d8d97243fa84908294ce208"
+    },
+    {
+      "path": "include/node/v8-extension.h",
+      "bytes": 1745,
+      "sha256": "f4544e1de79a8bc29f09271f6de3d5d7be415c23bae8205f23a5858e7bd9c9f4"
+    },
+    {
+      "path": "include/node/v8-external.h",
+      "bytes": 2367,
+      "sha256": "2d55e22f7ea23be3b9fff16ac23c844d6a8509b675527b2a94258868c8891e68"
+    },
+    {
+      "path": "include/node/v8-forward.h",
+      "bytes": 1688,
+      "sha256": "13a977a548417301d77359e6116a9a06a27d3b60cdeefed2614bf832aa95fc37"
+    },
+    {
+      "path": "include/node/v8-function-callback.h",
+      "bytes": 22927,
+      "sha256": "bded059ecaec1d5b5dd1c72fd93b461130baf3a3f36e84428ec0c4a5837dfd0d"
+    },
+    {
+      "path": "include/node/v8-function.h",
+      "bytes": 4866,
+      "sha256": "9989f4e0e94400326afe09da4d253a9646ed1c2cf80a98ef705dea4d0cd41783"
+    },
+    {
+      "path": "include/node/v8-handle-base.h",
+      "bytes": 4921,
+      "sha256": "a39ce35b295ac1225e6842ab5f3a422384a5c5dbe13b5c5f384a245252670b14"
+    },
+    {
+      "path": "include/node/v8-initialization.h",
+      "bytes": 12680,
+      "sha256": "7c88a037f0b4396f8e285ff3e62fc4c1b34ea4d8e7d5c7f149d8d1f1316df533"
+    },
+    {
+      "path": "include/node/v8-internal.h",
+      "bytes": 75313,
+      "sha256": "73db93bad8c49dd348aa3aa1f3778e4110be5a00474e992be5cb2154a51ca909"
+    },
+    {
+      "path": "include/node/v8-isolate.h",
+      "bytes": 70050,
+      "sha256": "6b25c2c7e642c599833912bac078bb9945a7694aff0721247990bac311b61c2c"
+    },
+    {
+      "path": "include/node/v8-json.h",
+      "bytes": 1695,
+      "sha256": "be6f2e7b3edd001801cbc75cc87653005024c8030c13852c1694d71b20276b5b"
+    },
+    {
+      "path": "include/node/v8-local-handle.h",
+      "bytes": 28468,
+      "sha256": "8c4d900245fe55f6c78630032d2e4f90a2656418d7ae3ffc0025e1452cbb92a7"
+    },
+    {
+      "path": "include/node/v8-locker.h",
+      "bytes": 3956,
+      "sha256": "a3f67133e57b85f46482e312ec1400ba00cf831fe4fe4556872d270b000a72e9"
+    },
+    {
+      "path": "include/node/v8-maybe.h",
+      "bytes": 5389,
+      "sha256": "1b7bc542c626b7da0354ae36ec4d223290c429b93485b64c0f1ba0d9ccd24e15"
+    },
+    {
+      "path": "include/node/v8-memory-span.h",
+      "bytes": 8865,
+      "sha256": "341439dc5f96d40f8064df3c745733145eef198e9400c1d3fd9d8a05c3332618"
+    },
+    {
+      "path": "include/node/v8-message.h",
+      "bytes": 6587,
+      "sha256": "6609bb62f62e9c8874cc901482e35f596c7035964c76fab9556ee2a68bc6845c"
+    },
+    {
+      "path": "include/node/v8-microtask-queue.h",
+      "bytes": 4908,
+      "sha256": "4616dbb7376a61a1c0643e8006c14642b7c78c78e314fdf6651ddd51c961d285"
+    },
+    {
+      "path": "include/node/v8-microtask.h",
+      "bytes": 861,
+      "sha256": "e055cf06808240053f30672c424716db7d87cd15029a1dbd1cf2a2f9a3b3dc3b"
+    },
+    {
+      "path": "include/node/v8-object.h",
+      "bytes": 44114,
+      "sha256": "d0fba4db8ee994b3d431ba3a432dfcb3d6cea832fe0013e79d2dd4a51ad515a0"
+    },
+    {
+      "path": "include/node/v8-persistent-handle.h",
+      "bytes": 17480,
+      "sha256": "d19d6beeab7f6a0ea583589708da017dbd03ead53f5bde29a19983ec9a0db486"
+    },
+    {
+      "path": "include/node/v8-platform.h",
+      "bytes": 56727,
+      "sha256": "933c956a15b5c6afb4f7c6298a6da6a529eb5340385e209397e7c5a629854a55"
+    },
+    {
+      "path": "include/node/v8-primitive-object.h",
+      "bytes": 2591,
+      "sha256": "d9c187b42f7ee96ec20ad4d9ac91a9a1eed3efc227a831736bba362f9c2b22ba"
+    },
+    {
+      "path": "include/node/v8-primitive.h",
+      "bytes": 36149,
+      "sha256": "2bb059cc74a8da39494ea841aa6c11ea81f46fc42db79e8e67c9ee0ba73838d2"
+    },
+    {
+      "path": "include/node/v8-profiler.h",
+      "bytes": 47100,
+      "sha256": "2894702c63bd4af00e359c4ffdc8d6c56518a7d2f206ed8eb63e56df3196c819"
+    },
+    {
+      "path": "include/node/v8-promise.h",
+      "bytes": 5780,
+      "sha256": "e0777d731441a6215d3d1dc1990b8426fd8e9f91ba027e4026fee81cd153dbc0"
+    },
+    {
+      "path": "include/node/v8-proxy.h",
+      "bytes": 1254,
+      "sha256": "0883885e2477071a1176151443b38754edde22b04a0a05d05fe3764ae44622b5"
+    },
+    {
+      "path": "include/node/v8-regexp.h",
+      "bytes": 3170,
+      "sha256": "8bdbcbb83463c77495973fe30294273d00a5c5cff90e8428415f5d2f034d0a8a"
+    },
+    {
+      "path": "include/node/v8-sandbox.h",
+      "bytes": 7406,
+      "sha256": "227a0798de95325b2ec8c19d0292872b050b6ef085bff7e6a9d95e33c1bbe7fa"
+    },
+    {
+      "path": "include/node/v8-script.h",
+      "bytes": 34546,
+      "sha256": "c554c8b02849b3852c7d42f602f9823769af60b52f88a6158b59fa888bfdb276"
+    },
+    {
+      "path": "include/node/v8-snapshot.h",
+      "bytes": 11878,
+      "sha256": "4228f27fc7794598efdc0d465268d70707212155b12a7c347d5fd8a0c137c779"
+    },
+    {
+      "path": "include/node/v8-source-location.h",
+      "bytes": 2370,
+      "sha256": "0bab350f3e007565d2812444982b56a35f3ac06a6755816be85c87a5cd26bf00"
+    },
+    {
+      "path": "include/node/v8-statistics.h",
+      "bytes": 7913,
+      "sha256": "1c3fffc15ca553e462b393131defff8314b86ea4d93b874e5793bbe0e95b2141"
+    },
+    {
+      "path": "include/node/v8-template.h",
+      "bytes": 39833,
+      "sha256": "943a11abb83a84c3f31452f4b41e609910bff28ee45ca05146238ef18b34736c"
+    },
+    {
+      "path": "include/node/v8-traced-handle.h",
+      "bytes": 12302,
+      "sha256": "f46f46662b656f0073ac6ad6f5128df8439bcd373faa5077b3ad81c9b6cb93ee"
+    },
+    {
+      "path": "include/node/v8-typed-array.h",
+      "bytes": 11424,
+      "sha256": "4af778470c542677ea099ca334a042c448ce3b9f4d3b96a7fa6d599492651c64"
+    },
+    {
+      "path": "include/node/v8-unwinder.h",
+      "bytes": 5216,
+      "sha256": "eabdc3e4f5953e2d81a54fa2059f2a545a672bcd36d9d6d2e0a34848323e1d29"
+    },
+    {
+      "path": "include/node/v8-value-serializer.h",
+      "bytes": 10815,
+      "sha256": "bc1d30d03ee47dd548b3ce30609a66fc47d252b3454603dffa28a3a9c1dd1cb6"
+    },
+    {
+      "path": "include/node/v8-value.h",
+      "bytes": 17636,
+      "sha256": "4bdb297358d309e003ea09279f2cf0e94024dbdafdd34a106513344b70d1685c"
+    },
+    {
+      "path": "include/node/v8-version.h",
+      "bytes": 773,
+      "sha256": "ce7ce832371e2ffd6e56bd51f3b3f819262a01366074c660f6ea8e0d8e3b5ba3"
+    },
+    {
+      "path": "include/node/v8-wasm.h",
+      "bytes": 10628,
+      "sha256": "65710b8da97f436b660c42b899695859575f688594163e498c291a0a1d09dab9"
+    },
+    {
+      "path": "include/node/v8-weak-callback-info.h",
+      "bytes": 2781,
+      "sha256": "ffe109dcb5b0364c7d0653470c845f01c10573e6a5ab369f4dc7a0ccedc689d8"
+    },
+    {
+      "path": "include/node/v8.h",
+      "bytes": 3775,
+      "sha256": "e27a005daa45f342845ffb9b33409686c380b1d5a97f46f3ab4749517a213d25"
+    },
+    {
+      "path": "include/node/v8config.h",
+      "bytes": 37285,
+      "sha256": "8c5863fa045d38345f0702b11b8307423b942044198dd9bad5989476775c3d38"
+    },
+    {
+      "path": "include/node/zconf.h",
+      "bytes": 16995,
+      "sha256": "3f928c8266fadd24f1f351422e68d2dfb8944ae35d8a8c51b7d591ab9ec962ef"
+    },
+    {
+      "path": "include/node/zlib.h",
+      "bytes": 97454,
+      "sha256": "71e0dcf4cacb6b1674550a3d9407344746d27cdce739e6e25189d0b620b005ed"
+    }
+  ]
+}

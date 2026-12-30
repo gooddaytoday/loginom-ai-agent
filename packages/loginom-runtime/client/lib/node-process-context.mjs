@@ -39,7 +39,10 @@ export async function readNodeProcesses(page,binding,readNode=readPreparedNodeCo
     const owners=typeof nodeId==='string'&&Array.isArray(nodes)&&nodes.length<=200?nodes.filter(n=>n.FGuid===nodeId):[];
     const owner=owners.length===1&&owners[0].data&&nodes.filter(n=>n.data===owners[0].data).length===1?owners[0]:null;
     const rowIds=rows=>rows.map(r=>r.getAttribute('data-recordid'));
-    if([nativeRows,nativeRight].some(rows=>rowIds(rows).some(id=>!id)||new Set(rowIds(rows)).size!==rows.length))return fail('duplicate_rendered_record');
+    // D52: Loginom's buffered split grid can keep a duplicated painted record for
+    // minutes. Such a read proves no row or execution, but its cached filter state
+    // and history let a pre-launch filter refresh rebuild the list and verify it.
+    const duplicated=[nativeRows,nativeRight].some(rows=>rowIds(rows).some(id=>!id)||new Set(rowIds(rows)).size!==rows.length);
     const walk=(nodes,parent)=>{
       for(const n of nodes) {
         if(++visited>2000||!n.isModel||seen.has(n))throw Error('tree_bound');seen.add(n);
@@ -61,7 +64,9 @@ export async function readNodeProcesses(page,binding,readNode=readPreparedNodeCo
           }
         }
         const state=d.Status===3?'completed':'pending_or_failed';
-        const error=typeof d.ErrorDetails==='string'?d.ErrorDetails.trim().length>0:true;
+        const details=typeof d.ErrorDetails==='string'?d.ErrorDetails:null;
+        const error=details===null||details.trim().length>0;
+        const omitted=details!==null&&details.length>4096;
         // ProgressForm's cached ProgressBarCls is the source of the rendered
         // progress cell class. Do not guess other numeric enum ordinals.
         const states={ptpsNotStarted:'not_started',ptpsProcessing:'running',ptpsNotResponding:'not_responding',
@@ -76,17 +81,45 @@ export async function readNodeProcesses(page,binding,readNode=readPreparedNodeCo
         const progress_state=statusValid?{verified:true,state:detailed,terminal,can_cancel:d.CanCancelProcess,
           source:'native_progress_record'}:{verified:false};
         processes.push({process_id:id,record_id:record,parent_id:parent,state,error,
-          ...(error&&typeof d.ErrorDetails==='string'?{error_details:d.ErrorDetails.trim().slice(0,1000)}:{}),rendered,selected,process_tid:path,
+          ...(error&&details!==null?(omitted?{error_details:'[сообщение слишком длинное]',error_details_omitted:true}
+            :{error_details:details}):{}),rendered,selected,process_tid:path,
           expander_tid,expanded,children_loaded:d.loaded===true,caption:typeof d.text==='string'?d.text.slice(0,240):null,progress_state,
           ...(owner&&d.ModelNode===owner.data?{owner:{verified:true,node_id:nodeId,source:'native_process_model_identity'}}:{})});
         if(Array.isArray(n.childNodes)&&n.childNodes.length)walk(n.childNodes,id);
       }
     };
-    try{walk(root.childNodes,null);}catch(e){return fail(e.message);}
-    if(new Set(processes.map(p=>p.process_id)).size!==processes.length||new Set(processes.map(p=>p.record_id)).size!==processes.length)return fail('duplicate_process');
+    try{walk(root.childNodes,null);}catch(e){return fail(duplicated?'duplicate_rendered_record':e.message);}
+    if(new Set(processes.map(p=>p.process_id)).size!==processes.length||new Set(processes.map(p=>p.record_id)).size!==processes.length)
+      return fail(duplicated?'duplicate_rendered_record':'duplicate_process');
+    // Loginom 7.4.2, live 29.12: hiding the console drops its subscription to the processes. Shown again, it still has the old list, then
+    // subscribes and queues a new reading, 0.2 s and more later. Once that has ended, the list holds every process the server had by then.
+    // Each report of a calculation under way queues one more, and the list may never rest, so a reading that has ended is remembered
+    // with the subscription and the filter it began with; until the next one ends, rows are only added. A reading that broke off leaves
+    // rows marked Deleted, or no sign at all but the lost connection. The console met first may have been read before anyone listened:
+    // it has been if it rests, except the very first one of a session, subscribed before it is shown (FRefreshGrid comes with a reading).
+    const main=globalThis.bg?.app?.Application?.FInstance?.FMainForm;
+    const form=globalThis.Ext?.getCmp?.(panels[0].id)?.Controller?.FProgressForm,key=Symbol.for('loginom-dock.process-list.v1');
+    let list={};
+    if(form?.FTreeStore===store&&typeof store.updating==='number'&&typeof store.addListener==='function') {
+      const online=()=>main?.FReconnecting!==true&&main?.FMapTree?.FServerConnection?.Connected!==false;
+      const begin=()=>online()?{subscription:form.FProgressTrackerCookie,completed:form.FShowCompletedProcesses}:null;
+      if(!store[key]) {
+        const rests=store.updating===0&&typeof form.FRefreshGrid==='boolean'&&Object.getOwnPropertySymbols(form).every(lock=>form[lock]?.FQueue?.IsEmpty!==false);
+        const seen={read:rests?begin():null,begun:store.updating>0?begin():null};Object.defineProperty(store,key,{value:seen});
+        store.addListener('beginupdate',()=>{seen.begun=begin();});
+        store.addListener('endupdate',()=>{
+          if(online()&&seen.begun?.subscription===form.FProgressTrackerCookie&&!(store.getRoot?.()??root).childNodes.some(n=>n.data?.Deleted===true))seen.read=seen.begun;
+        });
+      }
+      const {read}=store[key];
+      list={list_current:!!form.FProgressTrackerCookie&&read?.subscription===form.FProgressTrackerCookie&&read.completed===checked};
+    }
+    const native=existingOutput&&owner?{native_state:{active:owner.FStatus===1,running:owner.FRunning,locked:owner.FLocked===true}}:{};
+    if(duplicated)return {...fail('duplicate_rendered_record'),show_completed:checked,...list,...native,
+      native_history:processes.map(({process_id,parent_id,caption,state,error,progress_state})=>({process_id,parent_id,caption,state,error,progress_state}))};
     return {verified:true,inventory_complete:true,root_id:String(root.internalId),show_completed:checked,
       filter_source:'cached_native_menu_check_state',processes,execution_freshness_verified:false,
-      ...(existingOutput&&owner?{native_state:{active:owner.FStatus===1,running:owner.FRunning,locked:owner.FLocked===true}}:{})};
+      ...list,...native,...(existingOutput?{console_visible:consoleVisible}:{})};
   },{nodeId:before.surface==='graph'?before.node_id:null,errorToast,existingOutput});
   const after=await readNode(page,binding);
   if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'node_context_changed'};

@@ -25,7 +25,7 @@ test("CLI artifact verification rejects an accurately inventoried payload withou
   }
 })
 
-// Copies/builds real Product skills and repeatedly rebuilds/verifies manifests.
+// Copies real Product skills and repeatedly rebuilds/verifies manifests.
 // Per-node references add filesystem work; CI exceeded the default 5s.
 test("CLI artifact verification rejects required skill files omitted from freshly rebuilt manifests", async () => {
   const root = await mkdtemp(join(tmpdir(), "cli-product-skill-closure-"))
@@ -36,7 +36,7 @@ test("CLI artifact verification rejects required skill files omitted from freshl
     for (const path of ["bin/loginom-ai-agent-cli", "resources/loginom/bin/node", "resources/loginom/host/node-host.mjs"])
       await Bun.write(join(root, path), "fixture")
     await copyProductSkillsFixture(resources)
-    for (const path of ["skills/package-docs/scripts/package-docs.mjs", "skills/package-docs/assets/fonts/GolosText-Regular.ttf"]) {
+    for (const path of ["skills/loginom-automation/references/workflow.md", "skills/loginom-automation/references/large-files.md"]) {
       const content = await readFile(join(resources, path))
       await unlink(join(resources, path))
       await Bun.write(join(resources, "resource-manifest.json"), JSON.stringify({
@@ -51,7 +51,7 @@ test("CLI artifact verification rejects required skill files omitted from freshl
     }))
     await writeCliManifest(root, info)
     expect(await verifyCliManifest(root, info)).toEqual(info)
-    await writeFile(join(resources, "skills/package-docs/unlisted.mjs"), "unlisted")
+    await writeFile(join(resources, "skills/loginom-dashboard/unlisted.mjs"), "unlisted")
     await writeCliManifest(root, info)
     await expect(verifyCliManifest(root, info)).rejects.toThrow("LOGINOM_SKILL_UNMANIFESTED_FILE")
   } finally {
@@ -147,8 +147,19 @@ test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       const archive = join(root, "payload.tar.gz")
       expect(await Bun.spawn(["tar", "-czf", archive, "-C", source, "."]).exited).toBe(0)
       await mkdir(extracted)
-      const normal = Bun.spawn(["/bin/sh", "-c", 'umask 077; exec tar "$@"', "tar", "-xzf", archive, "-C", extracted])
-      expect(await normal.exited).toBe(0)
+      // tar preserves permissions by default for root.
+      const masked = Bun.spawn([
+        "/bin/sh",
+        "-c",
+        'umask 077; exec tar "$@"',
+        "tar",
+        "--no-same-permissions",
+        "-xzf",
+        archive,
+        "-C",
+        extracted,
+      ])
+      expect(await masked.exited).toBe(0)
       await expect(verifyCliManifest(extracted, info)).rejects.toThrow("LOGINOM_MANIFEST_PAYLOAD_MISMATCH")
       const preserved = Bun.spawn([
         "/bin/sh",

@@ -1,4 +1,4 @@
-import {createRedactor} from './redact.mjs';
+import {createRedactor,technicalText} from './redact.mjs';
 
 // Public failures use fixed labels. Original causes belong only in the
 // redacted private execution journal, never in a model-facing receipt.
@@ -53,7 +53,7 @@ export function operationFailureDiagnostic(error,{uploadCause=false,downloadCaus
 export function downloadFailureDiagnostic(value,redactor=createRedactor()){
  const cleaned=redactor.redact(value);
  const clean=item=>{
-  if(typeof item==='string')return redactor.text(item)
+  if(typeof item==='string')return technicalText(redactor,item)
    .replace(/(?:https?|file|blob):[^\s<>"'`]+/gi,'[url]')
    .replace(/[A-Za-z]:[\\/][^\r\n"']*|\\\\[^\r\n"']*/g,'[path]')
    .replace(/(["'])\/[^\r\n]*?\1/g,'[path]')

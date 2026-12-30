@@ -8,7 +8,7 @@ const task=()=>({binding,before,destination:'/test-2/a.csv',overwrite:'replace',
 function fixture({exists=false,interrupt,expire=false,pending=false}={}){
  let stage='params',waits=0;const clicks=[],t=task(),page={};
  const hit=at=>{if(at===interrupt){if(expire)t.deadline=Date.now()-1;else page[Symbol.for('loginom-dock.text-export-cancel')]=new Set([t.operation_id]);}};
- page.evaluate=async fn=>{if(fn.toString().includes('new URL')){hit('origin');return true;}hit('question');return {present:stage==='question',exact:true};};
+ page.evaluate=async fn=>{if(fn.toString().includes('new URL')){hit('origin');return true;}hit('question');return {present:stage==='question',exact:true,box:'msgbox'};};
  page.locator=selector=>({count:async()=>{hit('count');return 1;},elementHandle:async()=>{hit('handle');return {evaluate:async()=>{hit('hit');return true;},dispose:async()=>{},click:async()=>{clicks.push(selector);if(selector.includes('btnNext')){stage=pending?'pending':exists?'question':'format';hit('next');}else {stage=selector.includes(';yes')?'format':'params';hit('answer');}}};}});
  page.waitForTimeout=async()=>{if(pending&&++waits>=(Array.isArray(pending)?pending.length:1))t.deadline=Date.now()-1;};
  const readContext=async()=>{hit('read');return stage==='pending'&&pending!=='params'?{verified:false,reason:Array.isArray(pending)?pending[waits]:pending}:stage==='format'?{verified:true,stage:'text_export_format'}:structuredClone(before);};
@@ -65,7 +65,7 @@ const params={destination:'/test-2/a.csv',text_qualifier:'"',decimal_separator:'
 const values=p=>Object.fromEntries(Object.entries(p).map(([k,value])=>[k,{value}]));
 test('retained first-page contract checks every field, without guessing decimal defaults',()=>{
  assert.doesNotThrow(()=>validateNativeExportParams(values(params)));
- for(const [key,value]of Object.entries({destination:'/test-1/a.csv',text_qualifier:'',decimal_separator:'',null_marker:'NIL',true_value:'yes',false_value:'no',date_separator:'|',time_separator:';',date_format:'unknown',time_format:'unknown'}))assert.throws(()=>validateNativeExportParams(values({...params,[key]:value})),key);
+ for(const [key,value]of Object.entries({destination:'/test-1/a.csv',text_qualifier:"'",decimal_separator:'',null_marker:'NIL',true_value:'yes',false_value:'no',date_separator:'|',time_separator:';',date_format:'unknown',time_format:'unknown'}))assert.throws(()=>validateNativeExportParams(values({...params,[key]:value})),key);
 });
 test('unsupported retained params close the draft before any Next/Execute',async()=>{
  const ac=new AbortController();let calls=0,closed=0;

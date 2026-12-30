@@ -8,6 +8,8 @@ function fixture(fault) {
  const snapshot={authenticated:true,origin:'https://test',loginom_build:'7.4.2',workflow_ref:{prefix},dom_epoch:{document:'doc',revision:1},
   active_tab_ref:'tab',package_identity:null,file_storage:{status:'observed',directory:'/user/dock-p3'},observation_root:{ref:'nav'},ui:{elements:[],masks:[],dialogs:[]}};
  const task={snapshot,artifact:{name,bytes:42,upload:{directory:'/user/dock-p3'}},expected_origin:'https://test',expected_build:'7.4.2',operation_id:'verify'};
+ const versionCase=fault?.startsWith('version-');
+ if(versionCase){task.shutdown_verification=true;task.artifact.upload.destination='/user/dock-p3/'+name;}
  const staticListing=fault==='late_row'||fault==='missing_row';
  const owner={isConnected:true,scrollHeight:staticListing?500:2500,clientHeight:500,contains:e=>e===owner,
   getBoundingClientRect:()=>({x:0,y:100,width:800,height:500}),get scrollTop(){return top;},set scrollTop(v){moves.push(v);top=v;}};
@@ -30,13 +32,27 @@ function fixture(fault) {
   if(fault==='refresh_busy_owner'&&directoryReads>=3)s.active_tab_ref='foreign';
   if(fault==='refresh_context'&&directoryReads>1||fault==='refresh_native_context'&&nativeChecks>0)s.active_tab_ref='foreign';
   if(fault==='directory'&&moves.length)s.file_storage.directory='/foreign';
-  if(options.discover_roots&&(top>=1400||(fault==='empty'||fault==='late_row'||fault?.startsWith('refresh_busy')||fault?.startsWith('refresh_native'))&&refreshes>0)&&fault!=='absent')s.ui.elements=[{tid:fileTid,ref:'file'}];
-  if(options.root_ref==='file')s.ui.elements=[{tid:fileTid,ref:'file',label:name,storage_entry:{bytes:fault==='pending_size'&&refreshes===0?0:42}}];
+  if(options.discover_roots&&(versionCase||top>=1400||(fault==='empty'||fault==='late_row'||fault?.startsWith('refresh_busy')||fault?.startsWith('refresh_native'))&&refreshes>0)&&fault!=='absent')s.ui.elements=[{tid:fileTid,ref:'file'}];
+  if(options.root_ref==='file'){
+   const refreshed=downloads>0&&refreshes>0;
+   s.ui.elements=[{tid:fileTid,ref:'file',label:name,storage_entry:{
+    bytes:fault==='pending_size'&&refreshes===0?0:refreshed&&fault==='version-size'?41:42,
+    kind:'file',bytes_source:'native_file_store',path:task.artifact.upload.destination,
+    mtime:refreshed&&fault==='version-mtime'?'2026-11-28T00:00:01.000Z':'2026-11-28T00:00:00.000Z',
+   }}];
+  }
   return {status:'SUCCEEDED',output:s};
  };
  const download=async(p,t,read)=>{downloads++;
   if(fault==='download_toast')await read(p);assert.equal(t.file_ref,'file');assert.equal(t.snapshot.ui.elements[0].label,name);
   if(fault==='lost_download')throw Error('Lost downloader response');
+  // The native file grid re-renders after an upload: the download refuses before any reveal scroll or gesture.
+  if(fault?.startsWith('epoch_')&&(downloads===1||fault==='epoch_reveal_always')){
+   const reveal=fault.startsWith('epoch_reveal'),checks={observation:true,authenticated:true,origin:true,build:true,workflow:true,
+    epoch:false,tab:fault!=='epoch_context_tab',package:true,storage:true,dialogs:true,masks:true};
+   return {status:'NOT_APPLIED',phase:reveal?'revealing':'preconditions',effect_possible:false,cleanup_complete:true,
+    error:{code:reveal?'DOWNLOAD_REVEAL_EPOCH_CHANGED':'DOWNLOAD_CONTEXT_CHANGED'},trace:reveal?[]:[{event:'download_context_refused',checks}]};
+  }
   return {status:'SUCCEEDED',effect_possible:true,cleanup_complete:true,trace:[{event:'download_saved'}]};};
  const ready=async(p,t,deadline,trace,minimum=null,refresh=null)=>{
   deadlines.push(deadline);
@@ -116,9 +132,33 @@ test('discovered download preserves the private toast observation when delegatin
  const f=fixture('download_toast'),r=await f.run();
  assert.equal(r.status,'SUCCEEDED');assert.equal(f.downloads,1);
 });
+for(const version of ['stable','mtime','size'])test('shutdown download confirms the refreshed file version: '+version,async()=>{
+ const f=fixture('version-'+version),result=await f.run();
+ assert.equal(result.status,version==='stable'?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result));
+ assert.equal(f.downloads,1);
+ assert.equal(f.refreshes,1,'the cached row cannot verify the server version after the download');
+ if(version!=='stable')assert.equal(result.error.code,'DISCOVERY_FILE_VERSION_CHANGED');
+});
 test('private discovery reveals a buffered authorized row and delegates exactly one download',async()=>{
  const f=fixture(),r=await f.run();assert.equal(r.status,'SUCCEEDED');assert.deepEqual(f.moves,[700,1400]);assert.equal(f.downloads,1);
  assert.equal(r.trace.filter(e=>e.event==='artifact_discovery_scroll').length,2);assert.equal(r.trace.at(-1).event,'download_saved');
+});
+test('discovery rediscovers the row after a proven epoch refusal before any reveal or gesture',async()=>{
+ const {verifiedDiscoveryReference}=await import('../lib/artifact-discovery.mjs');
+ const artifact={name:'source.csv',upload:{directory:'/user/dock-p3'}},binding={document:'doc',active_tab_ref:'tab',workflow_ref:{prefix:'MF;TF-2'}};
+ for(const fault of ['epoch_reveal','epoch_context']){
+  const f=fixture(fault),r=await f.run();
+  assert.equal(r.status,'SUCCEEDED',fault+' '+r.error?.code);assert.equal(f.downloads,2);assert.deepEqual(f.moves,[700,1400]);
+  // The host accepts exactly one discovery proof, bound to the final download.
+  assert.equal(r.trace.filter(e=>e.event==='artifact_file_discovered').length,1);
+  const trace=r.trace.map(e=>e.file_ref==='file'?{...e,file_ref:'ui-file'}:e);
+  assert.equal(verifiedDiscoveryReference(artifact,binding,{output:{file_ref:'ui-file'},trace}),'ui-file');
+ }
+ for(const fault of ['epoch_context_tab','epoch_reveal_always']){
+  const f=fixture(fault),r=await f.run();
+  assert.equal(r.status,'AMBIGUOUS',fault);assert.equal(r.effect_possible,true);
+  assert.equal(f.downloads,fault==='epoch_context_tab'?1:3);
+ }
 });
 test('private discovery refreshes a cached pending row before downloading exact server-side bytes',async()=>{
  const f=fixture('pending_size'),r=await f.run();assert.equal(r.status,'SUCCEEDED');assert.equal(f.downloads,1);assert.ok(f.waits>=1);
@@ -162,12 +202,15 @@ test('host accepts a discovered reference only for the prepared document tab wor
  const duplicate=structuredClone(raw);duplicate.trace.push(duplicate.trace[0]);assert.throws(()=>verifiedDiscoveryReference(artifact,binding,duplicate));
 });
 
-test('discovery preflight accepts TXT CSV TSV XLSX and keeps storage ownership and format refusals',async()=>{
+test('discovery preflight accepts admitted formats and keeps storage ownership and format refusals',async()=>{
  const {makeArtifactDiscoveryDownloadCode}=await import('../lib/artifact-discovery.mjs');
  const options={artifact:{name:'transactions.txt',upload:{directory:'/user'}},snapshot:{observation_root:{ref:'nav'},file_storage:{status:'observed',directory:'/user'},workflow_ref:{prefix:'MF;TF-2'}}};
  const callbacks={download:()=>{},reveal:()=>{}};
- for(const name of ['transactions.txt','transactions.TXT','sales.csv','sales.tsv','sales.xlsx','sales.XLSX','response.json','response.JSON'])assert.equal(typeof makeArtifactDiscoveryDownloadCode({...options,artifact:{...options.artifact,name}},callbacks),'string');
- for(const name of ['file.lgp','file.xls','file.xlsm','file.json.exe','file.txt.lgp'])assert.throws(()=>makeArtifactDiscoveryDownloadCode({...options,artifact:{...options.artifact,name}},callbacks));
+ for(const name of ['transactions.txt','transactions.TXT','sales.csv','sales.tsv','sales.xls','sales.xlsx','sales.XLSX','response.json','response.JSON',
+  'service.wsdl','contract.XSD','transform.xslt','transform.xsl','response.xml'])
+  assert.equal(typeof makeArtifactDiscoveryDownloadCode({...options,artifact:{...options.artifact,name}},callbacks),'string');
+ for(const name of ['file.lgp','file.xlsm','file.json.exe','file.txt.lgp','service.wsdl.exe'])
+  assert.throws(()=>makeArtifactDiscoveryDownloadCode({...options,artifact:{...options.artifact,name}},callbacks));
  assert.throws(()=>makeArtifactDiscoveryDownloadCode({...options,snapshot:{...options.snapshot,file_storage:{status:'observed',directory:'/foreign'}}},callbacks));
 });
 

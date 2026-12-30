@@ -3,7 +3,7 @@ import {retainedJavascriptWizardRefusal} from './javascript-wizard-recovery.mjs'
 export {verifyJavascriptMappingGraph} from './javascript-graph-preservation.mjs';
 import {createJavascriptManagedSourceAdapter} from './javascript-managed-source-adapter.mjs';
 import {createJavascriptSourceAdmission,javascriptSourceSettingsDigest} from './javascript-source-admission.mjs';
-import {javascriptSourceIdentity,prepareJavascriptSourceDelivery} from './javascript-source-read.mjs';
+import {javascriptSourceDeliveryRefusal,javascriptSourceIdentity,prepareJavascriptSourceDelivery} from './javascript-source-read.mjs';
 import {validateJavascriptParameters} from './javascript-parameters.mjs';
 import {javascriptParametersSchema} from './node-api.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
@@ -28,6 +28,14 @@ const verified=(value={})=>({verified:true,cleanup_complete:true,effect_possible
 
 // C/D lifecycle support, injected by acceptance until edit/reread and
 // candidate delivery are complete. No operator fixture or expected data enters it.
+// A port mapping proves what the JavaScript reads or emits. A reopened package has not executed the source of an
+// unchanged existing node: its autosynced input is still empty on both sides, and Loginom fills it on Execute.
+export function javascriptMaterializedMapping(mapping,{direction,unconnected,request}){
+  if(unconnected||mapping.source_fields.length>0&&mapping.target_fields.length>0)return true;
+  return direction==='input'&&request.target.kind==='existing'&&request.inputs.length===0
+    &&Object.keys(request.parameters??{}).length===0&&mapping.autosync===true
+    &&mapping.source_fields.length===0&&mapping.target_fields.length===0;
+}
 export function validateJavascriptCodeRequest(parameters,mode,request) {
   validateJavascriptParameters(parameters,mode,request);
   need(['done','close','execute'].includes(request.finish)
@@ -114,7 +122,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
     parameter_schema:javascriptParametersSchema,output_wizard:'separate',materialize_output:true,fullUiOutput:true,
     validate:validateJavascriptCodeRequest,configure:(ctx,parameters,drivers)=>drivers.configureJavascript(ctx,parameters),
     configurationReadback:javascriptCodeReadback}]]);
-  const nodeApplyDriverFactory=({operation,receiptOwner,execute,onRecord,now,receiptOptions,readReceipt})=>{
+  const nodeApplyDriverFactory=({operation,execute,onRecord,now,receiptOptions,readReceipt})=>{
     if(operation.parameters.mode===NODE_READ_MODE)return createNodeReadDrivers({operation,execute,onRecord,now,receiptOptions},
       {targetOrigin,targetBuild,redactor});
     const request=operation.parameters;
@@ -129,7 +137,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
         if(owner)need(['document_id','workflow_id','node_id'].every(key=>owner[key]===ctx.node[key]),
           'JavaScript Code node owner changed');
         owner??={...initialOwner,node_id:ctx.node.node_id};
-        channel??=createNodeProcedure({operation,receiptOwner,execute,record:onRecord,now,maxSteps:4096,targetOrigin,targetBuild,settleReportedErrorToast:true,
+        channel??=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,targetOrigin,targetBuild,settleReportedErrorToast:true,
           signal:{throwIfAborted:()=>signal?.throwIfAborted(),get aborted(){return signal?.aborted;},get reason(){return signal?.reason;}},
           preparedNodeContext:{document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:ctx.node},
           wrapMutation:(code,reference)=>withBrowserReceipt('('+code+')(page)',{
@@ -202,7 +210,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
         &&['document_id','workflow_id','node_id'].every(key=>mapping.node_context[key]===owner[key])
         &&mapping.node_context[direction+'_port']?.direction===direction
         &&mapping.node_context[direction+'_port'].port===0
-        &&(unconnected||mapping.source_fields.length>0&&mapping.target_fields.length>0),
+        &&javascriptMaterializedMapping(mapping,{direction,unconnected,request}),
         'JavaScript materialized mapping unavailable');
       await closeJavascriptPortMapping({reader:channel,direction,reference:node,record:onRecord,
         deadline:ctx.deadline,allowOwnedUnlock:true,verifyGraph:async()=>{
@@ -212,7 +220,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
         }});
       return mapping;
     };
-    const launch=async ctx=>{
+    const launchOnce=async ctx=>{
       enter(ctx);
       if(request.parameters.input_state==='unconnected')await graph(ctx);
       need(committed?.owned_done_settled===true
@@ -235,6 +243,9 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
       const result=await finishConfiguredGraph(channel,executionDriver,'execute',ctx.node);
       return {...result,source_sha256:expected.source_sha256,explicit_execute_requested:true};
     };
+    // The source admission can give up on its deadline while this callback still works on the page.
+    let launching;
+    const launch=ctx=>{const work=launchOnce(ctx);launching=work.then(()=>{},()=>{});return work;};
     return {
       verifySource:async parameters=>{
         validateJavascriptCodeRequest(parameters,request.mode,request);
@@ -244,11 +255,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
         }
         if(parameters.source_text!==undefined){
           try{prepareJavascriptSourceDelivery({source:parameters.source_text,owner:initialOwner,redactor});}
-          catch{
-            const error=Error('JavaScript source delivery preflight refused');
-            error.nodePhaseRefusal={phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
-            throw error;
-          }
+          catch{throw javascriptSourceDeliveryRefusal(parameters.source_text,redactor);}
         }
         return verified(parameters.source_text===undefined?{}:
           {source_sha256:javascriptSourceIdentity(parameters.source_text).source_sha256});
@@ -510,8 +517,9 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
       // A materialization launch may settle before its process identity can
       // be read. Release proves cleanup only, never completion or a replay.
       // The retained REST child also uses the independently settled Done.
+      launchSettled:()=>launching,
       releasePendingPhases:['target','input_mapping','open','configure','materialization_start'],
-      async releasePending(state,{signal:releaseSignal,deadline:releaseDeadline}={}) {
+      async releasePending(state,{signal:releaseSignal}={}) {
         const afterDone=['node_finish','materialization_start','finish'].includes(state.pending?.phase)&&committed?.owned_done_settled===true
           &&(state.pending.phase==='node_finish'||state.pending.phase==='materialization_start'&&materializationSettled
             ||state.pending.phase==='finish'&&finalExecutionSettled)
@@ -520,7 +528,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
         need(['input_mapping','open','configure'].includes(state.pending?.phase)
           ||state.pending?.phase==='target'&&state.pending.boundary_settled===true||afterDone,
           'Only a stopped JavaScript draft or settled Done with no unresolved source opening can be released here');
-        const deadline=releaseDeadline??now()+NODE_RELEASE_BUDGET_MS;
+        const deadline=now()+NODE_RELEASE_BUDGET_MS;
         enter({signal:releaseSignal,deadline,document_id:state.request.document_id,
           workflow_ref:state.request.workflow_ref,node:state.node});
         return releasePendingNode({operation,channel,deadline,now,readReceipt});

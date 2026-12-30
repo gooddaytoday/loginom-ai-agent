@@ -1,0 +1,116 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`loginom-automation: catalog permissions and compatibility against the shipped skill 1`] = `
+{
+  "en": {
+    "can": "Guide the agent as it builds a scenario using the Loginom tools you allow.",
+    "cannot": "Grant access to Loginom or expand tool permissions.",
+    "compatibility": "Loginom 7.4.2 with the managed runtime and Loginom Help.",
+  },
+  "frontmatter": [
+    "name: loginom-automation",
+    "description: >-",
+    "  Создаёт, изменяет и выполняет сценарии Loginom в браузере: строит граф,",
+    "  настраивает узлы, обрабатывает данные и проверяет результаты. Использовать для",
+    "  запросов «построй сценарий», «измени пакет»,",
+    "  «посчитай по файлу», «сделай отчёт в Excel»,",
+    "  «загрузи файл в Loginom». Обычные справочные",
+    "  вопросы используют Help без этого skill.",
+    "  Каждый запрос о сценарии или пакете Loginom начинай с активации этого skill:",
+    "  разрешение действует только на текущий запрос.",
+    "compatibility: Loginom AI Agent Desktop (Linux x64, Windows x64, macOS arm64) и standalone CLI; Loginom 7.4.2, управляемый runtime user-v1 и справка Loginom Dock.",
+  ],
+  "ru": {
+    "can": "Подсказать агенту, как собрать сценарий с помощью разрешённых инструментов Loginom.",
+    "cannot": "Дать доступ к Loginom или расширить разрешения инструментов.",
+    "compatibility": "Loginom 7.4.2, управляемая среда выполнения и справка Loginom.",
+  },
+  "rules": [
+    "Файлы задания ищи только в рабочем каталоге и по точным путям из задания.",
+    "Не обходи отказ рантайма через Playwright, raw UI, clipboard, DOM/JavaScript или сервер.",
+  ],
+}
+`;
+
+exports[`loginom-dashboard: catalog permissions and compatibility against the shipped skill 1`] = `
+{
+  "en": {
+    "can": "Read the data and build the page. The original package does not change.",
+    "cannot": "Publish a dashboard without your request.",
+    "compatibility": "Loginom packages, Excel and CSV.",
+  },
+  "frontmatter": [
+    "name: loginom-dashboard",
+    "description: >-",
+    "  Строит дашборд: страницу с главными числами, графиками и таблицей по пакету Loginom, файлу Excel или CSV",
+    "  либо только что посчитанному результату. Использовать для запросов «построй дашборд»,",
+    "  «построй dashboard для этого пакета», «сделай дашборд по этому результату», «покажи графиками»",
+    "  и для правок готового дашборда.",
+    "  В папке dashboard одного узла правит, публикует и удаляет дашборд этого узла.",
+    "compatibility: Loginom AI Agent Desktop и standalone CLI с инструментом dashboard_page, в папке dashboard — с dashboard_draft, dashboard_publish и dashboard_delete.",
+  ],
+  "ru": {
+    "can": "Прочитать данные и собрать страницу. Исходный пакет не меняется.",
+    "cannot": "Опубликовать дашборд без вашей просьбы.",
+    "compatibility": "Пакеты Loginom, Excel и CSV.",
+  },
+  "rules": [
+    "2. Вызови \`dashboard_draft\`. Ошибки сборки, типов и самопроверки исправь сам и вызови снова.",
+    "4. Публикуй только после явной просьбы пользователя («Опубликовать»). Вызови \`dashboard_publish\`: пользователь подтвердит узел и пакет. При \`published\` передай сообщение инструмента о том, как увидеть готовую версию в Studio. При \`failed\` объясни причину простыми словами и вернись к черновику: прежняя рабочая версия остаётся доступной.",
+    "- Вызывай \`dashboard_delete\` только по явной просьбе удалить дашборд этого узла. Сам запрос в чате открывает подтверждение. Пользователь проверяет имя узла, полный путь пакета и количество опубликованных версий. Согласие одноразовое. Удаление охватывает также локальный черновик и неопубликованные правки.",
+  ],
+}
+`;
+
+exports[`package-review: catalog permissions and compatibility against the shipped skill 1`] = `
+{
+  "en": {
+    "can": "Read the scenario graph and node settings, explain findings, and suggest improvements.",
+    "cannot": "Edit or save the package, or run exports.",
+    "compatibility": "Saved packages on Loginom 7.4.2 servers.",
+  },
+  "frontmatter": [
+    "name: package-review",
+    "description: >-",
+    "  Проверяет пакет Loginom только для чтения в headless-браузере без изменений. Ищет ошибки логики и данных,",
+    "  возможности выделить подмодели, переменные, условия и циклы, проблемы читаемости. Публикует интерактивную карточку,",
+    "  где аналитик выбирает, что и как улучшить. «Проверь пакет», «проверить сценарий», «аудит пакета», «найди ошибки и что улучшить».",
+    "compatibility: Loginom AI Agent Desktop (Linux x64, Windows x64, macOS arm64) и standalone CLI; Loginom 7.4.2, headless-проверка пакета.",
+  ],
+  "ru": {
+    "can": "Прочитать схему и настройки узлов, объяснить замечания и предложить варианты улучшений.",
+    "cannot": "Изменять или сохранять пакет, запускать выгрузки.",
+    "compatibility": "Сохранённые серверные пакеты Loginom 7.4.2.",
+  },
+  "rules": [
+    "1. Инспектируй сохранённый пакет только через \`loginom_package_inspect({ path })\` по полному серверному пути \`.lgp\`. Это чтение через headless-браузер Loginom 7.4.2. Запрещены разбор \`.lgp\` как XML или ZIP, правки, сохранение и открытие видимого браузера. При \`LOGINOM_CONFIG_REQUIRED\` вызови \`loginom_connection_required\` и остановись.",
+  ],
+}
+`;
+
+exports[`workflow-refactor: catalog permissions and compatibility against the shipped skill 1`] = `
+{
+  "en": {
+    "can": "Fix errors, extract submodels, configure variables, and verify the result on a working copy.",
+    "cannot": "Save the working copy, replace the original package, or run exports without your consent.",
+    "compatibility": "Loginom 7.4.2 with the managed browser.",
+  },
+  "frontmatter": [
+    "name: workflow-refactor",
+    "description: >-",
+    "  Вносит выбранные улучшения в сценарий Loginom на рабочей копии в видимом браузере. Исправляет ошибки,",
+    "  улучшает читаемость, выделяет подмодели, переменные, условия и циклы с проверкой до и после и пошаговым контролем.",
+    "  «Внеси выбранные улучшения», «отрефактори сценарий», «сделай понятнее», «упакуй в подмодель», «вынеси узлы из подмодели», «вынеси в переменные», «настрой условие/цикл».",
+    "compatibility: Loginom AI Agent Desktop (Linux x64, Windows x64, macOS arm64) и standalone CLI; Loginom 7.4.2, управляемый runtime user-v1.",
+  ],
+  "ru": {
+    "can": "Исправлять ошибки, выделять подмодели, настраивать переменные и проверять результат на рабочей копии.",
+    "cannot": "Сохранять рабочую копию, заменять исходный пакет или запускать выгрузки без вашего согласия.",
+    "compatibility": "Loginom 7.4.2 с управляемым браузером.",
+  },
+  "rules": [
+    "2. Работай в видимом браузере Loginom на рабочей копии. Вызови \`loginom_dock_prepare({ intent: "open_package", package_path, copy_for_edit: true })\`. Если план продолжает прежнее исправление этого пакета, работай в той же копии: открытую продолжи, закрытую открой по её пути \`agent_copy.path\` без \`copy_for_edit\`. Сделанного не переделывай; правку, которую ещё ничто не подтвердило, только проверь. Перед каждым шагом прочитай актуальный граф и учти ручные правки аналитика. При \`LOGINOM_CONFIG_REQUIRED\` вызови \`loginom_connection_required\` и остановись.",
+    "Не сохраняй и не заменяй исходный пакет автоматически. Выбор «Сохранить новой версией», «Заменить исходный» или «Отменить» оставь аналитику в карточке «Изменения пакета».",
+  ],
+}
+`;

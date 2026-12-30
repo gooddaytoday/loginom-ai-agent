@@ -1,5 +1,7 @@
 {
   "extends": "@tsconfig/node22/tsconfig.json",
   "compilerOptions": { "module": "ESNext", "moduleResolution": "bundler", "types": ["bun"], "noEmit": true, "allowImportingTsExtensions": true },
-  "include": ["src", "test", "script"]
+  "include": ["src", "test", "script"],
+  // Imports packages/desktop/src/main/proxy-env, not carried yet: the service system proxy comes after gate B (В-97, item 6).
+  "exclude": ["script/system-proxy-smoke.ts"]
 }

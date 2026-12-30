@@ -1,0 +1,35 @@
+import { useServerSDK } from "@/runtime/server/client"
+import { useData } from "@/runtime/server/current"
+import { createEffect, type Accessor } from "solid-js"
+
+export function useIntegrations(directory: Accessor<string | undefined>) {
+  const serverSDK = useServerSDK()
+  const data = useData()
+
+  createEffect(() => {
+    if (serverSDK.connection.status() !== "connected") return
+    const value = directory()
+    void (async () => {
+      const ref = value ? { directory: value } : undefined
+
+      if (!ref) await data.location.syncInfo()
+      await data.location.integration.sync(ref ?? data.location.default())
+    })().catch(() => undefined)
+  })
+
+  const location = () => {
+    const value = directory()
+
+    return value ? { directory: value } : undefined
+  }
+
+  const list = () => data.location.integration.list(location()) ?? []
+
+  return {
+    ready: () => data.location.integration.list(location()) !== undefined,
+    list,
+    modelProviders: () => list().filter((integration) => integration.metadata?.modelUseDenied !== true),
+    /** Saved connections that Loginom's closed network leaves without an address: they can only be removed. */
+    networkClosed: () => list().filter((integration) => integration.metadata?.networkClosed === true),
+  }
+}

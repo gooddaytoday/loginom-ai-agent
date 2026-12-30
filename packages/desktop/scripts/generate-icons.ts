@@ -2,13 +2,18 @@ import { resolve } from "node:path"
 import sharp from "sharp"
 
 const root = resolve(import.meta.dir, "../../..")
+
 const icons = "packages/desktop/icons"
-const web = "packages/ui/src/assets/loginom"
+
+const site = "apps/loginom-site/assets"
+
 const sizes = [16, 24, 32, 48, 64, 96, 128, 256, 512]
+
 const platforms = ["windows", "linux", "macos"] as const
 
 export async function generateIcons(options: { check?: boolean; preview?: boolean } = {}) {
   const files = new Map<string, Uint8Array | string>()
+
   const masters = Object.fromEntries(
     await Promise.all(
       [...platforms, "web", "mark", "mark-small"].map(async (name) => [
@@ -19,13 +24,16 @@ export async function generateIcons(options: { check?: boolean; preview?: boolea
       ]),
     ),
   )
+
   const svg = (platform: string, small = false, maskable = false) =>
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">${masters[platform]}<g${maskable ? ' transform="translate(51.2 51.2) scale(.9)"' : ""}>${masters[small ? "mark-small" : "mark"]}</g></svg>\n`
+
   const png = (platform: string, size: number, small = size <= 32, maskable = false) =>
     sharp(Buffer.from(svg(platform, small, maskable)))
       .resize(size, size)
       .png()
       .toBuffer()
+
   const rendered = new Map<string, Buffer>()
   await Promise.all(
     platforms.flatMap((platform) =>
@@ -36,12 +44,17 @@ export async function generateIcons(options: { check?: boolean; preview?: boolea
       }),
     ),
   )
+
   const image = (platform: string, size: number) => {
     const buffer = rendered.get(`${platform}-${size}`)
+
     if (!buffer) throw Error(`Missing icon: ${platform} ${size}`)
+
     return buffer
   }
+
   const ico = encodeIco([16, 24, 32, 48, 64, 128, 256].map((size) => ({ size, png: image("windows", size) })))
+
   const icns = encodeIcns([
     ...(["icp4", "icp5", "icp6", "ic07", "ic08", "ic09", "ic10"] as const).map((type, index) => ({
       type,
@@ -53,6 +66,7 @@ export async function generateIcons(options: { check?: boolean; preview?: boolea
     { type: "ic13", png: image("macos", 256) },
     { type: "ic14", png: image("macos", 512) },
   ])
+
   ;["prod", "beta", "dev"].forEach((channel) => {
     files.set(`${icons}/${channel}/icon.ico`, ico)
     files.set(`${icons}/${channel}/icon.icns`, icns)
@@ -66,6 +80,7 @@ export async function generateIcons(options: { check?: boolean; preview?: boolea
   const favicons = await Promise.all(
     [16, 32, 48].map(async (size) => ({ size, png: await png("windows", size, true) })),
   )
+
   const assets = new Map<string, Uint8Array | string>([
     ["loginom-icon.svg", svg("linux")],
     ["loginom-icon.png", image("linux", 128)],
@@ -73,6 +88,7 @@ export async function generateIcons(options: { check?: boolean; preview?: boolea
     ["loginom-favicon-v1.ico", encodeIco(favicons)],
     ["loginom-apple-touch-v1.png", await png("web", 180, false)],
   ])
+
   await Promise.all(
     [16, 32, 96].map(async (size) => assets.set(`loginom-favicon-${size}-v1.png`, await png("windows", size, true))),
   )
@@ -86,22 +102,23 @@ export async function generateIcons(options: { check?: boolean; preview?: boolea
       ),
     ),
   )
-  assets.forEach((buffer, name) => {
-    ;[web, "packages/app/public", "packages/app/public-static", "apps/loginom-site/assets"].forEach((directory) =>
-      files.set(`${directory}/${name}`, buffer),
-    )
-  })
-  const manifest = (landing: boolean) =>
+  // Loginom AI Agent (B4.6): OpenCode 2 has no public-static and no product favicons, so the app takes only the web
+  // notification icon, the UI only the splash mark (B4.6b) and the landing page keeps the whole web set.
+  assets.forEach((buffer, name) => files.set(`${site}/${name}`, buffer))
+  files.set("packages/app/public/loginom-icon.png", image("linux", 128))
+  files.set("packages/ui/src/assets/loginom/loginom-icon.svg", svg("linux"))
+  files.set(
+    `${site}/loginom-site-v1.webmanifest`,
     JSON.stringify(
       {
-        name: landing ? "Loginom Dock" : "Loginom AI Agent",
-        short_name: landing ? "Loginom Dock" : "Loginom AI",
+        name: "Loginom Dock",
+        short_name: "Loginom Dock",
         id: "/",
         start_url: "/",
         scope: "/",
         icons: [192, 512].flatMap((size) =>
           [false, true].map((maskable) => ({
-            src: `${landing ? "/assets" : ""}/loginom-app-${size}${maskable ? "-maskable" : ""}-v1.png`,
+            src: `/assets/loginom-app-${size}${maskable ? "-maskable" : ""}-v1.png`,
             sizes: `${size}x${size}`,
             type: "image/png",
             purpose: maskable ? "maskable" : "any",
@@ -109,15 +126,12 @@ export async function generateIcons(options: { check?: boolean; preview?: boolea
         ),
         theme_color: "#fafafa",
         background_color: "#fafafa",
-        display: landing ? "browser" : "standalone",
+        display: "browser",
       },
       null,
       2,
-    ) + "\n"
-  ;[web, "packages/app/public", "packages/app/public-static"].forEach((directory) =>
-    files.set(`${directory}/loginom-app-v1.webmanifest`, manifest(false)),
+    ) + "\n",
   )
-  files.set("apps/loginom-site/assets/loginom-site-v1.webmanifest", manifest(true))
   files.set(
     `${icons}/preview/source.png`,
     new Uint8Array(await Bun.file(resolve(root, icons, "source.png")).arrayBuffer()),
@@ -127,8 +141,11 @@ export async function generateIcons(options: { check?: boolean; preview?: boolea
   await Promise.all(
     selected.map(async ([name, buffer]) => {
       const path = resolve(root, name)
+
       if (!options.check) return Bun.write(path, buffer)
+
       if (!(await Bun.file(path).exists())) throw Error(`Missing generated icon: ${name}`)
+
       if (!Buffer.from(await Bun.file(path).arrayBuffer()).equals(Buffer.from(buffer)))
         throw Error(`Stale generated icon: ${name}`)
     }),
@@ -153,6 +170,7 @@ function encodeIco(frames: { size: number; png: Buffer }[]) {
       offset + 12,
     )
   })
+
   return Buffer.concat([header, ...frames.map((frame) => frame.png)])
 }
 
@@ -161,11 +179,14 @@ function encodeIcns(frames: { type: string; png: Buffer }[]) {
     const header = Buffer.alloc(8)
     header.write(frame.type)
     header.writeUInt32BE(frame.png.length + 8, 4)
+
     return Buffer.concat([header, frame.png])
   })
+
   const header = Buffer.alloc(8)
   header.write("icns")
   header.writeUInt32BE(8 + blocks.reduce((sum, block) => sum + block.length, 0), 4)
+
   return Buffer.concat([header, ...blocks])
 }
 

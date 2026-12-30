@@ -193,8 +193,6 @@ export async function findNativeStorageRow({name,read,roots,ready,act,guard,fold
  throw exhausted();
 }
 const EXPORT_RETURN_RESERVE_MS=60000;
-// Вызов execute без options ждёт DEFAULT_REQUEST_TIMEOUT_MSEC клиента MCP.
-const EXPORT_TRANSPORT_MS=60000;
 // Navigates only the assigned storage path using the existing observed UI
 // controls. Downloads use the shared artifact primitive, never a network API.
 export async function readNativeExportFile(options,ctx,configuration,execution){
@@ -205,9 +203,7 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
   &&execution?.verified&&execution.owner_verified&&execution.status==='completed'&&execution.execution_id===ctx.execution.execution_id,'Native export provenance incomplete');
  requireExportDestination(destination,options.storageDirectories);
  const binding={document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:ctx.node};
- // Новый вызов не начинается на истёкшем сроке. Ожидание не длиннее остатка deadline и прежнего предела транспорта.
- const transport=async code=>{const left=ctx.deadline-Date.now();need(left>0,'Export file read deadline elapsed');return execute(code,{timeout:Math.min(EXPORT_TRANSPORT_MS,left)});};
- const owner=await transport(`async page=>(${readPreparedNodeContext.toString()})(page,${JSON.stringify(binding)})`);
+ const owner=await execute(`async page=>(${readPreparedNodeContext.toString()})(page,${JSON.stringify(binding)})`);
  need(owner.verified&&owner.surface==='graph','Export graph changed before file read');
  const fileBinding={session_id:artifactStore.outputSessionId,document_id:ctx.document_id,workflow_id:ctx.workflow_ref.workflow_id,node_id:ctx.node.node_id,execution_id:ctx.execution.execution_id,destination};
  const lease=await artifactStore.stageOutput(fileBinding),name=destination.split('/').at(-1),directory=destination.slice(0,-name.length-1);
@@ -228,7 +224,7 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
     const matches=roots.ui.elements.filter(e=>e.ref===options.root_ref);
     need(matches.length===1&&roots.ui.elements.filter(e=>e.tid===matches[0].tid).length===1,'Export observation root changed during scan refresh');
    }
-   guard();const r=await transport(makeWorkspaceUiCode({mode:'observe',...base,...options}));
+   guard();const r=await execute(makeWorkspaceUiCode({mode:'observe',...base,...options}));
    if(r.status!=='SUCCEEDED'){
     const limits=r.trace?.filter(t=>t.event==='ui_scan_limit'),scan=limits?.at(-1);
     const timeRefusal=observationDocument!==null&&readStep==='storage_navigation'&&r.status==='NOT_APPLIED'&&r.action_key==='workspace.observe'&&r.phase==='observing'
@@ -263,7 +259,10 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
  const roots=()=>read({discover_roots:true});
  const act=async(s,e,verb='click',extra={})=>{
   const original={workflow:s.workflow_ref,directory:s.file_storage?.directory,package:s.package_identity,tid:e.tid,label:e.label,root:s.observation_root?.ref,tab:s.active_tab_ref};
-  for(let attempt=0;attempt<3;attempt++){
+  const refresh=verb==='click'&&e.tid===s.workflow_ref.prefix+';FileStorageForm;btnRefresh';
+  // D64: a virtual list can keep loading rows, so a scroll refused before its gesture is awaited and repeated up to 8 times.
+  const scrollRow=verb==='scroll'&&e.tid?.startsWith(s.workflow_ref.prefix+';FileStorageForm;colName_');
+  for(let attempt=0;attempt<(scrollRow?8:3);attempt++){
   guard();need(quiet(s)&&e.allowed_actions.includes(verb),'Export storage gesture unavailable');
   const fileRow=e.tid?.startsWith(s.workflow_ref.prefix+';FileStorageForm;colName_');
   const allowed=verb==='scroll'&&fileRow&&e.scroll
@@ -276,14 +275,30 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
   if(!allowed){navigationOnly=false;throw Error('Export read contains an unknown or mutating storage gesture');}
   const id=operation.id+':export-file-'+(++sequence),action={verb,ref:e.ref,...extra},signature=createHash('sha256').update(JSON.stringify({action,snapshot:s})).digest('hex');
   await record('export_file_step_prepared',{id,action,signature});uncertain=true;
-  const r=await transport(withBrowserReceipt('('+makeWorkspaceUiCode({mode:'act',operation_id:id,snapshot:s,action,...base})+')(page)',{...receiptOptions(id,'ui.act',signature),operation_id:id}));
+  const r=await execute(withBrowserReceipt('('+makeWorkspaceUiCode({mode:'act',operation_id:id,snapshot:s,action,...base})+')(page)',{...receiptOptions(id,'ui.act',signature),operation_id:id}));
   if(r.action_key&&r.action_key!=='ui.act'||r.operation_id&&r.operation_id!==id)navigationOnly=false;
   await record('export_file_step_completed',{id,outcome:r});need(navigationOnly,'Export gesture receipt identity differs');uncertain=r.cleanup_complete!==true;
-  if(r.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true&&r.error?.code==='UI_EPOCH_CHANGED'&&attempt<2){
+  if(r.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true&&r.error?.code==='UI_EPOCH_CHANGED'&&attempt<(scrollRow?7:2)
+   &&!(scrollRow&&r.trace?.some(t=>t.event==='ui_gesture_applied'))){
    // Keep the stable table root during scroll retries: virtual rows can
    // detach after the gesture, so they cannot own its post-observation.
-   const fresh=await read({root_ref:verb==='scroll'?original.root:e.ref}),matches=fresh.ui.elements.filter(x=>x.ref===e.ref&&x.tid===original.tid&&x.label===original.label);
-   need(quiet(fresh)&&JSON.stringify(fresh.workflow_ref)===JSON.stringify(original.workflow)&&fresh.file_storage?.directory===original.directory&&JSON.stringify(fresh.package_identity)===JSON.stringify(original.package)&&matches.length===1,'Export control changed during pre-gesture refresh');
+   const readFresh=()=>read({root_ref:verb==='scroll'?original.root:e.ref});
+   let fresh=await readFresh();
+   if(scrollRow){
+    // Wait for the list to go quiet: two consecutive observations with one dom_epoch.
+    let settled=false;
+    for(let i=0;i<20&&!settled;i++){
+     await new Promise(r=>setTimeout(r,100));guard();
+     const next=await readFresh();settled=JSON.stringify(next.dom_epoch)===JSON.stringify(fresh.dom_epoch);fresh=next;
+    }
+    await record('export_file_step_epoch_refreshed',{id,attempt:attempt+1,verb,reason:'export_storage_epoch_changed',settled});
+   }
+   const matches=fresh.ui.elements.filter(x=>x.ref===e.ref&&x.tid===original.tid&&x.label===original.label);
+   need(quiet(fresh)&&JSON.stringify(fresh.workflow_ref)===JSON.stringify(original.workflow)&&fresh.file_storage?.directory===original.directory
+    &&JSON.stringify(fresh.package_identity)===JSON.stringify(original.package)&&matches.length===1
+    &&(!scrollRow||fresh.active_tab_ref===original.tab)
+    &&(!refresh||fresh.active_tab_ref===original.tab&&fresh.file_storage?.status==='observed'&&matches[0].interaction?.state==='point_observed'),
+    'Export control changed during pre-gesture refresh');
    s=fresh;e=matches[0];continue;
   }
   if(verb==='scroll'&&fileRow&&original.root&&r.status==='AMBIGUOUS'&&!uncertain
@@ -308,7 +323,7 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
  const row=(name,folder)=>findNativeStorageRow({name,folder,read,roots,ready,act,guard:searchGuard});
  const returnToWorkflow=async(refreshTabs=false,beforeReturn=null)=>{
   readStep='return_node_context';
-  const current=await transport(`async page=>(${readPreparedNodeContext.toString()})(page,${JSON.stringify(binding)})`);
+  const current=await execute(`async page=>(${readPreparedNodeContext.toString()})(page,${JSON.stringify(binding)})`);
   if(current.verified&&current.surface==='graph'&&current.locked===false)return {continuation:null,node_context:current};
   // A fresh tab observation precedes the sole return gesture. Never open a
   // second package or guess a tab after an uncertain navigation.
@@ -341,7 +356,7 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
   // proves restoration, even when that click's post-observation failed.
   for(let i=0;i<50;i++){
    readStep='return_graph_context';
-   guard();const actual=await transport(`async page=>(${readPreparedNodeContext.toString()})(page,${JSON.stringify(binding)})`);
+   guard();const actual=await execute(`async page=>(${readPreparedNodeContext.toString()})(page,${JSON.stringify(binding)})`);
    if(actual.verified&&actual.surface==='graph')return {continuation,node_context:actual};
    await new Promise(r=>setTimeout(r,100));
   }
@@ -362,33 +377,62 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
   let s=await navigateExportDirectory({directory,inDirectory,row,act});
   r=await roots();const refreshRoot=one(r.ui.elements.filter(e=>e.tid===r.workflow_ref.prefix+';FileStorageForm;btnRefresh'));
   const details=await read({root_ref:refreshRoot.ref}),refresh=one(details.ui.elements.filter(e=>e.tid===details.workflow_ref.prefix+';FileStorageForm;btnRefresh'));
+  const sameStorage=(before,after)=>quiet(after)&&after.file_storage?.status==='observed'&&after.file_storage.directory===directory
+   &&before.active_tab_ref&&after.active_tab_ref===before.active_tab_ref
+   &&['workflow_ref','package_identity'].every(k=>JSON.stringify(after[k])===JSON.stringify(before[k]));
+  need(sameStorage(s,details),'Export refresh storage context changed');
   if(refresh.interaction?.state==='outside_viewport'){
-   const geometry=await transport(`async page=>page.evaluate(({tid,ref})=>{
+   guard();
+   const geometry=await execute(`async page=>page.evaluate(({tid,ref,epoch,tabTid,tabRef,origin})=>{
     const elements=document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']');
     const element=elements.length===1?elements[0]:null;
-    if(!element||globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]?.ids.get(element)!==ref)return null;
+    const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
+    const tabs=document.querySelectorAll('[data-tid='+JSON.stringify(tabTid)+'].x-tab-active');
+    if(location.origin!==origin||state?.document!==document||state.epoch!==epoch||!element||state.ids.get(element)!==ref
+     ||tabs.length!==1||state.ids.get(tabs[0])!==tabRef)return null;
+    const button=element.getBoundingClientRect();
     const ancestors=[];
+    let owner=null;
     for(let p=element;p&&ancestors.length<24;p=p.parentElement){
      const r=p.getBoundingClientRect(),s=getComputedStyle(p);
      ancestors.push({tag:p.tagName,tid:p.getAttribute('data-tid'),box:{x:r.x,y:r.y,width:r.width,height:r.height},
       client_width:p.clientWidth,scroll_width:p.scrollWidth,scroll_left:p.scrollLeft,overflow_x:s.overflowX,min_width:s.minWidth});
+     if(owner||p===element||p===document.body||p===document.scrollingElement||!['auto','scroll','hidden'].includes(s.overflowX))continue;
+     const right=r.left+p.clientLeft+p.clientWidth;
+     if(button.right>right)owner={element:p,right};
     }
-    return {viewport:{width:innerWidth,height:innerHeight},ancestors};
-   },${JSON.stringify({tid:refresh.tid,ref:refresh.ref})})`);
+    let scroll=null;
+    if(owner&&button.left>=innerWidth&&button.top<innerHeight&&button.bottom>0){
+     const p=owner.element,from=p.scrollLeft;
+     const delta=Math.min(Math.ceil(button.right-Math.min(innerWidth,owner.right)),p.scrollWidth-p.clientWidth-from);
+     if(delta>0){
+      p.scrollTo({left:from+delta,behavior:'instant'});
+      scroll={from,to:p.scrollLeft};
+     }
+    }
+    return {viewport:{width:innerWidth,height:innerHeight},ancestors,scroll};
+   },${JSON.stringify({tid:refresh.tid,ref:refresh.ref,epoch:details.dom_epoch.document,tabTid:details.workflow_ref.tab_tid,
+    tabRef:details.active_tab_ref,origin:targetOrigin})})`);
    await recordDiagnostic('export_file_refresh_geometry',{geometry});
-   // Files shrinks, but toolbar children overflow its hidden body. Re-enter the same
-   // assigned directory through visible native navigation to reload its list.
-   const current=await inDirectory(directory);
-   await act(current,one(current.ui.elements.filter(e=>e.tid===current.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>Файлы')));
-   await inDirectory('/',current);
-   await navigateExportDirectory({directory,inDirectory,row,act});
-   await record('export_file_directory_refreshed',{directory,via:'native_directory_navigation'});
+   need(geometry,'Export refresh control changed before revealing it');
+   if(geometry.scroll&&geometry.scroll.to>geometry.scroll.from){
+    // The toolbar scroll changes the hit point. Click only from a new
+    // observation of the same control and Files context.
+    const revealed=await read({root_ref:refresh.ref});
+    need(sameStorage(details,revealed),'Export refresh storage context changed');
+    const button=one(revealed.ui.elements.filter(e=>e.ref===refresh.ref&&e.tid===refresh.tid));
+    need(button.interaction?.state==='point_observed','Export refresh control still has no interaction point');
+    await act(revealed,button);
+   }else{
+    const current=await inDirectory(directory);
+    need(sameStorage(details,current),'Export refresh storage context changed');
+    await act(current,one(current.ui.elements.filter(e=>e.tid===current.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>Файлы')));
+    await inDirectory('/',current);
+    await navigateExportDirectory({directory,inDirectory,row,act});
+    await record('export_file_directory_refreshed',{directory,via:'native_directory_navigation'});
+   }
   }else await act(details,refresh);
   const folder=await inDirectory(directory);
-  if(ctx.refuseAssignedExportRow&&await ctx.refuseAssignedExportRow(fileBinding)){
-   readStep='file_row_observation';
-   throw Object.assign(Error('Export file row observation unavailable'),{code:'EXPORT_FILE_ROW_UNAVAILABLE'});
-  }
   s=await row(name,folder);need(s.file_storage?.directory===directory,'Export file directory differs');
   const e=one(s.ui.elements.filter(e=>e.tid===s.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(name)&&e.label===name)),bytes=e.storage_entry?.bytes;
   need(Number.isSafeInteger(bytes)&&bytes>=0&&bytes<=16*1024*1024,'Export output size is unavailable or exceeds limit');
@@ -401,7 +445,7 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
    const signature=createHash('sha256').update(JSON.stringify({...task,download_path:undefined})).digest('hex');
    await record('export_file_download_prepared',{binding:fileBinding,artifact_id:lease.artifact_id,bytes,id,signature});
    guard();uncertain=true;
-   const result=await transport(withBrowserReceipt('('+makeNativeOutputDownloadCode(task)+')(page)',{...receiptOptions(id,'artifact.download',signature),operation_id:id}));
+   const result=await execute(withBrowserReceipt('('+makeNativeOutputDownloadCode(task)+')(page)',{...receiptOptions(id,'artifact.download',signature),operation_id:id}));
    if(result.action_key!=='artifact.download'||result.operation_id!==id)navigationOnly=false;
    await record('export_file_download_completed',{id,outcome:result});need(navigationOnly,'Export download receipt identity differs');uncertain=result.cleanup_complete!==true;return result;
   }});
@@ -417,11 +461,9 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
  }catch(error){
   // Preserve the original failure before restoration changes the step or
   // replaces its error. Never copy arbitrary messages, URLs or local paths.
-  const storageReason=error?.code==='STORAGE_ENTRY_UNAVAILABLE'?error.storage_entry?.reason:null;
   const failure={step:readStep,code:/^[A-Z][A-Z0-9_]{0,79}$/.test(error?.code??'')?error.code:null,
    kind:['Error','TypeError','RangeError','SyntaxError','ReferenceError','TimeoutError','AbortError','TargetClosedError'].includes(error?.name)?error.name:'OtherError',
-   reason:['no_scroll_owner','folder_end'].includes(storageReason)?storageReason:
-    ['Unique export file control required','Export observation document changed','Export storage gesture requires inspection',
+   reason:['Unique export file control required','Export observation document changed','Export storage gesture requires inspection',
     'Export file read did not return to its workflow','Output lease owner changed','Unverified output cannot be retained',
     'Invalid artifact identity','Artifact must be a regular file','Artifact changed before reading',
     'Artifact size or SHA does not match the admitted identity'].includes(error?.message)?error.message:null};

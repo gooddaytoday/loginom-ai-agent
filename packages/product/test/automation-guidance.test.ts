@@ -44,6 +44,8 @@ test("a step self-check uses a summary unless the card or request needs rows", a
 test("automation guidance scopes package saving to a request or the full-source checkpoint", async () => {
   const finish = skill.split("## Завершение\n")[1]
   expect(finish).toContain("Итоговый пакет сохраняй только по явной просьбе пользователя")
+  // Owner blocker 22.12.2026: the full calculation stayed unsaved while the server kept the agent's sample checkpoint.
+  expect(finish).toContain("; checkpoint выборки обнови.")
   expect(finish).toContain("Для сохранения вызови `package.save_checkpoint` и дождись\nквитанции")
   expect(finish).toContain("`package.save_as` с переоткрытием нужен при соответствующем запросе")
   const root = new URL("../skills/loginom-automation/", import.meta.url)
@@ -52,6 +54,7 @@ test("automation guidance scopes package saving to a request or the full-source 
     expect(reference, path).toContain("Если пользователь запросил результат по всему файлу")
     expect(reference, path).toContain("промежуточный checkpoint")
   }
+  expect(await Bun.file(new URL("references/large-files.md", root)).text()).toContain("Промежуточный checkpoint хранит выборку: обнови его")
   const automaticSave = [
     /сохрани (?:готовый |настроенный )?пакет (?:после|отдельно|в конце)|(?:и|затем) сохрани пакет/i,
     /затем (?:штатный )?Save\b|Save (?:— )?после чтения|Save выполняй отдельно/i,
@@ -65,9 +68,10 @@ test("automation guidance scopes package saving to a request or the full-source 
   }
 })
 
-test("automation describes the selected node type and modes before apply and again after prepare", () => {
+test("automation describes the selected node type and modes before apply and again after a package change", () => {
   expect(skill).toContain("Перед `dock_node_apply` вызови `dock_action_describe` с типом узла и нужными `modes`")
-  expect(skill).toContain("После каждого `loginom_dock_prepare` (и `open_package`) карточки сброшены: снова `dock_action_describe` с типом и `modes` перед apply")
+  // 11 (owner decision 15.12): only a package change resets the cards; transitions inside it keep them.
+  expect(skill).toContain("Смена пакета (`open_package`, `new_draft`) сбрасывает карточки: снова `dock_action_describe` с `modes`; внутри пакета они сохраняются.")
 })
 
 test("input replacement requires an explicit user request and preserves the downstream node", async () => {
@@ -77,6 +81,15 @@ test("input replacement requires an explicit user request and preserves the down
     "Отказ занятого входа", "Создай новый фильтр с входом от прежнего источника",
     'target.kind:"existing"', "Не пересоздавай группировку или Export", "только связи на указанном табличном",
     "переменные и деревья не поддержаны", "replaced_links", "При `AMBIGUOUS` не повторяй"]) expect(canvas).toContain(rule)
+})
+
+// beta-stabilize 1a (owner 15.12): a link is removed without replacement only on the user's word.
+test("link removal without replacement is a graph-only edit on an explicit user request", async () => {
+  const canvas = await Bun.file(new URL("../skills/loginom-automation/references/canvas.md", import.meta.url)).text()
+  expect(skill).toContain("вставка узла и замена входа или удаление связи")
+  for (const rule of ["remove_inputs:[{source:", "по прямой просьбе пользователя отключить", 'target.kind:"existing"',
+    'parameters:{}, inputs:[], mappings:[], finish:"done"', "единственной на этом входе", "NOT_APPLIED",
+    "только табличные", "Узлы не удаляй", "removed_links", "Замену и удаление связи"]) expect(canvas).toContain(rule)
 })
 
 test("frequent recoverable mistakes have concrete preventive forms within the entry budget", () => {
@@ -112,12 +125,13 @@ test("missing Loginom connection directs the user to settings without searching 
   const browser = await Bun.file(new URL("../skills/loginom-automation/references/browser.md", import.meta.url)).text()
   expect(skill).toMatch(/LOGINOM_CONFIG_REQUIRED[\s\S]*?unconfigured[\s\S]*?references\/browser.md/)
   const entry = skill.split("\n## ")[0]
-  expect(entry).toContain("открыть «Loginom»")
-  expect(entry).toContain("адрес, логин и пароль")
+  // The card asks for the address and the account; the model never sends the person to look for the settings.
+  expect(entry).toContain("вызови `loginom_connection_required`")
   expect(entry).toContain("без поиска конфигураций/ключей")
   expect(browser).toContain("LOGINOM_CONFIG_REQUIRED")
   expect(browser).toContain("state=unconfigured")
-  expect(browser).toContain("открыть «Loginom»")
+  expect(browser).toContain("вызови `loginom_connection_required`")
+  expect(browser).toContain("«Настройки → Loginom»")
   expect(browser).toContain("адрес, логин и пароль")
   expect(browser).toContain("повторить запрос")
   expect(browser).toContain("Не ищи причину в файлах")
@@ -186,7 +200,7 @@ test("single chain calculation permits source activation only after a safe prefl
   expect(chain).toMatch(/`loginom_dock_node_read` читает выход последнего\s+завершённого выполнения и ждёт идущее/)
   expect(chain).toContain('Изменения внешнего файла/БД/REST не обнаруживает')
   expect(chain).toContain('После правки источника пользователем или замены файла укажи `execution:"execute"`')
-  expect(chain).toMatch(/Не повторяй\s+Execute вычисляющих узлов ради чтения, ответа или экспорта/)
+  expect(chain).toMatch(/Не повторяй Execute ради чтения свежего выхода, ответа или экспорта/)
 })
 
 test("tree guidance retains the native link and documents separate Dock read limits", async () => {
@@ -209,6 +223,14 @@ test("tree guidance retains the native link and documents separate Dock read lim
   for (const reference of [json, table]) {
     expect(new TextEncoder().encode(reference).length).toBeLessThanOrEqual(6000)
   }
+})
+
+// Hunt 02b (27.12.2026): «успешный scan без ошибок типов» left no way to the full file for an export with totals under the
+// table, and the agent asked the person to repair the file. Loginom imports such rows, with NULL in the cell.
+test("rows that do not fit the column types do not stop the switch to the full file", async () => {
+  const large = await Bun.file(new URL("../skills/loginom-automation/references/large-files.md", import.meta.url)).text()
+  expect(large).not.toMatch(/без\s+ошибок\s+типов|ошибка\s+конвертации/)
+  expect(large).toMatch(/`violations`[\s\S]{0,200}NULL[\s\S]{0,120}`next_step`[\s\S]{0,60}другой\s+файл\s+не\s+проси/)
 })
 
 test("relocated large-file and JavaScript rules stay reachable from the entry", async () => {
@@ -272,4 +294,36 @@ test("REST record arrays route by document count and preserve an explicitly requ
   expect(table).toContain("operation.recover")
   expect(json).toContain("(integration.rest_request.md)")
   expect(table).toContain("(integration.rest_request.md)")
+})
+
+// D36 live B05 №3 (Beta 1): the card kept an integer response integer, so the first regression was refused
+// (Loginom offers the «Выходное» role only to Real fields) and the agent added a converting Calculator.
+test("D36 the linear regression card makes the response Real before the node", async () => {
+  const card = await Bun.file(new URL("../skills/loginom-automation/references/nodes/datamining.lin_regression.md", import.meta.url)).text()
+  expect(card).toContain("Real — дробные поля и Y: целому Y Loginom не даёт роль «Выходное»")
+  expect(card).not.toContain("явно запрошенный Y")
+  expect(new TextEncoder().encode(card).length).toBeLessThanOrEqual(6000)
+})
+
+// A13 live №4 (Beta 1): after a requested relink the upstream type changed and Dock's next_step said to replace the
+// Grouping (new node, then delete the old one); the agent refused to delete without an explicit request and stopped.
+// Owner decision 16.12: that replacement is part of the requested change; tell the user about it.
+test("A13 the deletion rule admits Dock's node replacement route and requires telling the user", () => {
+  expect(skill).toContain("Узел удаляй только по явной просьбе пользователя или по next_step замены узла от Dock")
+  expect(skill).toContain("(сообщи о замене)")
+  expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(39_000)
+})
+
+// D17(в), owner decision 3: the agent saves its own copy under a new free name when the user asks; it never overwrites.
+test("the agent copy section offers a named save without overwriting", async () => {
+  const workflow = await Bun.file(new URL("../skills/loginom-automation/references/workflow.md", import.meta.url)).text()
+  const copy = workflow.split("## Копия агента\n")[1]?.split("\n## ")[0] ?? ""
+  expect(copy).toContain("сохранить копию под своим именем, вызови `package.save_as`")
+  expect(copy).toContain("`conflict_policy: \"fail\"`")
+  expect(copy).toContain("Занятое имя не перезаписывается; назови пользователю путь")
+  expect(copy).toContain("Новую версию или замену исходного пользователь выбирает в карточке изменений")
+})
+
+test("a question about the data does not add a node to the package", () => {
+  expect(skill).toContain("Ответ есть в результате — прочитай, узел не добавляй.")
 })

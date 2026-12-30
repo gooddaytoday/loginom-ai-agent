@@ -5,6 +5,10 @@ declare const LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: string | null
 
 export const Product = Object.freeze({
   name: "Loginom AI Agent",
+  defaultLocale: "ru",
+  // The publisher in the Windows version resource of the CLI executable (B4.7c). Desktop's electron-builder takes the
+  // same name from the author in packages/desktop/package.json.
+  publisher: "Loginom",
   slug: "loginom-ai-agent",
   namespace: "@loginom-ai-agent",
   envPrefix: "LOGINOM_AI_AGENT_",
@@ -50,7 +54,18 @@ export function productSlug(channel: keyof typeof Product.channels) {
   return channel === "prod" ? Product.slug : `${Product.slug}-${channel}`
 }
 
+export function desktopScheme(channel: keyof typeof Product.channels) {
+  return channel === "prod" ? Product.scheme : productSlug(channel)
+}
+
 export function productName(channel: keyof typeof Product.channels) {
   if (channel === "prod") return Product.name
   return `${Product.name} ${channel === "beta" ? "Beta" : "Dev"}`
+}
+
+/** Marks the own skills made by «Повторять с новым файлом»: their drafts and cards read as a repeat, not a skill. */
+export const repeatSkillPrefix = "my.0e9ea700"
+
+export function isRepeatSkill(id: string) {
+  return id.startsWith(repeatSkillPrefix)
 }

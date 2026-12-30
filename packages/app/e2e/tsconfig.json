@@ -1,22 +1,19 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": {
+    "composite": false,
+    "allowImportingTsExtensions": true,
+    "emitDeclarationOnly": false,
     "noEmit": true,
-    "rootDir": "..",
-    "types": ["node", "bun"]
+    "rootDir": "../..",
+    "types": ["node", "bun", "vite/client"]
   },
   "include": [
-    "./performance/timeline-stability/**/*.spec.ts",
-    "./performance/unit/timeline-fixture.test.ts",
-    "./performance/timeline-stability/fixture.ts",
-    "./performance/unit/visual-stability.test.ts",
-    "./reproduction/timeline-suspense/**/*.ts",
-    "./reproduction/timeline-suspense/**/*.tsx",
-    "./updater/settings-updates.spec.ts",
-    "./updater/playwright.config.ts",
-    "../src/pages/session/timeline/observe-element-offset.ts",
-    "./regression/new-session-panel-corner.spec.ts",
-    "./regression/session-timeline-context-resize.spec.ts",
-    "./utils/**/*.ts"
+    "./**/*.ts",
+    "./**/*.tsx",
+    "../component-tests/**/*.ts",
+    "../perf/**/*.ts",
+    "../playwright*.config.ts",
+    "../src/env.d.ts"
   ]
 }

@@ -21,6 +21,7 @@ export async function readNodeMapping(page,binding,readNode=readPreparedNodeCont
   // Only the native, receipt-bound input owner selects the extra role set.
   const nodeType=before.input_port?.direction!=='input'?undefined
     :before.input_port.port===0&&before.input_port.node_icon_class==='bg-vendor-icon-javascript'?'programming.javascript'
+    :before.input_port.port===0&&before.input_port.node_icon_class==='bg-vendor-icon-python'?'programming.python'
     :before.input_port.port===0&&before.input_port.node_icon_class==='bg-vendor-icon-assnrules'?'datamining.assn_rules'
     :before.input_port.node_icon_class==='bg-vendor-icon-ungroupdata'?['transform.ungroup_data#totals','transform.ungroup_data'][before.input_port.port]:undefined;
   const result=await page.evaluate(readBrowser,editor||nodeType?{prefix:binding.workflow_ref.prefix,editor,node_type:nodeType}:binding.workflow_ref.prefix);
@@ -58,7 +59,13 @@ export function readMappingBrowser(request) {
   const modeInputs=modes.length===1&&wizard.length===1&&wizard[0].contains(modes[0])?[...modes[0].querySelectorAll('input:not([type="hidden"])')]:[];
   const importMapping=form==='ColumnsMappingEngineOutputPortWizard'&&exact(prefix+';WizrdMCF;ImportTextFileParamsWizard').length===1
     &&modeInputs.length===1&&modeInputs[0].value==='Все';
-  const emptyJavascriptInput=input&&request?.node_type==='programming.javascript'
+  // Output forms whose empty grid disables delete-all with a native mask: the data set socket and the
+  // derived output of Variables to Table before «Get source columns» (B10 13/1, after D50).
+  const emptyOutputForm=['DataSetOutputSocketWizard','DerivedDataSourceOutputSocketWizard'].includes(form);
+  // A reopened, unexecuted package shows a linked input of any node the same way (D5b); outside a script
+  // input Loginom's own disabled delete-all column has to confirm that the mapping is really empty.
+  const emptyInput=input&&(['programming.javascript','programming.python'].includes(request?.node_type)
+      ||globalThis.Ext?.getCmp?.(exact(base+'colTargetDelete')[0]?.id)?.disabled===true)
     &&['grdSourceColumns;tbl','grdTargetColumns;tbl'].every(key=>{
       const grids=exact(base+key),view=grids.length===1&&globalThis.Ext?.getCmp?.(grids[0].id),store=view?.getStore?.();
       return grids.length===1&&root.contains(grids[0])&&view?.el?.dom===grids[0]
@@ -102,7 +109,7 @@ export function readMappingBrowser(request) {
     // «Автоопределение столбцов: Все» fixes the imported schema, so the same
     // native disabled delete-all column also appears in the text import's own
     // generic output mapping form. Other nodes keep the stricter admission.
-    return !((form==='DataSetOutputSocketWizard'||importMapping||emptyJavascriptInput)&&e.classList?.contains('x-mask')
+    return !((emptyOutputForm||importMapping||emptyInput)&&e.classList?.contains('x-mask')
       &&!e.classList.contains('x-mask-msg')&&!e.classList.contains('bg-mask-message')
       &&e.getAttribute('role')!=='dialog'&&!e.textContent.trim()
       &&parent?.getAttribute('data-tid')===columnTid&&exact(columnTid).length===1&&root.contains(parent)
@@ -151,7 +158,7 @@ export function readMappingBrowser(request) {
     }
     inventories.push(records);
   }
-  const [sources,targets]=inventories,linked=new Set(),excludedSources=new Map(),excludedTargets=new Set();
+  const [sources,targets]=inventories,linked=new Set(),excludedSources=new Map(),excludedTargets=new Set(),absentSources=[];
   const describe=r=>({record_id:String(r.internalId),field_id:String(r.data.ID),index:r.data.Index,
     name:r.data.Name,label:r.data.DisplayName,type:types[r.data.DataType],required:r.data.Required});
   for(const target of targets) {
@@ -161,15 +168,25 @@ export function readMappingBrowser(request) {
     const source=target.data.ConnectedRecord;
     if(grouped&&target.data.GroupField==='Исключенные') {
       const matches=sources.filter(s=>s.data.Name===target.data.Name&&s.data.DataType===target.data.DataType);
+      // A reopened, unexecuted Calculator fetches no source for its unused inputs. Their
+      // excluded outputs keep the inventory but never prove a mapping (verified stays false).
+      const absent=['DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard'].includes(form)&&sources.length>0&&!sources.some(s=>s.data.Name===target.data.Name);
       if(source!=null||target.data.Required!==false||target.data.IsDerived!==false
         ||target.data.SourceDisplayName!==null||target.data.SourceDataType!==null||target.data.DataKind!==0
-        ||(sources.length>0&&(matches.length!==1||matches[0].data.Required!==false||matches[0].data.ConnectedRecord!=null)))
+        ||(sources.length>0&&!absent&&(matches.length!==1||matches[0].data.Required!==false||matches[0].data.ConnectedRecord!=null)))
         return fail('mapping_excluded_source');
       excludedTargets.add(target);
+      if(absent)absentSources.push(target.data.Name);
       if(matches.length===1)excludedSources.set(target,matches[0]);
       continue;
     }
     if(source==null)continue;
+    // D47: Loginom added a twin for a retyped source and kept it after the type was restored, so two input fields name
+    // the same source and the source answers only the twin. A stable native state, reported for a verified refusal.
+    const twin=sources.includes(source)&&source.data.ConnectedRecord!==target&&targets.includes(source.data.ConnectedRecord)
+     &&source.data.ConnectedRecord.data.ConnectedRecord===source?source.data.ConnectedRecord:null;
+    if(twin)return {...fail('mapping_duplicate_source'),
+     duplicates:[{name:target.data.Name,type:types[target.data.DataType],twin:twin.data.Name,source:source.data.Name}]};
     if(!sources.includes(source)||source.data.ConnectedRecord!==target||linked.has(source)
       ||target.data.SourceDisplayName!==source.data.DisplayName||target.data.SourceDataType!==source.data.DataType)
       return fail('mapping_connected_record');
@@ -178,7 +195,7 @@ export function readMappingBrowser(request) {
   if(sources.some(s=>s.data.ConnectedRecord!=null&&(!targets.includes(s.data.ConnectedRecord)
     ||s.data.ConnectedRecord.data.ConnectedRecord!==s)))return fail('mapping_reverse_record');
   const linkModes=exact(base+'rbLinks');
-  const links=grouped&&linkModes.length===1&&linkModes[0].classList.contains('x-form-cb-checked');
+  const links=(grouped||input)&&linkModes.length===1&&linkModes[0].classList.contains('x-form-cb-checked');
   let sourceSelection;
   if(links){
     const radio=globalThis.Ext?.getCmp?.(linkModes[0].id),table=exact(base+'rbTable');
@@ -227,7 +244,7 @@ export function readMappingBrowser(request) {
   // A cold code-generated output can have two fully empty cached stores.
   // Nonempty inventories still require rendered rows as an independent witness.
   // «Все» defines the imported schema only when the node executes: the text import's cached mapping is empty until then.
-  if(!rows.length&&!((form==='DataSetOutputSocketWizard'||importMapping||emptyJavascriptInput)&&sources.length===0&&targets.length===0)||rows.length>200)return {...fail('mapping_render_bound'),form,counts:{sources:sources.length,targets:targets.length,rows:rows.length}};
+  if(!rows.length&&!((emptyOutputForm||importMapping||emptyInput)&&sources.length===0&&targets.length===0)||rows.length>200)return {...fail('mapping_render_bound'),form,counts:{sources:sources.length,targets:targets.length,rows:rows.length}};
   for(const row of rows) {
     const index=Number(row.getAttribute('data-recordindex')),target=targets[index];
     if(!Number.isSafeInteger(index)||index<0||!target||rendered.has(index)
@@ -282,8 +299,10 @@ export function readMappingBrowser(request) {
   const produce=exact(base+'btnProduceType');
   const produceNative=produce.length===1&&globalThis.Ext?.getCmp?.(produce[0].id);
   const produceMode=produceNative?.el?.dom===produce[0]?{'bg-TBGDerivedProxyProduceType-dptSupplement':'supplement','bg-TBGDerivedProxyProduceType-dptReplace':'replace','bg-TBGDerivedProxyProduceType-dptDefault':'default'}[produceNative.iconCls]:null;
-  return {...(produceMode?{produce_mode:produceMode}:{}),verified:pendingSource===null,source_identity_verified:sources.length>0||targets.length===0,inventory_complete:true,
+  return {...(produceMode?{produce_mode:produceMode}:{}),verified:pendingSource===null&&!absentSources.length,
+    source_identity_verified:(sources.length>0||targets.length===0)&&!absentSources.length,inventory_complete:true,
     ...(pendingSource?{reason:'mapping_source_pending',configured_inventory_verified:true,source_pending:pendingSource}:{}),
+    ...(absentSources.length?{reason:'mapping_excluded_source_absent',absent_excluded_sources:absentSources}:{}),
     ...(grouped||input?{mapping_wizard:form}:{}),
     ...(links?{source_selection:sourceSelection}:{}),
     state_source:'cached_mapping_stores',autosync:native.pressed,

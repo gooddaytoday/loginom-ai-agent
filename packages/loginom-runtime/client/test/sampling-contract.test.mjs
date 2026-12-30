@@ -97,3 +97,10 @@ test('readback refuses missing/foreign receipts and cannot claim package persist
   assert.throws(()=>samplingConfigurationReadback({node,phases:frozen,operation_id:'op'}));
  }
 });
+
+// D7 (A01): «первые 450 — обучающее, следующие 150 — тестовое» needs train first.
+test('sequential partition accepts the train-first allocation order',()=>{
+ const p=request('preprocessing.data_partition');
+ validateDataPartitionParameters({train_count:450,test_count:150,allocation_order:'train_test_unused'},'sequential',p);
+ assert.throws(()=>validateDataPartitionParameters({train_count:450,test_count:150,allocation_order:'unused_train_test'},'sequential',p),/allocation order/);
+});

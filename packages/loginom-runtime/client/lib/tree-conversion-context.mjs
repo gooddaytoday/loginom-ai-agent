@@ -46,10 +46,11 @@ export function readTreeConversionBrowser(prefix){
     name:field('edtName'),label:field('edtDisplayName'),type:types[field('cbxDataType')]??'unsupported',
     is_array:field('chbIsArray'),is_container:field('chbIsContainer')};
   }
-  const messages=exact('msgbox;cnt;cnt;cmp').filter(visible),selectedNode=nodes.find(n=>n.record_id===selected[0]);
+  // The shared MessageBox is numbered (msgbox-1) after Loginom's native error box took the plain tid; only visible boxes count.
+  const messages=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;cnt;cnt;cmp$/.test(e.getAttribute('data-tid')??'')&&visible(e)),selectedNode=nodes.find(n=>n.record_id===selected[0]);
   const delete_confirmation=messages.length===1&&selected.length===1&&selectedNode?.path
    &&messages[0].textContent.trim()==='Вы действительно хотите удалить узел "'+selectedNode.label+'" вместе с дочерними узлами?'
-   &&exact('msgbox;tlb;yes').filter(visible).length===1?{root_tid:'msgbox',path:selectedNode.path,selected_record_id:selected[0]}:null;
+   &&exact(messages[0].getAttribute('data-tid').split(';')[0]+';tlb;yes').filter(visible).length===1?{root_tid:messages[0].getAttribute('data-tid').split(';')[0],yes_tid:messages[0].getAttribute('data-tid').split(';')[0]+';tlb;yes',path:selectedNode.path,selected_record_id:selected[0]}:null;
   return {applicable:true,verified:true,inventory_complete:true,kind:'table_to_tree',base,nodes,source_fields,selected,editor,delete_confirmation};
  }catch(error){return {applicable:true,verified:false,reason:error.message};}
 }

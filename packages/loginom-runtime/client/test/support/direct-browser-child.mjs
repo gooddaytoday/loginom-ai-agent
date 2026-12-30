@@ -6,6 +6,7 @@ import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {createConnection} from '@playwright/mcp';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox, productBrowserExecutable} from './chromium-fixture.mjs';
 import {createSession} from '../../lib/session.mjs';
 import {loginBrowser} from '../../../src/connection-check.mjs';
 import {browserProcessEnvironment} from '../../lib/bridge.mjs';
@@ -18,7 +19,7 @@ const client = new Client({name:'direct-browser-regression', version:'1'});
 try {
   if (owner.startsWith('control')) {
     handles.context = await chromium.launchPersistentContext(join(directory, 'control'), {
-      executablePath:browserPath, headless, chromiumSandbox:true,
+      executablePath:browserPath, headless, chromiumSandbox,
       // The default control uses the same native settings/environment as the product.
       ...(proxy ? {args:[`--proxy-server=${proxy}`]} : {}),
     });
@@ -29,11 +30,12 @@ try {
       assert.equal(await page.textContent('body'), 'PROXY');
     }
   } else {
+    const executable = await productBrowserExecutable(browserPath, directory);
     const session = await createSession({stateDir:directory, mode:'executor-replay', agent:'codex', adapterRevision:'test', loginomUrl:url}, {
-      headless, managed:{directory:join(directory,'session'), browserPath, browserRoot:dirname(browserPath)},
+      headless, managed:{directory:join(directory,'session'), browserPath:executable, browserRoot:dirname(browserPath)},
     });
     if (owner === 'managed') {
-      const authenticated = await loginBrowser({browserPath, profile:join(directory,'authenticated'),
+      const authenticated = await loginBrowser({browserPath:executable, profile:join(directory,'authenticated'),
         candidate:{url, username:'user', password:'test-password'}, headless, keepOpen:true});
       handles.context = authenticated.context;
       await handles.context.pages()[0].evaluate(() => { window.contextToken = 'same-authenticated-page'; });
@@ -89,7 +91,7 @@ try {
     const result = JSON.parse(text.match(/### Result\n([\s\S]*?)(?:\n###|$)/)[1]);
     assert.match(result.args, /\s--no-proxy-server(?:\s|$)/, 'Chromium must explicitly disable proxy discovery');
     assert.doesNotMatch(result.args, /\s--proxy-(server|pac-url|auto-detect|bypass-list)(=|\s|$)/);
-    assert.doesNotMatch(result.args, /\s--no-sandbox(?:\s|$)/);
+    assert.equal(/\s--no-sandbox(?:\s|$)/.test(result.args), !chromiumSandbox);
     assert.equal(result.identity, 'user');
     assert.equal(result.socket, 'DIRECT_WEBSOCKET');
     assert.equal(result.url, new URL('next', url).href);

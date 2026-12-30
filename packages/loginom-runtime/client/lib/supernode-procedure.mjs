@@ -1,6 +1,7 @@
 import {validatePreparedNodeContext,readPreparedNodeContext} from './node-context.mjs';
 import {openPreparedOutputPort} from './node-port-open.mjs';
 import {readSupernodeContext,readSupernodeBrowser,readSupernodeVariablesBrowser} from './supernode-context.mjs';
+import {alignReadSchema} from './node-read-contract.mjs';
 
 export function makeSupernodeConfigureCode(binding,options){
  validatePreparedNodeContext(binding);
@@ -37,10 +38,11 @@ export async function configureSupernodeBrowser(page,task,readNode=readPreparedN
  };
  try{
   let before=await inventory();
+  const pair=ports=>ports.length===2&&ports[0].direction==='input'&&ports[1].direction==='output';
   const boundary=task.parameters.boundary,variable=task.parameters.mode==='variable_boundary',inputKind=variable?'variables':'table';
-  if(!boundary){need(before.ports.length===2,'existing 1-to-1 boundary required');}
+  if(!boundary){need(before.ports.some(p=>p.direction==='output'),'existing boundary with an output required');}
   else{
-   need(before.ports.length===0||before.ports.length===2,'partial or unsupported boundary; no edits');
+   need(before.ports.length===0||pair(before.ports),'partial or unsupported boundary; no edits');
    const existing=before.ports.length===2;
    if(existing)need(before.ports.every((p,i)=>p.name===boundary[i===0?'input':'output'].name&&p.label===boundary[i===0?'input':'output'].label
     &&p.kind===(i===0?inputKind:'table')&&(i!==0||p.optional===variable)),'existing connected boundary differs; destructive edits are unsupported');
@@ -64,7 +66,14 @@ export async function configureSupernodeBrowser(page,task,readNode=readPreparedN
    }
   }
   const final=await inventory();
-  need(final.ports.length===2&&final.ports[0].kind===inputKind&&final.ports[1].kind==='table'&&final.ports[0].optional===variable,'one supported input and table output required');
+  // Loginom draws the ports of a submodel collapsed from finished nodes itself: any number of them, without names.
+  // Nobody asked to change them, so they are only read back.
+  if(!boundary&&!(pair(final.ports)&&final.ports[0].kind===inputKind&&final.ports.every(p=>p.name)&&final.ports[0].optional===variable)){
+   need(same(final.ports,before.ports),'existing boundary changed while it was read');
+   return {status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:effect,node_context:owner,configuration:{verified:true,inventory_complete:true,mode:task.parameters.mode,
+    node_context:owner,ports:final.ports.map(({direction,kind,name,label,record_id})=>({direction,kind,name,label,record_id}))}};
+  }
+  need(pair(final.ports)&&final.ports[0].kind===inputKind&&final.ports[1].kind==='table'&&final.ports[0].optional===variable,'one supported input and table output required');
   const configuration={verified:true,inventory_complete:true,mode:task.parameters.mode,node_context:owner,
    boundary:Object.fromEntries(final.ports.map((p,i)=>[i===0?'input':'output',{kind:p.kind,name:p.name,label:p.label,record_id:p.record_id,...(i===0&&!variable?{requirement:'required'}:{})}]))};
   return {status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:effect,node_context:owner,configuration};
@@ -80,6 +89,16 @@ export async function configureSupernode(channel,parameters,{request}){
    return {verb:'wizard_step',ref:next[0].ref,expected_stage:'done'};}});
  const done=await channel.observe({condition:'Supernode boundary accepted by Loginom',ready:s=>s.wizard?.stage==='done'});
  return {...changed,validation:{status:'accepted_by_loginom_next',node_context:done.prepared_node_context}};
+}
+
+// Neither the submodel nor the loop wizard shows the columns behind an output port, so there is no configured mapping to compare
+// a read with: the columns are what the port of this very run shows.
+export async function readObservedOutputs(channel,read,ctx){
+ const ports=[];
+ for(const port of read.ports){const {output}=await channel.readOutputPort({port,execution:ctx.portExecution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
+  output.schema=alignReadSchema(output.schema,null);ports.push(output);}
+ return {verified:true,cleanup_complete:true,effect_possible:true,status:ports.every(p=>p.sample_complete)?'complete':'partial',
+  execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports};
 }
 
 export async function configureSupernodeVariablesBrowser(page,t,readNode,openPort,readVariables){
@@ -158,10 +177,16 @@ export async function configureSupernodeVariablesBrowser(page,t,readNode,openPor
   // Close a read-only inspection; Done commits only the newly created defaults.
   await click(root+(t.parameters.read_only?';btnClose':';btnDone'));
   if(t.parameters.read_only){
-   await page.waitForFunction(root=>!document.querySelector('[data-tid='+JSON.stringify(root)+']')?.checkVisibility({checkVisibilityCSS:true})||document.querySelector('[data-tid="msgbox;tlb;yes"]')?.checkVisibility({checkVisibilityCSS:true}),root,{timeout:remaining()});
+   await page.waitForFunction(root=>!document.querySelector('[data-tid='+JSON.stringify(root)+']')?.checkVisibility({checkVisibilityCSS:true})||[...document.querySelectorAll('[data-tid^="msgbox"]')].some(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});
    if(await at(root).count()){
-    need(await page.locator('[data-tid="msgbox;cnt;cnt"]').textContent()==='Вы действительно хотите закрыть мастер настройки?','owned Close confirmation required');
-    effect=true;await at('msgbox;tlb;yes').click({timeout:remaining()});
+    // The shared MessageBox is numbered (msgbox-1) once Loginom's native error box took the plain tid; only visible boxes count.
+    const box=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true});
+     const cs=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;cnt;cnt$/.test(e.getAttribute('data-tid')??'')&&visible(e));
+     if(cs.length!==1||cs[0].textContent!=='Вы действительно хотите закрыть мастер настройки?')return null;
+     const prefix=cs[0].getAttribute('data-tid').split(';')[0];
+     return [...document.querySelectorAll('[data-tid='+JSON.stringify(prefix+';tlb;yes')+']')].filter(visible).length===1?prefix:null;});
+    need(box,'owned Close confirmation required');
+    effect=true;await at(box+';tlb;yes').click({timeout:remaining()});
    }
   }
   await page.locator('[data-tid='+JSON.stringify(root)+']').waitFor({state:'hidden',timeout:remaining()});

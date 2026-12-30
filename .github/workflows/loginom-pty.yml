@@ -1,0 +1,137 @@
+name: Loginom pty
+
+# Builds loginom-ai-agent-pty (packages/process-daemon) for the three product platforms. Consumers (Linux, Windows
+# and macOS candidate builds) download the artifact loginom-ai-agent-pty-<target> and point LOGINOM_AI_AGENT_PTY_BIN
+# at the executable; upload-artifact drops the executable bit, so chmod +x it first on Linux and macOS.
+
+on:
+  workflow_call:
+    inputs:
+      # JSON list of Rust targets to build, e.g. '["aarch64-apple-darwin"]'. Empty builds all three, as push,
+      # pull_request and workflow_dispatch do. A candidate asks for its own platform only, so a missing runner or a
+      # red target elsewhere cannot block it.
+      targets:
+        type: string
+        default: ""
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - packages/process-daemon/**
+      - .github/actions/setup-rust-pty/**
+      - .github/workflows/loginom-pty.yml
+      - "!packages/process-daemon/*.md"
+      - "!packages/process-daemon/src/ghostty/tests.rs"
+      - "!packages/process-daemon/tests/**"
+  push:
+    branches: [loginom]
+    paths:
+      - packages/process-daemon/**
+      - .github/actions/setup-rust-pty/**
+      - .github/workflows/loginom-pty.yml
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  GNU_GLIBC_VERSION: "2.30"
+  CARGO_ZIGBUILD_VERSION: 0.23.2
+
+jobs:
+  pty:
+    name: pty (${{ matrix.target }})
+    if: toJSON(fromJSON(inputs.targets || 'null')) != '[]'
+    runs-on: ${{ contains(matrix.target, 'linux') && 'ubuntu-22.04' || contains(matrix.target, 'apple') && 'macos-15' || 'windows-2022' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.targets || '["x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-pc-windows-msvc"]') }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/process-daemon
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          # Cargo needs the root ignore file to fingerprint the crate in a partial clone.
+          sparse-checkout: |
+            /.gitignore
+            packages/process-daemon
+            .github/actions/setup-rust-pty
+            .github/workflows/loginom-pty.yml
+          sparse-checkout-cone-mode: false
+
+      # Restore on the target runner so a cache hit can go straight to smoke.
+      - name: Restore compiled PTY
+        id: pty-cache
+        if: github.event_name != 'push' || github.ref_type != 'tag'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: pty-out
+          key: pty-${{ matrix.target }}-${{ hashFiles('packages/process-daemon/**', '.github/actions/setup-rust-pty/action.yml', '.github/workflows/loginom-pty.yml') }}
+          enableCrossOsArchive: true
+
+      - uses: ./.github/actions/setup-rust-pty
+        if: steps.pty-cache.outputs.cache-hit != 'true'
+        with:
+          target: ${{ matrix.target }}
+
+      - name: Install glibc baseline linker
+        if: steps.pty-cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: cargo install cargo-zigbuild --locked --version "$CARGO_ZIGBUILD_VERSION"
+
+      - name: Build
+        if: steps.pty-cache.outputs.cache-hit != 'true'
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            cargo zigbuild --locked --release --target "$TARGET.$GNU_GLIBC_VERSION"
+          else
+            cargo build --locked --release --target "$TARGET"
+          fi
+
+      - name: Verify glibc baseline
+        if: steps.pty-cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: |
+          binary="${CARGO_TARGET_DIR:-target}/$TARGET/release/loginom-ai-agent-pty"
+          required="$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
+          echo "Highest required glibc version: $required"
+          test "$(printf '%s\n' "$required" "$GNU_GLIBC_VERSION" | sort -V | tail -n 1)" = "$GNU_GLIBC_VERSION"
+
+      - name: Collect
+        if: steps.pty-cache.outputs.cache-hit != 'true'
+        run: |
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          mkdir -p "$GITHUB_WORKSPACE/pty-out"
+          cp "${CARGO_TARGET_DIR:-target}/$TARGET/release/loginom-ai-agent-pty$exe" "$GITHUB_WORKSPACE/pty-out/"
+          cd "$GITHUB_WORKSPACE/pty-out"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "loginom-ai-agent-pty$exe" > SHA256SUMS
+          else
+            shasum -a 256 "loginom-ai-agent-pty$exe" > SHA256SUMS
+          fi
+          cat "$GITHUB_WORKSPACE/pty-out/SHA256SUMS"
+
+      - name: Smoke test
+        uses: ./.github/actions/setup-rust-pty/smoke
+        with:
+          binary: ${{ github.workspace }}/pty-out/loginom-ai-agent-pty
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: loginom-ai-agent-pty-${{ matrix.target }}
+          path: pty-out/*
+          if-no-files-found: error
+          retention-days: 14
+
+      # Saved only after the build, the glibc check and the smoke test passed (a failed job saves nothing).
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.pty-cache.outputs.cache-primary-key != '' && steps.pty-cache.outputs.cache-hit != 'true'
+        with:
+          path: pty-out
+          key: ${{ steps.pty-cache.outputs.cache-primary-key }}
+          enableCrossOsArchive: true

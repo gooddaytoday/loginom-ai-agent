@@ -2,6 +2,14 @@ const need=(v,m)=>{if(!v)throw Error(m);};
 const name=v=>typeof v==='string'&&v.length>0&&v.length<=128&&!/[\x00-\x1f]/.test(v);
 export function validateUnionParameters(p,mode,r){
  need(mode==='append_all','Union supports append_all');
+ // parameters:{} keeps the saved tables/prefixes: only an existing Union executed
+ // unchanged (same gate as Join and ColUnion), never a new or edited one.
+ if(p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).length===0){
+  need(r.target.kind==='existing'&&r.finish==='execute'&&r.inputs.length===0&&r.mappings.length===0&&!r.variable_inputs?.length&&!r.bindings?.length,
+   'Explicit union tables and prefixes required; parameters:{} only executes an existing Union unchanged (finish:"execute", inputs:[], mappings:[])');
+  need(r.read.ports.length===1&&r.read.ports[0]===0,'Union execution requires output0');
+  return;
+ }
  need(p&&Object.keys(p).filter(k=>k!=='auto_match').sort().join(',')==='prefixes,tables','Explicit union tables and prefixes required');
  need(p.auto_match===undefined||['name_type','label_type','name_then_label_type'].includes(p.auto_match),'Union auto_match must be name_type, label_type or name_then_label_type');
  need(p.prefixes&&Object.keys(p.prefixes).sort().join(',')==='enabled,label,name'&&typeof p.prefixes.enabled==='boolean'
@@ -72,6 +80,8 @@ export function unionOutputFields(c){
 export function validateUnionSchemas(request,schemas){
  const mappings=resolveUnionTables(request.parameters,schemas),fields=unionOutputFields({input_fields:schemas,mappings,prefixes:request.parameters.prefixes});
  const output=request.mappings.find(m=>m.direction==='output');
+ const joined=new Set(mappings.flatMap(m=>m.pairs.map(f=>f.main))),fixed=(output?.fields??output?.changes??[]).filter(f=>f.excluded===true&&joined.has(f.source.name)).map(f=>f.source.name);
+ need(!fixed.length,'Loginom keeps a field of the main table (input 0) in the output of a Union while a field of another table is joined to it, so '+fixed.join(', ')+' cannot be excluded here. Nothing was changed. Leave it out below the Union, with a transform.reform_columns node, or before it');
  // Explicit null destinations remain visible unless explicitly excluded in a
  // complete output mapping. No automatic data-loss policy is invented here.
  if(output?.fields)need(output.fields.length===fields.length&&new Set(output.fields.map(f=>f.source.name)).size===fields.length&&output.fields.every(f=>fields.some(s=>s.name===f.source.name)),'Union output mapping is incomplete');

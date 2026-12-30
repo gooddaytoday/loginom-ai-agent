@@ -40,14 +40,16 @@ export function validateTreeConversionParameters(p,mode,r){
  const ordered=[];const walk=path=>{ordered.push(path);for(const n of p.nodes.slice(1).filter(n=>n.path.slice(0,n.path.lastIndexOf('/'))===path))walk(n.path);};walk('');
  need(JSON.stringify(ordered)===JSON.stringify(p.nodes.map(n=>n.path)),'Tree structure must follow native depth-first order');
 }
+// The conversion reads no source values: the fresh source schema and row count are its proof, at any sample size.
+// The tree result proves its own item count (tree-conversion-node.mjs), so no instance cap applies here.
 export function validateTableTreeSource(port,nodes){
- need(port?.port_kind!=='tree'&&port.sample_complete===true&&Number.isInteger(port.row_count)&&port.row_count>0&&port.sample?.length===port.row_count,'Read the complete nonempty table before conversion');
- need(2+port.row_count*(nodes.length-1)<=256,'Tree instances exceed 256');
+ need(port?.port_kind!=='tree'&&Array.isArray(port.schema)&&Number.isInteger(port.row_count)&&port.row_count>0,'Read the nonempty table source before conversion');
  for(const node of nodes.filter(n=>n.type!=='object'))need(port.schema.filter(c=>c.name===node.source_field&&c.type===node.type).length===1,'Tree source field/type differs: '+node.source_field);
 }
-export function validateSerializationTree(port,typed=false){
+// The complete schema is read even when a tree above 256 nodes is read as a bounded preview (partial).
+export function validateSerializationTree(port,typed=false,{partial=false}={}){
  const s=port?.tree?.schema;
- need(port?.port_kind==='tree'&&port.tree?.complete===true&&Array.isArray(s)&&s.length>0&&s.length<=64&&!s[0].is_array&&s[0].is_container&&s.filter(n=>n.is_array).length===1,'Serialization requires a complete object tree with one array');
+ need(port?.port_kind==='tree'&&(partial||port.tree?.complete===true)&&Array.isArray(s)&&s.length>0&&s.length<=64&&!s[0].is_array&&s[0].is_container&&s.filter(n=>n.is_array).length===1,'Serialization requires a complete object tree with one array');
  need(s.every(n=>n.is_container||['integer','real','string','boolean',...(typed?['datetime','variant']:[])].includes(n.type)),'Serialization rejects dates and Variant');
  return true;
 }

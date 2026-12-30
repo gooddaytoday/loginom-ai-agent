@@ -121,6 +121,25 @@ test('folder listing bounds the serialized response in UTF-8 bytes for Cyrillic 
  assert.deepEqual(out.entries.map(e=>e.name),names.slice(0,out.entries.length));
 });
 
+// 2.9: a 140-file account folder (stand uploads with digest-prefixed names) fitted LIST_BYTES as one copy, but the
+// delivered MCP reply carries it twice (escaped text and structuredContent) and was refused as USER_RESPONSE_BUDGET.
+test('folder listing reply fits the user delivery budget with both of its copies',async()=>{
+ const {listStorageDirectory}=await import('../lib/storage-policy.mjs');
+ const {boundedUserToolReply}=await import('../lib/user-response-budget.mjs');
+ const prefix='MF;TF-1',dir='/account',names=Array.from({length:140},(_,i)=>i.toString(16).padStart(64,'0')+'-0-sales.csv');
+ const state={observation_id:'obs',workflow_ref:{prefix},file_storage:{status:'observed',directory:dir},
+  ui:{elements:names.map((name,i)=>({tid:prefix+';FileStorageForm;colName_'+name,label:name,allowed_actions:[],
+   storage_entry:{kind:'file',path:dir+'/'+name,bytes:1048576,mtime:'2026-12-13T03:33:29.000Z',server_source_ref:'storage-00000000-0000-4000-8000-'+String(i).padStart(12,'0'),directory_entries:140}}))}};
+ const out=await listStorageDirectory({destination:dir,guard:()=>{},ready:async probe=>probe(),
+  roots:async()=>({observation_id:'roots',workflow_ref:{prefix},ui:{elements:[{tid:prefix+';FileStorageForm;pnlFileStorage;tbl',ref:'ui-table'}]}}),
+  read:async()=>structuredClone(state),act:async()=>assert.fail('no scroll')});
+ const result={result_version:'user-v1',operation_id:'x'.repeat(128),status:'SUCCEEDED',action_key:'storage.list',cleanup_complete:true,effect_possible:true,output:out};
+ const delivered=boundedUserToolReply({content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result},{tool:'dock_storage_list',operationId:result.operation_id});
+ assert.notEqual(delivered.isError,true,delivered.content[0].text.slice(0,200));
+ assert.equal(out.truncated,true);assert.equal(out.complete,true);assert.equal(out.files_matched,140);
+ assert.deepEqual(out.entries.map(e=>e.name),names.slice(0,out.entries.length));
+});
+
 // LAB-1843 (lab1823-r08 main :292): a 1343-entry pair folder was listed in
 // 200 px steps and never finished in 90 s. Rows are 24 px, 58 rendered.
 const grown=(count,{rendered=58,skip=0}={})=>{

@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto"
 import type { CredentialCodec, ProtectedSecrets, Secrets } from "./credentials"
 import { Option, Schema } from "effect"
 
@@ -7,17 +8,26 @@ const decode = Schema.decodeUnknownOption(
 
 export function cliCredentials(
   platform: NodeJS.Platform,
-  paths?: { root: string; resources: string },
+  paths?: { root: string; resources: string; desktop?: boolean },
 ): CredentialCodec {
   if (!["linux", "win32", "darwin"].includes(platform)) throw new Error("LOGINOM_CREDENTIAL_PLATFORM_UNSUPPORTED")
   return {
+    retireDesktopSecrets: platform === "linux" && paths?.desktop === true,
     async encode(value: Secrets): Promise<ProtectedSecrets> {
       if (platform === "darwin" && paths) {
         const { cliKeychain } = await import("./cli-keychain")
         const { sealKeychain } = await import("./keychain-envelope")
-        const identity = await cliKeychain(paths.root, paths.resources, true)
+        const identity = await cliKeychain(paths.root, paths.resources, true).catch(async (error: unknown) => {
+          if (!(error instanceof Error) || error.message !== "LOGINOM_CREDENTIAL_KEY_INACCESSIBLE") throw error
+          // When another signing identity owns the default Keychain slot in an unlocked Keychain,
+          // allocate a fresh slot owned by this build instead of forcing manual Keychain cleanup.
+          const rotated = createHash("sha256").update(randomBytes(32)).digest("hex")
+          return cliKeychain(paths.root, paths.resources, true, rotated).catch(() => {
+            throw Error("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
+          })
+        })
         try {
-          return sealKeychain(value, identity.key, identity.profile)
+          return sealKeychain(value, identity.key, identity.profile, "keychain", identity.account)
         } finally {
           identity.key.fill(0)
         }
@@ -36,6 +46,16 @@ export function cliCredentials(
         }
       }
       if (platform !== "linux") throw new Error("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
+      if (paths?.desktop) {
+        const { linuxSecretService } = await import("./linux-secret-service")
+        const { sealKeychain } = await import("./keychain-envelope")
+        const identity = await linuxSecretService(paths.root, true)
+        try {
+          return sealKeychain(value, identity.key, identity.profile, "secret-service")
+        } finally {
+          identity.key.fill(0)
+        }
+      }
       return {
         format: "loginom-cli-secrets-v1",
         protection: "plaintext",
@@ -52,8 +72,9 @@ export function cliCredentials(
         )
           throw Error("LOGINOM_CREDENTIAL_FORMAT_INVALID")
         const { cliKeychain } = await import("./cli-keychain")
-        const { openKeychain } = await import("./keychain-envelope")
-        const identity = await cliKeychain(paths.root, paths.resources, false)
+        const { keychainAccount, openKeychain } = await import("./keychain-envelope")
+        const account = keychainAccount(value)
+        const identity = await cliKeychain(paths.root, paths.resources, false, account)
         try {
           return openKeychain(value, identity.key, identity.profile)
         } finally {
@@ -76,6 +97,16 @@ export function cliCredentials(
         return decoded.value
       }
       if (platform !== "linux") throw new Error("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
+      if (paths && "format" in value && value.protection === "secret-service") {
+        const { linuxSecretService } = await import("./linux-secret-service")
+        const { openKeychain } = await import("./keychain-envelope")
+        const identity = await linuxSecretService(paths.root, false)
+        try {
+          return openKeychain(value, identity.key, identity.profile, "secret-service")
+        } finally {
+          identity.key.fill(0)
+        }
+      }
       if (!("format" in value) || value.format !== "loginom-cli-secrets-v1" || value.protection !== "plaintext")
         throw new Error("LOGINOM_CREDENTIAL_FORMAT_INVALID")
       const decoded = decode(value.payload)

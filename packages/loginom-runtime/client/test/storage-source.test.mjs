@@ -159,6 +159,21 @@ test('bound Import rerun with parameters.source names the source-free rerun requ
  const wrongPath=await driverFor({target:{kind:'existing'},bindings:[]}).verifySource(explicit).then(()=>assert.fail('refused'),e=>e);
  assert.equal(wrongPath.message,'Storage source exact destination differs');
 });
+test('an existing Import takes an omitted source_path from its verified storage reference',async()=>{
+ const proof={verified:true,kind:'storage',server_source_ref:'storage-b',destination:'/worker/b.csv'};
+ const columns=[{source_name:'Amount',name:'Amount',label:'Amount',type:'real'}];
+ const verify=settings=>{
+  const p={source:{kind:'storage',server_source_ref:'storage-b'},settings};
+  return createTextImportNodeSupport({}).nodeApplyDriverFactory({operation:{parameters:{target:{kind:'existing'},bindings:[],parameters:p}},
+   verifiedUploads:()=>assert.fail('storage has no uploads'),resolveStorageSource:async()=>proof,execute:async()=>assert.fail('no source mutation')}).verifySource(p);
+ };
+ const patch={columns},before=structuredClone(patch);
+ assert.equal((await verify(patch)).source.destination,'/worker/b.csv');
+ assert.deepEqual(patch,before);
+ const error=await verify({columns,source:{source_path:'/worker/other.csv'}}).then(()=>assert.fail('refused'),e=>e);
+ assert.equal(error.message,'Storage source exact destination differs');
+ assert.deepEqual(error.nodePhaseRefusal,{phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+});
 test('schema verification covers every column attribute, order, parsing and output mapping',()=>{
  const field={index:0,name:'A',label:'Amount',type:'real',data_kind:'Непрерывный',used:true};
  const group=values=>({fields:Object.fromEntries(Object.entries(values).map(([k,value])=>[k,{status:'observed',truncated:false,value}]))});
@@ -185,7 +200,10 @@ test('full N uses only a private exact scan bound to verified source bytes and d
    assert.equal(result.status,'not_verified');assert.equal(result.message,'N не сверено');assert.ok(result.reason);
    assert.equal(result.expected_records,undefined);
  }
- assert.equal(verifyFullImportCount('p',receipt,{kind:'storage',bytes:100},output,execution).status,'not_verified');
+ // Without any byte binding an equal size and row count is reported as such, never as verified.
+ assert.equal(verifyFullImportCount('p',receipt,{kind:'storage',bytes:100},output,execution).status,'count_matched');
+ assert.equal(verifyFullImportCount('p',receipt,{kind:'storage',bytes:101},output,execution).status,'not_verified');
+ assert.equal(verifyFullImportCount('p',receipt,{kind:'storage',bytes:100},{...output,row_count:18},execution).status,'not_verified');
  assert.throws(()=>verifyFullImportCount('p',receipt,source,{...output,row_count:18},execution),/ROW_COUNT_MISMATCH/);
 });
 

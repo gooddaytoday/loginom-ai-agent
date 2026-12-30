@@ -1,6 +1,23 @@
 packages/core/migration/**/snapshot.json linguist-generated
 packages/core/src/database/migration.gen.ts linguist-generated
+packages/core/src/models-dev/snapshot.txt linguist-generated
+packages/core/src/database/schema.gen.ts linguist-generated
+packages/desktop/src/main/storage/migration.gen.ts linguist-generated
+packages/protocol/openapi.json linguist-generated
+packages/client/src/promise/generated/** linguist-generated
+packages/client/src/effect/generated/** linguist-generated
+packages/client/src/effect/api/** linguist-generated
+packages/core/src/**/*.txt text eol=lf
+packages/httpapi-codegen/test/generated/*.ts text eol=lf
+# script/set-version.ts finds the Desktop entry by its lines, so a Windows checkout keeps LF.
+bun.lock text eol=lf
+# The site tests compare source text and humans.txt byte for byte, so Windows checkouts keep LF.
+services/site/** text=auto eol=lf
+# Loginom AI Agent (0.4, B4.14d): files whose exact bytes are committed as SHA256 keep them on every checkout.
+# packages/desktop/test/loginom/committed-hash-attributes.test.mjs checks these rules.
 packages/desktop/test/loginom/fixtures/standalone-cli/**/*.csv text eol=lf
+# DEB maintainer scripts keep their template line endings when rendered.
+packages/desktop/scripts/deb-*.tpl text eol=lf
 # Pinned action catalogs are verified byte-for-byte at runtime.
 packages/loginom-runtime/executor/catalog-releases/** -text
 # Offline Help has a committed manifest of exact page bytes.
@@ -13,10 +30,12 @@ packages/loginom-host/licenses/** -text
 # Static fixtures have committed manifest/provenance hashes and byte oracles.
 packages/loginom-host/test/fixtures/skills-cold/** -text
 packages/loginom-host/test/fixtures/package-docs/** -text
-packages/opencode/test/cli/package-docs-routing/fixtures/** -text
+packages/loginom-host/test/fixtures/skills-routing/fixtures/** -text
 evals/fixtures/** -text
 docs/node-development/**/fixtures/** -text
 docs/node-development/**/acceptance/**/data/** -text
+# Upstream recordings commit the SHA256 of these audio files.
+packages/ai/test/fixtures/audio/** -text
 
 # Product linter manifests describe byte-exact exported runtime files.
 packages/product/skills/package-linter/** -text

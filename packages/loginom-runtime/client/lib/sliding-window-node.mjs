@@ -3,7 +3,8 @@ import {validateSlidingWindowParameters,resolveSlidingWindowParameters,validateS
 import {slidingWindowParametersSchema} from './node-api.mjs';
 import {preflightTabularSource} from './sorting-preflight.mjs';
 import {configureSlidingWindow} from './sliding-window-procedure.mjs';
-import {configureSlidingWindowOutput} from './sliding-window-output.mjs';
+import {configureSlidingWindowOutput,slidingWindowInlineSources} from './sliding-window-output.mjs';
+import {configureDerivedInlineMapping} from './grouping-inline-mapping.mjs';
 import {slidingWindowConfigurationReadback} from './sliding-window-readback.mjs';
 export function createSlidingWindowNodeSupport(config){return createTabularTransformNodeSupport(config,{
  type:'transform.sliding_window',mode:'lag',fullUiOutput:true,revision:'sliding-window-v1-internal-1',parameterSchema:slidingWindowParametersSchema,
@@ -22,7 +23,7 @@ export function createSlidingWindowNodeSupport(config){return createTabularTrans
   const destination=await channel.observe({condition:'validated sliding window destination',ready:s=>['output_mapping','done'].includes(s.wizard?.stage)});
   let inline_mapping;
   if(destination.wizard.stage==='output_mapping'){
-   inline_mapping=await configureSlidingWindowOutput(channel,changed.configuration,p,{},request);await advance('output_mapping');
+   inline_mapping=await configureDerivedInlineMapping(channel,changed.configuration,slidingWindowInlineSources,undefined,{sourceOf:f=>f.source??f.exclusion_source});
   }
   const done=await channel.observe({condition:'sliding window accepted by Loginom',ready:s=>s.wizard?.stage==='done'});
   return {...changed,...(inline_mapping?{inline_mapping}:{}),validation:{status:'accepted_by_loginom_next',node_context:done.prepared_node_context}};

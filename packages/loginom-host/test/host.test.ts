@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { access, copyFile, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { access, appendFile, copyFile, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
@@ -10,6 +10,8 @@ import { connectionStore } from "../src/connection/connection-store"
 import { createHash } from "node:crypto"
 import { constants } from "node:fs"
 import { removeFixture } from "./remove-fixture"
+import { TextWriter, Uint8ArrayReader, ZipReader } from "@zip.js/zip.js"
+import { buildDiagnosticsArchive, profileSecrets } from "../src/diagnostics-export"
 
 test("shared host can manage an unconfigured profile without Electron or starting a runtime", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loginom-host-"))
@@ -243,7 +245,7 @@ test.each(["prewarm", "installation"])(
   15_000,
 )
 
-test("real managed resource failure evidence survives validation profile removal", async () => {
+test("validation exports fresh startup failures after retiring a password and removing the browser profile", async () => {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "loginom-resource-failure-"))
@@ -265,17 +267,32 @@ test("real managed resource failure evidence survives validation profile removal
     if (m.operation === 'close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
   });`,
   )
-  const host = await createLoginomHost({ root, resources, codec: credentials("linux"), environment: {} })
+  const codec = { ...credentials("linux"), retireDesktopSecrets: true }
+  const store = connectionStore(join(root, "connection"), codec)
+  const original = {
+    generation: 1, revision: 1, url: "https://app.loginom.ai/app/", username: "fixture-user",
+    apiKey: "", password: "fixture-retired-validation-password",
+  }
+  await store.stage(original)
+  await store.activate(1)
+  const openHost = async () => {
+    const host = await createLoginomHost({ root, resources, codec, environment: {} })
+    await host.settled()
+    return host
+  }
+  let host = await openHost()
   try {
-    await expect(
+    const check = (revision: number) => expect(
       host.api.check({
-        revision: 0,
+        revision,
         url: "https://example.test/?key=PRIVATE-KEY",
         username: "PRIVATE-USER",
         password: { operation: "replace", value: "PRIVATE-PASSWORD" },
       }),
     ).rejects.toMatchObject({ message: "LOGINOM_CONNECTION_CHECK_FAILED", cause: expect.any(Error) })
-    const evidence = await Bun.file(join(root, "validation/startup-failures.jsonl")).text()
+    await check(1)
+    const legacy = "validation/startup-failures.jsonl"
+    const evidence = await Bun.file(join(root, legacy)).text()
     expect(evidence).toContain('"phase":"resources.verify"')
     expect(evidence).toContain("LOGINOM_RESOURCES_INVALID")
     for (const secret of ["PRIVATE-KEY", "PRIVATE-USER", "PRIVATE-PASSWORD"]) expect(evidence).not.toContain(secret)
@@ -285,11 +302,49 @@ test("real managed resource failure evidence survives validation profile removal
         throw error
       }),
     ).toEqual([])
+    await appendFile(join(root, legacy), JSON.stringify({ message: original.password }) + "\n")
+    const archive = async () => {
+      const known = await profileSecrets({ loginom: root, data: directory, codec, dockHome: directory })
+      return buildDiagnosticsArchive({
+        logs: [{ dir: join(root, "validation"), prefix: "validation", match: /^validation\/startup-/ }],
+        knownSecrets: known.secrets,
+        secretsRetiredAt: known.retiredAt,
+        users: known.users,
+      })
+    }
+    expect((await archive()).manifest.files).toContainEqual(expect.objectContaining({ name: legacy, status: "included" }))
+    await host.close()
+    await Bun.sleep(20)
+    await store.stage({ ...original, generation: 2, revision: 2, password: "fixture-current-validation-password" })
+    await store.activate(2)
+    expect(await store.staged(1)).toBeUndefined()
+    await appendFile(join(root, legacy), JSON.stringify({ message: original.password }) + "\n")
+    await Bun.sleep(20)
+    host = await openHost()
+    await check(2)
+
+    const { zip, manifest } = await archive()
+    expect(manifest.files).toContainEqual(expect.objectContaining({ name: legacy, status: "omitted", reason: "retired-secret" }))
+    const reader = new ZipReader(new Uint8ArrayReader(zip))
+    try {
+      const contents: string[] = []
+      for (const entry of await reader.getEntries()) {
+        if (entry.directory) continue
+        if (!entry.getData) throw Error("Expected an archive file reader")
+        contents.push(entry.filename, await entry.getData(new TextWriter()))
+      }
+      const exported = contents.join("\n")
+      expect(exported).toContain('"phase":"resources.verify"')
+      expect(exported).toContain("LOGINOM_RESOURCES_INVALID")
+      expect(exported).not.toContain(original.password)
+      expect(exported).not.toContain("fixture-current-validation-password")
+      for (const secret of ["PRIVATE-KEY", "PRIVATE-USER", "PRIVATE-PASSWORD"]) expect(exported).not.toContain(secret)
+    } finally { await reader.close() }
   } finally {
     await host.close()
     await rm(directory, { recursive: true, force: true })
   }
-}, 15_000)
+}, 45_000)
 
 test("failed readiness cleanup cannot acknowledge host shutdown", async () => {
   const fixture = await startupFixture(false)

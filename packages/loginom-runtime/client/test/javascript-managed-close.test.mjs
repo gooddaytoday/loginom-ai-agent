@@ -165,3 +165,9 @@ test('managed Close accepts a rebound graph only with the same workflow, node an
     assert.equal(observed.checks.shape_binding,false);assert.equal(observed.shape_tid,'MF;TF-1;Graph;foreign');return true;
   });
 });
+
+test('D48b Close confirmation accepts the numbered msgbox-1 Yes point and refuses a foreign tid',()=>{
+  const gesture=tid=>makeJavascriptManagedCloseConfirmationCode({...task,gesture_id:'owned-js:close-confirm',point:{...confirmPoint,tid}});
+  for(const tid of ['msgbox;tlb;yes','msgbox-1;tlb;yes'])assert.equal(typeof vm.runInNewContext('('+gesture(tid)+')'),'function');
+  for(const tid of ['msgbox;tlb;no','msgbox-1;tlb;no','other;tlb;yes'])assert.throws(()=>gesture(tid),/Invalid managed JavaScript Close confirmation/);
+});

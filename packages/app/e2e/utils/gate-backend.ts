@@ -1,0 +1,142 @@
+import { cp, mkdir } from "node:fs/promises"
+import path from "node:path"
+import { Effect, Schema } from "effect"
+import { scriptedModel } from "../../../cli/test/fixture/product-run"
+import { ServiceHost } from "../../../loginom-agent/src/host"
+import { buildNodeHost } from "../../../loginom-host/script/build-node-host"
+import { Loginom } from "../../../loginom-host/src/loginom"
+import { loginomConnectionFixture } from "../../../loginom-host/test/fixtures/loginom-connection"
+import { resourceInventory } from "../../../loginom-runtime/src/resource-inventory.mjs"
+import { ServerProcess } from "../../../server/src/process"
+import {
+  gateLoginom,
+  gateModelID,
+  gatePassword,
+  gateScenarios,
+  salesPackage,
+} from "./gate-scenarios"
+
+const [root, id] = process.argv.slice(2)
+if (!root || !process.send || (id !== "first" && id !== "publicConnection" && id !== "instructions")) {
+  throw Error("Expected a gate profile and scenario")
+}
+const disconnected = Promise.withResolvers<void>()
+process.once("disconnect", disconnected.resolve)
+const scenario = gateScenarios[id]
+const directory = path.join(root, "work")
+const packages = path.resolve(import.meta.dir, "../../..")
+const example = path.join(packages, "loginom-host/test/fixtures/package-docs/demo.lgp")
+const connected = id === "instructions"
+const loginom = await loginomConnectionFixture({
+  packages: {
+    [salesPackage.path]: { file: example, name: salesPackage.name },
+  },
+  onOpen: (path) => process.send?.({ kind: "package-opened", path }),
+})
+const { resources } = loginom
+const model = scriptedModel([...scenario.steps])
+try {
+  await mkdir(directory)
+  await buildNodeHost(path.join(resources, "host"))
+  if (connected) {
+    const skills = path.join(resources, "skills")
+    await cp(path.join(packages, "product/skills"), skills, { recursive: true })
+    const manifest = Bun.file(path.join(resources, "resource-manifest.json"))
+    const bundled = await manifest.json()
+    const files = await resourceInventory(skills)
+    await manifest.write(
+      JSON.stringify({
+        ...bundled,
+        files: [
+          ...bundled.files,
+          ...files.map((file) => ({
+            ...file,
+            path: `skills/${file.path}`,
+          })),
+        ],
+      }),
+    )
+    process.env.LOGINOM_AI_AGENT_RESOURCES = resources
+  }
+  process.env.LOGINOM_AI_AGENT_HEADLESS = "1"
+  await ServiceHost.start({ data: path.join(root, "data"), resources })
+  await ServiceHost.connectionSettings.request("connection.status", {})
+  if (connected) {
+    const request = ServiceHost.connectionSettings.request
+    const revision = 0
+    await request("connection.verify-resources", {}, 60_000)
+    const { validationId } = Schema.decodeUnknownSync(Loginom.Validation)(
+      await request(
+        "connection.check",
+        {
+          revision,
+          url: loginom.url,
+          username: gateLoginom.username,
+          password: { operation: "replace", value: gateLoginom.password },
+        },
+        60_000,
+      ),
+    )
+    await request("connection.save", { revision, validationId }, 60_000)
+    await ServiceHost.dashboard.catalog()
+  }
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* ServerProcess.start<never, never>({
+          port: 0,
+          hostname: "127.0.0.1",
+          password: gatePassword,
+          app: { version: "2.3.0", channel: "dev" },
+          database: { path: ":memory:" },
+          fs: { filewatcher: false, fff: false },
+          pluginPackages: false,
+          models: { fetch: false, snapshot: false },
+          fetch: async (input, init) => {
+            const request = new Request(input, init)
+            if (new URL(request.url).origin !== model.server.url.origin)
+              throw Error(`Unexpected upstream: ${request.url}`)
+            const body: unknown = await request.clone().json()
+            process.send?.({ kind: "model", body })
+            return fetch(request)
+          },
+          config: {
+            directory,
+            project: false,
+            claude: false,
+            content: JSON.stringify({
+              model: gateModelID,
+              small_model: gateModelID,
+              enabled_providers: ["test"],
+              formatter: false,
+              lsp: false,
+              provider: {
+                test: {
+                  name: "Gate fixture",
+                  npm: "@ai-sdk/openai-compatible",
+                  options: { baseURL: model.url, ["api" + "Key"]: "fixture" },
+                  models: {
+                    "test-model": {
+                      name: "Тестовая модель",
+                      tool_call: true,
+                      limit: { context: 100_000, output: 10_000 },
+                    },
+                  },
+                },
+              },
+            }),
+          },
+        })
+        if (server.address._tag !== "InetAddressV4") throw Error("Expected a loopback TCP address")
+        process.send?.({ kind: "ready", url: `http://127.0.0.1:${server.address.port}`, loginomURL: loginom.url })
+        yield* Effect.promise(() => disconnected.promise)
+      }),
+    ),
+  )
+} finally {
+  try {
+    await ServiceHost.close()
+  } finally {
+    await Promise.all([loginom.close(), model.server.stop(true)])
+  }
+}

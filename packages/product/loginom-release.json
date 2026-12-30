@@ -4,11 +4,17 @@
   "playwrightMcp": "0.0.82",
   "playwright": "1.64.0-alpha-1789764292000",
   "chromiumRevision": "1246",
+  "chromiumVersion": "154.0.8037.0",
+  "chromiumArchiveSha256": {
+    "linux64": "653722163d58ef998a028352db9ffe9a038c937acb8962b6abe4ffafc2fb77f5",
+    "mac-arm64": "087abf7d9405bde17889b4ccbe7d12f4a4d12a0164cc087fedd3bfe46817baa7",
+    "win64": "ed8b09ec970e5d5709678e05a2dafb7014c94c2ad959214e7e0f19ae69d2da12"
+  },
   "actionManifestUri": "viking://resources/loginom-dock/catalogs/executor-preview/releases/2026.11.16-rest-save-linux-candidate/manifest.json",
   "actionManifestSha256": "118ee37cccf1a80fafa628b370786da9f9e753308c064ac460f83b40f98e8716",
   "target": "linux-x64",
   "nodeSha256": "bc17c508ffeed0ec622934f9b7fa72f8e78da65350e63c3eceb56fa688aa5e12",
   "browserSha256": "1e0652a37f41d22ca22066c40896398cb7acce71f2746028061064369b299ab9",
-  "runtimeLockSha256": "8868c9fd5418e006a6193d67fd6bd7f462135d4c24c147aac58715499755161e",
+  "runtimeLockSha256": "5a70416b964e8397dfb85be1c314c56e1144e02114b4c9465896d59c39d34d62",
   "modelsSha256": "e2a3e45a81637b00d28693a9cf0df64c50b19f8964788be8bd975a0189077eac"
 }

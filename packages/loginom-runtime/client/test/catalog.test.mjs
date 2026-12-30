@@ -108,3 +108,8 @@ test('startup diagnostic preserves sanitized login phase and original cause thro
   assert.ok(!JSON.stringify(diagnostic).includes('hidden'));
   assert.ok(!JSON.stringify(diagnostic).includes('password'));
 });
+
+test('startup diagnostic masks known secret case variants after removing URL queries', () => {
+  const error = Error('qz7knownvalue qz7known https://example.test/?plain=private');
+  assert.equal(startupDiagnostic(error, ['QZ7KNOWNVALUE']).message, '[redacted] qz7known https://example.test/');
+});

@@ -34,38 +34,57 @@ export function isPreparedBodyReplacement({receipt,observation,action}) {
     &&same(old.identity,next.identity)&&same(old.signature,next.signature);
 }
 
-// A late graph mask can arrive after materialization but before selection.
-// Only an unchanged native target and this graph's own loading mask may wait.
-export function isPreparedGraphBusy({receipt,observation,action}) {
-  const after=receipt?.output,node=observation?.prepared_node_context,same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  if(action?.verb!=='click'||node?.verified!==true||node.surface!=='graph'||node.locked!==false
-    ||!same(node,after?.prepared_node_context)||!['origin','loginom_build','workflow_ref','graph_identity'].every(k=>observation[k]!==undefined&&same(observation[k],after[k]))
-    ||!observation.dom_epoch?.document||observation.dom_epoch.document!==after.dom_epoch?.document
-    ||after.scan?.complete!==true||after.ui?.truncated?.dialogs!==false||after.ui?.truncated?.masks!==false
-    ||after.ui.dialogs.length!==0||after.ui.masks.length!==1)return false;
-  const mask=after.ui.masks[0],before=observation.ui.elements.filter(e=>e.ref===action.ref),next=after.ui.elements.filter(e=>e.ref===action.ref);
-  return before.length===1&&next.length===1&&before[0].scope==='graph'&&['body','label'].includes(before[0].graph_node?.part)
-    &&same(before[0].identity,next[0].identity)&&same(before[0].signature,next[0].signature)
-    &&next[0].interaction?.state==='point_not_observed'&&next[0].allowed_actions?.includes('click')
-    &&mask.kind==='busy'&&!mask.dialog_ref&&mask.target_tid===observation.workflow_ref.prefix+';ModelForm'
-    &&typeof mask.graph_loading_owner_ref==='string'&&mask.graph_loading_owner_ref===observation.graph_identity.container_ref;
+// A part of the prepared node lies past the window, or under the splitter or a panel beside the diagram. A sliver of the
+// body or the label can still have a point, while the settings button, the visualizers or a port cannot be clicked.
+// What lies over the diagram (hover controls, a tooltip, the console) is not its edge; a loading mask passes by itself.
+// The label and the floating note do not count: nothing but the selection uses the label, and at the very top it cannot be shown.
+export function isPreparedNodeCut(state) {
+  const {tid}=state.prepared_node_context;
+  return state.ui.elements.some(e=>(e.tid===tid||e.tid?.startsWith(tid+';')&&!/^(?:Label|Note)(?:;|$)/.test(e.tid.slice(tid.length+1)))
+    &&(e.interaction?.state==='outside_viewport'||e.interaction?.beyond_diagram===true&&!state.ui.masks?.length));
 }
 
-export async function selectPreparedGraphNode(channel, initialObservation, condition, {refreshReplacedBody=false,settleGraph=false}={}) {
+// Every gesture on the node or its controls starts from the whole node: navigate the view once, then observe again.
+// Scrolling comes before the zoom: at the smallest scale a node beside a scrolled view is reached no other way.
+export async function showCutNode(channel,state,observe) {
+  if(!isPreparedNodeCut(state)||typeof channel.revealGraphNode!=='function')return state;
+  await channel.revealGraphNode({scroll:true});
+  return observe();
+}
+
+// The source of a node that does not exist yet: a view left at the other end of a long scheme hides it. If it cannot be shown,
+// only the view has moved, so the refusal is settled and leaves nothing to inspect or release.
+export async function showCutSource(channel,state,observe) {
+  try {return await showCutNode(channel,state,observe);}
+  catch(error) {
+    if(error?.receipt?.action_key!=='node.viewport.reveal.internal'||error.receipt.cleanup_complete!==true)throw error;
+    const refusal=Error('The source node cannot be brought into view at the smallest scale. No node or link was created. '
+      +'Move the source closer to the other nodes (dock_node_apply on it with target.position), execute it, then repeat this request with a NEW operation_id.');
+    refusal.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+    throw refusal;
+  }
+}
+
+export async function selectPreparedGraphNode(channel, initialObservation, condition, {refreshReplacedBody=false,settleGraph=false,reached}={}) {
   const node=initialObservation.prepared_node_context;
   const same=s=>s.prepared_node_context?.verified===true&&s.prepared_node_context.surface==='graph'
     &&['document_id','workflow_id','node_id','tid'].every(k=>s.prepared_node_context[k]===node[k]);
   let label=false,selection;
   const refresh={...(refreshReplacedBody?{refreshReplacedBody:isPreparedBodyReplacement}:{}),
-    ...(settleGraph?{refreshGraphBusy:isPreparedGraphBusy,confirmIdentity:s=>s.dom_epoch}:{})};
+    ...(settleGraph?{confirmIdentity:s=>s.dom_epoch}:{})};
   if(settleGraph)initialObservation=await channel.observe({condition,ready:same,confirmIdentity:s=>s.dom_epoch});
-  let receipt=await channel.perform({condition,initialObservation,ready:same,identity:()=>node,...refresh,resolve:s=>{
+  // D50: a node placed beyond a narrower window (x past the viewport) has no selection point, and one across its edge has
+  // no reachable controls. Reveal it first, as port opening and execution do, then select it in the fresh observation.
+  initialObservation=await showCutNode(channel,initialObservation,()=>channel.observe({condition:condition+' after revealing the node',
+    ready:s=>same(s)&&s.ui.elements.some(e=>(e.tid===node.tid&&e.graph_node?.part==='body'||e.tid===node.tid+';Label;Label'&&e.graph_node?.part==='label')
+      &&e.interaction?.state==='point_observed')}));
+  let receipt=await channel.perform({condition,initialObservation,ready:same,identity:()=>node,...refresh,...(reached?{reached:s=>same(s)&&reached(s)}:{}),resolve:s=>{
     const action=preparedGraphSelection(s);
     selection={observation:structuredClone(s),action};
     label=s.ui.elements.find(e=>e.ref===action.ref)?.graph_node?.part==='label';
     return action;
   }});
-  if(label) {
+  if(label&&receipt?.status!=='NOT_APPLIED') {
     // Moving to the label dismisses Loginom's hover overlay. A fresh body click
     // then exposes the settings controls just as in the ordinary path.
     const restored=await channel.observe({condition:'prepared body visible after leaving hover controls',ready:s=>same(s)
@@ -74,4 +93,28 @@ export async function selectPreparedGraphNode(channel, initialObservation, condi
       resolve:s=>{const action=preparedGraphSelection(s);if(s.ui.elements.find(e=>e.ref===action.ref)?.graph_node?.part!=='body')throw Error('Prepared body remains covered');selection={observation:structuredClone(s),action};return action;}});
   }
   return {...selection,receipt};
+}
+
+// Select the output of a source before F3. A press can move the scheme under the pointer: once a node is deleted, Loginom corrects
+// the canvas only with the next change of the selection. Then no port is selected and F3 would open a window that asks to choose a
+// node. The scheme stands still after that, so select again; a selection changes nothing else.
+// Loginom also ignores a press on the port whose preview was the last thing opened: its node is selected in between.
+export async function selectSourcePort(channel,state,port,node) {
+  const graph=s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent';
+  const controls=(s,verb)=>s.ui.elements.filter(e=>e.tid===port.tid&&e.allowed_actions.includes(verb));
+  const body=s=>s.ui.elements.filter(e=>e.tid===s.prepared_node_context.tid&&e.graph_node?.part==='body'&&e.allowed_actions.includes('click')&&e.interaction?.state==='point_observed');
+  for(let attempt=0;attempt<3;attempt++) {
+    if(attempt&&body(state).length===1) {
+      await channel.perform({condition:'select the source node before its output',initialObservation:state,ready:s=>graph(s)&&body(s).length===1,
+        identity:()=>node,resolve:s=>({verb:'click',ref:body(s)[0].ref})});
+      state=await channel.observe({condition:'source output after its node was selected',readOutputs:true,ready:s=>graph(s)&&controls(s,'click').length===1});
+    }
+    await channel.perform({condition:'select upstream output for schema preview',initialObservation:state,ready:s=>graph(s)&&controls(s,'click').length===1,
+      identity:()=>({node,port_guid:port.port_guid}),resolve:s=>({verb:'click',ref:controls(s,'click')[0].ref})});
+    state=await channel.observe({condition:'selected upstream output preview command',readOutputs:true,
+      ready:s=>graph(s)&&s.node_outputs?.verified===true&&controls(s,'press').length>0});
+    if([undefined,port.port_guid].includes(state.node_outputs.selected_port_guid))return state;
+  }
+  const error=Error('The upstream output could not be selected in the scheme, so its fields were not read. No node or link was created; retry with a NEW operation_id.');
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
 }

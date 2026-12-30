@@ -32,9 +32,10 @@ test('unchanged enrich execution preserves settings; source or mapping edits can
  assert.equal(isUnchangedTransformExecution({...r,parameters:{enrichment:{}}}),false);
  assert.equal(isUnchangedTransformExecution({...r,target:{...r.target,kind:'new'}}),false);
  assert.equal(isUnchangedTransformExecution({...r,mode:'inner'}),false);
- // Existing Join and Union retain their original unchanged-execution routing.
+ // Existing Join and Union (append_all only) share the unchanged-execution routing.
  assert.equal(isUnchangedTransformExecution({...r,target:{kind:'existing',type:'transform.join_data'}}),true);
- assert.equal(isUnchangedTransformExecution({...r,target:{kind:'existing',type:'transform.union_data'},mode:'append_all'}),false);
+ assert.equal(isUnchangedTransformExecution({...r,target:{kind:'existing',type:'transform.union_data'},mode:'append_all'}),true);
+ assert.equal(isUnchangedTransformExecution({...r,target:{kind:'existing',type:'transform.union_data'}}),false);
 });
 
 test('existing enrichment opens input mapping from the completed graph without a graph mutation',async()=>{

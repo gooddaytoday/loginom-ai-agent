@@ -40,16 +40,21 @@ function describeRecovery(description,modes,refresh) {
 
 // The consumer reads joined text, while MCP also transports its escaped copy
 // and structuredContent. Check the final reply without changing any receipt.
-export function boundedUserToolReply(reply,{tool,operationId,modes,refresh}={}) {
+export function boundedUserToolReply(reply,{tool,operationId,modes,refresh,retainedStructuredContent}={}) {
  const text=reply.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('\n\n');
- const wireBytes=Buffer.byteLength(JSON.stringify(reply),'utf8');
+ // A JavaScript context receipt is sized by its model-visible copy; its structuredContent
+ // repeats the same receipt for schema validation and is not shown to the model.
+ const context=reply.isError!==true&&reply.structuredContent?.kind==='context'
+  &&/^current_owned_source_and_/.test(reply.structuredContent.observation_scope??'');
+ const wireBytes=Buffer.byteLength(JSON.stringify(context?{content:reply.content}:reply),'utf8');
  const textBytes=Buffer.byteLength(text,'utf8'),lines=text.split('\n').length;
  const description=tool==='dock_action_describe'&&reply.isError!==true?JSON.parse(reply.content[0].text):null;
  const cards=Array.isArray(description?.node_types)?description.node_types.filter(node=>node.type==='programming.javascript'):[];
  const cardTooLarge=cards.some(node=>Buffer.byteLength(JSON.stringify(textReply({actions:[],node_types:[node],
    session_manifest:description.session_manifest})),'utf8')>JAVASCRIPT_DESCRIBE_WIRE_BUDGET);
  if(!cardTooLarge&&wireBytes<=USER_PREVIEW_WIRE_BUDGET&&textBytes<=50*1024&&lines<=2000)return reply;
- const id=reply.structuredContent?.operation_id??reply.structuredContent?.owner?.operation_id??operationId;
+ const id=tool==='dock_workspace_observe'?null:
+   reply.structuredContent?.operation_id??reply.structuredContent?.owner?.operation_id??operationId;
  const retained=typeof id==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(id)?id:null;
  const describe=tool==='dock_action_describe',recovery=describe&&!cardTooLarge?describeRecovery(description,modes,refresh):null;
  const refusal={result_delivery:'refused',error:{code:'USER_RESPONSE_BUDGET',
@@ -65,5 +70,8 @@ export function boundedUserToolReply(reply,{tool,operationId,modes,refresh}={}) 
        ?'Read the retained preparation receipt without the input artifact list or knowledge bundle. Do not repeat preparation to retrieve node cards; request selected node_types and modes through dock_action_describe.'
        :'Inspect the original operation. A local full receipt is not model delivery; obtain smaller analytical output only after effects are reconciled.'}
        :{instruction:'Request a smaller reply. This delivery refusal does not establish the state of any browser effect.'}};
- return {...textReply(refusal),isError:true};
+ const limited={...textReply(refusal),isError:true};
+ if(!retainedStructuredContent)return limited;
+ const withReceipt={...limited,structuredContent:{...retainedStructuredContent,result_delivery:'refused'}};
+ return Buffer.byteLength(JSON.stringify(withReceipt),'utf8')<=USER_PREVIEW_WIRE_BUDGET?withReceipt:limited;
 }

@@ -1,15 +1,25 @@
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
-import {validateLinRegressionParameters,resolveLinRegressionRoles} from './linregression-parameters.mjs';
+import {validateLinRegressionParameters,resolveLinRegressionRoles,requireRealLinRegressionTarget} from './linregression-parameters.mjs';
+import {preflightTabularSource} from './sorting-preflight.mjs';
 import {configureLinRegression} from './linregression-procedure.mjs';
 import {linRegressionConfigurationReadback} from './linregression-readback.mjs';
-import {readLinRegressionOutputs,configureLinRegressionOutputs} from './linregression-output.mjs';
+import {readLinRegressionOutputs,configureLinRegressionOutputs,refuseReducedCoefficients} from './linregression-output.mjs';
 import {linRegressionParametersSchema} from './node-api.mjs';
 import {trainConfiguredNode} from './node-execution-procedure.mjs';
+import {deactivateBeforeEdit} from './node-deactivation.mjs';
 const need=(value,message)=>{if(!value)throw Error('LinRegression: '+message);};
 export function createLinRegressionNodeSupport(config){const support=createTabularTransformNodeSupport(config,{
  type:'datamining.lin_regression',modes:['enter','apply','forward','backward','stepwise','ridge','lasso','elastic'],revision:'linregression-v1-internal-2',parameterSchema:linRegressionParametersSchema,
  validate:validateLinRegressionParameters,validateInput:(p,resolved,native)=>resolveLinRegressionRoles(p,resolved.fields??native.target_fields),readback:linRegressionConfigurationReadback,
+ // A new training node checks its response type on the upstream schema before
+ // the node exists; an existing node is checked on its input wizard.
+ preflight:(options,ctx,config)=>{const r=options.operation.parameters;
+  return preflightTabularSource(options,ctx,config,{required:r.mode!=='apply'&&r.finish!=='close',label:'linregression',resolve:requireRealLinRegressionTarget});},
  configurationObservation:{condition:'linregression feature roles',readLinRegression:true,ready:s=>s.wizard?.stage==='input_mapping'&&s.node_linregression?.verified===true},
+ async beforeOpen(channel,request,node){
+  await refuseReducedCoefficients(channel,request);
+  if(request.mode!=='apply'&&request.finish!=='close'&&request.target.kind==='existing')await deactivateBeforeEdit(channel,node);
+ },
  async configure(channel,p,context){
   if(context.request.finish==='close'){
    const state=await channel.observe({condition:'linregression draft for disposal',readLinRegression:true,ready:s=>s.node_linregression?.verified===true});

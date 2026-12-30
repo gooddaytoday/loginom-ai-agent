@@ -11,6 +11,9 @@ import {prepareCrossTableAncestorExecution} from './crosstable-ancestor-executio
 import {withBrowserReceipt} from './executor.mjs';
 import {prepareCrossTableAutosync} from './crosstable-autosync.mjs';
 import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
+import {fetchOutputSources} from './grouping-output-sources.mjs';
+import {configureDerivedInlineMapping} from './grouping-inline-mapping.mjs';
+import {verifyCalculatorInlineSync} from './calculator-inline-mapping.mjs';
 const need=(v,m)=>{if(!v)throw Error('CrossTable: '+m);};
 export function createCrossTableNodeSupport(config){return createTabularTransformNodeSupport(config,{
  nativeFullOutput:true,type:'transform.cross_table',mode:'pivot',revision:'crosstable-v3-internal-1',readback:crossTableConfigurationReadback,
@@ -35,7 +38,7 @@ export function createCrossTableNodeSupport(config){return createTabularTransfor
  configurationObservation:{condition:'owned CrossTable configuration',readCrossTable:true,ready:s=>s.wizard?.stage==='crosstable'&&s.node_crosstable?.verified===true},
  async configure(channel,p,context){
   const changed=await configureCrossTable(channel,p,context);if(context.request.finish==='close')return changed;
-  return advanceCrossTableConfiguration(channel,changed);
+  return advanceCrossTableConfiguration(channel,changed,context.request.target.kind==='existing');
  },
  materializedSchema:materializeCrossTableOutput,
 });}
@@ -60,10 +63,27 @@ export async function prepareCrossTableInput(options,ctx,{channel}){
   'existing schema execution is unconfirmed');
 }
 
+// A saved output with renamed columns waits here without its sources, and Next asks about lost links. The native button
+// reads the columns of the edited pivot: the renamed ones find their source again, an output whose source is gone is
+// removed and new columns get theirs.
+const verifyPivotOutputSync=(before,after,missing)=>verifyCalculatorInlineSync({...before,
+ // Another aggregate can give a column another type; Synchronize carries it to the output.
+ target_fields:before.target_fields.map(f=>f.source?{...f,type:f.source.type}:f)},after,missing);
+async function reconcileRenamedOutputs(channel){
+ // An output without renames has no rows here at all: look twice, a redraw can hide them for a moment.
+ const empty=s=>s.wizard?.stage==='output_mapping'&&!s.wizard.output_columns;
+ let state;
+ for(let look=0;look<2&&(!state||empty(state));look++)
+  state=await channel.observe({condition:'CrossTable saved output columns',readMappings:true,ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.inventory_complete===true||empty(s)});
+ if(empty(state)||!state.node_mapping.target_fields.some(f=>!f.source&&!f.excluded))return null;
+ await fetchOutputSources(channel,state);
+ return configureDerivedInlineMapping(channel,null,(_,native)=>native.target_fields.filter(f=>!f.source&&!f.exclusion_source),verifyPivotOutputSync);
+}
+
 // CrossTable output fields are materialized only by Execute. A new inline
 // mapping has no rows: its absence is not a verified inventory. Preserve native
 // wizard/node ownership, advance with Next, and attest schema after execution.
-export async function advanceCrossTableConfiguration(channel,changed){
+export async function advanceCrossTableConfiguration(channel,changed,saved=false){
   const root=changed.configuration.node_context.tid;
   const next=async(initial,expected)=>channel.perform({condition:'validate CrossTable and advance',initialObservation:initial,
    ready:s=>s.wizard?.status==='observed',identity:()=>changed.configuration.node_context,
@@ -72,15 +92,19 @@ export async function advanceCrossTableConfiguration(channel,changed){
   const before=await channel.observe({condition:'CrossTable complete before Next',readCrossTable:true,
    ready:s=>s.wizard?.stage==='crosstable'&&s.node_crosstable?.verified===true&&s.node_crosstable.dialogs.length===0});
   await next(before,['output_mapping','done']);
-  let destination=await channel.observe({condition:'CrossTable validated destination',ready:s=>['output_mapping','done'].includes(s.wizard?.stage)});
+  let reconciled=null;
+  const destination=await channel.observe({condition:'CrossTable validated destination',ready:s=>['output_mapping','done'].includes(s.wizard?.stage)});
   if(destination.wizard.stage==='output_mapping'){
    need(destination.prepared_node_context?.verified===true
     &&['document_id','workflow_id','node_id'].every(k=>destination.prepared_node_context[k]===changed.configuration.node_context[k])
    &&destination.wizard.root_tid===root&&destination.wizard.title==='Настройка соответствия между столбцами','inline output owner differs');
    // Native CrossTable generates/synchronizes these fields on execution. No
    // guessed source inventory, mapping override or premature schema comparison.
-   await next(destination,'done');
+   if(!saved)await next(destination,'done');
+   else if(!(reconciled=await reconcileRenamedOutputs(channel)))
+    await next(await channel.observe({condition:'CrossTable output without renamed columns',ready:s=>s.wizard?.stage==='output_mapping'&&s.wizard.root_tid===root}),'done');
   }
   const done=await channel.observe({condition:'CrossTable accepted by native Next',ready:s=>s.wizard?.stage==='done'});
-  return {...changed,validation:{status:'accepted_by_loginom_next',node_context:done.prepared_node_context}};
+  // Reading the columns runs the pivot once more: the launch that follows needs a new list of finished processes.
+  return {...changed,...(reconciled?{processes_changed:true}:{}),validation:{status:'accepted_by_loginom_next',node_context:done.prepared_node_context}};
 }

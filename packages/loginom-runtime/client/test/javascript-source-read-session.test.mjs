@@ -85,11 +85,11 @@ test('full-source secret across chunk boundary refuses before first delivery and
   assert.ok(!JSON.stringify(f.events).includes('TOPSECRET'));
 });
 
-test('structured redaction that rewrites JSON-like source refuses exact delivery', async () => {
+test('a JSON-like source keeps its exact spelling', async () => {
   const f = fixture({source: '[ 1, 2 ]'});
-  await assert.rejects(() => f.session.read(initial), /structured redaction refused/);
+  assert.ok(JSON.stringify(await f.session.read(initial)).includes('[ 1, 2 ]'));
   assert.equal(f.calls.filter(call => call === 'close').length, 1);
-  assert.equal(f.events.filter(event => event.phase === 'source_delivery_verified').length, 0);
+  assert.equal(f.events.filter(event => event.phase === 'source_delivery_verified').length, 1);
 });
 
 test('source session passes cancellation to its owned reader and keeps cleanup confirmed',async()=>{

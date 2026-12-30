@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {verifyNodeTargetEffect} from '../lib/node-target.mjs';
 import {createNodeTargetBrowserAdapter,readGraph} from '../lib/node-target-browser.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
+import {releasePendingNode} from '../lib/node-pending-release.mjs';
 function fixture({portIndex=0}={}){
  class PackageTreeNode{};class WorkFlowTreeNode{};class ModelForm{};
  const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'tab',navigation_path:[{tid:'crumb',label:'Scenario'}]}};
@@ -11,25 +12,34 @@ function fixture({portIndex=0}={}){
  const tab=element('tab'),root=element('MF;TF-1;ModelForm;cmpDiagram'),body=element('MF;TF-1;Graph;Calc'),portDom=element('MF;TF-1;Graph;Calc;Output_Data-0'),crumb=element('crumb'),labelDom=element('MF;TF-1;Graph;Calc;Label;Label');
  const alternatePortDom=element(null),inside=[];let duplicateShape=false,wrongHit=false;
  root.contains=e=>e===body||e===portDom||e===alternatePortDom||e===labelDom||inside.includes(e);root.querySelectorAll=()=>[body,portDom,labelDom,...inside].filter(e=>e.getAttribute('data-tid'));
- const port={FCell:{visible:true}},node={FGuid:'n',FIconCls:'bg-vendor-icon-calcdata',FCell:{geometry:{x:10,y:10}},FPorts:[{FCollection:[port]}]};
+ const port={FCell:{visible:true}},node={FGuid:'n',data:{},FIconCls:'bg-vendor-icon-calcdata',FCell:{geometry:{x:10,y:10}},FPorts:[{FCollection:[port]}]};
  Object.assign(port,{FGuid:'port-guid',data:{},parent:node,FType:1,FSubType:1});port.FCell.parent=node.FCell;
  let portTid='MF;TF-1;Graph;Calc;Output_Data-'+portIndex,nodeTid='MF;TF-1;Graph;Calc';body.getAttribute=()=>nodeTid;labelDom.getAttribute=()=>nodeTid+';Label;Label';portDom.getAttribute=()=>portTid;
  node.FLabel={parent:node,FCell:{parent:node.FCell,visible:true},FRawValue:'Calc'};
  let bodyRendered=true,rendered=true,labelRendered=true,onPaint=()=>{},pausedPaint=false;
  const extraStates=new Map();
  const graph={container:root,getCellAt:()=>wrongHit?{}:port.FCell,view:{getState:cell=>extraStates.get(cell)??(cell===node.FCell?(bodyRendered?{shape:{node:body}}:null):cell===node.FLabel.FCell?(labelRendered?{text:{node:labelDom}}:null):rendered?{shape:{node:duplicateShape?alternatePortDom:portDom}}:null)}};
- const model=Object.assign(new ModelForm(),{FCreateDraggedNodeStarted:false,FDraggingOverGraph:false,FDiagram:{FmxGraph:graph,FNodes:{FCollection:[node]}}});
+ const nativeLinks=[];
+ const model=Object.assign(new ModelForm(),{FCreateDraggedNodeStarted:false,FDraggingOverGraph:false,FDiagram:{FmxGraph:graph,FNodes:{FCollection:[node]},FLinks:{FCollection:nativeLinks}}});
  const packageNode=new PackageTreeNode(),workflowNode=Object.assign(new WorkFlowTreeNode(),{ParentNode:packageNode});
  const activeNode={data:{node:workflowNode}};
  const app={Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{Node:activeNode,FController:model}})}}}}}};
- const outside=[],windows=[];
+ const outside=[],windows=[],crumbs=[crumb],components=new Map();
+ class ModelNodeTreeNode{}
+ app.ModelNodeTreeNode=ModelNodeTreeNode;
+ const showNodeInNavigation=()=>{
+  const tree=Object.assign(new ModelNodeTreeNode(),{ParentNode:workflowNode,FGuid:node.FGuid,FModelNode:node.data});
+  const tail=element('crumb>'+nodeTid.split(';Graph;')[1]);tail.id='node-crumb';tail.textContent=node.FLabel.FRawValue;
+  activeNode.data.node=tree;crumbs.push(tail);components.set(tail.id,{el:{dom:tail},_node:activeNode});
+  return {tree,tail};
+ };
  const nodeList=values=>Object.assign(Object.fromEntries(values.map((v,i)=>[i,v])),{length:values.length,[Symbol.iterator]:function*(){yield* values;}});
- const document={querySelectorAll:selector=>nodeList(selector.startsWith('[data-tid^=')?[crumb]:selector.startsWith('.x-window,')?windows:[tab,root,body,portDom,...inside,...outside,...(labelRendered?[labelDom]:[])].filter(e=>selector==='[data-tid='+JSON.stringify(e.getAttribute())+']'))};
+ const document={querySelectorAll:selector=>nodeList(selector.startsWith('[data-tid^=')?crumbs:selector.startsWith('.x-window,')?windows:[tab,root,body,portDom,...inside,...outside,...(labelRendered?[labelDom]:[])].filter(e=>selector==='[data-tid='+JSON.stringify(e.getAttribute())+']'))};
  const preparation={id:'doc',document,receipts:new Map([['p',{phase:'verified',workflowId:'wf',packageNode,tab}]])};
- const context=vm.createContext({document,location:{origin:'http://loginom.test'},bg:{app},__loginomDockPreparationV1:preparation,getComputedStyle:()=>({visibility:'visible'}),setTimeout,clearTimeout,requestAnimationFrame:callback=>{if(pausedPaint)return;onPaint();callback(0);}});
+ const context=vm.createContext({document,Ext:{getCmp:id=>components.get(id)},location:{origin:'http://loginom.test'},bg:{app},__loginomDockPreparationV1:preparation,getComputedStyle:()=>({visibility:'visible'}),setTimeout,clearTimeout,requestAnimationFrame:callback=>{if(pausedPaint)return;onPaint();callback(0);}});
  const page={evaluate:(fn,arg)=>vm.runInContext('('+fn.toString()+')('+JSON.stringify(arg)+')',context)};
  const adapter=createNodeTargetBrowserAdapter({origin:'http://loginom.test',build:'7.4.2',pinned:{},execute:code=>vm.runInNewContext('('+code+')',{...context})(page)});
- const restLink=(tree=false,mixed=false)=>{
+ const restLink=(tree=false,mixed=false,table=false,[sourceId,targetId]=['connection','rest'])=>{
   const add=(id,icon,suffix)=>{
    const tid='MF;TF-1;Graph;'+id,n={FGuid:id,FIconCls:icon,FCell:{geometry:{x:1,y:1}},FPorts:[]};
    n.FLabel={parent:n,FCell:{parent:n.FCell,visible:false},FRawValue:'Arbitrary label'};
@@ -37,11 +47,19 @@ function fixture({portIndex=0}={}){
    n.FPorts=[{FCollection:[p]}];model.FDiagram.FNodes.FCollection.push(n);inside.push(dom,pd);
    extraStates.set(n.FCell,{shape:{node:dom}});extraStates.set(p.FCell,{shape:{node:pd}});return {node:n,port:p,dom:pd};
   };
-  const sourceSuffix=tree?'Output_DataTree-0':'Output_Connection-0',targetSuffix=tree?(mixed?'Input_Data-0':'Input_DataTree-0'):'Input_Connection-0';
-  const source=add('connection','bg-vendor-icon-restclientconnection',sourceSuffix),target=add('rest','bg-vendor-icon-restclient',targetSuffix);
+  const sourceSuffix=table?'Output_Data-0':tree?'Output_DataTree-0':'Output_Connection-0',targetSuffix=table?'Input_Data-0':tree?(mixed?'Input_Data-0':'Input_DataTree-0'):'Input_Connection-0';
+  const source=add(sourceId,'bg-vendor-icon-restclientconnection',sourceSuffix),target=add(targetId,'bg-vendor-icon-restclient',targetSuffix);
   if(tree)for(const [index,p] of [source.port,target.port].entries())Object.assign(p,{FGuid:'tree-port-'+index,data:{},FType:index===0?1:0});
-  const tid='MF;TF-1;Graph;connection|'+sourceSuffix+'|rest|'+targetSuffix,dom=element(tid),edge={source:source.port.FCell,target:target.port.FCell};
-  source.port.FCell.edges=[edge];inside.push(dom);extraStates.set(edge,{shape:{node:dom}});return {source,target,edge,tid,dom};
+  const tid='MF;TF-1;Graph;'+sourceId+'|'+sourceSuffix+'|'+targetId+'|'+targetSuffix,dom=element(tid),edge={source:source.port.FCell,target:target.port.FCell};
+  const native={FSourcePort:source.port,FTargetPort:target.port};
+  if(table){
+   Object.assign(source.port,{FGuid:'source-port',FType:1,FSubType:1,data:{}});
+   Object.assign(target.port,{FGuid:'target-port',FType:0,FSubType:1,data:{}});
+   Object.assign(native,{FGuid:'edge-guid',FCell:edge});
+   target.port.FCell.edges=[edge];
+  }
+  nativeLinks.push(native);
+  source.port.FCell.edges=[edge];inside.push(dom);extraStates.set(edge,{shape:{node:dom}});return {source,target,edge,tid,dom,native,detach:()=>nativeLinks.splice(nativeLinks.indexOf(native),1)};
  };
  const addService=(tid=null)=>{
   const port={parent:node,FType:1,FSubType:10,FCell:{parent:node.FCell,visible:true}},dom=element(tid);
@@ -68,7 +86,12 @@ function fixture({portIndex=0}={}){
   portTid=nodeTid+suffix;
   duplicateShape=alternate;
  };
- return {page,request,reopened,crumb,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
+ return {adapter,page,request,reopened,crumb,showNodeInNavigation,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},smallPort:(hit,away=0)=>{
+  // The boxes of a live node inside a submodel at the scale 0.42: the page is 3 px away from the diagram, give or take the rounding.
+  const box=(e,x,y,width,height)=>{e.getBoundingClientRect=()=>({x,y,width,height});};
+  duplicateShape=true;graph.getCellAt=()=>hit;box(body,103.2,103.7,24,32);box(portDom,126.6,114.9+away,6,10);box(alternatePortDom,126.6,114.9,6,10);
+  extraStates.set(node.FCell,{shape:{node:body},x:100,y:100,width:23.75,height:32.23});
+  extraStates.set(port.FCell,{shape:{node:alternatePortDom},x:123.3,y:111.6,width:6.36,height:10.18});},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
 }
 for(const readOnly of [false,true])test('reopened graph reads native bindings and the quiet package, readOnly='+readOnly,async()=>{
  const state=fixture().reopened(readOnly);
@@ -99,6 +122,55 @@ for(const [name,change] of [
 });
 
 const stepRead=f=>readGraph(f.page,{request:f.request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',step_rebaseline:true});
+
+test('historical input snapshot proves the exact rendered native edge and both port GUIDs',async()=>{
+ const state=fixture(),link=state.restLink(false,false,true);
+ const observed=await state.read();
+ const snapshot=()=>readGraph(state.page,{request:state.request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',
+  capture_input_for:'rest',read_only:true});
+ const {input_link,...graph}=structuredClone(await snapshot());
+ assert.deepEqual(graph,structuredClone(observed));
+ assert.deepEqual(input_link,{nodeId:'connection',portGuid:'source-port',inputPortGuid:'target-port',linkGuid:'edge-guid'});
+ assert.equal(observed.input_link,undefined);
+ link.native.FCell={...link.edge};
+ assert.equal((await snapshot()).input_link,undefined);
+});
+
+test('the shared read-only graph has native endpoint GUIDs and does not rebind a manually renamed port',async()=>{
+ const f=fixture(),link=f.restLink(true);
+ const snapshot=()=>readGraph(f.page,{request:f.request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',
+   step_rebaseline:true,read_only:true,include_native_links:true});
+ await f.read();
+ assert.deepEqual(structuredClone((await snapshot()).native_links),[
+  {source:'connection',output:'tree-port-0',target:'rest',input:'tree-port-1'},
+ ]);
+ f.renameByHand({alternate:true});
+ f.removeLink(link);
+ assert.equal((await snapshot()).native_links.length,1);
+ link.detach();
+ const fresh=structuredClone(await snapshot());
+ assert.deepEqual(fresh.native_links,[]);
+ assert.equal(fresh.nodes.find(node=>node.ref.node_id==='n').label,'Renamed Calculator');
+ await assert.rejects(f.binding(),/Visible port identity is not rendered/);
+});
+
+test('the detailed schema snapshot has native endpoint GUIDs and does not rebind a manually renamed port',async()=>{
+ const f=fixture(),link=f.restLink(true);
+ const snapshot=()=>readGraph(f.page,{request:f.request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',
+   read_only:true,snapshot_details:true});
+ await f.read();
+ assert.deepEqual(structuredClone((await snapshot()).links),[
+  {source:'connection',output:'tree-port-0',target:'rest',input:'tree-port-1'},
+ ]);
+ f.renameByHand({alternate:true});
+ f.removeLink(link);
+ assert.equal((await snapshot()).links.length,1);
+ link.detach();
+ const fresh=structuredClone(await snapshot());
+ assert.deepEqual(fresh.links,[]);
+ assert.equal(fresh.nodes.find(node=>node.guid==='n').label,'Renamed Calculator');
+ await assert.rejects(f.binding(),/Visible port identity is not rendered/);
+});
 
 test('the new step commits the renamed port for subsequent strict graph reads',async()=>{
  const f=fixture();await f.read();
@@ -184,6 +256,12 @@ for(const direction of ['input','output'])test('tree_io binds '+direction+' Data
  assert.deepEqual(Array.from(graph.native_bindings[0][direction+'_kinds']),['tree']);
  f.alternateShape();assert.deepEqual(Array.from((await f.binding()).nodes[0][key]),[0]);
 });
+for(const [name,hit] of [['a link',{edge:true}],['nothing',null]])test('an alternate SVG of a small port with '+name+' at its centre is bound by its place beside the body',async()=>{
+ const f=fixture();f.smallPort(hit);
+ assert.deepEqual(Array.from((await f.read()).nodes[0].outputs),[0]);
+ const neighbour=fixture();neighbour.smallPort(hit,12);
+ await assert.rejects(neighbour.read(),/Visible port identity is not rendered/);
+});
 test('tree_io refuses an alternate tree SVG whose hit-test belongs to another native cell',async()=>{
  const f=fixture();f.tree();f.alternateShape();f.wrongHit();
  await assert.rejects(f.binding(),/Visible port identity/);
@@ -207,6 +285,36 @@ test('REST service edge is identified by native node/port types and the exact re
   assert.equal(observed.foreign_links.length,1);assert.equal(observed.rest_connection_links,undefined);
  }
 });
+test('a connection link of any other type names its two native nodes, never its captions',async()=>{
+ for(const icon of ['bg-vendor-icon-postgresunidacdbconnection','bg-vendor-icon-1cv8connection','bg-vendor-icon-modelconnectionreference']){
+  const f=fixture(),link=f.restLink();link.source.node.FIconCls=icon;link.native.FCell=link.edge;
+  const g=structuredClone(await f.read());
+  assert.deepEqual(g.foreign_links,[link.tid]);assert.equal(g.rest_connection_links,undefined);
+  assert.deepEqual(g.foreign_link_ends,[{source:'connection',target:'rest'}]);
+ }
+ const typed=fixture(),rest=typed.restLink();rest.native.FCell=rest.edge;
+ assert.deepEqual(structuredClone(await typed.read()).foreign_link_ends,[{source:'connection',target:'rest'}]);
+ assert.equal((await fixture().read()).foreign_link_ends,undefined);
+ for(const change of [l=>{l.native.FCell={...l.edge};},l=>l.detach(),l=>{l.native.FSourcePort={parent:{FGuid:'connection'}};},l=>{l.native.FTargetPort=undefined;}]){
+  const f=fixture(),link=f.restLink();link.source.node.FIconCls='bg-vendor-icon-1cv8connection';link.native.FCell=link.edge;change(link);
+  const g=await f.read();
+  assert.equal(g.foreign_links.length,1);assert.equal(g.foreign_link_ends,undefined);
+ }
+});
+test('an execution-order link is listed among the unknown links, and each of them names its own two nodes',async()=>{
+ const f=fixture(),order=f.restLink(false,false,false,['Выгрузка','Итог']),database=f.restLink(false,false,false,['Сервер','Импорт']);
+ // The live reading of «Порядок выполнения» (Loginom 7.4.2): Продажи|Output_Order|Итог|Input_Order.
+ for(const [end,suffix] of [['source','Output_Order'],['target','Input_Order']]){const tid='MF;TF-1;Graph;'+order[end].node.FGuid+';'+suffix;order[end].dom.getAttribute=()=>tid;}
+ order.tid='MF;TF-1;Graph;Выгрузка|Output_Order|Итог|Input_Order';order.dom.getAttribute=()=>order.tid;
+ for(const link of [order,database])link.native.FCell=link.edge;
+ // The captions and the GUIDs sort in opposite directions.
+ order.source.node.FGuid='z-export';order.target.node.FGuid='z-total';database.source.node.FGuid='a-server';database.target.node.FGuid='a-import';
+ database.source.node.FIconCls='bg-vendor-icon-postgresunidacdbconnection';
+ const g=structuredClone(await f.read());
+ assert.deepEqual(g.foreign_links,[order.tid,database.tid]);
+ assert.deepEqual(g.foreign_link_ends,[{source:'z-export',target:'z-total'},{source:'a-server',target:'a-import'}]);
+ assert.deepEqual(g.links,[]);
+});
 test('outline copies outside the prepared canvas do not replace its port or label bindings',async()=>{
  const f=fixture();f.outline();await f.read();f.alternateShape();assert.deepEqual(Array.from((await f.read()).nodes[0].outputs),[0]);
  f.losePortTid();await assert.rejects(f.read(),/Visible port identity/);
@@ -228,11 +336,11 @@ for(const icon of ['bg-vendor-icon-calcvariables','bg-vendor-icon-datatovariable
  const f=fixture();f.variable();f.node.FIconCls=icon;await f.read();
  f.rename('Output_Var-0');
  const after=f.labelDom.getAttribute().replace(';Label;Label','');
- f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map([['own-done',{state:'completed',outcome:{
+ f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map([['own-done',JSON.stringify({state:'completed',outcome:{
   status:'SUCCEEDED',action_key:'ui.act',cleanup_complete:true,
   output:{prepared_node_context:{verified:true,document_id:'doc',workflow_id:'wf',node_id:'n',surface:'graph',tid:after}},
   trace:[{event:'wizard_finish_graph_verified',previous_owner:{tid:'crumb>Calc'},node:{part:'body',node_label:after.split(';Graph;')[1]}}]
- }}]]);
+ }})]]);
  f.losePortTid();let paints=0;
  f.paintWith(()=>{paints++;f.rename('Output_Var-0');});
  const graph=await f.read();
@@ -257,7 +365,7 @@ for(const invalid of ['missing','running','ambiguous','foreign-node','foreign-do
  if(invalid==='foreign-guid')f.port.FGuid='foreign';
  if(invalid==='wrong-hit')f.wrongHit();
  if(invalid==='duplicate')f.duplicatePort();
- f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map(invalid==='missing'?[]:[['own-done',entry]]);
+ f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map(invalid==='missing'?[]:[['own-done',JSON.stringify(entry)]]);
  await assert.rejects(f.binding(),/Visible port identity/);
 });
 
@@ -386,6 +494,64 @@ test('Binning rebinds the same native output after caption replacement and alter
  f.rename();const observed=await f.read();assert.equal(observed.nodes[0].label,'Квантование: X');
  const bound=await f.binding();assert.deepEqual(Array.from(bound.native_bindings[0].outputs),[1]);
 });
+test('replacement recovery keeps its native output after the automatic caption redraw',async()=>{
+ const f=fixture({portIndex:1});f.node.FIconCls=NODE_TYPES['transform.replace_columns'].icon_class;
+ await f.read();
+ f.renameByHand({alternate:true});
+ const graph=await f.binding();
+ assert.equal(graph.nodes[0].ref.node_id,'n');
+ assert.equal(graph.nodes[0].label,'Renamed Calculator');
+ assert.deepEqual(Array.from(graph.native_bindings[0].outputs),[1]);
+ for(const change of [g=>g.wrongHit(),g=>g.duplicatePort(),g=>{g.port.FGuid='other';},g=>g.setPortSuffix('Output_Data-0')]){
+  const g=fixture({portIndex:1});g.node.FIconCls=f.node.FIconCls;
+  await g.read();g.renameByHand({alternate:true});change(g);
+  await assert.rejects(g.binding(),/Visible port identity is not rendered/);
+ }
+});
+
+test('Variables to Table keeps its native output after its automatic caption redraw',async()=>{
+ // B10 13/1: «Переменные в таблицу» became «В столбцы: threshold_q (+5)» between two operations; its output SVG
+ // lost data-tid and the release proof refused «Visible port identity is not rendered».
+ const icon=NODE_TYPES['variables.to_table'].icon_class;
+ const f=fixture({portIndex:0});f.node.FIconCls=icon;
+ await f.read();
+ f.renameByHand({alternate:true});
+ const graph=await f.binding();
+ assert.equal(graph.nodes[0].ref.node_id,'n');
+ assert.deepEqual(Array.from(graph.native_bindings[0].outputs),[0]);
+ for(const change of [g=>g.wrongHit(),g=>g.duplicatePort(),g=>{g.port.FGuid='other';},g=>g.setPortSuffix('Output_Data-1')]){
+  const g=fixture({portIndex:0});g.node.FIconCls=icon;
+  await g.read();g.renameByHand({alternate:true});change(g);
+  await assert.rejects(g.binding(),/Visible port identity is not rendered/);
+ }
+});
+
+test('recovery reads the same graph with its renamed node selected in navigation',async()=>{
+ const node={document_id:'doc',workflow_id:'wf',node_id:'n'};
+ for(const fault of [null,'ancestor','node','data','component']){
+  const f=fixture();f.node.FIconCls=NODE_TYPES['transform.replace_columns'].icon_class;
+  await f.read();f.renameByHand({alternate:true});
+  const {tree,tail}=f.showNodeInNavigation();
+  if(fault==='ancestor')f.crumb.textContent='Other scenario';
+  if(fault==='node')tree.FGuid='other';
+  if(fault==='data')tree.FModelNode={};
+  if(fault==='component')tail.id='unbound';
+  const receipt={status:'AMBIGUOUS',action_key:'ui.act',effect_possible:true,cleanup_complete:true,
+   error:{code:'WIZARD_CONTEXT_CHANGED'},trace:[{event:'ui_gesture_applied',verb:'finish_wizard'}]};
+  const operation={deadline:Date.now()+10000,lastReceipt:{id:'apply:n1'},nodeTargetAdapter:f.adapter,
+   nodeApply:{pending:{phase:'output_mapping'},node,request:{...f.request,target:{type:'transform.replace_columns'}}}};
+  const inspect=()=>releasePendingNode({operation,readReceipt:async()=>({state:'completed',receipt}),
+   channel:{observe:async()=>({wizard:{status:'absent'},prepared_node_context:{...node,verified:true,surface:'graph',locked:false},
+    ui:{dialogs:[],masks:[]}})}});
+  if(fault){await assert.rejects(inspect(),/Workflow navigation changed/);continue;}
+  const released=await inspect();
+  assert.equal(released.cleanup_complete,true);
+  assert.equal(released.graph.nodes[0].ref.node_id,node.node_id);
+  assert.deepEqual(Array.from(released.graph.nodes[0].outputs),[0]);
+  await assert.rejects(f.binding(),/Workflow navigation changed/);
+ }
+});
+
 test('Binning caption rebinding preserves native identity, unique DOM and exact port suffix guards',async()=>{
  for(const change of [f=>f.wrongHit(),f=>f.duplicatePort(),f=>f.losePortTid(),f=>{f.port.FGuid='foreign';},f=>{f.port.data={};},
   f=>{f.port.parent={};},f=>{f.port.FCell={...f.port.FCell};},f=>{f.port.FCell.parent={};},f=>{f.port.FType=0;},f=>{f.port.FSubType=9;},f=>f.rename('Output_Data-0')]){
@@ -483,4 +649,41 @@ test('Coarse Classes caption rebinding retains GUID, parent, type and suffix gua
   const f=fixture({portIndex:2});f.node.FIconCls='bg-vendor-icon-coarseclasses';await f.read();f.rename();change(f);
   await assert.rejects(f.read(),/Visible port identity/);
  }
+});
+
+// D12 (A10): a caption may contain '|' («Замена_(перем.):_limit|Единственный»).
+// The link TID splits only at a known caption and its own port, exactly once.
+for(const ids of [['Замена_(перем.):_limit|Единственный','Приёмник'],['Источник','Приёмник|Output_Data-0|x']])
+test('a table link whose caption contains a vertical bar is read with its exact endpoints: '+ids.join(' → '),async()=>{
+ const f=fixture();f.restLink(false,false,true,ids);
+ const graph=await f.read();
+ assert.deepEqual(JSON.parse(JSON.stringify(graph.links.map(({source,output,target,input})=>({source,output,target,input})))),[{source:ids[0],output:0,target:ids[1],input:0}]);
+ assert.deepEqual(JSON.parse(JSON.stringify(graph.foreign_links)),[]);
+});
+
+test('a link TID with two valid caption splits is foreign, not a guessed link',async()=>{
+ const f=fixture();
+ // «A» → «B|Output_Data-0|C» and «A|Output_Data-0|B» → «C» render the same TID.
+ f.restLink(false,false,true,['A','B|Output_Data-0|C']);f.restLink(false,false,true,['A|Output_Data-0|B','C']);
+ const graph=await f.read();
+ assert.deepEqual(JSON.parse(JSON.stringify(graph.links)),[]);
+ const tid='MF;TF-1;Graph;A|Output_Data-0|B|Output_Data-0|C|Input_Data-0';
+ assert.deepEqual(JSON.parse(JSON.stringify(graph.foreign_links)),[tid,tid]);
+});
+
+test('D63 first observation binds a repainted variables port through its tagged twin and native cell only',async()=>{
+ const f=fixture({portIndex:4});f.variable();f.alternateShape();
+ const node=(await f.read()).nodes[0];
+ assert.equal(node.variable_outputs.length,1);assert.equal(node.variable_outputs[0].native_index,4);
+ assert.equal((await f.binding()).native_bindings[0].variable_outputs[0].port_guid,'port-guid');
+ for(const [name,change] of [['foreign hit',f=>f.wrongHit()],['duplicate tid',f=>f.duplicatePort()],['no tagged twin',f=>f.losePortTid()],
+  ['Data suffix',f=>f.setPortSuffix('Output_Data-4')],['Input_Var on an output',f=>f.setPortSuffix('Input_Var-4')],['control suffix',f=>f.setPortSuffix('Input_ControlVar')],
+  ['foreign node suffix',f=>f.setPortSuffix('Other;Output_Var-4')],['no native guid',f=>{f.port.FGuid=null;}],['wrong subtype',f=>{f.port.FSubType=9;}]]){
+  const invalid=fixture({portIndex:4});invalid.variable();invalid.alternateShape();change(invalid);
+  await assert.rejects(invalid.read(),/Visible port identity|Variable port native identity|Port identity belongs/,name);
+ }
+ const input=fixture({portIndex:4});input.variable();input.input();input.setPortSuffix('Input_Var-4');input.alternateShape();
+ assert.equal((await input.read()).nodes[0].variable_inputs.length,1);
+ const wrong=fixture({portIndex:4});wrong.variable();wrong.input();wrong.setPortSuffix('Output_Var-4');wrong.alternateShape();
+ await assert.rejects(wrong.read(),/Visible port identity/);
 });

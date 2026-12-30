@@ -9,16 +9,24 @@ import { trackedSnapshot } from "./tracked"
 const root = resolve(import.meta.dir, "../../..")
 const { paths: tracked, read } = trackedSnapshot(root)
 
-const FORK_ONLY = ["product", "loginom-host", "runtime", "site", "evals", "dashboard"]
+const FORK_ONLY = new Map([
+  ["packages/product/package.json", "product"],
+  ["packages/loginom-host/package.json", "loginom-host"],
+  ["packages/loginom-runtime/package.json", "runtime"],
+  ["apps/loginom-site/package.json", "site"],
+  ["evals/package.json", "evals"],
+  ["packages/dashboard/package.json", "dashboard"],
+  ["packages/loginom-agent/package.json", "loginom-agent"],
+])
 
 const NAME_CHAR = "[A-Za-z0-9._~-]"
 const NAME_END = `(?![A-Za-z0-9_~-]|\\.${NAME_CHAR})`
 const pluginName = "@loginom-ai-agent/plugin"
-const forkOnlyName = `@loginom-ai-agent/${FORK_ONLY[0]}`
+const forkOnlyName = "@loginom-ai-agent/product"
 const pluginInstallName = new RegExp(`${pluginName}${NAME_END}`, "g")
 const pluginInstallFiles = new Set(["packages/product/test/names.test.ts"])
 const forkScopeOutsideForkOnly = new RegExp(
-  `@loginom-ai-agent/(?!(?:${FORK_ONLY.join("|")})${NAME_END})${NAME_CHAR}+`,
+  `@loginom-ai-agent/(?!(?:${[...FORK_ONLY.values()].join("|")})${NAME_END})${NAME_CHAR}+`,
 )
 const withoutPluginInstallName = (text: string) => text.replaceAll(pluginInstallName, "")
 const requestsPluginInstallName = (text: string) => text.search(pluginInstallName) !== -1
@@ -32,14 +40,14 @@ describe("package names", () => {
   test("upstream packages keep upstream names, fork packages keep the fork scope", () => {
     const offenders = names.filter(({ path, name }) => {
       if (path === "packages/dashboard/template/package.json") return name !== "loginom-dashboard"
-      if (name === "opencode" || name.startsWith("@opencode-ai/")) return false
-      return !FORK_ONLY.some((pkg) => name === `@loginom-ai-agent/${pkg}`)
+      const fork = FORK_ONLY.get(path)
+      return fork === undefined ? !name.startsWith("@opencode/") : name !== `@loginom-ai-agent/${fork}`
     })
     expect(offenders).toEqual([])
   })
 
-  test("the agent package is called opencode and lives in packages/opencode", () => {
-    expect(names.find(({ name }) => name === "opencode")?.path).toBe("packages/opencode/package.json")
+  test("the agent package is called @opencode/cli and lives in packages/cli", () => {
+    expect(names.find(({ name }) => name === "@opencode/cli")?.path).toBe("packages/cli/package.json")
   })
 
   // This repository-wide scan reads thousands of files, including on cold macOS runners.
@@ -66,7 +74,8 @@ describe("package names", () => {
     expect(named(pluginName, `${pluginName}-next`)).toBe(true)
   })
 
-  // The background install requests @opencode-ai/plugin (owner decision 12.11); the retired name must not come back.
+  // The background install requests the upstream plugin package (owner decision 12.11; `@opencode/plugin` in OpenCode 2);
+  // the retired name must not come back.
   test("nothing requests the retired public plugin name", () => {
     const requesters = tracked
       .filter((path) => /\.(ts|tsx|js|mjs)$/.test(path))
@@ -102,10 +111,12 @@ describe("package names", () => {
 })
 
 describe("environment variable names", () => {
-  // The only OPENCODE_* names the product may mention are keys that third-party providers define.
-  const ALLOWED = new Set(["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"])
+  // The only OPENCODE_* names the product may mention are keys that third-party providers define, and OPENCODE_ZIG_CPU,
+  // which packages/process-daemon/build.rs reads: apply-identity keeps it on both sides (UNPROCESSED_READERS, CAT-13),
+  // so cli/script/opencode-pty.ts sets it under that name for the product's own pty build.
+  const ALLOWED = new Set(["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY", "OPENCODE_ZIG_CPU"])
   const SOURCES =
-    /^(packages\/(opencode|core|desktop|loginom-host|loginom-runtime|product|app|cli|server|schema)\/(src|script|scripts)\/)/
+    /^(packages\/(ai|app|cli|client|core|desktop|gui-plugins|loginom-host|loginom-runtime|plugin[^/]*|product|schema|script|server|simulation|util)\/(src|script|scripts)\/)/
 
   test("source code reads no OPENCODE_* variable except third-party provider keys", () => {
     const offenders: string[] = []

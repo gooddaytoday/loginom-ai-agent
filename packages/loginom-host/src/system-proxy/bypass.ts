@@ -1,6 +1,6 @@
 import type { BypassDialect } from "./types"
 
-const LOOPBACK = ["localhost", "127.0.0.1", "::1", "[::1]"]
+export const LOOPBACK = ["localhost", "127.0.0.1", "::1", "[::1]"]
 
 export type TranslatedBypass = {
   rules: string[]
@@ -156,4 +156,10 @@ export function mergeNoProxy(rules: string[], environment: NodeJS.ProcessEnv) {
     merged.push(normalized)
   }
   return merged
+}
+
+// At CLI entry, both spellings get the same list so requests to the local service stay off the proxy.
+export function serviceNoProxy(environment: NodeJS.ProcessEnv) {
+  const entries = [environment.NO_PROXY, environment.no_proxy, "127.0.0.1,localhost,::1"]
+  return [...new Set(entries.flatMap((value) => (value ?? "").split(",").flatMap((rule) => rule.trim() || [])))].join(",")
 }

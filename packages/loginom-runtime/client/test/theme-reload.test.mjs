@@ -4,6 +4,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loginBrowser } from '../../src/connection-check.mjs';
+import { productBrowserExecutable } from './support/chromium-fixture.mjs';
 
 const browserPath=process.env.LOGINOM_DOCK_TEST_BROWSER;
 for(const mode of ['normal','once','twice','empty','unrelated','user','authenticated','deadline','cancel','journal-user'])
@@ -17,8 +18,9 @@ test('production login theme stylesheet: '+mode,{skip:!browserPath,timeout:20000
   // with host load and must not consume the time the reload is tested in.
   const reloadedTheme=new Promise(resolve=>releaseTheme=resolve);
   try {
+    const executable=await productBrowserExecutable(browserPath,profile);
     const deadline=Date.now()+10000;
-    const result=loginBrowser({browserPath,profile,headless:true,keepOpen:true,
+    const result=loginBrowser({browserPath:executable,profile,headless:true,keepOpen:true,
       candidate:{url:'http://theme.invalid/app/',username:'worker',password:'fixture-password'},
       deadline,signal:controller.signal,
       onRetry:['cancel','journal-user'].includes(mode)?async event=>{

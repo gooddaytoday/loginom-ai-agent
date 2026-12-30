@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+             xmlns:xs="http://www.w3.org/2001/XMLSchema"
+             xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+             xmlns:tns="urn:loginom:acceptance:soap:stage2"
+             targetNamespace="urn:loginom:acceptance:soap:stage2" name="Stage2">
+  <types>
+    <xs:schema targetNamespace="urn:loginom:acceptance:soap:stage2" elementFormDefault="qualified">
+      <xs:element name="Inspect">
+        <xs:complexType><xs:sequence/></xs:complexType>
+      </xs:element>
+      <xs:element name="InspectResponse">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="Result" type="xs:int" minOccurs="0"/>
+            <xs:element name="StampZ" type="xs:dateTime" minOccurs="0"/>
+            <xs:element name="StampOffset" type="xs:dateTime" minOccurs="0"/>
+            <xs:element name="StampLocal" type="xs:dateTime" minOccurs="0"/>
+            <xs:element name="Batch" minOccurs="0">
+              <xs:complexType>
+                <xs:sequence>
+                  <xs:element name="BatchId" type="xs:string"/>
+                  <xs:element name="Line" maxOccurs="unbounded">
+                    <xs:complexType>
+                      <xs:sequence><xs:element name="Score" type="xs:double"/></xs:sequence>
+                    </xs:complexType>
+                  </xs:element>
+                </xs:sequence>
+              </xs:complexType>
+            </xs:element>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="InspectFault" type="xs:string"/>
+    </xs:schema>
+  </types>
+  <message name="InspectInput"><part name="parameters" element="tns:Inspect"/></message>
+  <message name="InspectOutput"><part name="parameters" element="tns:InspectResponse"/></message>
+  <message name="InspectFault"><part name="detail" element="tns:InspectFault"/></message>
+  <portType name="Stage2PortType">
+    <operation name="Inspect">
+      <input message="tns:InspectInput"/>
+      <output message="tns:InspectOutput"/>
+      <fault name="InspectFault" message="tns:InspectFault"/>
+    </operation>
+  </portType>
+  <binding name="Stage2Soap11" type="tns:Stage2PortType">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="Inspect">
+      <soap:operation soapAction="urn:loginom:acceptance:soap:stage2/Inspect"/>
+      <input><soap:body use="literal"/></input>
+      <output><soap:body use="literal"/></output>
+      <fault name="InspectFault"><soap:fault name="InspectFault" use="literal"/></fault>
+    </operation>
+  </binding>
+  <service name="Stage2">
+    <port name="Stage2Soap11" binding="tns:Stage2Soap11">
+      <soap:address location="https://example.invalid/soap-stage2"/>
+    </port>
+  </service>
+</definitions>

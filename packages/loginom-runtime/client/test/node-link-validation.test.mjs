@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {readNodeTargetLinkValidation} from '../lib/executor.mjs';
 import {createExecutionJournal} from '../lib/execution-journal.mjs';
 import {makeRestLinkCode} from '../lib/rest-request.mjs';
+import {runRestStep} from '../lib/rest-step.mjs';
 import {linkPage,linkParameters,run} from './support/executor-fixture.mjs';
 function fixture(value,kind='data'){
  const context={request:{document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'wf'}},dom_epoch:1,nodes:[{id:'s',tid:'Source'},{id:'t',tid:'Target'}]};
@@ -24,26 +25,39 @@ function fixture(value,kind='data'){
  return {context,diagram,handler,graph,target,source,root,document,page,browser,preparation,read:()=>readNodeTargetLinkValidation(page,context,{source_port:{kind,index:0},target_port:{kind,index:0}})};
 }
 
-function restServiceLink(mode='ready'){
+function restServiceLink(mode='ready',elsewhere=[]){
  const f=fixture(true,'connection'),moves=[];let clock=1000,down=false,upCalls=0,drops=0,point,shift=0,entered=false,edge;
  const rootTid='wf;ModelForm;cmpDiagram',edgeTid='wf;Graph;Source|Output_Connection-0|Target|Input_Connection-0';
  f.source.port.FCell.id='115';f.target.port.FCell.id='237';f.source.port.FCell.edges=[];
  const cache=f.diagram.FValidatedConnectionsCache.FCache={'115':{'237':['pending','expired'].includes(mode)?undefined:mode!=='rejected'}};
  f.root.getAttribute=()=>rootTid;f.root.isConnected=true;
+ f.source.element.contains=f.target.element.contains=()=>false;
  f.source.element.getBoundingClientRect=()=>({x:20,y:20,width:12,height:24});
  f.target.element.getBoundingClientRect=()=>({x:100+shift,y:200,width:12,height:24});
- f.document.elementFromPoint=(x,y)=>[f.source.element,f.target.element].find(e=>{const b=e.getBoundingClientRect();return x>=b.x&&x<b.x+b.width&&y>=b.y&&y<b.y+b.height;});
+ const blocker={tagName:'DIV',getAttribute:name=>({'data-tid':'wf;DragMask',class:'x-mask rest-mask'})[name]??null};
+ f.document.elementFromPoint=(x,y)=>{
+  const element=[f.source.element,f.target.element].find(e=>{const b=e.getBoundingClientRect();return x>=b.x&&x<b.x+b.width&&y>=b.y&&y<b.y+b.height;});
+  if(mode==='covered')return element===f.source.element?blocker:null;
+  if(clock<1100&&(
+   ['source_cover','cover_owner_changed'].includes(mode)&&element===f.source.element||mode==='target_cover'&&element===f.target.element))return blocker;
+  return element;
+ };
  const edgeElement={getAttribute:()=>edgeTid},getState=f.graph.view.getState;
  f.graph.view.getState=cell=>cell===f.source.node.FCell?{shape:{node:{getAttribute:()=> 'wf;Graph;Source'}}}
   :cell===f.target.node.FCell?{shape:{node:{getAttribute:()=> 'wf;Graph;Target'}}}:cell===edge?{shape:{node:edgeElement}}:getState(cell);
- const locator=selector=>{
-  const elements=()=>selector.includes('|Input_Connection-0')?edge?[edgeElement]:[]
+ const locator=(selector,scheme=false)=>{
+  // elsewhere: links drawn outside this scheme, in the closed map of the scenario or on another tab
+  const elements=()=>selector.includes('|Input_Connection-0')?[...edge?[edgeElement]:[],...scheme?[]:elsewhere.map(tid=>({getAttribute:()=>tid}))]
    :[f.source,f.target].filter(p=>selector.includes(JSON.stringify(p.tid))).map(p=>p.element);
-  return {locator,count:async()=>elements().length,evaluate:async(fn,arg)=>vm.runInContext('('+fn.toString()+')',f.browser)(elements()[0],arg),
+  return {locator:child=>locator(child,selector==='[data-tid='+JSON.stringify(rootTid)+']'),count:async()=>elements().length,evaluate:async(fn,arg)=>vm.runInContext('('+fn.toString()+')',f.browser)(elements()[0],arg),
    evaluateAll:async(fn,arg)=>vm.runInContext('('+fn.toString()+')',f.browser)(elements(),arg)};
  };
  f.page.locator=locator;f.browser.Date=class extends Date{static now(){return clock;}};
- f.page.waitForTimeout=async ms=>{clock+=ms;if(mode==='pending'&&clock>=1100)cache['115']['237']=true;};
+ f.page.waitForTimeout=async ms=>{
+  clock+=ms;
+  if(mode==='pending'&&clock>=1100)cache['115']['237']=true;
+  if(mode==='cover_owner_changed')f.preparation.id='foreign';
+ };
  f.page.mouse={move:async(x,y)=>{
   moves.push({x,y});
   if(down){
@@ -55,8 +69,9 @@ function restServiceLink(mode='ready'){
  },down:async()=>{down=true;f.graph.isMouseDown=true;f.handler.first={};f.handler.previous={cell:f.source.port.FCell};f.diagram.FHandlers.FConnectionHandler.FDelegationHandler.FMouseDown=true;},
  up:async()=>{upCalls++;if(down&&f.handler.marker.validState?.cell===f.target.port.FCell&&cache['115']['237']===true){drops++;edge={source:f.source.port.FCell,target:f.target.port.FCell};f.source.port.FCell.edges=[edge];}down=false;f.graph.isMouseDown=false;}};
  if(mode==='existing'){edge={source:f.source.port.FCell,target:f.target.port.FCell};f.source.port.FCell.edges=[edge];}
- const task={document_id:'doc',workflow_ref:f.context.request.workflow_ref,node:{node_id:'t'},connection:{reference_node_id:'s'},dom_epoch:1,deadline:mode==='expired'?1150:30000};
- return {run:()=>vm.runInContext('('+makeRestLinkCode(task)+')',f.browser)(f.page),moves,get down(){return down;},get upCalls(){return upCalls;},get drops(){return drops;}};
+ const task={document_id:'doc',workflow_ref:f.context.request.workflow_ref,node:{node_id:'t'},connection:{reference_node_id:'s'},dom_epoch:1,deadline:['expired','covered'].includes(mode)?1150:30000};
+ const execute=code=>vm.runInContext('('+code+')',f.browser)(f.page);
+ return {run:()=>execute(makeRestLinkCode(task)),execute,task,page:f.page,moves,get down(){return down;},get upCalls(){return upCalls;},get drops(){return drops;}};
 }
 
 for(const mode of ['ready','shifted','unready','pending'])test('serialized REST service drag preserves the native marker: '+mode,async()=>{
@@ -64,6 +79,43 @@ for(const mode of ['ready','shifted','unready','pending'])test('serialized REST 
  assert.equal(result.verified,true,result.error);assert.equal(result.cleanup_complete,true);
  assert.equal(f.drops,1);assert.equal(f.upCalls,1);assert.equal(f.down,false);
  assert.equal(f.moves.length,['ready','pending'].includes(mode)?2:3);
+});
+// The copy kept by the closed map can still show a link that is gone, and a request of the same name can stand on another tab.
+for(const [place,tid] of [['the closed map','wf;Graph;Old|Output_Connection-0|Target|Input_Connection-0'],['another tab','MF;TF-2;Graph;Other|Output_Connection-0|Target|Input_Connection-0']])
+test('a link drawn outside the scheme does not occupy the connection input: '+place,async()=>{
+ const f=restServiceLink('ready',[tid]),result=await f.run();
+ assert.equal(result.verified,true,result.error);assert.equal(f.drops,1);
+});
+for(const mode of ['source_cover','target_cover','covered','cover_owner_changed'])test('REST service link starts only with reachable owned ports: '+mode,async()=>{
+ const f=restServiceLink(mode),result=await f.run();
+ if(['covered','cover_owner_changed'].includes(mode)){
+  assert.equal(result.verified,false);
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.match(result.error,mode==='covered'?/REST link port is covered/:/Link validation workflow changed/);
+  assert.equal(f.moves.length,0);
+  assert.equal(f.upCalls,0);
+ }else{
+  assert.equal(result.verified,true,result.error);
+  assert.equal(f.drops,1);
+  assert.equal(f.upCalls,1);
+ }
+});
+test('REST link refusal preserves the blocked ports and actual DOM hit in its receipt',async()=>{
+ const f=restServiceLink('covered'),completed=[];
+ await assert.rejects(runRestStep({operation:{id:'rest'},execute:f.execute,
+  receiptOptions:(_id,_key,signature)=>({receipt_namespace:'test',receipt_signature:signature}),
+  onRecord:async entry=>{if(entry.phase==='node_step_completed')completed.push(entry.outcome);return entry;}},
+ f.task,'link',makeRestLinkCode,{connection:f.task.connection,dom_epoch:f.task.dom_epoch},{}),/REST link port is covered/);
+ const {state,outcome}=JSON.parse(f.page[Symbol.for('loginom-dock.operation-receipts.v1')].get('test/rest:n1'));
+ assert.equal(state,'completed');
+ assert.equal(outcome.status,'NOT_APPLIED');
+ assert.equal(outcome.effect_possible,false);
+ assert.equal(outcome.cleanup_complete,true);
+ assert.deepEqual(structuredClone(outcome.output.blocked_ports),{source:{tag:'div',tid:'wf;DragMask',class:'x-mask rest-mask'},target:null});
+ assert.deepEqual(structuredClone(completed),[outcome]);
+ assert.equal(f.moves.length,0);
+ assert.equal(f.upCalls,0);
 });
 for(const [mode,error] of [['marker','native target marker is not ready'],['rejected','native compatibility rejected'],['expired','validation deadline elapsed'],['foreign','Link validation workflow changed']])test('serialized REST service drag retains refusal: '+mode,async()=>{
  const f=restServiceLink(mode),result=await f.run();
@@ -111,7 +163,7 @@ test('drag owner condition and safe observations survive the browser receipt and
  assert.equal(page.upCalls,1);assert.equal(page.down,false);
  assert.match(result.error.message,/changed: graph_mouse_down,connection_first; observed=/);
  assert.equal(result.trace.find(e=>e.event==='action_failed').message,result.error.message);
- const receipt=page[Symbol.for('loginom-dock.operation-receipts.v1')].get('test/drag');
+ const receipt=JSON.parse(page[Symbol.for('loginom-dock.operation-receipts.v1')].get('test/drag'));
  assert.equal(receipt.state,'completed');assert.equal(receipt.outcome.error.message,result.error.message);
  const directory=await mkdtemp(join(tmpdir(),'drag-owner-'));
  try{
@@ -179,4 +231,28 @@ for(const shift of [0,3])test('ready marker preserves the held drag and recenter
  const box=page.elements().find(e=>e.node==='Приёмник'&&e.port==='Input_Data-0').box;
  assert.equal(page.point.x,box.x+box.width/2+shift);
  assert.equal(page.drops,1);assert.equal(page.upCalls,1);assert.equal(page.down,false);
+});
+
+// Live Mac lab: a pair wider than the canvas at minimum zoom is linked by
+// scrolling the held drag. The target starts outside the 1600px viewport.
+for(const planned of [true,false])test('held link drag scrolls to an offscreen target only when planned: '+planned,async()=>{
+ const page=linkPage(),evaluate=page.evaluate.bind(page);
+ page.nodes.find(n=>n.label==='Приёмник').x=1700;
+ const box=()=>page.elements().find(e=>e.node==='Приёмник'&&e.port==='Input_Data-0').box;
+ assert.ok(box().x>page.viewportSize().width);
+ page.evaluate=async(fn,arg)=>{
+  if(fn.toString().includes('Link validation workflow changed')){const b=box();return {state:'ready',point:{x:b.x+b.width/2,y:b.y+b.height/2},target_ready:true};}
+  if(fn.toString().includes('Node target link context changed'))return;
+  return evaluate(fn,arg);
+ };
+ const result=await run(page,'link.create',linkParameters(page,'data'),{node_target_context:planned?{drag_scroll:{x:500,y:0}}:{},deadline_at:page.clock+30000});
+ if(!planned){assert.equal(result.status,'FAILED');assert.match(result.error.message,/outside the viewport/);assert.equal(page.drops,0);return;}
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ assert.ok(page.edges.includes('Источник|Output_Data-0|Приёмник|Input_Data-0'));
+ const scrolled=result.trace.find(e=>e.event==='port_drag_scrolled');
+ assert.deepEqual(scrolled.delta,{x:500,y:0});assert.ok(scrolled.target_point.x<page.viewportSize().width);
+ // The source view (12,15) is not restored: the native post-drop view at the
+ // target stays for the following node steps.
+ assert.deepEqual([page.graph.scrollLeft,page.graph.scrollTop],[77,88]);
+ assert.equal(page.drops,1);assert.equal(page.down,false);
 });

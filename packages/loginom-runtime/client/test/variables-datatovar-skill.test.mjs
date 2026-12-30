@@ -15,4 +15,6 @@ test('DataToVar routing and node reference fit owner budgets and use tool parame
  assert.match(reference,/\| string \| count,min,max,mode,unique_count,null_count,first,last,only,concat \|/);
  assert.match(reference,/\| boolean\/datetime\/Variant \| count,min,max,mode,unique_count,null_count,first,last,only \|/);
  assert.match(reference,/source_operation_id/);assert.match(reference,/На пустой таблице count равен нулю/);
+ // D43: the card leads to the native naming route before the first call.
+ assert.match(reference,/У выхода переменных нет отображения[\s\S]*mappings:\[\{direction:"input",port:0,\s*fields:/);
 });

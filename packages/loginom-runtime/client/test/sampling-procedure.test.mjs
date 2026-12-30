@@ -119,3 +119,12 @@ test('uniform configures group editors, seed and test priority on the same node'
   }
  }
 });
+
+// D7 (A01): train first, then test, then unused, whatever order the wizard shows.
+for(const start of [['train','test','unused'],['test','train','unused'],['unused','test','train']])
+ test('partition verifies train-first allocation from '+start.join(','),async()=>{
+  const f=fixture(true);f.state.groups=[...start];
+  const r=await f.run({train_count:450,test_count:150,allocation_order:'train_test_unused'});
+  assert.deepEqual(r.configuration.groups,['train','test','unused']);assert.deepEqual(r.configuration.counts,[450,150]);
+  assert.equal(f.actions.filter(a=>a.ref==='up').length,{'train,test,unused':0,'test,train,unused':1,'unused,test,train':3}[start.join(',')]);
+ });

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {configureVariablesCalculator} from '../lib/variables-calculator-procedure.mjs';
 import {readVariablesCalculatorContext} from '../lib/variables-calculator-context.mjs';
 import {resolveVariablesCalculatorPatch} from '../lib/variables-calculator-parameters.mjs';
@@ -10,7 +11,7 @@ const modes=JSON.parse(readFileSync(new URL('../../../../docs/node-development/n
 test('rendered UI creates the stage-0 expressions, changes limit and preserves the remaining native records',{
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:30000,
 },async t=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});t.after(()=>browser.close());
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});t.after(()=>browser.close());
  for(const [expressions,fault] of [...['background','transient','foreign'].map(f=>[fixture.expressions,f]),[modes.expressions.filter(e=>e.type!=='variant'),'background']]){
  const page=await browser.newPage();t.after(()=>page.close());
  await page.route('http://variables.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));await page.goto('http://variables.test/');

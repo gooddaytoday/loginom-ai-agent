@@ -108,6 +108,19 @@ test('unloaded derived sources retain excluded inventory but cannot prove source
  assert.equal(result.target_fields[1].excluded,true);assert.equal(result.target_fields[1].exclusion_source,null);
  f.target[1].data.DataKind=2;assert.equal(f.read().verified,false);
 });
+test('a reopened derived fetch without an excluded output source reports the inventory without proving it',()=>{
+ // Stand: an unused Calculator input is absent from the fetched cache; its excluded output keeps no source.
+ const f=excludedFixture();f.source.splice(1);
+ const r=f.read();assert.equal(r.verified,false);assert.equal(r.reason,'mapping_excluded_source_absent');
+ assert.equal(r.source_identity_verified,false);assert.equal(r.inventory_complete,true);assert.deepEqual(Array.from(r.absent_excluded_sources),['B']);
+ assert.equal(r.target_fields[1].excluded,true);assert.equal(r.target_fields[1].exclusion_source,null);assert.equal(r.target_fields[0].source.name,'A');
+ // A same-name source of another type is a false identity.
+ const typed=excludedFixture();typed.source[1].data.DataType=4;assert.equal(typed.read().reason,'mapping_excluded_source');
+ // The page inside the wizard has this state too (live 2026-12-27, a Union whose excluded column had gone).
+ const engine=excludedFixture();engine.source.splice(1);
+ for(const e of engine.all)if(e.tid)e.tid=e.tid.replace('DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard');
+ assert.equal(engine.read().verified,false);assert.equal(engine.read().reason,'mapping_excluded_source_absent');
+});
 
 test('exclusion refuses unknown groups, false identities, mandatory and inherited fields',()=>{
  const changes=[
@@ -242,6 +255,13 @@ for(const [name,change] of Object.entries({foreignSelection:f=>f.selected=[{...f
  wrongView:f=>f.sourceRows[0].attrs['data-boundview']='foreign',wrongLabel:f=>f.all.find(e=>e.tid===f.base+'colSourceName_A').textContent='other',
  selectionMismatch:f=>f.sourceRows[0].classList={contains:()=>false},radio:f=>f.views[f.all.find(e=>e.tid===f.base+'rbLinks').id].getValue=()=>false}))
  test('links mapping refuses '+name,()=>{const f=linksFixture();change(f);assert.equal(f.read().verified,false);});
+test('a reopened Links fetch without unused inputs keeps an unlinked active and an absent excluded output unproven',()=>{
+ const f=linksFixture();f.target[0].data.ConnectedRecord=null;for(const s of f.source)s.data.ConnectedRecord=null;
+ Object.assign(f.target[1].data,{Index:0,Name:'C',GroupField:'Исключенные',ConnectedRecord:null,SourceDisplayName:null,SourceDataType:null,DataKind:0});
+ f.all.find(e=>e.tid===f.base+'colDisplayName_Out1').tid=f.base+'colDisplayName_C';
+ const r=f.read();assert.equal(r.verified,false);assert.equal(r.reason,'mapping_excluded_source_absent');
+ assert.deepEqual(Array.from(r.absent_excluded_sources),['C']);assert.equal(r.target_fields[0].source,null);assert.equal(r.target_fields[1].excluded,true);
+});
 test('standalone dataset output schema retains effective data kinds and rejects malformed kinds',()=>{
  const f=fixture({socket:true});f.target[0].data.DataKind=1;const r=f.read();assert.equal(r.verified,true,r.reason);assert.equal(r.mapping_wizard,'DataSetOutputSocketWizard');assert.deepEqual(Array.from(r.target_fields,f=>f.data_kind),['Непрерывный','Дискретный']);
  f.target[0].data.DataKind=99;assert.equal(f.read().verified,false);
@@ -374,15 +394,34 @@ test('mapping read admits only its native disabled output delete-column mask',()
  }
 });
 
-test('only an empty JS input admits the native disabled delete header',()=>{
- for(const fault of ['none','nonempty','unbound-type','foreign-column']){
+test('an empty derived output (Variables to Table) admits its native disabled delete header',()=>{
+ // B10 13/1: after the variables chain changed, the derived output shows no retrieved sources; reading it must
+ // succeed so the stale route can press «Get source columns» instead of waiting for the mask to the deadline.
+ for(const variant of ['valid','enabled','loading','text']){
+  const f=fixture({grouped:true,names:[]}),wizard=f.el('MF;TF;WizrdMCF');f.root.parent=wizard;
+  const model={FView:{el:{dom:wizard}}};
+  f.context.bg={app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:model}})}}}}}}};
+  const column=f.el(f.base+'colTargetDelete','',f.root);f.views[column.id]={el:{dom:column},disabled:variant!=='enabled'};
+  const mask=f.el(null,'',column);mask.parentElement=column;mask.mask=true;
+  const classes=new Set(['x-mask','x-border-box']);mask.classList.contains=name=>classes.has(name);
+  if(variant==='loading')classes.add('x-mask-msg');
+  if(variant==='text')mask.textContent='Loading';
+  const result=f.read();
+  assert.equal(result.verified,variant==='valid',variant+': '+result.reason);
+  if(variant==='valid'){assert.equal(result.mapping_wizard,'DerivedDataSourceOutputSocketWizard');assert.equal(result.source_fields.length,0);}
+  else assert.equal(result.reason,'mapping_mask',variant);
+ }
+});
+
+test('only an empty input admits its own native disabled delete header',()=>{
+ for(const fault of ['none','nonempty','foreign-column']){
   const f=fixture({input:true,names:fault==='nonempty'?['A']:[]}),wizard=f.el('MF;TF;WizrdMCF');f.root.parent=wizard;
   const model={FView:{el:{dom:wizard}}};
   f.context.bg={app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:model}})}}}}}}};
   const column=f.el(f.base+'colTargetDelete','',f.root);f.views[column.id]={el:{dom:fault==='foreign-column'?{}:column},disabled:true};
   const mask=f.el(null,'',column);mask.parentElement=column;mask.mask=true;
   mask.classList.contains=name=>name==='x-mask';
-  const request={prefix:'MF;TF',...(fault==='unbound-type'?{}:{node_type:'programming.javascript'})};
+  const request={prefix:'MF;TF',node_type:'programming.javascript'};
   const result=vm.runInNewContext('('+readMappingBrowser.toString()+')('+JSON.stringify(request)+')',f.context);
   assert.equal(result.verified,fault==='none',fault+': '+result.reason);
  }
@@ -559,4 +598,35 @@ test('saved seasonal ungroup order role is admitted on both native inputs only',
   const result=await readNodeMapping(page,{workflow_ref:{prefix:'MF;TF'}},async()=>({verified:true,surface:'wizard',input_port:{direction:'input',port,node_icon_class:'bg-vendor-icon-ungroupdata'}}));
   assert.equal(result.verified,true,JSON.stringify({port,reason:result.reason}));
  }
+});
+
+// D5b: a reopened, unexecuted package shows the linked Python input with empty stores and the
+// native disabled delete header (journal: 150 reads mapping_mask, both stores count 0, not loading).
+// A calculator or a group behind an upstream that has not run yet shows the same empty mapping.
+for(const type of ['programming.python',undefined])
+test('an empty '+(type??'ordinary node')+' input admits the native disabled delete header like JavaScript',()=>{
+ for(const fault of ['none','nonempty']){
+  const f=fixture({input:true,names:fault==='nonempty'?['A']:[]}),wizard=f.el('MF;TF;WizrdMCF');f.root.parent=wizard;
+  const model={FView:{el:{dom:wizard}}};
+  f.context.bg={app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:model}})}}}}}}};
+  const column=f.el(f.base+'colTargetDelete','',f.root);f.views[column.id]={el:{dom:column},disabled:true};
+  const mask=f.el(null,'',column);mask.parentElement=column;mask.mask=true;
+  mask.classList.contains=name=>name==='x-mask';
+  const result=vm.runInNewContext('('+readMappingBrowser.toString()+')('+JSON.stringify(type?{prefix:'MF;TF',node_type:type}:'MF;TF')+')',f.context);
+  assert.equal(result.verified,fault==='none',fault+': '+result.reason);
+  if(fault==='none'){assert.equal(result.source_fields.length,0);assert.equal(result.target_fields.length,0);}
+ }
+});
+
+// D47 live B05 №6: after consumption integer -> real -> integer, Loginom kept the saved input field and the twin COL6 it
+// had added, both bound to the one source, which answers only the twin. The reader names that state instead of a
+// generic connected-record failure, so the node refuses it with a route instead of waiting until a timeout.
+test('D47 a saved input field and its added twin bound to one source read as a duplicate source',()=>{
+ const f=fixture({input:true});
+ f.target[1].data.ConnectedRecord=f.source[0];f.source[0].data.ConnectedRecord=f.target[1];f.source[1].data.ConnectedRecord=null;
+ const r=f.read();
+ assert.equal(r.verified,false);assert.equal(r.reason,'mapping_duplicate_source');
+ assert.deepEqual(JSON.parse(JSON.stringify(r.duplicates)),[{name:'Out0',type:'string',twin:'Out1',source:'A'}]);
+ const other=fixture({input:true});other.target[0].data.ConnectedRecord={...other.source[0]};
+ assert.equal(other.read().reason,'mapping_connected_record');
 });

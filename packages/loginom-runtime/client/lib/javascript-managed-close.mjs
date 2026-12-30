@@ -128,7 +128,7 @@ export function inspectManagedJavascriptCloseDecision({held,task,doneSettlement=
   const dialog=dialogs[0],expected='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет';
   if(String(dialog.innerText??'').replace(/\s+/g,' ').trim()!==expected)
     throw Error('Managed JavaScript Close dialog changed');
-  const buttons=[...dialog.querySelectorAll('[data-tid="msgbox;tlb;yes"]')].filter(visible);
+  const buttons=[...dialog.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&visible(e));
   const button=buttons[0],control=button&&globalThis.Ext?.getCmp?.(button.id);
   if(buttons.length!==1||control?.el?.dom!==button||control.disabled===true
     ||button.closest('.x-item-disabled,.x-btn-disabled')||button.getAttribute('aria-disabled')==='true'
@@ -139,7 +139,7 @@ export function inspectManagedJavascriptCloseDecision({held,task,doneSettlement=
   if(x<0||y<0||x>=innerWidth||y>=innerHeight||!(hit===button||button.contains(hit)))
     throw Error('Managed JavaScript Close confirmation covered');
   return {state:'confirm',node_id:task.owner.node_id,root_visible:true,dialog_count:1,
-    point:{x,y,tid:'msgbox;tlb;yes'}};
+    point:{x,y,tid:button.getAttribute('data-tid')}};
 }
 
 export async function runManagedJavascriptCloseRead(page,task,inspect) {
@@ -226,7 +226,7 @@ export function makeJavascriptManagedCloseGestureCode(task) {
 export function makeJavascriptManagedCloseConfirmationCode(task) {
   const {gesture_id,point,...base}=task??{};
   validate(base);
-  if(gesture_id!==task.operation_id+':close-confirm'||point?.tid!=='msgbox;tlb;yes'
+  if(gesture_id!==task.operation_id+':close-confirm'||!/^msgbox(?:-\d+)?;tlb;yes$/.test(point?.tid??'')
     ||!Number.isFinite(point.x)||!Number.isFinite(point.y))
     throw Error('Invalid managed JavaScript Close confirmation');
   return `async page=>(${runManagedJavascriptCloseConfirmation.toString()})(page,${JSON.stringify(task)},${inspectManagedJavascriptCloseDecision.toString()})`;

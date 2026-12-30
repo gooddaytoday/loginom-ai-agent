@@ -175,9 +175,10 @@ export function createJavascriptSourceAdmission({kind, owner, deadline, sourceAd
         need(Object.keys(expected).every(key => equal(ack?.[key], expected[key])), 'ack');
         return ack;
       }});
-    let request = {owner: boundOwner}, source = '', metadata, settings, count = 0;
-    do {
-      const observed = await reader.read(request), part = observed.receipt;
+    let source = '', metadata, settings, count = 0;
+    // One wizard opening yields every chunk of this internal check.
+    const observed = await reader.readAll({owner: boundOwner});
+    for (const part of observed.receipts) {
       need(++count <= 8192 && part.kind === 'source' && equal(part.owner, boundOwner)
         && typeof part.source_text === 'string' && part.offset_utf8_bytes === Buffer.byteLength(source, 'utf8')
         && part.chunk_utf8_bytes === Buffer.byteLength(part.source_text, 'utf8'), 'read_receipt');
@@ -186,8 +187,8 @@ export function createJavascriptSourceAdmission({kind, owner, deadline, sourceAd
       need(!metadata || equal(identity, metadata) && settings === snapshot, 'read_drift');
       metadata = identity; settings = snapshot; source += part.source_text;
       need(Buffer.byteLength(source, 'utf8') <= 32768, 'read_bound');
-      request = part.cursor === null ? null : {owner: boundOwner, cursor: part.cursor, expected_source_sha256: part.source_sha256};
-    } while (request);
+    }
+    need(observed.receipts.at(-1)?.cursor === null, 'read_receipt');
     need(equal(javascriptSourceIdentity(source), metadata), 'read_digest');
     timely(); lastClosedRead = {source,identity:metadata,settings,read_id:currentRead};
     return {source, identity: metadata, settings};

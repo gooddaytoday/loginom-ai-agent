@@ -61,12 +61,21 @@ test('studio-ops changes preserve the default live-ui scenarios required by othe
  assert.match(text,/--scenarios s1,s3,s5,n18,n19,n20 --pair/);
 });
 
-for(const path of ['packages/opencode/src/tool.ts','packages/protocol/src/index.ts',
+// The agent of the 0.4 `opencode` package lives in these v2 packages (B2.7a10b); one path per glob.
+for(const path of ['packages/protocol/src/index.ts',
+ 'packages/core/src/ripgrep/binary.ts','packages/server/src/handlers/fs.ts','packages/cli/src/server-process.ts',
+ 'packages/loginom-agent/src/index.ts','packages/tui/src/mini/runtime.ts',
  'packages/loginom-host/src/host-port.ts','packages/loginom-runtime/executor/schemas/action-catalog.schema.json',
  'packages/loginom-runtime/client/lib/node-contracts.mjs']) test(`public/agent stop: ${path}`,t=>{
  const r=repo(t);r.commit(path);const row=rows(r.list()).find(x=>x.includes('main-chat-approval'));
  assert.ok(row);assert.match(row,/стоп: нужно разрешение основного чата/);
  assert.equal(row.split('|')[2].trim(),'—');
+});
+
+// Interfaces whose code was not in the 0.4 `opencode` package stay outside the stop.
+for(const path of ['packages/tui/src/app.tsx','packages/app/src/app.tsx','packages/ui/src/actions/button/button.tsx',
+ 'packages/desktop/src/main/index.ts','packages/client/src/effect/client.ts']) test(`no agent stop: ${path}`,t=>{
+ const r=repo(t);r.commit(path);assert.ok(!ids(r.list()).includes('main-chat-approval'));
 });
 
 for(const [path,scenario] of [
@@ -126,6 +135,20 @@ test('REST C1 requires four single-method cases and excludes the retired eight-r
  const r=repo(t);r.commit('packages/loginom-runtime/client/lib/rest-request.mjs');const text=r.list();
  for(const name of ['rest-post-body','rest-put-body','rest-patch-body','rest-delete'])assert.ok(text.includes(name));
  assert.ok(!text.includes('rest-methods-body'));
+});
+for(const path of ['rest-connection.mjs','rest-step.mjs','rest-request.mjs'])
+test(`shared REST code also requires SOAP acceptance: ${path}`,t=>{
+ const r=repo(t);r.commit('packages/loginom-runtime/client/lib/'+path);const text=r.list();
+ for(const name of ['n11','soap-sum-rows','soap-access-basic'])assert.ok(text.includes(name),name);
+});
+
+test('SOAP access fixtures require cold access scenarios',t=>{
+ const r=repo(t);
+ r.commit('docs/node-development/nodes/integration-soaprequest/fixtures/stage3-access/basic/items.csv');
+ const text=r.list();
+ assert.ok(ids(text).includes('cold-export'));
+ for(const name of ['soap-access-username-password','soap-access-basic','soap-access-digest','soap-access-oauth-token',
+  'soap-access-split-wsdl-basic-op-token','soap-access-same-as-wsdl'])assert.ok(text.includes(name),name);
 });
 test('REST reference keeps literal and variable headers without the deferred query case',t=>{
  const r=repo(t);r.commit('packages/product/skills/loginom-automation/references/nodes/integration.rest_request.md');
@@ -208,7 +231,7 @@ test('verify requires per-ID command and exact outcome; FAIL needs journal line'
 });
 
 test('approval has no executable command and cannot be cleared with exit 0',t=>{
- const r=repo(t);r.commit('packages/opencode/src/example.ts');const [row]=rows(r.list());
+ const r=repo(t);r.commit('packages/protocol/src/example.ts');const [row]=rows(r.list());
  const report=join(r.cwd,'report.md');writeFileSync(report,result(row));
  assert.equal(r.run('verify','--base','base','--report',report).status,1);
  writeFileSync(report,result(row,'FAIL; журнал: owner-decision.md:3'));
@@ -217,7 +240,7 @@ test('approval has no executable command and cannot be cleared with exit 0',t=>{
 
 test('verify accepts NOT_RUN, CI, COVERED and APPROVED and prints an outcome summary',t=>{
  const r=repo(t);r.commit('packages/loginom-runtime/src/managed-entry.mjs');
- r.commit('scripts/node-acceptance/run-check.md');r.commit('packages/opencode/src/example.ts');
+ r.commit('scripts/node-acceptance/run-check.md');r.commit('packages/protocol/src/example.ts');
  const checks=rows(r.list()),report=join(r.cwd,'report.md');
  const row=id=>checks.find(x=>x.startsWith('| `'+id+'`'));
  const verify=lines=>{writeFileSync(report,lines.join('\n'));return r.run('verify','--base','base','--report',report);};

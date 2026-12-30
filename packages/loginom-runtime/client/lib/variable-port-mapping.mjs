@@ -20,6 +20,13 @@ export function makeVariablePortMappingCode(binding,options){
   return {...configured,node_context:observed.node_context,independent_readback:true};
  }`;
 }
+// A refused mapping can leave its own opened wizard untouched. Cancel reuses
+// the readback's Close/confirm sequence on that exact opening; it never edits.
+export function makeVariablePortCancelCode(binding,options){
+ validatePreparedNodeContext(binding);validateVariablePortMapping(options.mapping);
+ if(typeof options.opening_operation_id!=='string'||!/^[A-Za-z0-9_.:-]{1,155}:port$/.test(options.opening_operation_id))throw Error('Exact variable mapping opening required');
+ return `async page=>(${configureVariablePortMapping.toString()})(page,${JSON.stringify({binding,...options,read_only:true,cancel_open:true})},${readPreparedNodeContext.toString()},${openPreparedOutputPort.toString()},${decodePortCell.toString()})`;
+}
 
 // Fixed native UI procedure. Only the owned input wizard is edited; cached
 // ConnectedRecord identity is retained across every metadata/order gesture.
@@ -32,7 +39,7 @@ export async function configureVariablePortMapping(page,task,readNode,openPort,d
   const b=task.binding,p=globalThis.__loginomDockPreparationV1,a=globalThis.bg?.app,card=a?.Application.FInstance.FMainForm.Items.Workspace.getActiveTab(),m=card?.Controller?.FController;
   const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')],visible=e=>e.checkVisibility({checkVisibilityCSS:true});
   const rs=[...(p?.receipts?.values()??[])].filter(r=>r.phase==='verified'&&r.workflowId===b.workflow_ref.workflow_id&&r.nodeTargetWorkflowNode);
-  const r=rs[0],o=[...(p?.inputPortOpenReceipts?.values()??[])].find(o=>o.phase==='verified'&&o.operation_id===task.operation_id+':port');
+  const r=rs[0],o=[...(p?.inputPortOpenReceipts?.values()??[])].find(o=>o.phase==='verified'&&o.operation_id===(task.opening_operation_id??task.operation_id+':port'));
   const roots=exact(b.workflow_ref.prefix+';WizrdMCF'),form=b.workflow_ref.prefix+';WizrdMCF;TuneVariablesMappingWizard';
   const es=exact(form+';grdTargetColumns'),grid=es.length===1&&Ext.getCmp(es[0].id),store=grid?.getStore?.(),rows=store?.getData?.()?.items;
   if(mode==='graph'){
@@ -64,16 +71,16 @@ export async function configureVariablePortMapping(page,task,readNode,openPort,d
    });
    // Wait only for masks contained by this receipt's native wizard. Global
    // modal/reconnect masks and unrelated controls are never retryable.
-   const foreignMask=masks.find(e=>!(o.node.FIconCls==='bg-vendor-icon-calcdata'&&e===roots[0]
+   const foreignMask=masks.find(e=>!(e===roots[0]
       &&e.classList.contains('bg-mask-message')&&!e.classList.contains('x-mask')&&!e.classList.contains('x-mask-msg')
       ||[roots[0],es[0],...exact(form)].includes(e.parentElement))
      ||e.getAttribute('role')==='dialog');
    if(foreignMask){
     const window=globalThis.Ext?.WindowManager?.getActive?.();
-    const detail=o.node.FIconCls==='bg-vendor-icon-calcdata'?': '+JSON.stringify({root_tid:roots[0].getAttribute('data-tid'),
+    const detail=': '+JSON.stringify({root_tid:roots[0].getAttribute('data-tid'),
      mask_tid:foreignMask.getAttribute('data-tid'),mask_class:foreignMask.getAttribute('class')?.slice(0,64),
      parent_tid:foreignMask.parentElement?.getAttribute('data-tid')??null,
-     window_tid:window?.el?.dom?.getAttribute('data-tid')??null,window_class:window?.$className??null}):'';
+     window_tid:window?.el?.dom?.getAttribute('data-tid')??null,window_class:window?.$className??null});
     throw Error('Foreign variable mapping mask'+detail);
    }
    if(masks.length||store.isLoading())return {pending:true};
@@ -143,6 +150,10 @@ export async function configureVariablePortMapping(page,task,readNode,openPort,d
  const click=async tid=>{const p=await point('button',{tid});await page.mouse.click(p.x,p.y);};
  try{
   let graph=await readNode(page,b);while(graph.surface_pending||graph.verified&&graph.locked){await page.waitForTimeout(Math.min(80,remaining()));graph=await readNode(page,b);}
+  if(task.cancel_open){
+   if(!graph.verified||graph.surface!=='wizard'||graph.input_port?.opening_operation_id!==task.opening_operation_id)throw Error('Owned variable mapping wizard required');
+   effect=true;
+  }else{
   if(!graph.verified||graph.surface!=='graph'||graph.locked)throw Error('Owned variable mapping graph required');
   const openingId=task.operation_id+':port';
   const opened=await openPort(page,{...task,direction:'input',kind:mapping.kind,port:mapping.port,operation_id:openingId},readNode);
@@ -151,11 +162,12 @@ export async function configureVariablePortMapping(page,task,readNode,openPort,d
   if(effect&&task.read_only===true&&mapping.kind==='variables'&&mapping.port===0&&typeof portGuid==='string')
    readOpening={opening_operation_id:openingId,port_guid:portGuid,node:b.node};
   if(opened.status!=='SUCCEEDED')throw Error(opened.error);
+  }
   const before=await settle(task.expected_mapping?value=>JSON.stringify(value)===JSON.stringify(task.expected_mapping):null);let current=before;
   if(!task.read_only){
    const requested=mapping.fields??mapping.changes??[],all=mapping.fields!==undefined;
    const selected=requested.map(f=>{const xs=before.fields.filter(row=>row.source?.name===f.source.name);if(xs.length!==1)throw Error('Unique connected variable source required: '+f.source.name);return {...xs[0],name:f.name??xs[0].name,label:f.label??xs[0].label};});
-   if(all&&(selected.length!==before.fields.length||selected.some(row=>!row.source)))throw Error('Complete connected field layout required; preserve local defaults with changes');
+   if(all&&(selected.length!==before.fields.length||selected.some(row=>!row.source)))throw Error('Complete connected field layout required; fields lists '+selected.length+' of '+before.fields.length+' connected variables. List every connected variable in fields, send only renamed ones in changes, or omit this mapping to keep every connected variable');
    const expected=before.fields.map(row=>selected.find(v=>v.id===row.id)??row);
    if(new Set(expected.map(row=>row.name)).size!==expected.length)throw Error('Requested variable names collide');
    for(const want of selected){
@@ -185,7 +197,12 @@ export async function configureVariablePortMapping(page,task,readNode,openPort,d
   await page.waitForFunction(root=>!document.querySelector('[data-tid='+JSON.stringify(root)+']')?.checkVisibility({checkVisibilityCSS:true})
     ||[...document.querySelectorAll('[role="dialog"],.x-message-box')].some(e=>e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});
   if(task.read_only&&await at(root).count()){
-   const yes=at('msgbox;tlb;yes');if(await yes.count()!==1||!await page.evaluate(()=>[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(e=>e.checkVisibility({checkVisibilityCSS:true})).some(e=>e.innerText.replace(/\s+/g,' ').trim()==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет')))throw Error('Owned variable mapping cancellation required');await yes.click({timeout:remaining()});
+   // Loginom numbers the shared MessageBox (msgbox-1) once its native error box took the plain tid: click only the visible Yes inside the one verified dialog.
+   const yesTid=await page.evaluate(()=>{const visible=e=>e.checkVisibility({checkVisibilityCSS:true});
+    const ds=[...document.querySelectorAll('[role="dialog"],.x-message-box')].filter(e=>visible(e)&&e.innerText.replace(/\s+/g,' ').trim()==='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет');
+    const ys=ds.length===1?[...ds[0].querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&visible(e)):[];
+    return ys.length===1?ys[0].getAttribute('data-tid'):null;});
+   const yes=yesTid&&at(yesTid);if(!yes||await yes.count()!==1)throw Error('Owned variable mapping cancellation required');await yes.click({timeout:remaining()});
   }
   await page.waitForFunction(root=>!document.querySelector('[data-tid='+JSON.stringify(root)+']')?.checkVisibility({checkVisibilityCSS:true})
    &&![...document.querySelectorAll('[role="dialog"],.bg-mask-message,.x-mask-msg')].some(e=>e.checkVisibility({checkVisibilityCSS:true})),root,{timeout:remaining()});

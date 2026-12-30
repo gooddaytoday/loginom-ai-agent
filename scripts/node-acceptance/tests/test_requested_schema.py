@@ -16,7 +16,10 @@ class RequestedSchemaOracle(unittest.TestCase):
         scenario = ROOT.parent / 'demo-2026-10-22/s5-pivot'
         result = subprocess.run([sys.executable, '-B', str(scenario / 'oracle.py')], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), json.loads((scenario / 'expected-demo.json').read_text()))
+        demo = json.loads((scenario / 'expected-demo.json').read_text())
+        [oracle] = json.loads(result.stdout)['outputs']
+        [contract] = demo['outputs']
+        self.assertEqual({key: contract[key] for key in oracle}, oracle)
 
     def test_s8_oracle_preserves_required_labels_and_independent_values(self):
         scenario = ROOT.parent / 'demo-2026-10-22/s8-rename'

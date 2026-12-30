@@ -5,6 +5,7 @@ import {preflightTabularSource} from './sorting-preflight.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {effectiveUnionInput} from './union-mappings.mjs';
 import {validateUnionSchemas} from './union-parameters.mjs';
+import {inputSchemaOrigin,savedInputRefusal} from './saved-inputs.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 export function validateUnionGraphInputs(request,graph){
  for(const input of request.inputs){
@@ -12,15 +13,10 @@ export function validateUnionGraphInputs(request,graph){
   need(matches.length===1&&matches[0].outputs.includes(input.output),'Exact union source output is absent from the current graph');
  }
 }
-export function unionInputSchemaOrigin(existing,graph,port){
- // An allocated port can still be free. Its empty mapping wizard has no
- // upstream schema; inspect the requested source before making the new link.
- return existing&&graph.links.some(e=>e.target===existing.ref.node_id&&e.input===port)?'existing_mapping':'requested_source';
-}
 export async function preflightUnion(options,ctx,config){
  const {operation,execute,onRecord,now,receiptOptions}=options,request=operation.parameters;
  if(request.finish==='close')return {verified:true,not_applicable:true};
- const count=request.parameters.tables.length+1,schemas=[],proofs=[];
+ const count=request.parameters.tables.length+1,schemas=[],proofs=[];const saved=[];
  const graph=await createNodeTargetBrowserAdapter({execute,origin:config.targetOrigin,build:config.targetBuild}).observe(request,ctx.deadline);
  const existing=request.target.kind==='existing'?graph.nodes.find(n=>n.ref.node_id===request.target.ref.node_id):null;
  try{
@@ -30,8 +26,9 @@ export async function preflightUnion(options,ctx,config){
   need(!existing||existing.inputs.length<=count,'Removing an existing union input requires explicit separate intent');
  }catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
  for(let port=0;port<count;port++){
-  if(unionInputSchemaOrigin(existing,graph,port)==='requested_source'){
+  if(inputSchemaOrigin(request,graph,port)==='requested_source'){
    proofs.push(await preflightTabularSource(options,ctx,config,{required:true,inputPort:port,existingSource:true,label:'union_input_'+port,resolve:(p,fields)=>{schemas[port]=fields;}}));
+   saved.push({port,fields:schemas[port]});
   }else{
    const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,
     preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:request.target.ref},
@@ -39,10 +36,16 @@ export async function preflightUnion(options,ctx,config){
    await channel.openInputPort(port);
    const s=await channel.observe({condition:'union existing input preflight',readMappings:true,ready:s=>s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===port});
    let error;try{schemas[port]=effectiveUnionInput(request.mappings.find(m=>m.direction==='input'&&m.port===port)??{direction:'input',port},s.node_mapping);}catch(e){error=e;}
-   const closed=await closePreparedWizard(channel);proofs.push({port,native_mapping:s.node_mapping,closed});
-   if(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+   const closed=await closePreparedWizard(channel);proofs.push({port,native_mapping:s.node_mapping,closed});saved.push({port,native_mapping:s.node_mapping});
+   if(error)throw savedInputRefusal(error,operation,saved);
   }
  }
- try{validateUnionSchemas(request,schemas);}catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
+ try{
+  for(const t of request.parameters.tables)for(const f of t.fields)if(f.main!==null)
+   need(schemas[0].some(s=>s.name===f.main),'Union main field is missing or ambiguous: input 0 has no field '+JSON.stringify(f.main.slice(0,100)));
+  validateUnionSchemas(request,schemas);
+ }catch(error){
+  throw savedInputRefusal(error,operation,saved);
+ }
  return {verified:true,proofs};
 }

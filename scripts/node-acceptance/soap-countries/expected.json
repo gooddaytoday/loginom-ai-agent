@@ -1,0 +1,154 @@
+{
+  "package_path": "{{PACKAGE_PATH}}",
+  "nodes": [
+    {
+      "type": "integration.soap_request"
+    },
+    {
+      "type": "bg-vendor-icon-wsdlclientconnection"
+    },
+    {
+      "type": "exports.text"
+    }
+  ],
+  "absent_node_types": [
+    "integration.rest_request",
+    "programming.javascript"
+  ],
+  "outputs": [
+    {
+      "column_order": "exact",
+      "ordered": true,
+      "output_node_type": "export_input",
+      "export_destination": "countries.csv",
+      "columns": [
+        {
+          "name": "RequestID",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "Code",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "Name",
+          "type": "string",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "RequestID": 0,
+          "Code": "US",
+          "Name": "United States"
+        },
+        {
+          "RequestID": 0,
+          "Code": "GB",
+          "Name": "United Kingdom"
+        },
+        {
+          "RequestID": 0,
+          "Code": "IN",
+          "Name": "India"
+        },
+        {
+          "RequestID": 0,
+          "Code": "DE",
+          "Name": "Germany"
+        },
+        {
+          "RequestID": 0,
+          "Code": "FR",
+          "Name": "France"
+        },
+        {
+          "RequestID": 0,
+          "Code": "JP",
+          "Name": "Japan"
+        },
+        {
+          "RequestID": 0,
+          "Code": "BR",
+          "Name": "Brazil"
+        },
+        {
+          "RequestID": 0,
+          "Code": "CA",
+          "Name": "Canada"
+        },
+        {
+          "RequestID": 0,
+          "Code": "AU",
+          "Name": "Australia"
+        },
+        {
+          "RequestID": 0,
+          "Code": "ZA",
+          "Name": "South Africa"
+        }
+      ]
+    },
+    {
+      "column_order": "exact",
+      "ordered": true,
+      "output_node_type": "integration.soap_request",
+      "output_port": 1,
+      "columns": [
+        {
+          "name": "RequestID",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "FaultName",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "faultcode",
+          "type": "string",
+          "label_any": true
+        },
+        {
+          "name": "faultstring",
+          "type": "string",
+          "label_any": true
+        }
+      ],
+      "rows": []
+    },
+    {
+      "column_order": "exact",
+      "ordered": true,
+      "output_node_type": "integration.soap_request",
+      "output_port": 2,
+      "columns": [
+        {
+          "name": "RequestID",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "ErrorCode",
+          "type": "integer",
+          "label_any": true
+        },
+        {
+          "name": "ErrorDesc",
+          "type": "string",
+          "label_any": true
+        }
+      ],
+      "rows": [
+        {
+          "RequestID": 0,
+          "ErrorCode": 0,
+          "ErrorDesc": "Нет ошибок"
+        }
+      ]
+    }
+  ]
+}

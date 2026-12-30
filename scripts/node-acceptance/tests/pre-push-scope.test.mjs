@@ -47,18 +47,17 @@ function fixture(t) {
   copyFileSync(classifier, join(cwd, 'scripts/git-hooks/pre-push-needs-typecheck.mjs'));
   write('bin/bun', `#!/bin/sh
 case "$1" in
-  run) cat >scanner-input; echo "$*"; exit "$SCANNER_STATUS" ;;
+  run) echo "$*"; [ "$2" = check ] || { cat >scanner-input; exit "$SCANNER_STATUS"; } ;;
   -e) echo 'bun version check' ;;
-  typecheck) echo "typecheck \${PWD##*/}" ;;
   *) echo "$*" ;;
 esac
 `, {mode: 0o755});
 
-  const push = (input, {workflow = '', scannerStatus = 0, destination = 'missing.git'} = {}) => {
+  const push = (input, {scannerStatus = 0, destination = 'missing.git'} = {}) => {
     const result = spawnSync('sh', [hook, 'origin', destination], {
       cwd, input, encoding: 'utf8', env: {
         ...process.env, PATH: `${join(cwd, 'bin')}:${process.env.PATH}`,
-        LOGINOM_NODE_WORKFLOW: workflow, SCANNER_STATUS: String(scannerStatus),
+        SCANNER_STATUS: String(scannerStatus),
       },
     });
     assert.equal(readFileSync(join(cwd, 'scanner-input'), 'utf8'), input);
@@ -79,7 +78,7 @@ test('pre-push checks all pushed commits and passes original input to the scanne
   const skipped = push(input);
   assert.equal(skipped.status, 0, skipped.stderr);
   assert.match(skipped.stdout, /^run secrets push origin\nbun version check\nDocs-only push detected:/);
-  assert.doesNotMatch(skipped.stdout, /turbo typecheck/);
+  assert.doesNotMatch(skipped.stdout, /run check/);
 
   const blocked = push(input, {scannerStatus: 2});
   assert.equal(blocked.status, 2);
@@ -91,7 +90,7 @@ test('pre-push checks all pushed commits and passes original input to the scanne
   const restored = git('rev-parse', 'HEAD');
   const checked = push(update(restored, base));
   assert.equal(checked.status, 0, checked.stderr);
-  assert.equal(checked.stdout, 'run secrets push origin\nbun version check\nturbo typecheck --concurrency=2\n');
+  assert.equal(checked.stdout, 'run secrets push origin\nbun version check\nrun check\n');
 });
 
 test('pre-push classifies a real path list larger than the default Git output buffer', (t) => {
@@ -119,7 +118,7 @@ test('pre-push classifies a real path list larger than the default Git output bu
   assert.match(docs.stdout, /Docs-only push detected:/);
   const mixed = push(update(git('rev-parse', 'large-mixed'), base));
   assert.equal(mixed.status, 0, mixed.stderr);
-  assert.match(mixed.stdout, /turbo typecheck --concurrency=2/);
+  assert.match(mixed.stdout, /\nrun check\n/);
 });
 
 test('new refs use the advertised baseline and every update contributes to the decision', (t) => {
@@ -132,7 +131,7 @@ test('new refs use the advertised baseline and every update contributes to the d
   write('README.md', 'documentation');
   const docs = commit('README.md');
   const docsRef = update(docs, zero, 'docs');
-  assert.match(push(docsRef).stdout, /turbo typecheck --concurrency=2/);
+  assert.match(push(docsRef).stdout, /\nrun check\n/);
 
   const destination = './remote.git';
   git('init', '--bare', '-q', destination);
@@ -145,7 +144,7 @@ test('new refs use the advertised baseline and every update contributes to the d
   const code = commit(codePath);
   const checked = push(docsRef + update(code, docs, 'code').trimEnd(), {destination});
   assert.equal(checked.status, 0, checked.stderr);
-  assert.match(checked.stdout, /turbo typecheck --concurrency=2/);
+  assert.match(checked.stdout, /\nrun check\n/);
 
   git('config', 'log.showRoot', 'false');
   git('checkout', '--orphan', 'unrelated');
@@ -154,7 +153,7 @@ test('new refs use the advertised baseline and every update contributes to the d
   commit('root.mjs');
   write('README.md', 'documentation');
   const unrelated = commit('README.md');
-  assert.match(push(update(unrelated, zero, 'unrelated'), {destination}).stdout, /turbo typecheck --concurrency=2/);
+  assert.match(push(update(unrelated, zero, 'unrelated'), {destination}).stdout, /\nrun check\n/);
 });
 
 test('a stale tracking ref cannot hide code missing from the actual push destination', (t) => {
@@ -180,10 +179,10 @@ test('a stale tracking ref cannot hide code missing from the actual push destina
   assert.equal(git('rev-parse', 'refs/remotes/origin/main'), code);
   const checked = push(input, {destination});
   assert.equal(checked.status, 0, checked.stderr);
-  assert.match(checked.stdout, /turbo typecheck --concurrency=2/);
+  assert.match(checked.stdout, /\nrun check\n/);
 });
 
-test('force pushes and unknown ranges typecheck the configured packages', (t) => {
+test('force pushes and unknown ranges run the full check', (t) => {
   const {git, write, commit, push} = fixture(t);
   write('README.md', 'documentation');
   const base = commit('README.md');
@@ -192,17 +191,16 @@ test('force pushes and unknown ranges typecheck the configured packages', (t) =>
   git('checkout', '--detach', base);
   write('docs/index.tsv', 'documentation');
   const head = commit('docs/index.tsv');
-  for (const name of ['core', 'opencode', 'loginom-host']) write(`packages/${name}/.fixture`, '');
 
-  const forced = push(update(head, old), {workflow: 'cli'});
+  const forced = push(update(head, old));
   assert.equal(forced.status, 0, forced.stderr);
-  assert.match(forced.stdout, /\ntypecheck core\ntypecheck opencode\ntypecheck loginom-host\n$/);
+  assert.match(forced.stdout, /\nrun check\n$/);
 
   const missing = push(update(head, 'a'.repeat(base.length)));
   assert.equal(missing.status, 0, missing.stderr);
-  assert.match(missing.stdout, /turbo typecheck --concurrency=2/);
+  assert.match(missing.stdout, /\nrun check\n/);
 
   const empty = push(update(head, head));
   assert.equal(empty.status, 0, empty.stderr);
-  assert.match(empty.stdout, /turbo typecheck --concurrency=2/);
+  assert.match(empty.stdout, /\nrun check\n/);
 });

@@ -3,7 +3,8 @@ import {makeNodeOutputContextCode} from './node-output-context.mjs';
 import {existingOutputExecution} from './node-execution-evidence.mjs';
 import {makeNodeProcessContextCode} from './node-process-context.mjs';
 import {makeNodePortOutputCode} from './node-port-output.mjs';
-import {jsonToTreeParametersSchema,treeToTableParametersSchema,treeLabelSeparators,validateTreeParameters,validateTreeJsonScope,validateJsonTreeSchema,validateSelectedTreePaths,treeColumnNames} from './tree-parameters.mjs';
+import {closePreparedWizard} from './node-wizard-close.mjs';
+import {jsonToTreeParametersSchema,treeToTableParametersSchema,treeLabelSeparators,TREE_LABEL_SEPARATOR_REQUIRES_COMPOSITE,validateTreeParameters,validateTreeJsonScope,validateJsonTreeSchema,validateSelectedTreePaths,treeColumnNames} from './tree-parameters.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'
  ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
@@ -40,17 +41,25 @@ export function createTreeNodeSupport(config,{json}){
     .map(e=>({source:graph.nodes.find(n=>n.ref.node_id===e.source)?.ref,input:e.input,output:e.output}));
    need(links.length===1&&links[0].input===0&&links[0].source,'Tree stage 1 requires exactly one bound input 0');
    const input=links[0],history=options.nodeHistory?.()??[];
+   // D30b: the JSON tree reads its whole source row; «Дерево в таблицу» takes the JSON tree's native port.
+   const route=json?'read:{ports:['+input.output+'],sample_rows:100} (a complete readback of the source row)':'(a trees.from_json source with read:{ports:[]})';
+   const refuse=reason=>{const error=Error(reason+' No node was changed. First execute the node feeding input 0 via dock_node_apply with its existing ref, inputs:[] and finish:"execute"'
+    +(json?' and ':' ')+route+'; wait for SUCCEEDED, then repeat this apply with a NEW operation_id.');
+    error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;};
    const related=history.filter(h=>same(h.outcome?.output?.node,input.source));
    const latest=related.at(-1),outcome=latest?.outcome,source=outcome?.output;
-   need(latest?.cleanup_confirmed&&outcome.status==='SUCCEEDED'&&outcome.cleanup_complete===true&&source?.cleanup_complete===true
-    &&source.execution?.status==='completed','Read/execute the same source node successfully before tree conversion');
+   if(!(latest?.cleanup_confirmed&&outcome.status==='SUCCEEDED'&&outcome.cleanup_complete===true&&source?.cleanup_complete===true
+    &&source.execution?.status==='completed')){
+    // D30: a reopened package has run nothing yet. Nothing was read or changed, so refuse before the target with the route.
+    refuse('Read/execute the same source node successfully before tree conversion.');
+   }
    let port=source.output?.ports?.find(p=>p.port===input.output);
    const readSchema=!json&&input.output===0&&latest.request?.target?.type==='trees.from_json'
     &&(!port&&latest.request.read?.ports?.length===0&&source.output?.ports?.length===0
      ||port?.port_kind==='tree'&&port.fresh===true&&port.sample_complete===false&&port.tree?.complete===false
       &&port.execution_id===source.execution.execution_id&&port.freshness_basis==='completed_execution_port_source');
-   if(!readSchema)need(port?.fresh===true&&port.sample_complete===true&&port.execution_id===source.execution.execution_id,
-    'Tree conversion requires a complete source readback from the same execution or the native port of a completed JSON tree');
+   if(!readSchema&&!(port?.fresh===true&&port.sample_complete===true&&port.execution_id===source.execution.execution_id))
+    refuse('Tree conversion requires a complete source readback from the same execution or the native port of a completed JSON tree.');
    const binding={document_id:request.document_id,workflow_ref:request.workflow_ref,node:input.source};
    const readNative=code=>{
     ctx.signal?.throwIfAborted();const remaining=ctx.deadline-(options.now??Date.now)();
@@ -130,6 +139,11 @@ export function createTreeNodeSupport(config,{json}){
     s=await observe('tree checkbox readback');need(s.node_tree[fields[key]]===value,'Tree checkbox did not settle');
    };
    if(request.finish==='close')return {verified:true,cleanup_complete:true,effect_possible:false,configuration:s.node_tree};
+   if(!json&&request.target.kind==='existing'&&p.label_separator!==undefined&&p.composite_labels===undefined&&s.node_tree.composite_labels===false){
+    const closed=await closePreparedWizard(channel,{initialObservation:s});
+    throw Object.assign(Error(TREE_LABEL_SEPARATOR_REQUIRES_COMPOSITE),{
+     nodePhaseRefusal:{phase:'configure',verification:'tree_label_separator_disabled',proof:{closed}}});
+   }
    let jsonField;
    if(json){
     // The picker displays native input labels (REST: Response → Ответ сервера),

@@ -92,7 +92,13 @@ test('hidden cache cannot certify two completed native owners for the same impor
  assert.equal(f.calls.length,0);
 });
 
-for(const options of [{count:16},{process:false},{unbound:true}])test('unverified full N is explicit: '+JSON.stringify(options),async()=>{
+test('an equal N of a server copy without any byte binding is matched, not verified',async()=>{
+ const value=await fixture({unbound:true}).run();
+ assert.equal(value[0].status,'count_matched');assert.equal(value[0].expected_records,value[0].actual_records);
+ assert.equal((await fixture({unbound:true,count:16}).run())[0].status,'not_verified');
+});
+
+for(const options of [{count:16},{process:false}])test('unverified full N is explicit: '+JSON.stringify(options),async()=>{
  const f=fixture(options),value=await f.run();
  assert.equal(value[0].status,'not_verified');assert.equal(value[0].message,'N не сверено');
  assert.ok(value[0].reason);assert.notEqual(value[0].matches_scan,true);

@@ -99,7 +99,7 @@ for(const saved of [false,true])test('JSON tree configure confirms '+(saved?'sav
 
 test('tree-to-table global index is optional on new nodes, bounded and bound to the repeated array',()=>{
  const request={target:{kind:'new',type:'trees.to_table'},inputs:[{input:0}],mappings:[]};
- const base={selected_paths:['/items/sku'],repeat_parents:true,composite_names:false,composite_labels:false,label_separator:'.'};
+ const base={selected_paths:['/items/sku'],repeat_parents:true,composite_names:false,composite_labels:false};
  validateTreeParameters(base,'selected_nodes',request);
  validateTreeParameters({...base,global_index_paths:['/items']},'selected_nodes',request);
  validateTreeParameters({...base,global_index_paths:[]},'selected_nodes',request);
@@ -400,10 +400,11 @@ test('JSON tree Variant preflight admits scalar subtype changes and retains cont
 
 test('tree-to-table admits native composite names, labels and the five separators; other values refuse before UI',()=>{
  const request={target:{kind:'new',type:'trees.to_table'},inputs:[{input:0}],mappings:[]};
- const base={selected_paths:['/items/code'],repeat_parents:true,composite_names:false,composite_labels:false,label_separator:'.'};
+ const base={selected_paths:['/items/code'],repeat_parents:true,composite_names:false,composite_labels:false};
  validateTreeParameters(base,'selected_nodes',request);
+ assert.throws(()=>validateTreeParameters({...base,composite_labels:true},'selected_nodes',request),/requires every documented parameter/);
  for(const label_separator of ['.','|',' ','-','_'])validateTreeParameters({...base,composite_names:true,composite_labels:true,label_separator},'selected_nodes',request);
- for(const label_separator of [';','','..','/',1])assert.throws(()=>validateTreeParameters({...base,label_separator},'selected_nodes',request),/label_separator/);
+ for(const label_separator of [';','','..','/',1])assert.throws(()=>validateTreeParameters({...base,composite_labels:true,label_separator},'selected_nodes',request),/label_separator/);
  for(const k of ['composite_names','composite_labels'])assert.throws(()=>validateTreeParameters({...base,[k]:'true'},'selected_nodes',request),new RegExp(k));
 });
 function compositeState(){
@@ -411,7 +412,7 @@ function compositeState(){
  state.node_tree.nodes=state.node_tree.nodes.map((n,index)=>({...n,index,parent:[null,0,0,2,2][index]}));
  const box=key=>({tid:W+key+';ValueControl;DisplayEl',ref:key,allowed_actions:['click']});
  state.ui.elements.push(box('pedCompositeColumnNames'),box('pedCompositeColumnDisplayNames'),
-  {tid:W+'pedCompositeDisplayNameSeparator;ValueControl;trg_picker',ref:'picker',allowed_actions:['click']});
+  {tid:W+'pedCompositeDisplayNameSeparator;ValueControl;trg_picker',ref:'picker',allowed_actions:[]});
  return state;
 }
 function compositeChannel(state,performed){
@@ -420,7 +421,10 @@ function compositeChannel(state,performed){
   const action=o.resolve(state);if(action.verb!=='click'){state.wizard.stage='done';return;}
   performed.push(action.ref);const t=state.node_tree;
   if(action.ref==='pedCompositeColumnNames')t.composite_names=!t.composite_names;
-  else if(action.ref==='pedCompositeColumnDisplayNames')t.composite_labels=!t.composite_labels;
+  else if(action.ref==='pedCompositeColumnDisplayNames'){
+   t.composite_labels=!t.composite_labels;
+   state.ui.elements.find(e=>e.ref==='picker').allowed_actions=t.composite_labels?['click']:[];
+  }
   else if(action.ref==='picker')for(const [name,value] of Object.entries(options))
    state.ui.elements.push({tid:W+'pedCompositeDisplayNameSeparator;ValueControl;boundlist;'+name,ref:'option:'+value,label:name,role:'option',allowed_actions:['click']});
   else if(action.ref.startsWith('option:')){t.label_separator=action.ref.slice(7);state.ui.elements=state.ui.elements.filter(e=>!e.tid.includes(';boundlist;'));}
@@ -434,10 +438,19 @@ for(const [label_separator,clicks] of [['|',['picker','option:|']],[' ',['picker
   assert.deepEqual(performed,['pedCompositeColumnNames','pedCompositeColumnDisplayNames',...clicks]);
   assert.deepEqual([result.configuration.composite_names,result.configuration.composite_labels,result.configuration.label_separator],[true,true,label_separator]);
  });
+test('tree-to-table changes the separator when existing composite labels are already enabled',async()=>{
+ const implementation=tableImplementation(),request={finish:'execute',target:{kind:'existing'}};
+ const state=compositeState(),performed=[],channel=compositeChannel(state,performed);
+ state.node_tree.composite_labels=true;
+ state.ui.elements.find(e=>e.ref==='picker').allowed_actions=['click'];
+ const result=await implementation.configure(channel,{label_separator:'_'},{request});
+ assert.equal(result.configuration.label_separator,'_');
+ assert.equal(result.configuration.composite_labels,true);
+});
 test('tree-to-table keeps the plain dot settings without clicks and refuses a separator that does not settle',async()=>{
  let state=compositeState(),performed=[];
  const plain=await tableImplementation().configure(compositeChannel(state,performed),
-  {repeat_parents:true,composite_names:false,composite_labels:false,label_separator:'.'},{request:{finish:'execute',target:{kind:'new'}}});
+  {repeat_parents:true,composite_names:false,composite_labels:false},{request:{finish:'execute',target:{kind:'new'}}});
  assert.deepEqual(performed,[]);assert.equal(plain.configuration.label_separator,'.');
  state=compositeState();performed=[];const channel=compositeChannel(state,performed),perform=channel.perform;
  channel.perform=async o=>{const a=o.resolve(state);if(a.ref?.startsWith?.('option:')){performed.push(a.ref);return;}return perform(o);};
@@ -637,4 +650,48 @@ test('JSON admission uses the tabular reader budget including encoded escapes',(
  const document=n=>JSON.stringify({items:[{name:'"'.repeat(n)}]});
  assert.equal(validateTreeJsonScope(document(100000)).verified,true);
  assert.throws(()=>validateTreeJsonScope(document(140000)),/512 KiB/);
+});
+
+// D30 live B09 verify (Beta 2, 065c9058b5): an existing «Дерево в таблицу» in a reopened package whose source has not run in
+// this session ended AMBIGUOUS at target («Read/execute the same source node…», cleanup_complete:false), so the next call
+// was refused until inspect/recover. Nothing was read or changed: refuse NOT_APPLIED before the target with the run route.
+test('D30 a tree conversion whose source has not run in this session is refused before the target with the execute route',async()=>{
+ const ref={document_id:'doc',workflow_id:'wf',node_id:'tt'},source={document_id:'doc',workflow_id:'wf',node_id:'source'};
+ const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+  navigation_path:[{tid:'path',label:'Scenario'}]},target:{kind:'existing',type:'trees.to_table',ref},inputs:[],parameters:{},finish:'execute'};
+ let executed=0;
+ const options={operation:{id:'op',parameters:request,nodeTargetAdapter:{observe:async()=>({nodes:[{ref:source},{ref}],
+  links:[{source:'source',target:'tt',input:0,output:0}]})}},nodeHistory:()=>[],now:Date.now,onRecord:async event=>event,
+  execute:async()=>{executed++;return {};}};
+ const support=createTreeNodeSupport({targetOrigin:'http://example.test',targetBuild:'7.4.2'},{json:false});
+ await assert.rejects(support.nodeApplyDriverFactory(options).beforeTarget({deadline:Date.now()+10000}),error=>{
+  assert.deepEqual(error.nodePhaseRefusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+  assert.match(error.message,/before tree conversion\. No node was changed\. First execute the node feeding input 0 via dock_node_apply with its existing ref, inputs:\[\] and finish:"execute"/);
+  return true;
+ });
+ assert.equal(executed,0);
+});
+
+// D30b live B09 verify (6a907bcf6d): «JSON в дерево» in a reopened package got the «Дерево в таблицу» route
+// (read:{ports:[]}), and a source run without a complete readback still ended AMBIGUOUS at target.
+test('D30b a JSON tree refuses before the target with the complete source read route, also after an incomplete read',async()=>{
+ const ref={document_id:'doc',workflow_id:'wf',node_id:'fj'},source={document_id:'doc',workflow_id:'wf',node_id:'source'};
+ const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+  navigation_path:[{tid:'path',label:'Scenario'}]},target:{kind:'existing',type:'trees.from_json',ref},inputs:[],parameters:{},finish:'execute'};
+ const partial=[{cleanup_confirmed:true,request:{target:{type:'imports.text'},read:{ports:[]}},outcome:{status:'SUCCEEDED',cleanup_complete:true,
+  output:{node:source,cleanup_complete:true,execution:{status:'completed',execution_id:'e1'},ports:[]}}}];
+ for(const history of [[],partial]){
+  let executed=0;
+  const options={operation:{id:'op',parameters:request,nodeTargetAdapter:{observe:async()=>({nodes:[{ref:source},{ref}],
+   links:[{source:'source',target:'fj',input:0,output:0}]})}},nodeHistory:()=>history,now:Date.now,onRecord:async event=>event,
+   execute:async()=>{executed++;return {};}};
+  const support=createTreeNodeSupport({targetOrigin:'http://example.test',targetBuild:'7.4.2'},{json:true});
+  await assert.rejects(support.nodeApplyDriverFactory(options).beforeTarget({deadline:Date.now()+10000}),error=>{
+   assert.deepEqual(error.nodePhaseRefusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+   assert.match(error.message,/No node was changed\. First execute the node feeding input 0 via dock_node_apply with its existing ref, inputs:\[\] and finish:"execute" and read:\{ports:\[0\],sample_rows:100\}/);
+   assert.doesNotMatch(error.message,/ports:\[\]\}/);
+   return true;
+  });
+  assert.equal(executed,0);
+ }
 });

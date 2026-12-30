@@ -1,20 +1,93 @@
 name: Loginom macOS candidate
 
+# Builds and verifies the macOS arm64 candidate from one commit. Release tags use the protected signing environment.
+
 on:
+  workflow_call:
+    inputs:
+      version:
+        description: Candidate version (empty uses the Desktop manifest)
+        type: string
+      channel:
+        description: Installation channel (dev, beta or prod)
+        type: string
+        default: dev
+      feed:
+        description: Validated built-in feed URL for a tagged release
+        type: string
+      browser_recovery:
+        description: Desktop browser recovery (auto enables beta and prod, 0 disables, 1 enables)
+        type: string
+        default: auto
+    secrets:
+      LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY:
+        required: false
+      LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY:
+        required: false
+      CSC_LINK: { required: true }
+      CSC_KEY_PASSWORD: { required: true }
+      LOGINOM_MAC_SIGNING_IDENTITY: { required: true }
+      APPLE_TEAM_ID: { required: true }
+      APPLE_ID: { required: true }
+      APPLE_APP_SPECIFIC_PASSWORD: { required: true }
   workflow_dispatch:
     inputs:
       version:
-        description: Candidate version (empty uses run number)
+        description: Candidate version (empty uses the Desktop manifest)
         type: string
+      channel:
+        description: Installation channel (defaults to dev)
+        type: choice
+        options: [dev, beta]
+        default: dev
       browser_recovery:
-        description: Bake temporary browser recovery into this candidate (demo and acceptance builds)
-        type: boolean
-        default: false
-  push:
-    branches: [macos-build, loginom]
-    paths: ["packages/**", "patches/**", "bun.lock", "package.json", ".github/workflows/loginom-macos.yml"]
+        description: Desktop browser recovery (auto enables beta and prod, 0 disables, 1 enables)
+        type: choice
+        options: [auto, '0', '1']
+        default: auto
   pull_request:
-    paths: ["packages/**", "patches/**", "bun.lock", "package.json", ".github/workflows/loginom-macos.yml"]
+    paths:
+      - ".gitattributes"
+      - ".github/actions/setup-bun/**"
+      - ".github/actions/setup-loginom-inputs/**"
+      - ".github/actions/setup-rust-pty/**"
+      - ".github/workflows/loginom-macos.yml"
+      - ".github/workflows/loginom-pty.yml"
+      - "bun.lock"
+      - "bunfig.toml"
+      - "LICENSE"
+      - "package.json"
+      - "patches/**"
+      - "script/native-arch.ts"
+      - "tsconfig.json"
+      - "packages/**"
+      - "!packages/app/e2e/**"
+      - "!packages/app/test-browser/**"
+      - "!packages/*/component-tests/**"
+      - "!packages/*/playwright*.config.ts"
+      - "!packages/stories/playwright/**"
+      - "!packages/**/test/**"
+      - "!packages/**/tests/**"
+      - "!packages/**/*.test.*"
+      - "!packages/**/*.spec.*"
+      - "!packages/**/AGENTS.md"
+      - "!packages/**/README.md"
+      - "!packages/**/docs/**"
+      - "!packages/process-daemon/src/ghostty/tests.rs"
+      # Packaging copies these resource trees recursively.
+      - "packages/dashboard/template/**"
+      - "packages/desktop/resources/**"
+      - "packages/loginom-runtime/client/lib/**"
+      - "packages/loginom-runtime/examples/memory-plugin-shared/lib/**"
+      - "packages/loginom-runtime/executor/**"
+      - "packages/loginom-runtime/src/**"
+      - "packages/product/help/**"
+      - "packages/product/skills/**"
+      # PTY notices are staged from the package root.
+      - "packages/process-daemon/*"
+      - "!packages/process-daemon/AGENTS.md"
+      - "!packages/process-daemon/PLAN.md"
+      - "!packages/process-daemon/SPEC.md"
 
 permissions:
   contents: read
@@ -24,62 +97,149 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  macos:
+  # loginom-ai-agent-pty for macOS arm64 comes from the reusable pty build (it also builds Linux and Windows).
+  pty:
     # Owner decision v040-ci-platform-batches: pull requests build platform candidates only for integration
     # batches and release PRs; node PRs skip (a skipped job still satisfies required checks).
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'v040-batch-') || contains(fromJSON('["dev","loginom"]'), github.base_ref)
+    uses: ./.github/workflows/loginom-pty.yml
+    with:
+      targets: '["aarch64-apple-darwin"]'
+
+  macos:
+    needs: pty
     runs-on: macos-15
     timeout-minutes: 120
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed && 'release' || '' }}
     env:
-      LOGINOM_AI_AGENT_CHANNEL: dev
-      # Independent of the channel: an explicit candidate input bakes browser recovery.
-      LOGINOM_AI_AGENT_BROWSER_RECOVERY: ${{ inputs.browser_recovery && '1' || '0' }}
+      LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
+      LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed || '' }}
+      # Loginom AI Agent (Desktop browser recovery): leave the channel default to the Desktop build.
+      LOGINOM_AI_AGENT_BROWSER_RECOVERY: ${{ inputs.browser_recovery != 'auto' && inputs.browser_recovery || '' }}
+      LOGINOM_AI_AGENT_TARGET: darwin-arm64
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # PR builds have no release secrets and still need the same ad-hoc app signature.
+      CSC_FOR_PULL_REQUEST: "true"
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
+      - name: Validate the manual candidate channel
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
+            [ "$LOGINOM_AI_AGENT_CHANNEL" != dev ] && [ "$LOGINOM_AI_AGENT_CHANNEL" != beta ]; then
+            echo "::error::Manual candidates require the dev or beta channel."
+            exit 1
+          fi
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: "24.19.0"
-          architecture: arm64
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: github.event_name != 'push' || github.ref_type != 'tag'
         with:
           bun-version-file: package.json
-      - name: Provision locked build inputs
+      - uses: ./.github/actions/setup-bun
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          install-dependencies: "false"
+          node-only: "false"
+      - name: Check runner
         run: |
           test "$(uname -m)" = arm64
           test "$(sw_vers -productVersion | cut -d. -f1)" = 15
-          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/loginom-browsers"
-          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
-          echo "LOGINOM_AI_AGENT_BROWSER_SOURCE=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
-          bun install --frozen-lockfile --filter loginom-ai-agent --filter '@opencode-ai/desktop' --filter 'opencode' --filter '@loginom-ai-agent/loginom-host' --filter '@loginom-ai-agent/product'
-          node packages/desktop/node_modules/electron/install.js
-          echo "LOGINOM_AI_AGENT_NODE_SOURCE=$(command -v node)" >> "$GITHUB_ENV"
-          echo "LOGINOM_AI_AGENT_TEST_NODE=$(command -v node)" >> "$GITHUB_ENV"
-          cd packages/loginom-runtime/client
-          npm ci --ignore-scripts --omit=dev --no-audit --fund=false --workspaces=false
-          node node_modules/playwright/cli.js install chromium
-      - name: Source checks
-        run: bun packages/desktop/scripts/check-macos.ts "$RUNNER_TEMP/source-checks.json"
+      # Pinned Node and Chromium from packages/product/loginom-release.json; exports the *_SOURCE variables.
+      - uses: ./.github/actions/setup-loginom-inputs
+        if: github.event_name != 'push' || github.ref_type != 'tag'
+      - name: Install dependencies
+        run: |
+          bun install --frozen-lockfile
+          # Bun skips the Electron download script, so run it with the pinned Node.
+          "$LOGINOM_AI_AGENT_NODE_SOURCE" packages/desktop/node_modules/electron/install.js
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: loginom-ai-agent-pty-aarch64-apple-darwin
+          path: ${{ runner.temp }}/pty
+      - name: Select the pty binary
+        run: |
+          # upload-artifact drops the executable bit.
+          chmod +x "$RUNNER_TEMP/pty/loginom-ai-agent-pty"
+          (cd "$RUNNER_TEMP/pty" && shasum -a 256 -c SHA256SUMS)
+          echo "LOGINOM_AI_AGENT_PTY_BIN=$RUNNER_TEMP/pty/loginom-ai-agent-pty" >> "$GITHUB_ENV"
       - name: Read system proxy
         run: bun packages/loginom-host/script/system-proxy-smoke.ts
-      - name: Build and verify both products
+      - name: Resolve the candidate version
+        if: env.LOGINOM_AI_AGENT_VERSION == ''
+        run: |
+          version="$(bun script/set-version.ts --check)"
+          echo "LOGINOM_AI_AGENT_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build the product CLI
         env:
-          CANDIDATE_VERSION: ${{ inputs.version || format('0.1.4-macos.{0}', github.run_number) }}
-          # Bundling the backend into Electron exceeds Node's default 2 GiB heap on this runner.
+          # Bundling the backend exceeds Node's default 2 GiB heap on this runner.
           NODE_OPTIONS: --max-old-space-size=4096
-        run: bun packages/desktop/scripts/build-macos.ts --output "$RUNNER_TEMP/candidate" --version "$CANDIDATE_VERSION"
+        run: |
+          mkdir -p "$RUNNER_TEMP/candidate"
+          bun packages/loginom-host/script/build-cli.ts "$RUNNER_TEMP/candidate/cli"
+      # Desktop bundles the CLI from packages/cli/dist and fails without it; it never downloads one.
+      - name: Build the CLI that Desktop bundles
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: bun run --cwd packages/cli build --skip-install --skip-web-ui
+      - name: Build Desktop
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_API || '' }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_DOWNLOAD || '' }}
+          LOGINOM_UPDATES_S3_ENDPOINT: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_ENDPOINT || '' }}
+          LOGINOM_UPDATES_S3_REGION: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_REGION || '' }}
+          LOGINOM_UPDATES_S3_BUCKET: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_BUCKET || '' }}
+          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
+          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
+        run: |
+          unset CSC_LINK
+          bun run --cwd packages/desktop build
+      # The Loginom client has its own lock file for dependencies needed by verifyProductSkills.
+      - name: Install locked client dependencies
+        working-directory: packages/loginom-runtime/client
+        run: npm ci --ignore-scripts --omit=dev --no-audit --fund=false --workspaces=false
+      - name: Pack, finalize and verify both macOS installers
+        env:
+          CSC_LINK: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.CSC_KEY_PASSWORD || '' }}
+          LOGINOM_MAC_SIGNING_IDENTITY: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.LOGINOM_MAC_SIGNING_IDENTITY || '' }}
+          APPLE_TEAM_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+        run: |
+          bun run --cwd packages/desktop pack
+          check="$RUNNER_TEMP/cli-check"
+          mkdir "$check"
+          tar -xpzf "$RUNNER_TEMP/candidate"/loginom-ai-agent-cli-*-darwin-arm64.tar.gz -C "$check"
+          cli="$check/bin/loginom-ai-agent-cli"
+          test "$("$cli" --version)" = "${cli##*/} v$LOGINOM_AI_AGENT_VERSION"
+          bun packages/loginom-host/script/verify-cli-candidate.ts "$check" "$GITHUB_WORKSPACE"
+          app=$(ls -d packages/desktop/dist/mac-arm64/*.app)
+          bun packages/desktop/script/check-macos-signature.ts "$PWD/$app"
+          cp dist/desktop/*.dmg dist/desktop/*.zip dist/desktop/*.blockmap dist/desktop/latest-mac.yml "$RUNNER_TEMP/candidate/"
+          bun packages/desktop/scripts/release/candidate.ts prepare --platform macos \
+            --version "$LOGINOM_AI_AGENT_VERSION" --channel "$LOGINOM_AI_AGENT_CHANNEL" \
+            --downloads "$RUNNER_TEMP/candidate" --work "$RUNNER_TEMP/work" --output "$RUNNER_TEMP/release"
+      - name: Check missing resources with the existing G5 control
+        run: |
+          bun packages/desktop/scripts/release/candidate.ts g5 --platform macos \
+            --work "$RUNNER_TEMP/work" --output "$RUNNER_TEMP/release"
+          if bun packages/desktop/scripts/release/candidate.ts g5 --platform macos \
+            --work "$RUNNER_TEMP/work" --output "$RUNNER_TEMP/release" --undamaged; then
+            echo "::error::The G5 control stayed green on an undamaged copy"
+            exit 1
+          fi
+      - name: Write candidate checksums
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          cp "$RUNNER_TEMP/candidate/cli/cli-manifest.json" .
+          shasum -a 256 -- *.dmg *.zip *.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
         with:
           name: loginom-macos15-arm64-${{ github.run_number }}
-          path: |
-            ${{ runner.temp }}/candidate/*.dmg
-            ${{ runner.temp }}/candidate/*.zip
-            ${{ runner.temp }}/candidate/*.tar.gz
-            ${{ runner.temp }}/candidate/*.sha256
-            ${{ runner.temp }}/candidate/*.json
-            ${{ runner.temp }}/candidate/SHA256SUMS
-            ${{ runner.temp }}/candidate/cli/cli-manifest.json
-            ${{ runner.temp }}/source-checks.json
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
           retention-days: 14

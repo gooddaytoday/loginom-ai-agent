@@ -3,7 +3,8 @@
 <!-- mode: pivot -->
 Агрегаты: transform.cross_table, mode:pivot. Без колонок:
 columns:[], row_keys, facts с functions, category_mode:fixed,
-include_null:false, include_other:false. Колонки — дискретные;
+include_null:false, include_other:false. Колонки — дискретные (часть даты из
+transform.date_time — через transform.reform_columns, data_kind:"Дискретный");
 ключи строк — дискретных string/integer/real/boolean/datetime либо непрерывных
 integer/real. Непрерывные и дискретные ключи сочетаются в fixed и sliding.
 Не округляй real-ключи; 0 и −0 равны, NULL — отдельная группа.
@@ -30,7 +31,7 @@ sliding обновляет схему и соответствие категор
 limit ограничивает число. limit/unique_names/separator: local_variables и bindings;
 меняй значения на том же узле. Переименование, порядок, автосинхронизация выхода —
 finish=execute. Required-источники исключать нельзя; используй downstream
-transform.reform_columns. После отказа исправь запрос с новым operation_id.
+transform.reform_columns.
 
 Точное full-чтение: read.coverage="full", require_exact_numbers:true. Лимиты:
 50 строк, 8 полей, 1 MiB. Нужны своя завершённая статическая цепочка import→CrossTable

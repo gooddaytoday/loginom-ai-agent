@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {runInNewContext} from 'node:vm';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {makeWorkspaceUiCode} from '../lib/workspace-ui.mjs';
 
 // Real layout, no overridden DOMRect: this checks the production serialized
@@ -34,7 +35,7 @@ for(const scale of [1,1.25,1.5,1.75,2])test(`real Chromium definitions at DPR ${
   const origin=`http://127.0.0.1:${http.address().port}`;
   let browser;
   try {
-    browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,
+    browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,
       args:[`--force-device-scale-factor=${scale}`,'--window-size=1280,900']});
     const page=await browser.newPage({viewport:null});
     await page.goto(origin);

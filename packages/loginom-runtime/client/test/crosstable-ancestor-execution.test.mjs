@@ -16,7 +16,14 @@ test('refresh resolves only the exact verified static import across a Collapse, 
  f.graph.links=[{source:'i',target:'c',input:0,output:0}];
  assert.equal(resolveCrossTableStaticImport(f.graph,f.node,f.sources).node_id,'i');
 });
+test('a connection between other nodes does not stop the refresh of a verified static import',()=>{
+ const f=fixture();Object.assign(f.graph,{foreign_links:['database-edge'],foreign_link_ends:[{source:'postgres',target:'other-import'}]});
+ assert.equal(resolveCrossTableStaticImport(f.graph,f.node,f.sources).node_id,'i');
+});
 for(const [name,mutate]of [
+ ['connection with unknown ends',f=>f.graph.foreign_links.push('database-edge')],
+ ['connection of the import',f=>Object.assign(f.graph,{foreign_links:['edge'],foreign_link_ends:[{source:'connection',target:'i'}]})],
+ ['connection of the CrossTable',f=>Object.assign(f.graph,{foreign_links:['edge'],foreign_link_ends:[{source:'connection',target:'c'}]})],
  ['incomplete graph',f=>f.graph.complete=false],
  ['foreign workflow',f=>f.graph.workflow_ref.workflow_id='other'],
  ['foreign import',f=>f.graph.nodes[0].ref.document_id='other'],

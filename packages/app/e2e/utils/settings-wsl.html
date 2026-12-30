@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+  </head>
+  <body style="margin: 0">
+    <!-- Sized like the app's root, so the app fills the window whatever the route renders. -->
+    <div id="root" style="display: flex; flex-direction: column; height: 100dvh"></div>
+    <script type="module">
+      import { mount } from "./settings-wsl.fixture.tsx"
+      const query = new URLSearchParams(location.search)
+      mount({
+        server: query.get("server"),
+        mode: query.get("mode"),
+        updaterVersion: query.get("updater-version"),
+        locale: query.get("locale") === "ru" ? "ru" : "en",
+        wsl: query.get("wsl"),
+        cli: query.get("cli"),
+        restart: query.get("restart"),
+        path: query.get("path"),
+        ssh: query.get("ssh"),
+        storage: query.get("storage"),
+        hold: query.get("hold"),
+        distros: query.get("distros"),
+        onlineBlocked: query.has("offline"),
+        legacyWsl: query.has("legacy-wsl"),
+        runtimeMissing: query.has("runtime-missing"),
+        busy: query.get("busy"),
+        updater: query.get("updater"),
+        updaterState: query.get("updater-state"),
+        updaterCheckResult: query.get("updater-check-result"),
+        updaterDownloadError: query.get("updater-download-error"),
+        groupedSettings: query.has("grouped-settings"),
+        loginomWindow: query.get("loginomWindow"),
+        loginomFront: query.get("loginomFront"),
+      })
+    </script>
+  </body>
+</html>

@@ -1,4 +1,4 @@
-import {ensureGroupingOutputSources} from './grouping-output-sources.mjs';
+import {openDerivedOutput} from './derived-output-page.mjs';
 import {resolveConfiguredOutputMapping,configureOutputFields,reorderOutputFields,configureRequestedOutputAutosync} from './port-mapping-procedure.mjs';
 import {configureDerivedInlineMapping} from './grouping-inline-mapping.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
@@ -19,17 +19,16 @@ export function validateReplacementSources(configuration,native){
  if(expectedMode)need(mode===expectedMode,'Replacement output mode differs');
  return native.target_fields.filter(f=>f.source===null&&!f.excluded);
 }
-export async function observeReplacementOutputPolicy(channel){
- const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
+const verifiedOutput=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
+export async function observeReplacementOutputPolicy(channel,ready=verifiedOutput){
  const view=await channel.observe({condition:'replacement output view',ready:s=>s.wizard?.stage==='output_mapping'});
  const tables=view.ui.elements.filter(e=>[view.wizard.root_tid+';DerivedDataSourceMappingEngineOutputPortWizard;rbTable;DisplayEl',view.wizard.root_tid+';DerivedDataSourceOutputSocketWizard;rbTable;DisplayEl'].includes(e.tid)&&e.allowed_actions.includes('click'));
  need(tables.length===1,'Replacement output table view unavailable');
  await channel.perform({condition:'show replacement output definitions',initialObservation:view,ready:s=>s.wizard?.stage==='output_mapping',identity:()=>view.prepared_node_context,resolve:()=>({verb:'click',ref:tables[0].ref})});
  return channel.observe({condition:'replacement output policy',readMappings:true,ready});
 }
-async function setMode(channel,configuration){
- const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
- let s=await observeReplacementOutputPolicy(channel);
+async function setMode(channel,configuration,ready=verifiedOutput){
+ let s=await observeReplacementOutputPolicy(channel,ready);
  const desired=configuration.requested_output_mode,actual=s.node_mapping.produce_mode;
  if(desired&&(desired==='add'?actual!=='supplement':actual!=='replace')){
   const form=s.node_mapping.mapping_wizard,root=s.wizard.root_tid,base=root+';'+form+';btnProduceType';
@@ -54,9 +53,10 @@ export async function configureReplacementInlineMapping(channel,configuration){
 }
 export async function configureReplacementOutput(channel,configuration,parameters,mapping={}){
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
- let s=await setMode(channel,configuration);s=await ensureGroupingOutputSources(channel,s);
+ const complete=m=>m.source_fields.length===replacementSources(configuration,m.produce_mode==='supplement'?'add':'replace').length;
+ const opened=await openDerivedOutput(channel,'replacement output',complete,{observe:page=>setMode(channel,configuration,page)});let s=opened.state;
  validateReplacementSources(configuration,s.node_mapping);
- const mode=s.node_mapping.produce_mode==='supplement'?'add':'replace',sources=replacementSources(configuration,mode).map(f=>({...f,...(f.external_information?{label:s.node_mapping.source_fields.find(n=>n.name===f.name).label}:{}),used:true})),requested={direction:'output',port:0,...mapping},changes=[];
+ const mode=s.node_mapping.produce_mode==='supplement'?'add':'replace',sources=replacementSources(configuration,mode).map(f=>({...f,...(f.external_information?{label:s.node_mapping.source_fields.find(n=>n.name===f.name).label}:{}),used:true})),requested={direction:'output',port:0,...mapping},changes=[...opened.changes];
  resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
  if(requested.fields||requested.changes){changes.push(await configureOutputFields(channel,requested,sources));s=await channel.observe({condition:'replacement edited output',readMappings:true,ready});const resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping);changes.push(await reorderOutputFields(channel,resolved.fields.map(f=>f.current.record_id)));}
  await configureRequestedOutputAutosync(channel,requested,changes);

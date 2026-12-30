@@ -50,7 +50,16 @@ export function validateCrossTableParameters(p,mode,r){
 export function resolveCrossTableParameters(p,fields){
  const get=ref=>{const xs=fields.filter(f=>f.name===ref.name);need(xs.length===1,'input field missing: '+ref.name);return xs[0];};
  const columns=crossTableDimensions(p).map(get),keys=p.row_keys.map(get),facts=p.facts.map(f=>({...get(f.field),functions:f.functions}));
- need(columns.every(f=>f.data_kind==='Дискретный'&&['string','integer','real','boolean','datetime'].includes(f.type)),'column dimensions require supported discrete fields');
+ const scalar=f=>['string','integer','real','boolean','datetime'].includes(f.type);
+ const rejected=columns.filter(f=>f.data_kind!=='Дискретный'||!scalar(f)),shown=rejected.slice(0,4),fixable=shown.filter(scalar);
+ // Loginom admits only discrete column fields; name them and the supported Reform fix instead of a bare refusal.
+ need(!rejected.length,'column dimensions require supported discrete fields'
+  +(fixable.length?'. Make them discrete first: connect a new transform.reform_columns to the same upstream output with parameters:'
+   +JSON.stringify({changes:fixable.map(f=>({field:{kind:'input_field',name:f.name},data_kind:'Дискретный'}))})
+   +' and finish:"execute", then take the CrossTable input from its output 0':'')
+  +(fixable.length<shown.length?'. Other types cannot be columns; choose a string/integer/real/boolean/datetime field':'')
+  +'. Rejected: '+shown.map(f=>f.name+' ('+f.type+', '+(f.data_kind??'no kind')+')').join(', ')
+  +(rejected.length>shown.length?' and '+(rejected.length-shown.length)+' more':''));
  need(keys.every(f=>['string','integer','real','boolean','datetime'].includes(f.type)
   &&(f.data_kind==='Дискретный'||f.data_kind==='Непрерывный'&&['integer','real'].includes(f.type))),'row keys require supported discrete fields or continuous integer/real fields');
  need(facts.every(f=>CROSSTABLE_TYPE_MASKS[f.type]&&f.functions.every(fn=>(CROSSTABLE_TYPE_MASKS[f.type]&CROSSTABLE_FUNCTIONS[fn].bit)!==0

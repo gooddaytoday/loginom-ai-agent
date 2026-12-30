@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import { createNodeProcedure } from '../lib/node-procedure.mjs';
-import { RecoveryDispatchExpired } from '../lib/recovery-time.mjs';
+import { closePreparedWizard } from '../lib/node-wizard-close.mjs';
 import { validateTextImportRequest } from '../lib/text-import-procedure.mjs';
-import { readOutputDefinitionPages } from '../lib/import-definition-pages.mjs';
+import { readImportDefinitionPages, readOutputDefinitionPages } from '../lib/import-definition-pages.mjs';
 
 test('Reform numbered cache dropdown remains a bounded owned portal',async()=>{
  for(const suffix of ['', '-1']){
@@ -46,7 +50,7 @@ test('input definition rediscovery retains its native owner and original deadlin
  }
 });
 
-function fixture({ recordFailure, onRecord, executeFailure, changedDocument, foreignReceipt, movingEpoch, dialogsAtRead, readRefusal, onRead, wait = async () => {}, staleReads = 0, staleEffect = false, loadingSamples = 0, maxSteps = 8, signal, sharedOperation, now = () => 1, monotonicNow } = {}) {
+function fixture({ journal, recordFailure, onRecord, executeFailure, changedDocument, foreignReceipt, movingEpoch, dialogsAtRead, readRefusal, onRead, wait = async () => {}, staleReads = 0, staleEffect = false, loadingSamples = 0, maxSteps = 8, signal, sharedOperation, now = () => 1, monotonicNow } = {}) {
   const events = [], records = []; let reads = 0;
   const operation = sharedOperation ?? { id: 'parent', action: { action_key: 'node.import.configure', revision: '1' },
     deadline: 10000, checkpoint: { workflow_ref: { prefix: 'MF;TF-1', tab_tid: 'tab' }, document_id: 'doc' } };
@@ -56,7 +60,7 @@ function fixture({ recordFailure, onRecord, executeFailure, changedDocument, for
       elements: [{ ref: 'ui-button', allowed_actions: ['click'] }] } };
   const channel = createNodeProcedure({ operation, maxSteps, signal, now, monotonicNow, wait,
     targetOrigin: 'http://example.test', targetBuild: '7.4.2',
-    record: async entry => { events.push(entry.phase); if (recordFailure && entry.phase === recordFailure) throw new Error('disk failure'); records.push(entry); await onRecord?.(entry); return structuredClone(entry); },
+    record: async entry => { events.push(entry.phase); if (recordFailure && entry.phase === recordFailure) throw new Error('disk failure'); records.push(entry); await onRecord?.(entry); return journal ? journal(entry) : structuredClone(entry); },
     wrapMutation: (code, options) => { events.push('wrapped'); return { code, options }; },
     execute: async (code, options) => {
       if (typeof code === 'string') { reads++;
@@ -71,6 +75,24 @@ function fixture({ recordFailure, onRecord, executeFailure, changedDocument, for
     } });
   return { channel, operation, events, records, state };
 }
+// D67: the journal masks `MonthKey = 202612` as a key assignment, so the prepared step matches its masked copy.
+for(const changed of [false,true])test('a formula that contains a masked known secret '+(changed?'still requires its own journal record':'reaches the browser unmasked'),async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'node-procedure-key-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+  const text='IF(Code = "known-value" and SaleDate < Expr.Cutoff, DayNet, 0)',record=createExecutionJournal({directory,metadata:{},knownSecrets:['known-value']});
+  const f=fixture({journal:async entry=>{
+    const saved=await record(entry);
+    if(changed&&entry.phase==='node_step_prepared')saved.action.text='IF(Code = "[redacted]", 0, 0)';
+    return saved;
+  }});
+  f.state.ui.elements[0].allowed_actions=['replace_expression'];
+  await f.channel.observe({condition:'editor usable',ready:()=>true});
+  const step=f.channel.act({verb:'replace_expression',ref:'ui-button',text});
+  if(changed){await assert.rejects(step,/not durably preserved/);assert.ok(!f.events.includes('mutated'));return;}
+  await step;
+  assert.ok(f.events.includes('mutated'));
+  assert.equal(f.records.find(r=>r.phase==='node_step_prepared').action.text,text);
+  assert.match(await readFile(join(directory,'execution-events.jsonl'),'utf8'),/Code = \\"\[redacted\]/);
+});
 test('a disappearing read root permits at most two rediscoveries without gestures',async()=>{
   for(const staleReads of [1,2,3]) {
     const f=fixture({staleReads});
@@ -366,6 +388,14 @@ test('readiness timeout names the missing result and invalidates old refs', asyn
   assert.ok(!f.events.includes('mutated'));
 });
 
+test('readiness timeout names the settings page that Loginom shows and the runtime could not read', async () => {
+  const wrong = fixture(); wrong.state.node_grouping = { verified: false, reason: 'grouping_order' };
+  await assert.rejects(wrong.channel.observe({ condition: 'grouping configuration', ready: () => false }),
+    /readiness timeout: grouping configuration; no mutation was authorized; could not read node_grouping \(grouping_order\)$/);
+  const read = fixture(); read.state.node_grouping = { verified: true, keys: [] };
+  await assert.rejects(read.channel.observe({ condition: 'grouping configuration', ready: () => false }), /no mutation was authorized$/);
+});
+
 test('an observation ending mid-read reports readiness timeout, not a clipped transport timeout', async () => {
   let time = 1;
   const f = fixture({ now: () => time, monotonicNow: () => time, wait: async ms => { time += ms; },
@@ -491,6 +521,87 @@ for(const changed of ['changedIdentity','changedIntent'])test('refresh refuses '
 });
 test('recovery journal failure prevents a second gesture',async()=>{
   const f=recoveryFixture({recordFailure:true});await assert.rejects(f.perform(),/disk failure/);assert.equal(f.mutations,1);
+});
+
+// Three runs of one day: the hint of a port lay over the port, a source lay past the window, and Loginom moved «Выполнить» while
+// it was about to be pressed. The refusal says only that the control had no free point then, so any step looks again and acts once more.
+function coveredFixture({freeAt=6000,free=()=>true,deadline=60000,after,receipts=[{}],element=()=>({}),over={},signal,onLook,verb='click',reached}={}){
+ let clock=1000,mutations=0,reads=0,lostReply=false;const records=[],refs=[];
+ const operation={id:'covered',action:{action_key:'node.apply',revision:'1'},deadline,checkpoint:{document_id:'doc',workflow_ref:{prefix:'MF;TF-1',tab_tid:'tab'}}};
+ const output=()=>({origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:{tab_tid:'tab',prefix:'MF;TF-1'},dom_epoch:{document:'doc',revision:mutations},
+  scan:{complete:true},wizard:{status:'absent'},binding:{node:'node-guid'},ui:{masks:[],dialogs:[],...(mutations&&clock<freeAt?over:{}),truncated:{masks:false,dialogs:false},elements:[{ref:'ui-'+mutations,tid:'MF;TF-1;ModelForm;btnRun',
+   identity:{anchor_tid:'MF;TF-1;ModelForm;btnRun',path:[]},kind:'control',allowed_actions:[verb],signature:{tag:'a'},bounding_box:{x:864+50*mutations,y:75,width:22,height:22},
+   interaction:!mutations||clock>=freeAt&&free()?{state:'point_observed',point:{x:875,y:86}}:{state:'point_not_observed',point:null},...element(mutations)}]}});
+ const channel=createNodeProcedure({operation,signal,now:()=>clock,monotonicNow:()=>clock,wait:async ms=>{clock+=ms;},maxSteps:400,targetOrigin:'http://example.test',targetBuild:'7.4.2',
+  record:async e=>{records.push(e);return structuredClone(e);},wrapMutation:(code,reference)=>({reference}),execute:async code=>{
+   if(typeof code==='string'){reads++;onLook?.(mutations);return {status:'SUCCEEDED',output:output()};}
+   if(lostReply)throw Error('reply lost');
+   const refused=receipts[mutations++];refs.push(records.filter(e=>e.phase==='node_step_prepared').at(-1).action.ref);
+   const seen=output();if(after)Object.assign(seen.ui.elements[0],after);
+   return {operation_id:code.reference.id,action_key:'ui.act',cleanup_complete:true,effect_possible:!refused,status:refused?'NOT_APPLIED':'SUCCEEDED',phase:refused?'preconditions':'completed',
+    error:refused?{code:'UI_REFERENCE_OBSCURED',message:'no free point'}:null,trace:[],output:seen,...refused};
+  }});
+ const perform=()=>channel.perform({condition:'run the node',ready:()=>true,...(reached?{reached}:{}),identity:s=>s.binding,resolve:s=>({verb,ref:s.ui.elements[0].ref})});
+ return {perform,records,refs,operation,lose:()=>{lostReply=true;},clock:()=>clock,get mutations(){return mutations;},reasons:()=>records.filter(e=>e.phase==='node_step_refresh_authorized').map(e=>e.reason)};
+}
+for(const [name,options,from,to] of [['a hint that leaves after five seconds',{},6000,8000],['a toolbar that was moving',{freeAt:0},1000,2500],
+ ['the loading mask of the scheme',{over:{masks:[{kind:'busy',target_tid:'MF;TF-1;ModelForm',dialog_ref:null}]}},6000,8000],
+ ['a late cover after two changed epochs',{receipts:[{error:{code:'UI_EPOCH_CHANGED'}},{error:{code:'UI_EPOCH_CHANGED'}},{}]},6000,8000],
+ ['a changed epoch after the cover has gone',{receipts:[{},{error:{code:'UI_EPOCH_CHANGED'}}]},6000,8000]])
+test('a step refused under a cover looks again and acts once more: '+name,async()=>{
+ const f=coveredFixture(options);await f.perform();
+ const refusals=options.receipts?.length??1;assert.equal(f.mutations,refusals+1);assert.equal(f.reasons().filter(r=>r==='control_covered').length,1);
+ assert.ok(f.clock()>=from&&f.clock()<to,'waited until '+f.clock());assert.equal(new Set(f.refs).size,refusals+1,'a fresh look before each gesture');
+});
+for(const [name,options,until] of [['the cover never leaves',{free:()=>false},17000],['the deadline of the operation comes first',{free:()=>false,deadline:4000},5000],
+ ['the control lies past the window, where waiting cannot help',{free:()=>false,after:{interaction:{state:'outside_viewport',point:null}}},1500],
+ ['the control lies under the edge of the diagram',{free:()=>false,after:{interaction:{state:'point_not_observed',point:null,beyond_diagram:true}}},1500],
+ ['another control has taken its place',{element:n=>n?{identity:{anchor_tid:'MF;TF-1;ModelForm;btnOther',path:[]}}:{}},17000],
+ ['its button now does something else',{element:n=>({graph_execution:{node_id:'node-guid',mode:n?'deactivate':'execute'}})},17000]])
+test('a step refused under a cover keeps its refusal when '+name,async()=>{
+ const f=coveredFixture(options);
+ await assert.rejects(f.perform(),error=>{assert.equal(error.receipt?.error.code,'UI_REFERENCE_OBSCURED');return true;});
+ assert.equal(f.mutations,1);assert.ok(f.clock()<=until,'waited until '+f.clock());
+});
+for(const [name,receipt] of Object.entries({effect:{effect_possible:true},unknown:{status:'AMBIGUOUS'},cleanup:{cleanup_complete:false},phase:{phase:'applying'},
+ gesture:{trace:[{event:'ui_gesture_applied'}]},preconditions:{trace:[{event:'ui_preconditions_verified'}]},missingTrace:{trace:undefined}}))
+test('a covered step whose act may have happened is never repeated: '+name,async()=>{
+ const f=coveredFixture({freeAt:0,receipts:[receipt]});await assert.rejects(f.perform());assert.equal(f.mutations,1);assert.deepEqual(f.reasons(),[]);
+});
+test('a step covered a second time ends with that refusal',async()=>{
+ const f=coveredFixture({receipts:[{},{},{}]});await assert.rejects(f.perform(),/no free point/);assert.equal(f.mutations,2);
+});
+// Run 05c: Loginom redrew the control while it was about to be pressed. Nothing was done with the old one, so the new one is pressed once.
+const redrawn={error:{code:'UI_REFERENCE_STALE',message:'Observed control is detached, hidden, disabled, or replaced'}};
+const nativeNode=(native={status:'non_script',identity:['ui-node','ui-cell'],node_id:'node-guid'},rest={})=>({...rest,signature:{tag:'g',native_graph:native}});
+for(const [name,options,mutations,reasons] of [['it is back at once',{freeAt:0,element:()=>nativeNode(),receipts:[redrawn]},2,['control_redrawn']],['it is back under a cover',{element:()=>nativeNode(),receipts:[redrawn]},2,['control_redrawn']],
+ ['a changed epoch comes first',{freeAt:0,element:()=>nativeNode(),receipts:[{error:{code:'UI_EPOCH_CHANGED'}},redrawn]},3,[undefined,'control_redrawn']]])
+test('a control that was redrawn before the gesture is pressed again: '+name,async()=>{
+ const f=coveredFixture(options);await f.perform();assert.equal(f.mutations,mutations);assert.deepEqual(f.reasons(),reasons);
+});
+for(const [name,options] of [['it is redrawn a second time',{freeAt:0,element:()=>nativeNode(),receipts:[redrawn,redrawn,redrawn]}],['another control is there',{freeAt:0,receipts:[redrawn],element:n=>nativeNode(undefined,n?{label:'Другая'}:{})}],
+ ['another node stands there under the same name',{freeAt:0,receipts:[redrawn],element:n=>nativeNode({status:'non_script',identity:[n?'ui-other':'ui-node','ui-cell'],node_id:n?'other-guid':'node-guid'})}],
+ ['the native node behind it is not known',{freeAt:0,receipts:[redrawn]}],['its native node is not confirmed',{freeAt:0,receipts:[redrawn],element:()=>nativeNode({status:'unconfirmed'})}],
+ ['it acted',{freeAt:0,element:()=>nativeNode(),receipts:[{...redrawn,effect_possible:true}]}],['the gesture was applied',{freeAt:0,element:()=>nativeNode(),receipts:[{...redrawn,trace:[{event:'ui_gesture_applied'}]}]}]])
+test('a redrawn control keeps its refusal when '+name,async()=>{
+ const f=coveredFixture(options);await assert.rejects(f.perform(),/detached/);assert.equal(f.mutations,name==='it is redrawn a second time'?2:1);
+ if(name.includes('not known')||name.includes('not confirmed'))assert.deepEqual(f.reasons(),[]);
+});
+test('a refused step whose goal is already on the page ends without another gesture',async()=>{
+ const f=coveredFixture({receipts:[redrawn],reached:s=>s.ui.elements.length===1}),r=await f.perform();
+ assert.equal(f.mutations,1);assert.equal(r.status,'NOT_APPLIED');assert.deepEqual(f.reasons(),[]);
+ const acted=coveredFixture({receipts:[{...redrawn,effect_possible:true}],reached:()=>true});await assert.rejects(acted.perform());
+});
+test('a gesture that may have changed something leaves its mark even when its reply is lost',async()=>{
+ const lost=coveredFixture({receipts:[]}),acted=coveredFixture({receipts:[]}),refused=coveredFixture({freeAt:0,receipts:[redrawn,redrawn]}),looked=coveredFixture({receipts:[],element:()=>({graph_node:{part:'body'}})});
+ lost.lose();await assert.rejects(lost.perform(),/reply lost/);assert.equal(lost.operation.nodeChangePossible,true);
+ await acted.perform();assert.equal(acted.operation.nodeChangePossible,true);
+ await assert.rejects(refused.perform());assert.equal(refused.operation.nodeChangePossible,false);
+ await looked.perform();assert.notEqual(looked.operation.nodeChangePossible,true);
+});
+test('a cancelled step does not wait for a cover to leave',async()=>{
+ const controller=new AbortController(),f=coveredFixture({free:()=>false,signal:controller.signal,onLook:n=>{if(n)controller.abort(Error('stopped by the user'));}});
+ await assert.rejects(f.perform(),/stopped by the user/);assert.equal(f.mutations,1);
 });
 
 test('bound action consumes an already journalled observation without another read',async()=>{
@@ -900,7 +1011,7 @@ test('output port opening uses the parent journal and receipt wrapper before any
    record:async e=>{order.push(e.phase);entries.push(e);if(mode==='journal'&&e.phase==='node_step_prepared')throw Error('disk');if(mode==='completion'&&e.phase==='node_step_completed')return {};return structuredClone(e);},
    wrapMutation:(code,r)=>{order.push('wrapped');return {code,r};},execute:async(code,options)=>{
     if(typeof code==='string')return {status:'SUCCEEDED',output:structuredClone(state)};
-    assert.ok(code.code.includes('"deadline":100000'));assert.equal(options.timeout,99999);
+    assert.ok(code.code.includes('"deadline":100000'));assert.equal(options.timeout,104999);
     order.push('effect');if(mode==='transport')throw Error('transport');
     return {status:'SUCCEEDED',operation_id:mode==='foreign'?'other':code.r.id,action_key:code.r.action_key,effect_possible:true,cleanup_complete:true,
      output:{verified:true,direction:'output',port:0,opening_operation_id:code.r.id,...binding.node,node_id:mode==='owner'?'other':'node'}};
@@ -917,7 +1028,7 @@ test('output port opening uses the parent journal and receipt wrapper before any
  }
 });
 
-for(const direction of ['input','output'])test('offscreen '+direction+' port reveals its owned node before opening and refuses changed or uncertain navigation',async()=>{
+for(const direction of ['input','output'])for(const cut of [false,true])test('offscreen '+direction+' port'+(cut?' of a node with a visible sliver of its body':'')+' reveals its owned node before opening and refuses changed or uncertain navigation',async()=>{
  for(const fault of [null,'owner','transport','journal']) {
   const workflow_ref={workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'flow',label:'Scenario'}]};
   const node={document_id:'doc',workflow_id:'flow',node_id:'node'},binding={document_id:'doc',workflow_ref,node};
@@ -928,7 +1039,8 @@ for(const direction of ['input','output'])test('offscreen '+direction+' port rev
    wrapMutation:(code,r)=>({code,r}),execute:async code=>{
     if(typeof code==='string')return {status:'SUCCEEDED',output:{origin:'http://example.test',loginom_build:'7.4.2',workflow_ref,dom_epoch:{document:'dom',revision:1},scan:{complete:true},
      prepared_node_context:{...node,node_id:revealed&&fault==='owner'?'foreign':'node',verified:true,surface:'graph',locked:false,tid:'body'},wizard:{status:'absent'},
-     ui:{elements:[{tid:'body',ref:'body',graph_node:{part:'body'},interaction:{state:revealed?'point_observed':'outside_viewport'}}],masks:[],dialogs:[],truncated:{dialogs:false,masks:false}}}};
+     ui:{elements:[{tid:'body',ref:'body',graph_node:{part:'body'},interaction:{state:revealed||cut?'point_observed':'outside_viewport'}},
+      {tid:'body;Output_Data-0',ref:'port',interaction:{state:revealed?'point_observed':'outside_viewport'}}],masks:[],dialogs:[],truncated:{dialogs:false,masks:false}}}};
     assert.equal(records.at(-1).phase,'node_step_prepared');effects.push(code.r.action_key);
     if(code.r.action_key==='node.viewport.reveal.internal'){
      if(fault==='transport')throw Error('unknown viewport reply');revealed=true;
@@ -949,6 +1061,56 @@ for(const direction of ['input','output'])test('offscreen '+direction+' port rev
    if(fault==='transport'){assert.equal(operation.transportUncertain,true);assert.equal(operation.cleanupConfirmed,false);}
   }
  }
+});
+
+// Hunt run 05a: the values of the scenario variables open their port inside one browser call, past openPort. The view stood at
+// the other end of a long scenario, so the port lay 79 px left of the window and the step was refused without any effect.
+for(const fault of [null,'variables preview','still hidden','effect','other refusal','covered in view'])test('a private step whose port is out of sight runs again after its node is shown: '+(fault??'shown'),async()=>{
+ const workflow_ref={workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'flow',label:'Scenario'}]};
+ const node={document_id:'doc',workflow_id:'flow',node_id:'node'},steps=[],records=[];let revealed=false;
+ const message=fault==='other refusal'?'Existing user variable type differs; no edits applied':fault==='variables preview'?'page.evaluate: Error: Variable read target covered':'page.evaluate: Error: Port has no observed interaction point: {"port_tid":"body;Output_Var-4","port_box":[-79,152,6,9]}';
+ const channel=createNodeProcedure({operation:{id:'values',deadline:100000,action:{action_key:'node.apply',revision:'1'}},preparedNodeContext:{document_id:'doc',workflow_ref,node},
+  targetOrigin:'http://example.test',targetBuild:'7.4.2',now:()=>1,wait:async()=>{},record:async e=>{records.push(e.phase);return structuredClone(e);},
+  wrapMutation:(code,r)=>({code,r}),execute:async code=>{
+   if(typeof code==='string')return {status:'SUCCEEDED',output:{origin:'http://example.test',loginom_build:'7.4.2',workflow_ref,dom_epoch:{document:'dom',revision:1},scan:{complete:true},
+    prepared_node_context:{...node,verified:true,surface:'graph',locked:false,tid:'body'},wizard:{status:'absent'},
+    ui:{elements:[{tid:'body',ref:'body',graph_node:{part:'body'},interaction:{state:revealed||fault==='covered in view'?'point_observed':'outside_viewport'}}],masks:[],dialogs:[],truncated:{dialogs:false,masks:false}}}};
+   const {id,action_key}=code.r,reply=(status,extra)=>({status,operation_id:id,action_key,effect_possible:false,cleanup_complete:true,...extra});steps.push(action_key.split('.').at(-2));
+   if(action_key==='node.viewport.reveal.internal'){assert.ok(code.code.includes('"scroll":true'));revealed=true;return reply('SUCCEEDED',{output:{verified:true,node,graph_unchanged:true,fully_visible:true,settings_applied:false}});}
+   if(!revealed||fault==='still hidden')return reply('NOT_APPLIED',{effect_possible:fault==='effect',output:{verified:false},error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message}});
+   return reply('SUCCEEDED',{effect_possible:true,output:{verified:true,node_context:node}});
+  }});
+ if(fault==='variables preview'){
+  assert.equal((await channel.readBuiltinVariablesPreview({port_guid:'port'})).verified,true);
+  assert.deepEqual(steps,['user_runtime_read','reveal','user_runtime_read']);return;
+ }
+ const run=channel.configureUserVariables([{name:'Month',type:'string',value:'2026-10'}],'done');
+ if(fault)await assert.rejects(run,e=>e.receipt?.error?.message===message);else assert.equal((await run).verified,true);
+ assert.deepEqual(steps,fault&&fault!=='still hidden'?['user_values']:['user_values','reveal','user_values']);
+});
+
+// D50 live A10 №5: the output wizard never settled, so the native opening stopped at its own deadline with a typed
+// receipt. The transport timed out at that same instant (MCP -32001) and the run ended AMBIGUOUS without the reason.
+// Each native step of this path keeps time after its deadline to return the receipt, as input opening already did.
+for(const direction of ['input','output'])test('D50 '+direction+' port opening and its reveal outlive their native deadline to return the receipt',async()=>{
+ const workflow_ref={workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'flow',label:'Scenario'}]};
+ const node={document_id:'doc',workflow_id:'flow',node_id:'node'},binding={document_id:'doc',workflow_ref,node};
+ const timeouts={};let revealed=false;
+ const channel=createNodeProcedure({operation:{id:'port',deadline:100000,action:{action_key:'node.apply',revision:'1'}},preparedNodeContext:binding,
+  targetOrigin:'http://example.test',targetBuild:'7.4.2',now:()=>1,wait:async()=>{},record:async e=>structuredClone(e),
+  wrapMutation:(code,r)=>({code,r}),execute:async(code,options)=>{
+   if(typeof code==='string')return {status:'SUCCEEDED',output:{origin:'http://example.test',loginom_build:'7.4.2',workflow_ref,dom_epoch:{document:'dom',revision:1},scan:{complete:true},
+    prepared_node_context:{...node,verified:true,surface:'graph',locked:false,tid:'body'},wizard:{status:'absent'},
+    ui:{elements:[{tid:'body',ref:'body',graph_node:{part:'body'},interaction:{state:revealed?'point_observed':'outside_viewport'}}],masks:[],dialogs:[],truncated:{dialogs:false,masks:false}}}};
+   assert.ok(code.code.includes('"deadline":100000'));timeouts[code.r.action_key]=options.timeout;
+   if(code.r.action_key==='node.viewport.reveal.internal'){revealed=true;
+    return {status:'SUCCEEDED',operation_id:code.r.id,action_key:code.r.action_key,effect_possible:true,cleanup_complete:true,
+     output:{verified:true,node,graph_unchanged:true,fully_visible:true,settings_applied:false}};}
+   return {status:'SUCCEEDED',operation_id:code.r.id,action_key:code.r.action_key,effect_possible:true,cleanup_complete:true,
+    output:{verified:true,direction,port:0,opening_operation_id:code.r.id,...node}};
+  }});
+ assert.equal((await channel.openPort(direction,0)).status,'SUCCEEDED');
+ assert.deepEqual(timeouts,{'node.viewport.reveal.internal':104999,['node.'+direction+'_port.open.internal']:104999});
 });
 
 test('calculator parameter portal admits only its bound modal background',async()=>{
@@ -1195,11 +1357,12 @@ test('duplicate global role editor and its dropdown use bounded roots with stric
   if(['bound','dropdown'].includes(mode)){await read();assert.deepEqual(roots,[mode==='dropdown'?'choices':'editor']);}else await assert.rejects(read());
  }
 });
-test('missing values prompt is read through its portal and requires a bound constant field',async()=>{
+for(const box of ['msgbox','msgbox-1'])
+test('missing values prompt is read through its portal and requires a bound constant field'+(box==='msgbox'?'':' [numbered '+box+', D48b]'),async()=>{
  for(const fault of ['none','title','field','method','control','signature']){
   const node={document_id:'doc',workflow_id:'wf',node_id:'node'},ref={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'workflow'}]},base='MF;TF-1;WizrdMCF';
   const native={verified:true,node_context:{verified:true,...node,surface:'wizard',tid:base},method_context:{field_name:'Note',record_id:'r'},fields:[{name:fault==='field'?'other':'Note',record_id:'r',used:true,type:'string',method:fault==='method'?'mean':'constant'}]};
-  const state={origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:ref,dom_epoch:{document:'doc'},prepared_node_context:native.node_context,scan:{complete:true},wizard:{status:'observed',stage:'missing_values',root_ref:'wizard',root_tid:base},ui:{masks:[],dialogs:[{ref:'portal',title:fault==='title'?'Other':'Редактирование значения замены для пропусков'}],truncated:{dialogs:false,masks:false},elements:['msgbox;cnt;cnt;txt','msgbox;tlb;ok','msgbox;tlb;cancel'].map(tid=>({tid,ref:tid,identity:{anchor_tid:tid},signature:{dialog_ref:fault==='signature'?'other':'portal'}}))}};
+  const state={origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:ref,dom_epoch:{document:'doc'},prepared_node_context:native.node_context,scan:{complete:true},wizard:{status:'observed',stage:'missing_values',root_ref:'wizard',root_tid:base},ui:{masks:[],dialogs:[{ref:'portal',title:fault==='title'?'Other':'Редактирование значения замены для пропусков'}],truncated:{dialogs:false,masks:false},elements:['cnt;cnt;txt','tlb;ok','tlb;cancel'].map(part=>{const tid=box+';'+part;return {tid,ref:tid,identity:{anchor_tid:tid},signature:{dialog_ref:fault==='signature'?'other':'portal'}};})}};
   if(fault==='control')state.ui.elements.pop();let clock=1;const roots=[];
   const channel=createNodeProcedure({operation:{id:'mv-prompt',action:{action_key:'node.apply',revision:'1'},deadline:10000},preparedNodeContext:{document_id:'doc',workflow_ref:{...ref,workflow_id:'wf'},node},targetOrigin:state.origin,targetBuild:state.loginom_build,now:()=>clock++,wait:async()=>{clock+=1000},record:async e=>structuredClone(e),execute:async code=>{
    if(code.includes('function readMissingValuesBrowser'))return structuredClone(native);
@@ -1211,7 +1374,7 @@ test('missing values prompt is read through its portal and requires a bound cons
  }
 });
 
-for(const code of ['UI_REFERENCE_STALE','UI_REFERENCE_OBSCURED'])test('a source body proof permits only one strict '+code+' refusal refresh',async()=>{
+for(const code of ['UI_REFERENCE_STALE'])test('a source body proof permits only one strict '+code+' refusal refresh',async()=>{
  for(const refusals of [1,2]){
   const f=recoveryFixture({refusals,receipt:{error:{code}},refreshReplacedBody:()=>true});
   if(refusals===1)await f.perform();else await assert.rejects(f.perform());
@@ -1246,6 +1409,40 @@ test('an incomplete observation preserves the original refusal in the journal',a
  const refused=f.records.filter(r=>r.phase==='node_observation_refused');
  assert.equal(refused.length,1);assert.equal(refused[0].outcome.error.code,'UI_ROOT_STALE');
  assert.ok(!f.events.includes('mutated'));
+});
+
+// Run 09a: a page too large to read stopped the step, and the release read the same page and asked the person to press
+// Cancel. Whose wizard it is and its buttons are read with any region, also with the Close button alone.
+for(const fault of [null,'ui-close'])test('a wizard too large to read is released by its own Close button: '+(fault??'none'),async()=>{
+ const ref={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'flow',label:'Scenario'}]},node={document_id:'doc',workflow_id:'wf',node_id:'node'};
+ let open=true;const roots=[],actions=[],records=[];
+ const state=()=>({origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:ref,dom_epoch:{document:'dom',revision:1},scan:{complete:true},
+  prepared_node_context:{...node,verified:true,surface:open?'wizard':'graph',locked:false,tid:open?'MF;TF-1;WizrdMCF':'MF;TF-1;Graph;Calc'},
+  wizard:open?{status:'observed',root_ref:'ui-wizard',root_tid:'MF;TF-1;WizrdMCF',stage:'calculator',owner_context:{status:'observed'}}:{status:'absent'},
+  ui:{elements:open?[{ref:'ui-close',tid:'MF;TF-1;WizrdMCF;btnClose',allowed_actions:['click']}]:[{ref:'ui-graph',tid:'MF;TF-1;ModelForm;cmpDiagram',allowed_actions:[]}],
+   dialogs:[],masks:[],truncated:{dialogs:false,masks:false}}});
+ const limit={status:'NOT_APPLIED',action_key:'workspace.observe',phase:'observing',effect_possible:false,cleanup_complete:true,
+  error:{code:'UI_SCAN_LIMIT'},output:{observation_required:true,scan:{complete:false,limit_exceeded:true}},trace:[{event:'ui_scan_limit',limit_kind:'elements',scan_stage:'collect'}]};
+ const channel=createNodeProcedure({operation:{id:'release',deadline:90000,action:{action_key:'node.apply',revision:'1'}},
+  preparedNodeContext:{document_id:'doc',workflow_ref:ref,node},targetOrigin:'http://example.test',targetBuild:'7.4.2',now:()=>1,monotonicNow:()=>1,
+  record:async e=>{records.push(e.phase);return structuredClone(e);},wrapMutation:(code,reference)=>({code,reference}),
+  execute:async code=>{
+   if(typeof code!=='string'){actions.push(code.reference.id);open=false;
+    return {status:'SUCCEEDED',action_key:'ui.act',operation_id:code.reference.id,cleanup_complete:true,effect_possible:true,output:state()};}
+   if(code.includes('"discover_roots":true')){
+    // Discovery names regions, without actions; the Close button is one of them.
+    const output=state();for(const e of output.ui.elements)e.allowed_actions=[];
+    return {status:'SUCCEEDED',output};}
+   const root=/"root_ref":"([^"]+)"/.exec(code)?.[1];roots.push(root);
+   return root==='ui-wizard'||root===fault?structuredClone(limit):{status:'SUCCEEDED',output:state()};
+  }});
+ const release=()=>channel.observe({condition:'stopped node release surface',releaseWizard:true,ready:s=>['absent','observed'].includes(s.wizard?.status)});
+ if(fault){await assert.rejects(release(),/UI_SCAN_LIMIT/);assert.deepEqual(roots,['ui-wizard','ui-close']);return;}
+ const closed=await closePreparedWizard(channel,{initialObservation:await release()});
+ assert.equal(closed.draft_discarded,true);
+ assert.equal(actions.length,1);
+ assert.equal(roots.filter(root=>root==='ui-wizard').length,1);
+ assert.ok(records.includes('node_observation_narrowed'));
 });
 
 test('D74 receipt guards every unmasked read and the first transport deadline',async()=>{
@@ -1410,13 +1607,26 @@ test('root refusal retains bounded code and trace without payloads, retries or u
  assert.ok(!f.events.includes('mutated'));
 });
 
-function portReadFixture({signal,beforeDispatch,afterDispatch,executeFailure,envelope,now=()=>1,onRecord}={}) {
+test('import paging gives no column-count advice for other root scan limits',async()=>{
+ for(const [limit_kind,scan_stage] of [['elements','collect'],['work','import_definitions']]){
+  const refusal=timedScanRefusal();
+  refusal.error.message='reduce the number of source columns before retrying';
+  refusal.trace=[{event:'ui_scan_limit',limit_kind,scan_stage}];
+  const f=fixture({readRefusal:()=>refusal});
+  await assert.rejects(readImportDefinitionPages(f.channel),/Node procedure roots could not be observed: UI_SCAN_LIMIT$/);
+  const outcome=f.records.find(r=>r.phase==='node_observation_refused').outcome;
+  assert.deepEqual(outcome.error,{code:'UI_SCAN_LIMIT'});
+  assert.ok(!f.events.includes('mutated'));
+ }
+});
+
+function portReadFixture({signal,afterDispatch,executeFailure,envelope,now=()=>1,onRecord}={}) {
  const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Scenario',label:'Scenario'}]},node:{document_id:'doc',workflow_id:'flow',node_id:'node'}};
  const request={port:0,sampleRows:1,requireExactNumbers:true,execution:{verified:true,owner_verified:true,status:'completed',execution_id:'doc:root:1',process_id:'1.1',process_record_id:'child'}};
  const records=[],calls=[],operation={id:'read-port',deadline:10000,cleanupConfirmed:true,action:{action_key:'node.apply',revision:'1'}};
  const result={verified:true,cleanup_complete:true,node_context:{verified:true,document_id:'doc',workflow_id:'flow',node_id:'node'},output:{port:0,port_guid:'11111111-1111-1111-1111-111111111111',fresh:true,execution_id:'doc:root:1',freshness_basis:'completed_execution_port_source',schema:[],sample:[],row_count:0,sample_rows:0,sample_complete:true,precision:{numbers_verified:true,limitations:[]}}};
  const channel=createNodeProcedure({operation,preparedNodeContext:binding,targetOrigin:'http://example.test',targetBuild:'7.4.2',signal,now,
-  record:async r=>{await onRecord?.(r);records.push(r);return structuredClone(r)},wrapMutation:()=>{throw Error('Unexpected mutation')},execute:async(code,options)=>{beforeDispatch?.();calls.push({code,options});if(executeFailure)throw Error('transport');afterDispatch?.();return envelope??result;}});
+  record:async r=>{await onRecord?.(r);records.push(r);return structuredClone(r)},wrapMutation:()=>{throw Error('Unexpected mutation')},execute:async(code,options)=>{calls.push({code,options});if(executeFailure)throw Error('transport');afterDispatch?.();return envelope??result;}});
  return {channel,operation,request,records,calls,result};
 }
 test('direct output read dispatches once and journals only confirmed bounded result',async()=>{
@@ -1444,18 +1654,6 @@ test('direct output cancellation before dispatch publishes nothing and makes no 
   await assert.rejects(f.channel.readOutputPort(f.request),/cancelled/);
   assert.equal(f.calls.length,0);assert.equal(f.records.length,0);assert.equal(f.operation.cleanupConfirmed,true);
   assert.equal(f.operation.portReadCleanupComplete,previous);
- }
-});
-
-test('direct output expiry before dispatch retains the previous cleanup proof',async()=>{
- for(const previous of [undefined,true,false]){
-  const f=portReadFixture({beforeDispatch:()=>{throw new RecoveryDispatchExpired();}});
-  if(previous!==undefined)f.operation.portReadCleanupComplete=previous;
-  await assert.rejects(f.channel.readOutputPort(f.request),RecoveryDispatchExpired);
-  assert.equal(f.calls.length,0);assert.equal(f.records.length,0);
-  assert.equal(f.operation.portReadCleanupComplete,previous);
-  assert.equal(f.operation.cleanupConfirmed,true);
-  assert.notEqual(f.operation.transportUncertain,true);
  }
 });
 
@@ -1495,4 +1693,16 @@ test('direct output deadline during journal ACK prevents late return and preserv
  await assert.rejects(f.channel.readOutputPort(f.request).then(()=>{published=true;}),/budget exhausted/);
  assert.equal(published,false);assert.equal(f.calls.length,1);assert.equal(f.records.length,1);assert.equal(f.operation.cleanupConfirmed,true);
  assert.notEqual(f.operation.transportUncertain,true);
+});
+
+// Run 03c: a step inside one browser call ended with "error": null, and nobody could tell why.
+test('a step inside one browser call always names a reason when it is not confirmed',async()=>{
+ const refs={document_id:'doc',workflow_ref:{workflow_id:'flow',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]},node:{document_id:'doc',workflow_id:'flow',node_id:'node'}};
+ const page={evaluate:async()=>{throw Error('');}},records=[];
+ const channel=createNodeProcedure({operation:{id:'op',action:{action_key:'node.apply',revision:'1'},deadline:Date.now()+10000},preparedNodeContext:refs,
+  targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2',execute:async code=>eval('('+code+')')(page),wrapMutation:code=>code,record:async e=>{records.push(e);return structuredClone(e);}});
+ const execution={verified:true,owner_verified:true,status:'completed',execution_id:'doc:1:2',process_id:'2.1',process_record_id:'3'};
+ await assert.rejects(channel.readVariablePort({port:0,execution}),/variable_output ended unconfirmed and named no reason/);
+ const {outcome}=records.at(-1);
+ assert.equal(outcome.status,'NOT_APPLIED');assert.match(outcome.error?.message??'',/named no reason/);
 });

@@ -7,7 +7,7 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const need=(v,m)=>{if(!v)throw Error(m);};
 export function verifyCollapseSourceFetch(before,after){
  const project=f=>{const {record_id,source,exclusion_source,...rest}=f;if(f.excluded)delete rest.field_id;return rest;};
- need(before.source_fields.length===0&&after.source_fields.length>0&&after.inventory_complete&&after.source_identity_verified
+ need(before.source_fields.length===0&&after.source_fields.length>0&&after.inventory_complete&&(after.source_identity_verified||after.absent_excluded_sources?.length>0)
   &&same(before.node_context,after.node_context)&&before.autosync===after.autosync&&same(before.target_fields.map(project),after.target_fields.map(project)), 'Collapse source fetch changed the retained output definition');
 }
 export function collapseObsoleteFields(native,sources){

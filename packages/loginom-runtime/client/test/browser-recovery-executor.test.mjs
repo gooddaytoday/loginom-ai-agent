@@ -1,296 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { dispatchNodeApi } from '../lib/node-api.mjs';
 import { createActionRuntime } from '../lib/executor.mjs';
-import { createNodeProcedure } from '../lib/node-procedure.mjs';
-import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import { NodeReleaseBlocked, releasePendingNode, verifyRecoveredPendingNode } from '../lib/node-pending-release.mjs';
-import { browserRecoveryLimits, createBrowserRecovery } from '../lib/browser-recovery.mjs';
+import { createBrowserRecovery } from '../lib/browser-recovery.mjs';
 import { createSerialGate } from '../lib/clipboard.mjs';
 import { buildNodeReadRequest, nodeReadHandler, alignReadSchema } from '../lib/node-read-contract.mjs';
 import { actions } from './support/executor-fixture.mjs';
 import { compactNodeResult } from '../lib/user-results.mjs';
 import { createExcelImportNodeSupport } from '../lib/imports-excel-node.mjs';
-import { createJavascriptCodeNodeSupport } from '../lib/javascript-code-node.mjs';
-import { createNodeReadDrivers } from '../lib/node-read-driver.mjs';
-import { createTextImportNodeSupport } from '../lib/text-import-node.mjs';
-import { createFilterNodeSupport } from '../lib/filter-node.mjs';
-import { createCalculatorNodeSupport } from '../lib/calculator-node.mjs';
-import { existingOutputExecution } from '../lib/node-execution-evidence.mjs';
-import { createRedactor } from '../lib/redact.mjs';
+import { createStepRetry } from '../lib/step-retry.mjs';
+import { compactActionResult } from '../lib/user-results.mjs';
 
-const node = { document_id: 'doc', workflow_id: 'wf', node_id: 'new' };
-const workflow = { workflow_id: 'wf', tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', prefix: 'MF;TF-1', navigation_path: [{ tid: 'path', label: 'Scenario' }] };
-const graphOf = () => ({ complete: true, document_id: 'doc', workflow_ref: workflow,
-  nodes: [{ ref: node, type: 'imports.text', label: 'Source', position: { x: 320, y: 280 }, inputs: [], outputs: [0] }], links: [], foreign_links: [] });
-const request = (id = 'apply', target = { kind: 'new', type: 'imports.text', label: 'Source', position: { x: 320, y: 280 } }) => ({
-  operation_id: id, contract_revision: '1.0.0', document_id: 'doc', workflow_ref: workflow, target, inputs: [], mode: 'delimited',
-  parameters: {}, mappings: [], finish: 'execute', read: { ports: [], sample_rows: 0, require_exact_numbers: false },
-  budgets: { configure_ms: 10000, execute_ms: 10000, total_ms: 30000 } });
-const proved = () => ({ verified: true, cleanup_complete: true, effect_possible: true,
-  node_context: { ...node, verified: true, surface: 'graph', locked: false }, graph: graphOf(),
-  cleanup: { wizard_closed: false, read_view_restored: false, views_returned: false } });
-const blocked = () => { throw new NodeReleaseBlocked('A Loginom wizard of this node is open', 'Ask the user to close it with Cancel.'); };
-
-function fixture({ browserRecovery = true, release = blocked, releasePendingPhases, recoveryReleasePending,
-  nodeType = 'imports.text', stopPhase = 'finish', probePreparedPage, reopenNodePackage, now } = {}) {
-  const calls = [], events = [];
-  const graph = { complete: true, document_id: 'doc', workflow_ref: workflow, nodes: [], links: [], foreign_links: [] };
-  if(reopenNodePackage)graph.interaction_ready=true;
-  const adapter = { verifyWorkflow: async () => ({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow}), observe: async () => { calls.push('graph'); return structuredClone(graph); }, preflight: async () => {},
-    positionMatches: (n, p) => JSON.stringify(n.position) === JSON.stringify(p),
-    reconcile: async () => ({ verified: true, cleanup_complete: true }),
-    mutate: async e => { calls.push(e.kind); if (e.kind === 'create') graph.nodes.push({ ref: node, type: e.parameters.type, label: 'Source',
-      position: e.parameters.position, inputs: [], outputs: [0],...(reopenNodePackage?{locked:false}:{}) }); return { status: 'SUCCEEDED', cleanup_complete: true }; } };
-  const ok = name => async () => { calls.push(name); if(name==='open'&&stopPhase==='open')throw Error('Managed wizard opening stopped'); return { verified: true, cleanup_complete: true, effect_possible: false }; };
-  const state = { release, failFinish: stopPhase === 'finish' };
-  const drivers = { verifySource: ok('source'), mapPorts: ok('mapping'), openWizard: ok('open'),
-    finish: async mode => {
-      calls.push('finish');
-      if (state.receipt) state.receiptOptions('apply:finish', 'node.finish', 'signature');
-      if (state.acceptExecute && mode === 'execute') state.acceptExecute(state.operation.id);
-      if (state.failFinish) throw Error('Wizard Done was not confirmed');
-      return { verified: true, cleanup_complete: true, mode, effect_possible: true, execution_id: 'exec', execution_started: true };
-    },
-    waitExecution: async () => ({ verified: true, cleanup_complete: true, status: 'completed', execution_id: 'exec' }),
-    readOutput: async () => ({ verified: true, cleanup_complete: true, effect_possible: false, status: 'complete', execution_id: 'exec', evidence_ref: 'e', ports: [] }),
-    verifyContinuation: async () => true,
-    releasePending: async s => { calls.push('release:' + s.pending.phase); return state.release(s); },
-    ...(releasePendingPhases ? { releasePendingPhases } : {}),
-    ...(recoveryReleasePending ? { recoveryReleasePending } : {}) };
-  const mode = nodeType === 'programming.javascript' ? 'script' : nodeType === 'imports.excel' ? 'xlsx' : nodeType === 'transform.filter_data' ? 'conditions' : nodeType === 'transform.calculator' ? 'expression' : 'delimited';
-  const handler = { revision: '1', modes: [mode], validate: () => {}, configure: async () => {
-    const result = await ok('configure')();
-    if (stopPhase === 'configure' && state.receipt) state.receiptOptions('apply:configure', nodeType==='transform.filter_data'?'ui.act':'node.excel.configure.internal', 'signature');
-    if (stopPhase === 'configure') throw Error('Managed source configuration stopped');
-    return result;
-  } };
-  const runtime = createActionRuntime({ pinned: { actions, selectors: new Map(), pins: {} }, allowCandidate: true, browserRecovery, probePreparedPage, reopenNodePackage, now,
-    // Only the page receipt ledger is read through this transport.
-    execute: async (code, options) => {
-      if (state.transport && code.includes('node.apply.transport')) return {status:'SUCCEEDED',output:{value:await state.transport(code)}};
-      if (!state.receipt || !code.includes('receipt_read')) throw Error('Unexpected public transport');
-      state.onReceiptRead?.(options);
-      const receipt = { status: stopPhase === 'configure' ? 'AMBIGUOUS' : 'SUCCEEDED',
-        action_key: stopPhase === 'configure' ? (nodeType==='transform.filter_data'?'ui.act':'node.excel.configure.internal') : 'node.finish', action_revision: '1',
-        operation_id: 'apply:' + stopPhase, phase: 'verified',
-        effect_possible: true, output: {}, error: null, trace: [], cleanup_complete: state.receipt.cleanup };
-      if ('operation_id' in state.receipt) receipt.operation_id = state.receipt.operation_id;
-      if ('action_key' in state.receipt) receipt.action_key = state.receipt.action_key;
-      return { status: 'SUCCEEDED', action_key: 'operation.receipt', action_revision: '1', operation_id: 'apply', phase: 'observed',
-        effect_possible: false, error: null, trace: [], output: { state: state.receipt.state ?? 'completed', receipt } };
-    },
-    nodeTargetAdapterFactory: () => adapter, nodeApplyHandlers: new Map([['imports.text', handler],[nodeType, handler]]),
-    nodeApplyDriverFactory: options => {
-      state.receiptOptions = options.receiptOptions; state.operation = options.operation; state.readReceipt = options.readReceipt;
-      state.executeNodeScript = options.execute;
-      if (options.operation.parameters.mode === 'read_existing_output' && nodeType === 'transform.filter_data')
-        return createNodeReadDrivers(options,{targetOrigin:'http://test',targetBuild:'7.4.2'});
-      if (options.operation.parameters.mode === 'read_existing_output' && state.readDriver) return { ...drivers, ...state.readDriver(options.operation) };
-      if (nodeType === 'programming.javascript') {
-        const js = createJavascriptCodeNodeSupport({targetOrigin:'http://test',targetBuild:'7.4.2',redactor:createRedactor()})
-          .nodeApplyDriverFactory(options);
-        drivers.releasePending = js.releasePending; drivers.releasePendingPhases = js.releasePendingPhases;
-      }
-      if (state.transport) {
-        const support=nodeType==='imports.text'?createTextImportNodeSupport:nodeType==='transform.calculator'?createCalculatorNodeSupport:createFilterNodeSupport;
-        const real=support({targetOrigin:'http://test',targetBuild:'7.4.2'}).nodeApplyDriverFactory(options);
-        if(typeof real.recoveryChannel==='function')drivers.recoveryChannel=ctx=>({...real.recoveryChannel(ctx),observe:async ({ready})=>{
-          const page={wizard:{status:'absent'},ui:{dialogs:[],masks:[]},prepared_node_context:{...node,verified:true,surface:'graph',locked:false}};
-          assert.ok(ready(page));return page;
-        }});
-        if(drivers.recoveryChannel&&['transform.filter_data','transform.calculator'].includes(nodeType))drivers.recoveryReleasePending=(state,{signal,deadline})=>
-          verifyRecoveredPendingNode({operation:options.operation,channel:drivers.recoveryChannel({...state.request,node:state.node,signal,deadline}),
-            readReceipt:options.readReceipt,deadline,now:options.now});
-      }
-      return drivers;
-    },
-    onRecord: async e => { events.push(e); return state.ack ? state.ack(e) : e; } });
-  return { runtime, calls, events, graph, state, request: (id, target) => ({...request(id, target), mode,
-    target: {...request(id, target).target, type: nodeType}}) };
-}
-
-async function stopAtFinish(f, id = 'apply', target) {
-  f.runtime.startNodeApply(f.request(id, target));
-  const job = await f.runtime.waitNodeApply(id, { timeoutMs: 1000 });
-  assert.equal(job.outcome.status, 'AMBIGUOUS');
-  assert.equal(job.outcome.output.pending_phase, 'finish');
-  return job;
-}
-
-async function recoverTable(change,{nodeType='transform.filter_data',stopPhase='configure',cache=true,badHandoff=false,lostBaseline=false}={}) {
-  const controller=new AbortController();
-  let clock=Date.now();
-  const now=()=>clock;
-  const f=fixture({nodeType,stopPhase,now}),ports=nodeType==='imports.text'||nodeType==='transform.calculator'?[0]:[0,1];
-  const target={kind:'existing',type:nodeType,ref:node};
-  f.graph.nodes.push({...graphOf().nodes[0],type:target.type,outputs:ports});
-  const progress_state={verified:true,source:'native_progress_record',state:'completed'};
-  const group = id => [{process_id:id,record_id:'group'+id,parent_id:null,children_loaded:true,state:'completed',error:false,progress_state},
-    {process_id:id+'.1',record_id:'child'+id,parent_id:id,state:'completed',error:false,progress_state,
-      owner:{verified:true,node_id:node.node_id,source:'native_process_model_identity'}}];
-  const snapshot={verified:true,show_completed:true,inventory_complete:true,root_id:'root',node_context:{...node,verified:true,surface:'graph',locked:false},
-    native_state:{active:true,running:false,locked:false},processes:group('1')};
-  const schemas = [[{index:0,name:'Accepted',label:'Accepted',type:'integer'}],[{index:0,name:'Rejected',label:'Rejected',type:'integer'}]];
-  const portReads=[];
-  f.state.transport=code=>{
-    if(code.includes('async function readNodeProcesses')){
-      if(lostBaseline)throw Error('process history reply lost');
-      return cache?structuredClone(snapshot):{verified:false,reason:'console_not_ready'};
-    }
-    if(code.includes('async function readNodePortOutput')){
-      const native=existingOutputExecution(snapshot,node);
-      const port=JSON.parse(code.match(/,({"port":\d+,"execution":.*?}),{"origin":/)[1]).port;
-      assert.ok(code.includes('"process_record_id":"'+native.process_record_id+'"'));
-      portReads.push(port);
-      if(f.state.latePort===port)clock+=90001;
-      return {verified:true,cleanup_complete:true,node_context:snapshot.node_context,output:{port,port_guid:'p'+port,fresh:true,
-        freshness_basis:'completed_execution_port_source',execution_id:native.execution_id,schema:schemas[port],sample_rows:0,sample:[],sample_complete:true}};
-    }
-    throw Error('Unexpected native observation');
-  };
-  const req=f.request('apply',target);
-  if(stopPhase==='configure')f.state.receipt={cleanup:false};
-  if(nodeType==='transform.calculator')req.parameters={expressions:[]};
-  if(nodeType==='imports.text')req.parameters={settings:{source:{encoding:'UTF-8'}},
-    source:{artifact_id:'artifact',upload_operation_id:'upload',bytes:15,sha256:'a'.repeat(64)}};
-  req.read.ports=ports;
-  req.mappings=ports.map(port=>({direction:'output',port,fields:[{source:{kind:'configured_field',name:'Id'},name:schemas[port][0].name}]}));
-  const support=nodeType==='imports.text'?createTextImportNodeSupport:nodeType==='transform.calculator'?createCalculatorNodeSupport:createFilterNodeSupport;
-  support({}).nodeApplyHandlers.get(nodeType).validate(req.parameters,req.mode,req);
-  f.runtime.startNodeApply(req);
-  assert.equal((await f.runtime.waitNodeApply('apply',{timeoutMs:1000})).outcome.output.pending_phase,stopPhase);
-  await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release'});
-  const recovery=createBrowserRecovery({enabled:true,gate:createSerialGate(),executor:f.runtime,now,probe:async()=>({ok:true}),
-    record:async e=>{f.events.push(e);return badHandoff&&e.phase==='browser_recovery_handoff'?{...e,proof:null}:e;},browser:{callTool:async()=>{change({snapshot,group,schemas,state:f.state,controller});return {content:[]};}}});
-  const body=async args=>JSON.parse((await recovery.call('dock_browser_recovery',{operation_id:'apply',...args},{signal:controller.signal})).content[0].text);
-  const started=await body({action:'start'});
-  if(lostBaseline)return {f,end:started};
-  assert.equal(started.phase,'browser');
-  await recovery.call('browser_click',{element:'Complete',ref:'done'});
-  f.state.release=()=>({...proved(),graph:{nodes:f.graph.nodes,links:[],foreign_links:[]}});
-  return {f,portReads,snapshot,end:await body({action:'finish',actions_performed:['Completed settings']})};
-}
-
-test('recovery verifies the fresh filter process and both requested output schemas before release',async()=>{
-  const {f,portReads,end}=await recoverTable(({snapshot,group})=>snapshot.processes.push(...group('2')));
-  assert.equal(end.phase,'dock');
-  assert.equal(end.verification.recovered_output?.execution.execution_id,'doc:root:2');
-  assert.deepEqual(end.verification.recovered_output.ports.map(p=>p.schema[0].name),['Accepted','Rejected']);
-  assert.deepEqual(portReads,[0,1]);
-  assert.deepEqual(end.verification.original_operation,{operation_id:'apply',status:'FAILED',phase:'node_released',
-    configuration:{status:'unknown'},execution:{status:'not_requested',execution_id:null}});
-  assert.equal(f.calls.filter(c=>c==='configure').length,1);
-  assert.ok(!f.calls.includes('finish'));
-  const phases=f.events.map(e=>e.phase);
-  assert.deepEqual(f.events.find(e=>e.phase==='browser_recovery_handoff').proof.execution_baseline.roots,
-    [{process_id:'1',record_id:'group1',completed:true}]);
-  assert.ok(phases.lastIndexOf('node_port_output_read')>=0&&phases.lastIndexOf('node_port_output_read')<phases.indexOf('node_operation_released'));
-  assert.ok(phases.indexOf('browser_recovery_receipt')<phases.indexOf('operation_abandoned'));
-});
-
-test('the old active filter output stays readable without confirming recovery or authorizing Execute',async()=>{
-  const {f,portReads,end}=await recoverTable(()=>{});
-  assert.equal(end.phase,'dock');
-  assert.equal(end.verification.recovered_output,null);
-  assert.deepEqual(portReads,[]);
-  assert.equal(end.verification.next_step.tool,'dock_node_read');
-  assert.match(end.verification.next_step.instruction,/fresh execution.*not verified/);
-  const source=end.verification.receipt_id;
-  await dispatchNodeApi(f.runtime,'dock_node_read',{operation_id:'current',source_operation_id:source});
-  const read=await dispatchNodeApi(f.runtime,'dock_node_wait',{operation_id:'current',timeout_ms:1000});
-  assert.equal(read.outcome.status,'SUCCEEDED',JSON.stringify(read.outcome.error));
-  assert.equal(read.outcome.output.execution.execution_id,'doc:root:1');
-  for(const source_operation_id of [source,'current'])await assert.rejects(
-    dispatchNodeApi(f.runtime,'dock_node_read',{operation_id:'repeat',source_operation_id,execution:'execute'}),/Cannot execute/);
-  assert.equal(f.calls.filter(c=>c==='configure').length,1);
-  assert.ok(!f.calls.includes('finish'));
-});
-
-test('a mismatched second filter port retains only the quiet-graph recovery facts',async()=>{
-  const {portReads,end}=await recoverTable(({snapshot,group,schemas})=>{
-    snapshot.processes.push(...group('2'));schemas[1][0].name='OldField';
-  });
-  assert.deepEqual(portReads,[0,1]);
-  assert.equal(end.verification.recovered_output,null);
-  assert.deepEqual(end.verification.facts,['node_released_on_quiet_graph','no_wizard_dialog_or_mask']);
-});
-
-test('a different durable schema acknowledgement leaves the original recovery ownership unsettled',async()=>{
-  const {f,portReads,end}=await recoverTable(({snapshot,group,state})=>{
-    snapshot.processes.push(...group('2'));
-    state.ack=e=>e.phase==='browser_recovery_receipt'?{...e,receipt:{...e.receipt,recovered_output:null}}:e;
-  });
-  assert.deepEqual(portReads,[0,1]);
-  assert.equal(end.verification.status,'unresolved');
-  assert.match(end.verification.reason,/acknowledgement differs/);
-  assert.equal(f.runtime.hasUnsettledWork(),true);
-  assert.ok(!f.events.some(e=>e.phase==='operation_abandoned'));
-});
-
-test('cancellation during recovery receipt writing retains the lease after all port reads',async()=>{
-  const {f,end}=await recoverTable(({snapshot,group,state,controller})=>{
-    snapshot.processes.push(...group('2'));
-    state.ack=e=>{if(e.phase==='browser_recovery_receipt')controller.abort();return e;};
-  });
-  assert.equal(end.verification.status,'unresolved');
-  assert.equal(f.runtime.hasUnsettledWork(),true);
-  assert.ok(!f.events.some(e=>e.phase==='operation_abandoned'));
-});
-
-test('a calculator stopped in configure verifies its new execution and does not return to configure',async()=>{
-  const {f,end}=await recoverTable(({snapshot,group})=>snapshot.processes.push(...group('2')),
-    {nodeType:'transform.calculator',stopPhase:'configure'});
-  assert.equal(end.verification.recovered_output?.execution.execution_id,'doc:root:2');
-  assert.deepEqual(end.verification.recovered_output.ports.map(p=>p.port),[0]);
-  assert.equal(end.verification.next_step.tool,'dock_node_read');
-  assert.match(end.verification.next_step.instruction,/new execution/);
-  assert.doesNotMatch(end.verification.next_step.instruction,/complete intended settings/);
-  assert.equal(f.calls.filter(c=>c==='configure').length,1);
-  assert.ok(!f.calls.includes('finish'));
-});
-
-test('a text import stopped in open verifies its requested port without entering configure',async()=>{
-  const {f,portReads,end}=await recoverTable(({snapshot,group})=>snapshot.processes.push(...group('2')),
-    {nodeType:'imports.text',stopPhase:'open'});
-  assert.equal(end.verification.recovered_output?.execution.execution_id,'doc:root:2');
-  assert.deepEqual(portReads,[0]);
-  assert.ok(!f.calls.includes('configure')&&!f.calls.includes('finish'));
-});
-
-for(const scenario of ['missing cache','foreign child','two new groups','changed root'])test('table recovery rejects '+scenario,async()=>{
-  const {end,portReads}=await recoverTable(({snapshot,group})=>{
-    const next=group('2');snapshot.processes.push(...next);
-    if(scenario==='foreign child')next[1].owner.node_id='foreign';
-    if(scenario==='two new groups')snapshot.processes.push(...group('3'));
-    if(scenario==='changed root')snapshot.root_id='replacement';
-  },{cache:scenario!=='missing cache'});
-  assert.equal(end.phase,'dock');
-  assert.equal(end.verification.recovered_output,null);
-  assert.deepEqual(portReads,[]);
-});
-
-test('a late second port response retains the original phase and cannot publish fresh output',async()=>{
-  const {f,end}=await recoverTable(({snapshot,group,state})=>{snapshot.processes.push(...group('2'));state.latePort=1;});
-  assert.equal(end.verification.status,'unresolved');
-  assert.equal(f.runtime.nodeApplyStatus('apply').outcome.output.pending_phase,'configure');
-  assert.ok(!f.events.some(e=>['browser_recovery_receipt','node_operation_released'].includes(e.phase)));
-});
-
-test('a lost process-history read does not open the browser',async()=>{
-  const {f,end}=await recoverTable(()=>assert.fail('browser opened after a lost history read'),{lostBaseline:true});
-  assert.notEqual(end.phase,'browser');
-  assert.match(JSON.stringify(end),/process history reply lost/);
-  assert.equal(f.runtime.nodeApplyStatus('apply').outcome.output.pending_phase,'configure');
-  assert.equal(f.runtime.hasUnsettledWork(),true);
-});
-
-test('a mismatched handoff acknowledgement cannot admit the browser with an unrecorded baseline',async()=>{
-  await assert.rejects(recoverTable(()=>assert.fail('Browser received unconfirmed handoff'),{badHandoff:true}),/handoff.*acknowledgement differs/);
-});
+import { node, workflow, graphOf, request, proved, blocked, fixture, stopAtFinish } from './support/browser-recovery-executor-fixture.mjs';
 
 test('terminal Excel configure hands off without cleanup and finishes only after fresh native quiet proof', async () => {
   let wizard = true, observations = 0;
@@ -436,6 +158,7 @@ for(const failPublish of [false,true])test('verified reopened graph releases con
   const ref={document_id:'new-doc',workflow_ref:newWorkflow};
   const graph={complete:true,interaction_ready:true,...ref,nodes:[],links:[],foreign_links:[]};
   const f=fixture({stopPhase:'configure',nodeType:'transform.filter_data',
+    provenLoss:async()=>true,closeLostWorkspace:async()=>assert.fail('the reload has its own way back'),
     probePreparedPage:async()=>({ok:false,reason:'prepared document changed'}),
     reopenNodePackage:async()=>({first:graph,second:graph,ref,readOnly:false,reloaded:true,
       publish:async recordRelease=>{
@@ -587,6 +310,100 @@ test('reopened graph proof received after the original release deadline stays pe
   assert.equal(f.runtime.hasUnsettledWork(),true);
 });
 
+// The CLI has no Check Step State RPC. Its guard is wired like the bridge to the
+// real executor; only the native window is a fixture that counts graph reads.
+const stepSignal = new AbortController().signal;
+const stepReply = value => ({content:[{type:'text',text:JSON.stringify(compactActionResult(value))}]});
+const nextSave = {operation_id:'next-save',action_key:'package.save_checkpoint'};
+function stepGuard(f, workspace, reads, drift = () => false) {
+  return createStepRetry({workspace,
+    observe:async scope=>{
+      reads.push(scope.document_id);
+      return {status:'READY',...scope,modified:drift(),package_ref:{path:'/user/scenario.lgp',persisted:true},
+        graph:{...scope,complete:true,interaction_ready:true,nodes:[],links:[],foreign_links:[]}};
+    },
+    receipt:id=>f.runtime.stepReceipt(id),busy:f.runtime.stepCheckBusy,unsettled:f.runtime.hasUnsettledWork,
+    rebound:id=>f.runtime.stepReboundScope(id),
+    checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+    settleUnapplied:(id,graph,signal)=>f.runtime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
+    confirmedSave:()=>null,label:()=>'Фильтр'});
+}
+
+for(const variant of ['reopened','unstable_then_inspected','moved_again','publish_failed'])test('CLI step guard after recovery reopens the saved package: '+variant,async()=>{
+  const original={document_id:'doc',workflow_ref:workflow};
+  let scope=original,unstable=variant==='unstable_then_inspected';
+  const reads=[];
+  const opened=reopenedGraphReceipt(async recordRelease=>{
+    if(variant==='publish_failed')throw Error('workspace save failed');
+    scope=opened.ref;
+    await recordRelease();
+  });
+  const f=fixture({stopPhase:'configure',nodeType:'transform.filter_data',probePreparedPage:async()=>reloadProbe,
+    reopenNodePackage:async()=>opened});
+  const guard=stepGuard(f,()=>scope,reads,()=>unstable&&reads.length%2===0);
+  const args={operation_id:'apply'};
+  const admitted=guard.admit('dock_node_apply',args);
+  await stopForReload(f);
+  await guard.finish('dock_node_apply',args,stepReply(f.runtime.stepReceipt('apply')),admitted.step,stepSignal);
+  assert.equal(guard.admit('dock_action_run',nextSave).blocked.operationId,'apply');
+  await guard.finish('dock_operation_inspect',args,stepReply(await f.runtime.inspect({operationId:'apply'})),undefined,stepSignal);
+  assert.equal(guard.admit('dock_action_run',nextSave).blocked.operationId,'apply');
+  assert.deepEqual(reads,[]);
+  const recoverArgs={operation_id:'apply',strategy:'abandon_operation',recovery_operation_id:'reload-1'};
+  const recovered=await f.runtime.recover('apply',retryOptions(recoverArgs.recovery_operation_id));
+  if(variant==='moved_again')scope={document_id:'other-doc',workflow_ref:{...workflow,workflow_id:'other-wf'}};
+  const released=await guard.finish('dock_operation_recover',recoverArgs,stepReply(recovered),undefined,stepSignal);
+  if(variant==='publish_failed'||variant==='moved_again'){
+    assert.equal(recovered.status,variant==='publish_failed'?'AMBIGUOUS':'SUCCEEDED');
+    assert.deepEqual(reads,[]);
+    assert.equal(guard.admit('dock_action_run',nextSave).blocked.operationId,'apply');
+    return;
+  }
+  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.deepEqual(reads,['reloaded-doc','reloaded-doc']);
+  if(variant==='unstable_then_inspected'){
+    assert.equal(guard.admit('dock_action_run',nextSave).blocked.operationId,'apply');
+    unstable=false;
+    await guard.finish('dock_operation_inspect',args,stepReply(await f.runtime.inspect({operationId:'apply'})),undefined,stepSignal);
+    assert.deepEqual(reads,['reloaded-doc','reloaded-doc','reloaded-doc','reloaded-doc']);
+  }else{
+    assert.equal(released._meta.loginomFields.step.reason,'partial_effect');
+    assert.equal(released._meta.loginomFields.step.retryAvailable,false);
+  }
+  assert.ok(guard.admit('dock_action_run',nextSave)?.step);
+});
+
+test('CLI step guard releases a failure that inspection settles after a refused release journal',async()=>{
+  let journalDown=true;
+  const f=fixture({release:proved,record:e=>{
+    if(journalDown&&e.phase==='operation_abandoned'){journalDown=false;throw Error('Journal unavailable');}
+    return e;
+  }});
+  const scope={document_id:'doc',workflow_ref:workflow},reads=[];
+  const guard=stepGuard(f,()=>scope,reads);
+  const args={operation_id:'apply'};
+  const admitted=guard.admit('dock_node_apply',args);
+  await stopAtFinish(f);
+  await guard.finish('dock_node_apply',args,stepReply(f.runtime.stepReceipt('apply')),admitted.step,stepSignal);
+  const recoverArgs={operation_id:'apply',strategy:'abandon_operation',recovery_operation_id:'release-1'};
+  const refused=await f.runtime.recover('apply',retryOptions(recoverArgs.recovery_operation_id));
+  assert.equal(refused.status,'AMBIGUOUS');
+  await guard.finish('dock_operation_recover',recoverArgs,stepReply(refused),undefined,stepSignal);
+  assert.equal(guard.admit('dock_action_run',nextSave).blocked.operationId,'apply');
+  // Inspection redelivers the released node and settles the original operation.
+  const inspected=await f.runtime.inspect({operationId:'apply'});
+  assert.equal(inspected.output.state,'resolved');
+  assert.equal(inspected.output.cleanup_confirmed,true);
+  assert.deepEqual([inspected.output.outcome.status,inspected.output.outcome.effect_possible,inspected.output.outcome.cleanup_complete],
+    ['FAILED',true,true]);
+  await assert.rejects(f.runtime.recover('apply',retryOptions('release-2')),/pending operation/);
+  const released=await guard.finish('dock_operation_inspect',args,stepReply(inspected),undefined,stepSignal);
+  assert.deepEqual(reads,['doc','doc']);
+  assert.equal(released._meta.loginomFields.step.reason,'partial_effect');
+  assert.equal(released._meta.loginomFields.step.retryAvailable,false);
+  assert.ok(guard.admit('dock_action_run',nextSave)?.step);
+});
+
 test('without the capability the existing user_action contract is unchanged', async () => {
   const f = fixture({ browserRecovery: false });
   await stopAtFinish(f);
@@ -685,179 +502,6 @@ test('the lease blocks Dock mutations; verification releases on proof and writes
   assert.deepEqual(redelivered.browser_recovery, { receipt_id: 'apply:br1', status: 'continuable',
     facts: ['node_released_on_quiet_graph', 'no_wizard_dialog_or_mask'] });
   assert.equal(compactNodeResult(f.runtime.nodeApplyStatus('apply')).browser_recovery.receipt_id, 'apply:br1');
-});
-
-test('a durable node recovery acknowledgement arriving after cancellation cannot release the original operation', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'dock-recovery-ack-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const record = createExecutionJournal({ directory, metadata: { sessionId: 'test-recovery-ack' } });
-  const f = fixture();
-  f.state.receipt = { cleanup: false };
-  const original = await stopAtFinish(f);
-  await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
-  const recovery = createBrowserRecovery({ enabled: true, gate: createSerialGate(), executor: f.runtime,
-    probe: async () => ({ ok: true }), record });
-  const call = async (args, signal) => JSON.parse((await recovery.call('dock_browser_recovery',
-    { operation_id: 'apply', ...args }, { signal })).content[0].text);
-  assert.equal((await call({ action: 'start' })).phase, 'browser');
-  f.state.release = proved;
-  const graph = structuredClone(f.graph);
-  const written = Promise.withResolvers(), acknowledgement = Promise.withResolvers();
-  f.state.ack = async event => {
-    if (event.phase !== 'browser_recovery_receipt') return event;
-    written.resolve(await record(event));
-    return acknowledgement.promise;
-  };
-  const controller = new AbortController();
-  const finish = call({ action: 'finish', actions_performed: ['Returned to the graph'] }, controller.signal);
-  const receipt = await written.promise;
-  controller.abort();
-  acknowledgement.resolve(receipt);
-
-  const ended = await finish;
-  assert.equal(ended.verification.status, 'unresolved');
-  assert.equal(ended.stopped.cleanup.state, 'retained_uncertain');
-  assert.equal(recovery.refusesDock('dock_operation_inspect'), true);
-  assert.equal(recovery.refusesDock('dock_node_apply'), true);
-  assert.equal(f.runtime.hasUnsettledWork(), true);
-  const status = await dispatchNodeApi(f.runtime, 'dock_node_status', { operation_id: 'apply' });
-  assert.deepEqual(status.outcome, original.outcome);
-  assert.deepEqual(status.progress, original.progress);
-  assert.throws(() => f.runtime.startNodeApply(f.request('other')), /Browser recovery holds/);
-  assert.ok(!f.events.some(event => event.phase === 'operation_abandoned'));
-  assert.deepEqual(f.graph, graph);
-  assert.equal(f.calls.filter(call => call === 'finish').length, 1);
-});
-
-test('a timely exact journal acknowledgement continues the same recovered node', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'dock-recovery-ack-exact-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const record = createExecutionJournal({ directory, metadata: { sessionId: 'test-recovery-ack-exact' } });
-  const f = fixture();
-  await stopAtFinish(f);
-  await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
-  const recovery = createBrowserRecovery({ enabled: true, gate: createSerialGate(), executor: f.runtime,
-    probe: async () => ({ ok: true }), record });
-  const call = async args => JSON.parse((await recovery.call('dock_browser_recovery',
-    { operation_id: 'apply', ...args })).content[0].text);
-  assert.equal((await call({ action: 'start' })).phase, 'browser');
-  f.state.release = proved;
-  let saved;
-  f.state.ack = async event => {
-    if (event.phase !== 'browser_recovery_receipt') return event;
-    saved = await record(event);
-    return saved;
-  };
-  const ended = await call({ action: 'finish', actions_performed: ['Reviewed https://fixture.test'] });
-  const raw = f.events.find(event => event.phase === 'browser_recovery_receipt');
-  assert.equal(raw.receipt.attested_by_model.actions_performed[0], 'Reviewed https://fixture.test');
-  assert.equal(saved.receipt.attested_by_model.actions_performed[0], 'Reviewed https://fixture.test/');
-  assert.equal(ended.verification.status, 'continuable', ended.verification.reason);
-  assert.equal(ended.phase, 'dock');
-  assert.equal(ended.verification.original_operation.operation_id, 'apply');
-  assert.equal(ended.verification.next_step.tool, 'dock_node_apply');
-  assert.match(ended.verification.next_step.instruction, /"kind":"existing"/);
-  assert.equal(f.runtime.nodeApplyStatus('apply').outcome.output.node.node_id, node.node_id);
-  assert.equal(f.runtime.hasUnsettledWork(), false);
-});
-
-const releasePhases = ['node_operation_released', 'browser_recovery_receipt', 'operation_abandoned'];
-for (const [phase, interruption] of [...releasePhases.map(phase => [phase, 'deadline']), ['operation_abandoned', 'cancellation']]) {
-  test(`verified release settles after ${interruption} while acknowledging ${phase}`, async t => {
-    let clock = Date.now();
-    const now = () => clock;
-    const directory = await mkdtemp(join(tmpdir(), 'dock-recovery-release-'));
-    t.after(() => rm(directory, { recursive: true, force: true }));
-    const record = createExecutionJournal({ directory, metadata: { sessionId: 'test-recovery-release' } });
-    const f = fixture({ now });
-    await stopAtFinish(f);
-    await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
-    const recovery = createBrowserRecovery({ enabled: true, gate: createSerialGate(), executor: f.runtime,
-      probe: async () => ({ ok: true }), now, record });
-    const controller = new AbortController();
-    const call = async args => JSON.parse((await recovery.call('dock_browser_recovery',
-      { operation_id: 'apply', ...args }, { signal: controller.signal })).content[0].text);
-    assert.equal((await call({ action: 'start' })).phase, 'browser');
-    f.state.release = proved;
-    f.state.ack = async event => {
-      const saved = await record(event);
-      if (event.phase === phase) {
-        if (interruption === 'deadline') clock += browserRecoveryLimits.ms;
-        else controller.abort();
-      }
-      return saved;
-    };
-
-    const calls = [...f.calls];
-    const ended = await call({ action: 'finish', actions_performed: ['Returned to the graph'] });
-    assert.equal(ended.verification.status, 'continuable', ended.verification.reason);
-    assert.equal(ended.phase, 'dock');
-    assert.equal(recovery.refusesDock('dock_node_apply'), false);
-    assert.equal(f.runtime.hasUnsettledWork(), false);
-    f.runtime.assertPreparationAllowed();
-    const repeated = f.runtime.startNodeApply(f.request('apply'));
-    assert.equal(repeated.outcome.status, 'FAILED');
-    assert.equal(repeated.outcome.output.browser_recovery.receipt_id, ended.verification.receipt_id);
-    assert.deepEqual(f.calls, [...calls, 'release:finish']);
-    assert.deepEqual(f.events.map(event => event.phase).filter(phase => releasePhases.includes(phase)), releasePhases);
-  });
-}
-
-test('a changed recovery acknowledgement keeps the original node outcome and ownership', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'dock-recovery-ack-changed-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const record = createExecutionJournal({ directory, metadata: { sessionId: 'test-recovery-ack-changed' } });
-  const f = fixture();
-  const original = await stopAtFinish(f);
-  await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
-  const recovery = createBrowserRecovery({ enabled: true, gate: createSerialGate(), executor: f.runtime,
-    probe: async () => ({ ok: true }), record });
-  const call = async args => JSON.parse((await recovery.call('dock_browser_recovery',
-    { operation_id: 'apply', ...args })).content[0].text);
-  assert.equal((await call({ action: 'start' })).phase, 'browser');
-  f.state.release = proved;
-  f.state.ack = async event => {
-    if (event.phase !== 'browser_recovery_receipt') return event;
-    const saved = await record(event);
-    return { ...saved, receipt: { ...saved.receipt, status: 'completed' } };
-  };
-  const ended = await call({ action: 'finish', actions_performed: ['Reviewed https://fixture.test'] });
-  assert.equal(ended.verification.status, 'unresolved');
-  assert.match(ended.verification.reason, /acknowledgement differs/);
-  assert.equal(ended.stopped.cleanup.state, 'retained_uncertain');
-  const status = await dispatchNodeApi(f.runtime, 'dock_node_status', { operation_id: 'apply' });
-  assert.deepEqual(status.outcome, original.outcome);
-  assert.deepEqual(status.progress, original.progress);
-  assert.equal(f.runtime.hasUnsettledWork(), true);
-  assert.throws(() => f.runtime.startNodeApply(f.request('other')), /Browser recovery holds/);
-  assert.ok(f.events.some(event => event.phase === 'browser_recovery_receipt'));
-  assert.ok(!f.events.some(event => event.phase === 'operation_abandoned'));
-});
-
-test('a failed recovery receipt write keeps the original operation', async () => {
-  const f = fixture();
-  const original = await stopAtFinish(f);
-  await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
-  const recovery = createBrowserRecovery({ enabled: true, gate: createSerialGate(), executor: f.runtime,
-    probe: async () => ({ ok: true }), record: async event => event });
-  const call = async args => JSON.parse((await recovery.call('dock_browser_recovery',
-    { operation_id: 'apply', ...args })).content[0].text);
-  assert.equal((await call({ action: 'start' })).phase, 'browser');
-  f.state.release = proved;
-  f.state.ack = async event => {
-    if (event.phase === 'browser_recovery_receipt') throw Error('receipt journal write failed');
-    return event;
-  };
-  const ended = await call({ action: 'finish', actions_performed: ['Returned to the graph'] });
-  assert.equal(ended.verification.status, 'unresolved', ended.verification.reason);
-  assert.match(ended.verification.reason, /receipt journal write failed/);
-  assert.equal(ended.stopped.cleanup.state, 'retained_uncertain');
-  const status = await dispatchNodeApi(f.runtime, 'dock_node_status', { operation_id: 'apply' });
-  assert.deepEqual(status.outcome, original.outcome);
-  assert.deepEqual(status.progress, original.progress);
-  assert.equal(f.runtime.hasUnsettledWork(), true);
-  assert.throws(() => f.runtime.startNodeApply(f.request('other')), /Browser recovery holds/);
-  assert.ok(!f.events.some(event => event.phase === 'operation_abandoned'));
 });
 
 test('T3: public finish offers only an existing-output read after repeated failure with unknown execution', async () => {
@@ -1010,116 +654,8 @@ test('unconfirmed calls are never a trigger and stop keeps the original gate', a
   assert.equal(f.runtime.hasUnsettledWork(), true);
 });
 
-test('node verification stays inside the remaining attempt time and the 90s release cap', async () => {
-  let clock = 50_000;
-  const spent = fixture({ now: () => clock });
-  await stopAtFinish(spent);
-  await spent.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
-  const spentBasis = spent.runtime.browserRecoveryBasis('apply');
-  await spent.runtime.browserRecoveryHandoff('apply');
-  let released = 0;
-  spent.state.release = () => { released++; return proved(); };
-  const stopped = await spent.runtime.verifyBrowserRecovery({ operationId: 'apply', step: spentBasis.step,
-    attested: { actions_performed: ['Closed the wizard'] }, remainingMs: 0 });
-  assert.equal(stopped.status, 'unresolved');
-  assert.match(stopped.reason, /deadline/);
-  assert.equal(released, 0);
-
-  clock = 50_000;
-  const capped = fixture({ now: () => clock });
-  await stopAtFinish(capped);
-  await capped.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
-  const cappedBasis = capped.runtime.browserRecoveryBasis('apply');
-  await capped.runtime.browserRecoveryHandoff('apply');
-  capped.state.release = () => { clock += 90_001; return proved(); };
-  const over = await capped.runtime.verifyBrowserRecovery({ operationId: 'apply', step: cappedBasis.step,
-    attested: { actions_performed: ['Closed the wizard'] }, remainingMs: 600_000 });
-  assert.equal(over.status, 'unresolved');
-  assert.match(over.reason, /deadline/);
-
-  clock = 50_000;
-  const ordinary = fixture({ now: () => clock });
-  await stopAtFinish(ordinary);
-  await ordinary.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
-  const ordinaryBasis = ordinary.runtime.browserRecoveryBasis('apply');
-  await ordinary.runtime.browserRecoveryHandoff('apply');
-  ordinary.state.release = proved;
-  const verified = await ordinary.runtime.verifyBrowserRecovery({ operationId: 'apply', step: ordinaryBasis.step,
-    attested: { actions_performed: ['Closed the wizard'] }, remainingMs: 600_000 });
-  assert.equal(verified.status, 'continuable');
-  assert.deepEqual(verified.facts, ['node_released_on_quiet_graph', 'no_wizard_dialog_or_mask']);
-});
-
-test('finish stops ordinary release reads at the attempt deadline and keeps ownership', async () => {
-  let clock = 50_000;
-  let releaseDeadline, receiptState;
-  const f = fixture({ now: () => clock, recoveryReleasePending: async (_, { deadline } = {}) => {
-    releaseDeadline = deadline;
-    receiptState = (await f.state.readReceipt()).state;
-    await f.state.readReceipt(); // A second nested read must not leave the runtime after expiry.
-    return proved();
-  } });
-  f.state.receipt = { cleanup: true };
-  await stopAtFinish(f);
-  await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
-  const { step } = f.runtime.browserRecoveryBasis('apply');
-  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped, true);
-
-  const timeouts = [];
-  f.state.onReceiptRead = options => { timeouts.push(options.timeout); clock = 50_050; };
-  const result = await f.runtime.verifyBrowserRecovery({ operationId: 'apply', step, attested: {}, remainingMs: 50 });
-  assert.equal(result.status, 'unresolved');
-  assert.equal(releaseDeadline, 50_050);
-  assert.equal(receiptState, 'completed');
-  assert.deepEqual(timeouts, [50]);
-  await assert.rejects(f.runtime.inspect({ operationId: 'apply' }), /Browser recovery holds the page/);
-  await f.runtime.stopBrowserRecovery({ operationId: 'apply' });
-  assert.equal((await f.runtime.inspect({ operationId: 'apply' })).output.state, 'pending');
-  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped, true);
-  assert.deepEqual(timeouts, [50, 10_000]);
-});
-
-for (const scope of ['operation', 'child']) test('finish preserves the last receipt when a prepared release click expires before dispatch: '+scope, async () => {
-  let clock = 50_000;
-  const nativeCalls = [];
-  const f = fixture({ now: () => clock, recoveryReleasePending: async (_, { deadline } = {}) => {
-    const owner = f.state.operation;
-    const operation = scope === 'child' ? {id: 'child', action: owner.action, checkpoint: owner.checkpoint, deadline} : owner;
-    const channel = createNodeProcedure({ operation, ...(scope === 'child' ? {receiptOwner: owner} : {}),
-      now: () => clock, targetOrigin: 'http://test', targetBuild: '7.4.2',
-      record: async entry => entry, execute: f.state.executeNodeScript, wrapMutation: (code, receipt) => {
-        f.state.receiptOptions(receipt.id, receipt.action_key, receipt.signature);
-        clock = deadline;
-        return code;
-      } });
-    await channel.observe({condition: 'close button ready', ready: state => state.ui.elements.some(e => e.ref === 'ui-close')});
-    return channel.act({verb: 'click', ref: 'ui-close'});
-  } });
-  f.state.receipt = { cleanup: true };
-  await stopAtFinish(f);
-  await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
-  const { step } = f.runtime.browserRecoveryBasis('apply');
-  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped, true);
-  const receipt = f.state.operation.lastReceipt;
-  f.state.operation.cleanupConfirmed = true;
-  f.state.transport = code => {
-    nativeCalls.push(code.includes('"mode":"act"') ? 'click' : 'observe');
-    return {status: 'SUCCEEDED', output: {origin: 'http://test', loginom_build: '7.4.2', workflow_ref: workflow,
-      dom_epoch: {document: node.document_id, revision: 1}, scan: {complete: true}, wizard: {status: 'absent'},
-      ui: {masks: [], dialogs: [], truncated: {elements: false, masks: false, dialogs: false},
-        elements: [{ref: 'ui-close', allowed_actions: ['click']}]}}};
-  };
-  const result = await f.runtime.verifyBrowserRecovery({ operationId: 'apply', step, attested: {}, remainingMs: 50 });
-  assert.match(result.reason, /deadline elapsed/);
-  assert.deepEqual(nativeCalls, ['observe', 'observe']);
-  assert.equal(result.status, 'unresolved');
-  assert.equal(result.uncertain, false);
-  assert.equal(f.state.operation.lastReceipt, receipt);
-  assert.equal(f.state.operation.cleanupConfirmed, true);
-});
-
-function exportFixture({ now = Date.now } = {}) {
-  const events = [], reads = [], readOptions = [];
+function exportFixture() {
+  const events = [], reads = [];
   const graph = { complete: true, document_id: 'doc', workflow_ref: workflow, nodes: [], links: [], foreign_links: [] };
   const adapter = { observe: async () => structuredClone(graph), preflight: async () => {},
     positionMatches: (n, p) => JSON.stringify(n.position) === JSON.stringify(p),
@@ -1139,16 +675,15 @@ function exportFixture({ now = Date.now } = {}) {
     readOutput: async () => { operationRef.cleanupConfirmed = true; throw refusal(operationRef.id); },
     verifyContinuation: async () => true,
     releasePending: async () => { throw Error('not used'); },
-    recoveryReadExport: async (state, options) => { reads.push(state.node.node_id); readOptions.push(options ?? {});
+    recoveryReadExport: async state => { reads.push(state.node.node_id);
       return { artifact_id: 'file-1', destination: '/user/out.csv', bytes: 42, sha256: 'a'.repeat(64), execution_id: 'exec' }; } };
   const handler = { revision: '1', fileOutput: true, modes: ['delimited'], validate: () => {}, configure: ok };
-  const state = {};
-  const runtime = createActionRuntime({ pinned: { actions, selectors: new Map(), pins: {} }, allowCandidate: true, browserRecovery: true, now,
+  const runtime = createActionRuntime({ pinned: { actions, selectors: new Map(), pins: {} }, allowCandidate: true, browserRecovery: true,
     execute: async () => { throw Error('Unexpected public transport'); },
     nodeTargetAdapterFactory: () => adapter, nodeApplyHandlers: new Map([['exports.text', handler]]),
     nodeApplyDriverFactory: ({ operation }) => { operationRef = operation; return drivers; },
-    onRecord: async e => { events.push(e); return state.ack ? state.ack(e) : e; } });
-  return { runtime, events, reads, readOptions, state };
+    onRecord: async e => { events.push(e); return e; } });
+  return { runtime, events, reads };
 }
 
 test('T4: an unconfirmed export download is recovered by a verified re-read without a new export', async () => {
@@ -1171,84 +706,6 @@ test('T4: an unconfirmed export download is recovered by a verified re-read with
   assert.equal(settled.status, 'FAILED');
   assert.equal(settled.output.browser_recovery.file_artifacts[0].sha256, 'a'.repeat(64));
   assert.equal(settled.output.next_step.tool, 'dock_action_run');
-});
-
-test('export verification forwards the remaining attempt time and keeps the 120s read when time allows', async () => {
-  const tight = exportFixture({ now: () => 8_000_000 });
-  tight.runtime.startNodeApply({ ...request('export'), target: { kind: 'new', type: 'exports.text', label: 'Export', position: { x: 320, y: 280 } } });
-  assert.equal((await tight.runtime.waitNodeApply('export', { timeoutMs: 1000 })).outcome.status, 'FAILED');
-  const tightBasis = tight.runtime.browserRecoveryBasis('export');
-  await tight.runtime.browserRecoveryHandoff('export');
-  const tightResult = await tight.runtime.verifyBrowserRecovery({ operationId: 'export', step: tightBasis.step,
-    attested: { actions_performed: ['Closed a dialog'] }, remainingMs: 4_000 });
-  assert.equal(tightResult.status, 'completed');
-  assert.equal(tight.readOptions[0].remainingMs, 4_000);
-  assert.equal(tightResult.file_artifacts[0].sha256, 'a'.repeat(64));
-
-  const wide = exportFixture({ now: () => 8_000_000 });
-  wide.runtime.startNodeApply({ ...request('export-wide'), target: { kind: 'new', type: 'exports.text', label: 'Export', position: { x: 320, y: 280 } } });
-  assert.equal((await wide.runtime.waitNodeApply('export-wide', { timeoutMs: 1000 })).outcome.status, 'FAILED');
-  const wideBasis = wide.runtime.browserRecoveryBasis('export-wide');
-  await wide.runtime.browserRecoveryHandoff('export-wide');
-  const wideResult = await wide.runtime.verifyBrowserRecovery({ operationId: 'export-wide', step: wideBasis.step,
-    attested: { actions_performed: ['Closed a dialog'] }, remainingMs: 600_000 });
-  assert.equal(wideResult.status, 'completed');
-  assert.equal(wide.readOptions[0].remainingMs, 600_000);
-});
-
-test('a timely exact journal acknowledgement accepts the original export file', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'dock-recovery-ack-export-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const record = createExecutionJournal({ directory, metadata: { sessionId: 'test-recovery-ack-export' } });
-  const fx = exportFixture();
-  fx.runtime.startNodeApply({ ...request('export'), target: { kind: 'new', type: 'exports.text', label: 'Export', position: { x: 320, y: 280 } } });
-  assert.equal((await fx.runtime.waitNodeApply('export', { timeoutMs: 1000 })).outcome.status, 'FAILED');
-  const recovery = createBrowserRecovery({ enabled: true, gate: createSerialGate(), executor: fx.runtime,
-    probe: async () => ({ ok: true }), record });
-  const call = async args => JSON.parse((await recovery.call('dock_browser_recovery',
-    { operation_id: 'export', ...args })).content[0].text);
-  assert.equal((await call({ action: 'start' })).phase, 'browser');
-  let saved;
-  fx.state.ack = async event => {
-    if (event.phase !== 'browser_recovery_receipt') return event;
-    saved = await record(event);
-    return saved;
-  };
-  const ended = await call({ action: 'finish', actions_performed: ['Reviewed https://fixture.test'] });
-  const raw = fx.events.find(event => event.phase === 'browser_recovery_receipt');
-  assert.equal(raw.receipt.attested_by_model.actions_performed[0], 'Reviewed https://fixture.test');
-  assert.equal(saved.receipt.attested_by_model.actions_performed[0], 'Reviewed https://fixture.test/');
-  assert.equal(ended.verification.status, 'completed', ended.verification.reason);
-  assert.equal(ended.verification.file_artifacts[0].sha256, 'a'.repeat(64));
-  assert.deepEqual(fx.reads, ['new']);
-  assert.equal(fx.runtime.nodeApplyStatus('export').outcome.status, 'FAILED');
-  assert.equal(fx.runtime.nodeApplyStatus('export').outcome.output.browser_recovery.file_artifacts[0].sha256, 'a'.repeat(64));
-});
-
-test('a changed export acknowledgement keeps the original download unconfirmed', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'dock-recovery-ack-export-changed-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const record = createExecutionJournal({ directory, metadata: { sessionId: 'test-recovery-ack-export-changed' } });
-  const fx = exportFixture();
-  fx.runtime.startNodeApply({ ...request('export'), target: { kind: 'new', type: 'exports.text', label: 'Export', position: { x: 320, y: 280 } } });
-  const original = await fx.runtime.waitNodeApply('export', { timeoutMs: 1000 });
-  const recovery = createBrowserRecovery({ enabled: true, gate: createSerialGate(), executor: fx.runtime,
-    probe: async () => ({ ok: true }), record });
-  const call = async args => JSON.parse((await recovery.call('dock_browser_recovery',
-    { operation_id: 'export', ...args })).content[0].text);
-  assert.equal((await call({ action: 'start' })).phase, 'browser');
-  fx.state.ack = async event => {
-    if (event.phase !== 'browser_recovery_receipt') return event;
-    const saved = await record(event);
-    return { ...saved, receipt: { ...saved.receipt, file_artifacts: [{ ...saved.receipt.file_artifacts[0], sha256: 'b'.repeat(64) }] } };
-  };
-  const ended = await call({ action: 'finish', actions_performed: ['Reviewed https://fixture.test'] });
-  assert.equal(ended.verification.status, 'unresolved');
-  assert.match(ended.verification.reason, /acknowledgement differs/);
-  assert.equal(ended.stopped.cleanup.state, 'retained_uncertain');
-  assert.equal(fx.runtime.nodeApplyStatus('export').outcome.output.next_step.tool, original.outcome.output.next_step.tool);
-  assert.equal(fx.runtime.nodeApplyStatus('export').outcome.output.browser_recovery, undefined);
-  assert.equal(recovery.refusesDock('dock_node_apply'), true);
 });
 
 test('handoff proves callback completion independently from UI cleanup', async () => {
@@ -1355,4 +812,33 @@ test('a refusal before any release gesture stays a settled unresolved result', a
   const verified = await f.runtime.verifyBrowserRecovery({ operationId: 'apply', step: basis.step, attested: { actions_performed: ['Looked'] } });
   assert.equal(verified.status, 'unresolved');
   assert.equal(verified.uncertain, false);
+});
+
+for (const includeSecretInRequest of [true, false]) test('a recovery receipt is acknowledged with a secret ' +
+  (includeSecretInRequest ? 'in the request' : 'learned from an earlier request'), async t => {
+  const {mkdtemp,readFile,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {createExecutionJournal}=await import('../lib/execution-journal.mjs');
+  const directory=await mkdtemp(join(tmpdir(),'recovery-secret-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const record = createExecutionJournal({ directory, metadata: { sessionId: 'session' } });
+  const f = fixture({ record });
+  const secret = 'Recovery-Pass-77cd', request = f.request('apply');
+  if (includeSecretInRequest) request.parameters.connection = { secret };
+  else await record({phase:'node_apply_prepared',request:{parameters:{soap:{connection:{wsdl_auth:{secret}}}}}});
+  f.runtime.startNodeApply(request);
+  assert.equal((await f.runtime.waitNodeApply('apply', { timeoutMs: 1000 })).outcome.output.pending_phase, 'finish');
+  await f.runtime.recover('apply', { strategy: 'abandon_operation', recoveryOperationId: 'release-1' });
+  const basis = f.runtime.browserRecoveryBasis('apply');
+  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped, true);
+  f.state.release = proved;
+  const verified = await f.runtime.verifyBrowserRecovery({ operationId: 'apply', step: basis.step,
+    attested: { actions_performed: ['Clicked Cancel in the wizard showing ' + secret] } });
+  assert.equal(verified.status, 'continuable');
+  assert.equal(f.runtime.hasUnsettledWork(), false);
+  const journal = await readFile(join(directory, 'execution-events.jsonl'), 'utf8');
+  const receipt = journal.trim().split('\n').map(line=>JSON.parse(line)).find(e=>e.phase==='browser_recovery_receipt');
+  assert.deepEqual(receipt.receipt.attested_by_model.actions_performed, ['Clicked Cancel in the wizard showing [redacted]']);
+  assert.doesNotMatch(journal, /Recovery-Pass-77cd/);
 });

@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {makeWorkspaceUiCode} from '../lib/workspace-ui.mjs';
 
 const root='MF;TF-1;WizrdMCF',base=root+';ExportTextFileParamsWizard;',owner=base+'edtTimeFormat;ValueControl';
 
 async function fixture(t,{openOnInput=false,corrupt=false,plain=false,sticky=false,staleList=false}={}) {
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
  t.after(()=>browser.close());
  const page=await browser.newPage();
  await page.route('http://combo.test/**',route=>route.fulfill({contentType:'text/html',body:`<!doctype html>

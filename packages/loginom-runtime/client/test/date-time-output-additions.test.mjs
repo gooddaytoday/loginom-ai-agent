@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {planDateTimeOutputAdditions,verifyDateTimeOutputAddition} from '../lib/date-time-output-additions.mjs';
+import {planDateTimeOutputAdditions} from '../lib/date-time-output-additions.mjs';
+import {createColumns,verifyColumnAddition} from '../lib/output-column-add.mjs';
 function fixture(){
  const sources=[{record_id:'s0',name:'Old',label:'Old',type:'integer',required:false},{record_id:'s1',name:'DateB_Q_1',label:'Дата (Квартал)',type:'integer',required:true},{record_id:'s2',name:'Excluded',label:'Excluded',type:'integer',required:false}];
  const targets=[{record_id:'t0',field_id:'0',index:0,group_index:0,name:'Renamed',label:'Сохранить',type:'integer',data_kind:'Непрерывный',source:sources[0],exclusion_source:null,excluded:false,required:false,inherited:false},
@@ -13,17 +14,27 @@ function fixture(){
 test('only requested new source is planned and exclusions are already accounted for',()=>{
  const f=fixture();assert.deepEqual(planDateTimeOutputAdditions(f.before,{},f.p,f.resolve),[f.source]);
  assert.deepEqual(planDateTimeOutputAdditions(f.after,{},f.p,f.resolve),[]);
- assert.equal(verifyDateTimeOutputAddition(f.before,f.after,f.source).autosync_preserved,true);
+ assert.equal(verifyColumnAddition(f.before,f.after,f.source).autosync_preserved,true);
+ // Loginom chooses the data kind of a generated column: «Год» came out continuous (live 2026-12-23).
+ f.after.target_fields.find(t=>t.record_id==='new').data_kind='Непрерывный';
+ assert.equal(verifyColumnAddition(f.before,f.after,f.source).autosync_preserved,true);
 });
 for(const [name,change] of Object.entries({autosync:f=>f.after.autosync=true,owner:f=>f.after.node_context.node_id='other',renamed:f=>f.after.target_fields[0].name='lost',
  exclusion:f=>f.after.target_fields[2].excluded=false,link:f=>f.after.target_fields[0].source.record_id='other',source:f=>f.after.source_fields[1].name='other',
  newLink:f=>f.after.target_fields[1].source.record_id='other',newName:f=>f.after.target_fields[1].name='wrong',position:f=>f.after.target_fields[1].index=2,
  extra:f=>f.after.target_fields.push({...f.after.target_fields[1],record_id:'extra'}),removed:f=>f.after.target_fields.shift()}))test('creation rejects '+name,()=>{
- const f=fixture();change(f);assert.throws(()=>verifyDateTimeOutputAddition(f.before,f.after,f.source));
+ const f=fixture();change(f);assert.throws(()=>verifyColumnAddition(f.before,f.after,f.source));
 });
-test('unrequested missing source and name collision refuse before any creation',()=>{
+test('an unrequested generated field and a name collision refuse before any creation',async()=>{
  const f=fixture();assert.throws(()=>planDateTimeOutputAdditions(f.before,{}, {},f.resolve),/unrequested/);
- f.before.target_fields[0].name=f.source.name;assert.throws(()=>planDateTimeOutputAdditions(f.before,{},f.p,f.resolve),/collides/);
+ f.before.target_fields[0].name=f.source.name;
+ await assert.rejects(createColumns({perform:()=>assert.fail('no gesture')},{wizard:{stage:'output_mapping'},node_mapping:f.before},[f.source]),/collides/);
+});
+// Finding 114: such a field made the whole node refuse, although nobody had asked for it.
+test('a new input field without a column is left alone unless the mapping names it',()=>{
+ const f=fixture(),late={record_id:'s3',name:'Late',label:'Поздний',type:'real',required:false};f.before.source_fields.push(late);
+ assert.deepEqual(planDateTimeOutputAdditions(f.before,{},f.p,f.resolve),[f.source]);
+ assert.deepEqual(planDateTimeOutputAdditions(f.before,{},f.p,f.resolve,['Late']),[f.source,late]);
 });
 
 test('source creation selects the exact native field, preserves exclusion, and never enables autosync',async()=>{

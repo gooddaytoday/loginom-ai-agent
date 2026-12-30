@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Quiet, detached live acceptance runner. Python 3 standard library only."""
 import argparse
+from contextlib import contextmanager
 import csv
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
@@ -18,26 +19,30 @@ import signal
 import socket
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile, mkdtemp
 import time
+from uuid import uuid4
 from zipfile import ZipFile
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = REPO / 'docs/testing/loginom-ai-agent'
+ACK_DIR_ENV = 'LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR'
+MODEL_CLOSE_TIMEOUT = 60
 SCENARIOS = {
     'C1': dict(model_timeout=2700),
     '5-REST': dict(model_timeout=2700),
 }
-# Model under test. Default is the established shared-OAuth model; RUN_CHECK_AUTH
-# points to an auth.json linked (never copied) into each profile for other providers.
-MODEL = os.environ.get('RUN_CHECK_MODEL') or 'openai/gpt-6.1-sol'
-VARIANT = os.environ.get('RUN_CHECK_VARIANT', 'medium' if MODEL == 'openai/gpt-6.1-sol' else '')
-AUTH = Path(os.environ['RUN_CHECK_AUTH']).expanduser() if os.environ.get('RUN_CHECK_AUTH') else Path.home() / '.local/state/loginom-cli-oauth/shared-oauth-v1/auth.json'
 D76_STATUS = 'PASS с ограничением платформы D76'
+EVIDENCE_UNMOVED = 'EVIDENCE_UNMOVED'
+PENDING_PORT_READBACK = 'pending native port readback'
+FINAL_SAVED_PACKAGE_PORT_MATCH = 'FINAL_SAVED_PACKAGE_PORT_MATCH'
+MAX_CASE_TURNS = 8
 # Owner decisions 16.11 logreg-{partition,kfold}-csv-by-name: native warm/reopen order differs.
 CSV_COLUMNS_BY_NAME_SCENARIOS = ('logreg-partition-sequential', 'logreg-partition-column', 'logreg-validation-kfold')
 # LAB-1869: native Enrich autosync reorders RowID/Key on cold Execute.
 COLD_COLUMNS_BY_NAME_SCENARIOS = ('enrich-data-left',)
 D76_SCENARIOS = ('types300', 'date-time-formats', 'date-time-parts', 'date-time-parts-week', 'tree-to-table-typed')
+MODEL = 'deepseek/deepseek-flash'
 D87 = {
     'upload_only': dict(attachment='path', generator=['--min-bytes', '67108864'], heavy=False, upload_only=True),
     'E1': dict(attachment='path', generator=['--min-bytes', '1000000000'], heavy=False),
@@ -75,8 +80,81 @@ def write(path, value):
     temporary.replace(path)
 
 
+def saved_file_version(receipt):
+    version = receipt.get('file_version') if isinstance(receipt, dict) else None
+    if not isinstance(version, dict):
+        return None
+    mtime, size, digest = (version.get(key) for key in ('mtime', 'size', 'hash'))
+    if (isinstance(mtime, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z', mtime)
+            and type(size) is int and size > 0 and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)):
+        return dict(mtime=mtime, size=size, hash=digest)
+
+
+def case_port_expected(package, targets, expected, *, save_index=None):
+    contract = dict(package_path=package, outputs=[target['output'] for target in targets],
+                    case_port_node_ids=[target['node_id'] for target in targets])
+    if save_index is not None:
+        # Later turns may rename the output or remove unrelated graph nodes.
+        outputs = [{key: value for key, value in output.items() if key != 'output_node_label'}
+                   for output in contract['outputs']]
+        return dict(contract, outputs=outputs, nodes=[], save_index=save_index)
+    return dict(contract, **{key: expected[key] for key in ('nodes', 'n18_javascript_step') if key in expected})
+
+
+def saved_port_settings_unchanged(node_ids, saves):
+    targets = {node_id.strip('{}').lower() for node_id in node_ids}
+    if not targets or len(saves) < 2:
+        return False
+    before = None
+    for save in saves:
+        nodes = {}
+        snapshot = save.get('node_settings')
+        if not isinstance(snapshot, list):
+            return False
+        for node in snapshot:
+            if not isinstance(node, dict) or not isinstance(node.get('node_id'), str):
+                return False
+            node_id = node['node_id'].strip('{}').lower()
+            if node_id not in targets:
+                continue
+            hashes = (node.get('component_sha256'), node.get('engine_sha256'))
+            if node_id in nodes or not all(isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
+                                           for digest in hashes):
+                return False
+            nodes[node_id] = hashes
+        if nodes.keys() != targets or before is not None and nodes != before:
+            return False
+        before = nodes
+    return True
+
+
+@contextmanager
+def cold_config(folder, login):
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder, prefix='cold-config-', suffix='.json') as config:
+        json.dump(dict(loginom_url=login['url'], workflow_profile=dict(loginom_user=login['username'],
+            password=login['password'], passwordless_login=login.get('passwordless_login', False))), config)
+        config.flush()
+        yield config.name
+
+
 def daemon_pid():
-    return json.loads(subprocess.check_output(['multica', 'daemon', 'status', '--output', 'json']))['pid']
+    return json.loads(subprocess.check_output([os.environ.get('MULTICA_CLI_PATH', 'multica'), 'daemon', 'status', '--output', 'json']))['pid']
+
+
+def stop_phase(child):
+    pid = child.pid
+    if pid in (os.getsid(0), os.getpgrp()) or (os.getsid(pid), os.getpgid(pid)) != (pid, pid):
+        raise RuntimeError('Cannot terminate an unowned phase group')
+    try:
+        # The CLI owns runtime close/ACK, which may take 90 seconds.
+        os.kill(pid, signal.SIGINT)
+        if not wait_for_phase_exit(pid, 100):
+            os.killpg(pid, signal.SIGINT)
+            wait_for_phase_exit(pid, 40)
+    finally:
+        try: os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+        child.wait()
 
 
 def git(*args, cwd=REPO):
@@ -310,20 +388,36 @@ def scenario(name, case_root=None, *, cases=None):
     if cases and (name in SCENARIOS or re.fullmatch(r'[A-Za-z][A-Za-z0-9-]{0,79}', name)):
         src = Path(cases).resolve() / name
         if (src / 'task.md').is_file():
-            assert src.resolve().parent == Path(cases).resolve(), 'Case must stay in its assigned directory'
+            if src.resolve().parent != Path(cases).resolve():
+                raise ValueError('Case must stay in its assigned directory')
+            declaration = src / 'intervention.json'
+            if declaration.is_file():
+                raise ValueError(f'{declaration}: case requires an external intervention')
+
             # Optional case.json: `base` continues a sibling case in the same chat;
             # `input_files` limits attachments; `budget` is read only by bughunt-audit.py.
             extra = read(src / 'case.json') if (src / 'case.json').is_file() else {}
-            if set(extra) - {'base', 'input_files', 'budget', 'notes'}:
-                raise ValueError(f'{name}/case.json: allowed keys are base, input_files, budget, notes')
+            if not isinstance(extra, dict) or set(extra) - {'base', 'input_files', 'budget', 'notes', 'manual_edit', 'output_mode', 'cold_port_windows'}:
+                raise ValueError(f'{name}/case.json: allowed keys are base, input_files, budget, notes, cold_port_windows, manual_edit, output_mode')
+            if 'manual_edit' in extra:
+                validate_manual_edit(extra['manual_edit'], name)
+            if 'output_mode' in extra and extra['output_mode'] != 'ports':
+                raise ValueError(f'{name}/case.json: output_mode must be ports')
+            cold_port_windows = extra.get('cold_port_windows', False)
+            if type(cold_port_windows) is not bool:
+                raise ValueError(f'{name}/case.json: cold_port_windows must be a boolean')
             base = extra.get('base')
-            if base is not None and (base == name or not re.fullmatch(r'[A-Za-z][A-Za-z0-9-]{0,79}', base) or not (Path(cases).resolve() / base / 'task.md').is_file()):
+            if base == name:
+                raise ValueError(f'Case base cycle: {name} → {name}')
+            if base is not None and (not isinstance(base, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9-]{0,79}', base) or not (Path(cases).resolve() / base / 'task.md').is_file()):
                 raise ValueError(f'{name}/case.json: base must name another case in the same directory')
             files = extra.get('input_files')
             if files is not None and not (isinstance(files, list) and all(isinstance(f, str) and '/' not in f and (src / 'data' / f).is_file() for f in files)):
                 raise ValueError(f'{name}/case.json: input_files must list files in data/')
             return dict(SCENARIOS.get(name, {}), source=src, prompt=src / 'task.md', data=src / 'data', base=base, external=True,
-                        attach_all=True, **({'input_files': files} if files is not None else {}))
+                        attach_all=True, manual_edit=extra.get('manual_edit'), output_mode=extra.get('output_mode'),
+                        cold_port_windows=cold_port_windows,
+                        **({'input_files': files} if files is not None else {}))
     if case_root is not None:
         if name not in SCENARIOS and not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,31}', name):
             raise ValueError('Invalid external case name')
@@ -1130,6 +1224,7 @@ def scenario(name, case_root=None, *, cases=None):
     # These business requests prescribe CSV display labels; native names remain
     # independent (in particular s8 binds its export by export_destination).
     return dict(source=src, prompt=prompt, data=data, base=base,
+                expected_name='expected-demo.json' if name in ['s1', 's3', 's5'] else None,
                 csv_header='labels' if name in ['s8', 'q6', 'p24'] else 'names')
 
 
@@ -1341,11 +1436,12 @@ def check_read_turns(profile, folder, kind):
     return execution
 
 
-def model_replies(events):
+def model_replies(events, session):
     replies = []
     for n, event in events:
         state = event.get('part', {}).get('state', {})
-        if event.get('type') != 'tool_use' or state.get('status') != 'completed': continue
+        if event.get('sessionID') not in (None, session) or event.get('type') != 'tool_use' or state.get('status') != 'completed':
+            continue
         try: reply = json.JSONDecoder().raw_decode(state.get('output', ''))[0]
         except (ValueError, TypeError): continue
         if isinstance(reply, dict): replies.append((n, reply))
@@ -1459,6 +1555,26 @@ def rest_query_expected(case, package, initial=False):
     return expected
 
 
+def scenario_steps(name, case_root=None, *, cases=None):
+    """Resolve private cases root-first, retaining the built-in Path-based pairs."""
+    def resolve(step, spec, trail):
+        if step in trail:
+            raise ValueError('Case base cycle: ' + ' → '.join((*trail, step)))
+        if len(trail) >= MAX_CASE_TURNS:
+            raise ValueError(f'Case chain exceeds {MAX_CASE_TURNS} turns: {name}')
+        base = spec.get('base')
+        if base is None:
+            return [(step, spec)]
+        if isinstance(base, Path):
+            return [(base, dict(source=base, prompt=base / 'task.md', data=base / 'data')), (step, spec)]
+        return [*resolve(base, scenario(base, case_root, cases=cases), (*trail, step)), (step, spec)]
+
+    steps = resolve(name, scenario(name, case_root, cases=cases), ())
+    if steps[-1][1].get('manual_edit'):
+        raise ValueError(f'{name}/case.json: manual_edit requires a following turn')
+    return steps
+
+
 def expected_for(case, package, cold=False):
     src = case['source']
     if case.get('rest_query_initial'):
@@ -1548,9 +1664,17 @@ def expected_for(case, package, cold=False):
         expected = read(src / ('expected-demo.json' if (src / 'expected-demo.json').exists() else 'expected.json'))
     else:
         expected = json.loads(subprocess.check_output([sys.executable, '-B', str(src / 'oracle.py'), package]))
+    if case.get('attach_all') and 'graph' in expected:
+        validate_graph_contract(expected['graph'])
+        expected.setdefault('nodes', [])
+        if 'columns' not in expected:
+            expected.setdefault('outputs', [])
+    if case.get('output_mode') == 'ports' and 'graph' not in expected:
+        raise ValueError('CASE_PORT_GRAPH_REQUIRED')
     if 'outputs' not in expected:
         expected = dict(package_path=expected['package_path'], nodes=expected['nodes'],
-                        outputs=[{k: v for k, v in expected.items() if k not in ['package_path', 'nodes']}])
+                        outputs=[{k: v for k, v in expected.items() if k not in ['package_path', 'nodes', 'graph']}],
+                        **({'graph': expected['graph']} if 'graph' in expected else {}))
     if case.get('colunion_output_indices') is not None:
         expected['outputs'] = [expected['outputs'][i] for i in case['colunion_output_indices']]
     if case.get('logreg_kfold'):
@@ -1609,7 +1733,8 @@ def save_confirmed(case, receipt, package):
         return False
     output = receipt.get('output', {})
     if output.get('save_completed') is True:
-        return True
+        package_ref = output.get('package_ref')
+        return package_ref is None or (isinstance(package_ref, dict) and package_ref.get('path') == package)
     # The verified save_as v2 receipt has no save_completed field (LAB-1298).
     # Require the complete reopened path identity in every scenario.
     return (receipt.get('action_key') == 'package.save_as'
@@ -1624,11 +1749,13 @@ def arguments(argv=None):
     start = commands.add_parser('start')
     start.add_argument('--head', required=True)
     start.add_argument('--scenarios', required=True)
-    start.add_argument('--pair', type=Path, required=True)
+    start.add_argument('--pair', type=Path, default=os.environ.get('LOGINOM_PAIR') or None,
+                       help='Directory with worker.json and reviewer.json (defaults to LOGINOM_PAIR)')
     start.add_argument('--build', type=Path)
     start.add_argument('--prepare-only', action='store_true', help='Prepare/verify the build without starting Loginom or the model')
     start.add_argument('--cases', type=Path, help='Private external task/expected/oracle/data case directory')
     start.add_argument('--cold', action='store_true')
+    start.add_argument('--live-chain', action='store_true', help='Keep a CLI and browser open across --cases turns')
     start.add_argument('--viewport', choices=['1024x633', '1366x633', '1280x665', '1280x800', '1920x945'], default='1280x800')
     start.add_argument('--case-root', type=Path, help='Private external task.md/expected.json/case.json fixtures; oracle is never sent')
     start.add_argument('--host-load-max', type=float, default=10)
@@ -1640,6 +1767,8 @@ def arguments(argv=None):
     worker = commands.add_parser('_worker', help=argparse.SUPPRESS)
     worker.add_argument('directory', type=Path)
     args = parser.parse_args(argv)
+    if args.command == 'start' and args.pair is None:
+        start.error('--pair or LOGINOM_PAIR is required')
     for key in ['host_load_max', 'spacing', 'timeout']:
         value = getattr(args, key, 0)
         if not math.isfinite(value) or value < 0:
@@ -1659,6 +1788,8 @@ def summary(report):
         load = r.get('start_load', [])
         outcome = ('подготовка' if r.get('status') == 'NOT_RUN' and r.get('reason') == 'PREPARE_ONLY' else
                    'не запущен (бюджет пакета)' if r.get('status') == 'NOT_RUN' else r.get('status', 'RUNNING'))
+        if r.get('failure_category'):
+            outcome += f" ({r['failure_category']})"
         rows.append('| ' + ' | '.join([r['scenario'], outcome,
                     *[r.get(k, '—') for k in ['csv', 'save', 'cold', 'cleanup', 'port-read', 'read-path']],
                     '/'.join(f'{v:.2f}' for v in load[:2]) or '—']) + ' |')
@@ -1672,6 +1803,21 @@ def summary(report):
             rows.append(f"\nFAIL {r['scenario']}: {r.get('failure_class')}; {r.get('detail')}; "
                         f"журнал: {r.get('location')}; load при отказе: {r.get('failure_load')}; "
                         f"профиль: {r.get('profile')}")
+        if r.get('status') == EVIDENCE_UNMOVED:
+            rows.append(f"\n{EVIDENCE_UNMOVED} {r['scenario']}: {r['live_evidence_error']}; журнал: {r['live_evidence']}")
+        for turn in r.get('turns', ()):
+            if turn.get('readback_reason') == FINAL_SAVED_PACKAGE_PORT_MATCH:
+                rows.append(f"\n{turn['case']}: {FINAL_SAVED_PACKAGE_PORT_MATCH}")
+    failed_edits = [(r['scenario'], turn['case'], edit)
+                    for r in report['runs'] for turn in r.get('turns', [])
+                    if (edit := turn.get('manual_edit')) and edit.get('failure_category')]
+    if failed_edits:
+        rows += ['\n### Сбои ручных правок', '', '| Сценарий | После хода | Правка | Итог | Класс | Код | Журнал |',
+                 '|---|---|---|---|---|---|---|']
+        for scenario, case, edit in failed_edits:
+            values = [scenario, case, *[edit[key] for key in ('kind', 'status', 'failure_category', 'failure_class')],
+                      edit.get('journal', edit['location'])]
+            rows.append('| ' + ' | '.join(values) + ' |')
     timings = report.get('phase_timings', [])
     if timings:
         rows += ['\n| сценарий | фаза | queue, с | выполнение, с |', '|---|---|---|---|']
@@ -1969,6 +2115,242 @@ def records(path):
         except ValueError: continue
 
 
+def model_finish_times(path, session=None, *, two_turn=False):
+    """Poll new complete JSON lines for the CLI's final turn boundary."""
+    offset = 0
+    scale = 1 if two_turn else 1000
+    while True:
+        finished = None
+        if path.is_file():
+            with path.open('rb') as log:
+                log.seek(offset)
+                for line in log:
+                    if not line.endswith(b'\n'):
+                        break
+                    offset += len(line)
+                    try: event = json.loads(line)
+                    except ValueError: continue
+                    if not isinstance(event, dict):
+                        continue
+                    timestamp = None
+                    if two_turn:
+                        if event.get('event') == 'completed' and event.get('turn') == 2:
+                            timestamp = event.get('at')
+                    else:
+                        session = session or event.get('sessionID')
+                        status = event.get('status')
+                        if (session and event.get('sessionID') == session and event.get('type') == 'session.status'
+                                and isinstance(status, dict) and status.get('type') == 'idle'):
+                            timestamp = event.get('timestamp')
+                    if type(timestamp) in (int, float):
+                        finished = timestamp / scale
+                        break
+        yield finished
+
+
+def node_journal_refused(path):
+    with path.open(encoding='utf-8', errors='replace') as lines:
+        for line in lines:
+            if 'node_phase_refused' not in line and ('"completed"' not in line or '"node.' not in line):
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get('phase') == 'node_phase_refused' or (
+                    event.get('phase') == 'completed' and (event.get('action_key') or '').startswith('node.')
+                    and (event.get('outcome') or {}).get('status') in ('FAILED', 'NOT_APPLIED', 'AMBIGUOUS')):
+                return True
+    return False
+
+
+def validate_manual_edit(edit, case):
+    fields = {
+        'create': {'type'}, 'rename': {'node', 'label'}, 'move': {'node', 'position'},
+        'remove_link': {'source', 'target', 'output', 'input'},
+        'connect': {'source', 'target', 'output', 'input'},
+        'filter_threshold': {'node', 'field', 'value'}, 'delete_node': {'node'},
+    }
+
+    def need(condition, message):
+        if not condition:
+            raise ValueError(f'{case}/case.json: manual_edit {message}')
+
+    def text(value):
+        return isinstance(value, str) and 0 < len(value) <= 200 and value == value.strip() and value.isprintable()
+
+    def selector(value):
+        return (isinstance(value, dict) and bool(value) and not set(value) - {'label', 'type'}
+                and all(text(item) for item in value.values()))
+
+    need(isinstance(edit, dict) and isinstance(edit.get('kind'), str) and edit['kind'] in fields, 'has an invalid kind')
+    kind = edit['kind']
+    required = fields[kind] | {'kind'}
+    optional = {'position'} if kind == 'create' else set()
+    need(required <= edit.keys() <= required | optional, f'has invalid fields for {kind}')
+    for key in edit.keys() & {'type', 'label', 'field'}:
+        need(text(edit[key]), f'{key} must be nonempty printable text')
+    for key in edit.keys() & {'node', 'source', 'target'}:
+        need(selector(edit[key]), f'{key} must have an exact label, a type, or both')
+    for key in edit.keys() & {'input', 'output'}:
+        need(type(edit[key]) is int and 0 <= edit[key] <= 99, f'{key} must be a zero-based port')
+    if 'position' in edit:
+        position = edit['position']
+        need(isinstance(position, dict) and position.keys() == {'x', 'y'}
+             and all(type(a) is int and 64 <= a <= 10000 for a in position.values()),
+             'position must have integer x and y between 64 and 10000')
+    if 'value' in edit:
+        value = edit['value']
+        need(type(value) in (int, float) and abs(value) <= (2**53 - 1) and math.isfinite(value),
+             'value must be a finite numeric threshold')
+
+
+def validate_graph_contract(graph):
+    def nonempty(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    if (not isinstance(graph, dict) or set(graph) - {'nodes', 'links', 'exact', 'retain'}
+            or not isinstance(graph.get('nodes'), list) or not graph['nodes']
+            or not isinstance(graph.get('links', []), list)
+            or type(graph.get('exact', False)) is not bool):
+        raise ValueError('CASE_GRAPH_INVALID: expected nodes and optional links')
+    ids = set()
+    for node in graph['nodes']:
+        if (not isinstance(node, dict) or set(node) - {'id', 'type', 'label', 'label_contains'}
+                or not all(nonempty(node.get(k)) for k in ('id', 'type')) or node['id'] in ids
+                or ('label' in node and 'label_contains' in node)
+                or any(not nonempty(node[k]) for k in ('label', 'label_contains') if k in node)):
+            raise ValueError(f'CASE_GRAPH_INVALID_NODE: {node!r}')
+        ids.add(node['id'])
+    retain = graph.get('retain', [])
+    if not isinstance(retain, list) or any(not nonempty(item) or item not in ids for item in retain) or len(set(retain)) != len(retain):
+        raise ValueError('CASE_GRAPH_INVALID_RETAIN')
+    links_seen = set()
+    for link in graph.get('links', []):
+        if (not isinstance(link, dict) or set(link) - {'source', 'target', 'output', 'input'}
+                or not all(nonempty(link.get(k)) and link[k] in ids for k in ('source', 'target'))
+                or any(type(link[k]) is not int or link[k] < 0 for k in ('output', 'input') if k in link)
+                or graph.get('exact') and not {'output', 'input'} <= link.keys()):
+            raise ValueError(f'CASE_GRAPH_INVALID_LINK: {link!r}')
+        key = (link['source'], link.get('output'), link['target'], link.get('input'))
+        if graph.get('exact') and key in links_seen:
+            raise ValueError(f'CASE_GRAPH_INVALID_LINK: duplicate {link!r}')
+        links_seen.add(key)
+
+
+def native_case_graph(graph, location):
+    return dict(location=location,
+                nodes={n['ref']['node_id']: dict(type=n['type'], label=n.get('label') or '', **({'position': n['position']} if 'position' in n else {}))
+                       for n in graph['nodes']},
+                links=[*graph['links'], *graph.get('variable_links', []), *graph.get('foreign_links', [])])
+
+
+def observed_case_graph(profile, since):
+    """Read the latest complete graph already observed during this turn."""
+    observations = []
+    for path in sorted(profile.rglob('execution-events.jsonl')):
+        for line, event in records(path):
+            observed_at = event.get('recorded_at', '')
+            if event.get('phase') == 'node_target_checkpoint':
+                state = event['target_state']
+                graph = state.get('final_graph') or state.get('last_graph') or {}
+                if graph.get('complete') is True:
+                    observations.append((observed_at, path, line, True, graph))
+            elif observed_at >= since and event.get('phase') in {'observation_completed', 'node_observation_completed'}:
+                outcome = event.get('outcome', {})
+                graph = outcome.get('output', {})
+                if (outcome.get('status') == 'SUCCEEDED' and graph.get('scan', {}).get('complete') is True
+                        and graph.get('graph_identity', {}).get('status') == 'observed'
+                        and not graph.get('observation_filter') and isinstance(graph.get('nodes'), list)
+                        and len(graph['nodes']) < 200 and isinstance(graph.get('links'), list)):
+                    observations.append((observed_at, path, line, False, graph))
+    known_nodes = {}
+    evidence = None
+    for observed_at, path, line, native, graph in sorted(observations):
+        if native:
+            projected = native_case_graph(graph, f'{path.relative_to(profile)}:{line}')
+            nodes, links = projected['nodes'], projected['links']
+            known_nodes.update(nodes)
+        else:
+            captions = {n['node_label']: n['label_text'] for element in graph.get('ui', {}).get('elements', [])
+                        if (n := element.get('graph_node') or {}).get('part') == 'label' and n.get('label_text')}
+            labels = {}
+            nodes = {}
+            variable_ports = {}
+            for node in graph['nodes']:
+                if node_id := node.get('node_id'):
+                    key = node['node_ref']['node_label']
+                    labels[key] = node_id
+                    known = known_nodes.get(node_id, {})
+                    native_label = known.get('label', '')
+                    caption = captions.get(key)
+                    # SVG text can omit a space at a line break. Preserve the
+                    # native caption when the control key and visible text agree.
+                    if (native_label and re.sub(r'\s', '_', native_label) == key
+                            and (not caption or re.sub(r'\s', '', caption) == re.sub(r'\s', '', native_label))):
+                        caption = native_label
+                    nodes[node_id] = dict(type=node.get('type') or known.get('type'), label=caption or key)
+                    for direction in ('input', 'output'):
+                        for port in node.get('variable_' + direction + 's', []):
+                            variable_ports[node_id, direction, port['native_index']] = port['port']
+            links = []
+            prefix = graph['graph_identity']['native_prefix']
+            for raw in graph['links']:
+                match = re.fullmatch(r'([^|]+)\|Output_([^|]+?)-(\d+)\|([^|]+)\|Input_([^|]+?)-(\d+)',
+                                     raw.removeprefix(prefix))
+                if match and (source := labels.get(match[1])) and (target := labels.get(match[4])):
+                    output, input_port = int(match[3]), int(match[6])
+                    if match[2] == 'Var':
+                        output = variable_ports.get((source, 'output', output))
+                    if match[5] == 'Var':
+                        input_port = variable_ports.get((target, 'input', input_port))
+                    links.append(dict(source=source, output=output, target=target, input=input_port))
+                else:
+                    links.append(raw)
+        if observed_at >= since:
+            evidence = dict(location=f'{path.relative_to(profile)}:{line}', nodes=nodes, links=links)
+    if evidence is None:
+        raise AssertionError('CASE_GRAPH_EVIDENCE_MISSING: no complete graph observation during this turn')
+    return evidence
+
+
+def check_case_graph(expected, observed, baseline=None, *, defer_position=False):
+    def match(want, have):
+        return (have['type'] == want['type']
+                and ('label' not in want or want['label'] == have['label'])
+                and ('label_contains' not in want or want['label_contains'] in have['label']))
+
+    bindings = {}
+    location = observed['location']
+    for want in expected['nodes']:
+        candidates = [node_id for node_id, node in observed['nodes'].items() if match(want, node)]
+        assert candidates, f'CASE_GRAPH_NODE_MISSING: {want!r} at {location}'
+        assert len(candidates) == 1 and candidates[0] not in bindings.values(), f'CASE_GRAPH_NODE_AMBIGUOUS: {want!r} at {location}'
+        node_id = candidates[0]
+        bindings[want['id']] = node_id
+        if want['id'] in expected.get('retain', []):
+            assert baseline is not None, 'CASE_GRAPH_BASELINE_MISSING'
+            prior = [key for key, node in baseline['nodes'].items() if match(want, node)]
+            assert prior == [node_id], f'CASE_GRAPH_NODE_REPLACED: {want!r} at {location}'
+            old, new = baseline['nodes'][node_id], observed['nodes'][node_id]
+            moved = baseline.get('moved_node_id') == node_id
+            if 'position' in new and 'position' in old or moved and not defer_position:
+                assert old.get('position') == new.get('position'), f'CASE_GRAPH_POSITION_CHANGED: {want!r} at {location}'
+    for link in expected.get('links', []):
+        want = dict(link, source=bindings[link['source']], target=bindings[link['target']])
+        assert any(isinstance(have, dict) and all(have.get(k) == value for k, value in want.items())
+                   for have in observed['links']), f'CASE_GRAPH_LINK_MISSING: {link!r} at {location}'
+    if expected.get('exact'):
+        assert len(bindings) == len(observed['nodes']), f'CASE_GRAPH_UNEXPECTED_NODE: at {location}'
+        assert len(expected.get('links', [])) == len(observed['links']), f'CASE_GRAPH_UNEXPECTED_LINK: at {location}'
+    return bindings
+
+
+def graph_only(spec, expected):
+    return (spec.get('attach_all') and 'graph' in expected and not expected.get('outputs')
+            and not any(expected.get(key) is not None for key in ('refusal', 'execution_error', 'rejection')))
+
+
 def fs_effect_execution_evidence(journals):
     """Count native completed JS processes, including downstream activation.
 
@@ -2099,15 +2481,18 @@ def check_lgd_export_case(replies, case, destination, initial_destination):
     final = [(n, o, r) for n, o, r in successful if r.get('destination') == destination and files(o, destination)]
     assert final, 'LGD_FINAL_EXPORT_MISSING'
     if case == 'overwrite':
-        rejected = [n for n, o in replies if o.get('status') == 'FAILED' and o.get('cleanup_complete') is True
-                    and 'LGD destination exists; reject policy preserved it' in o.get('error', {}).get('message', '')]
+        rejected = [(n, o) for n, o in replies if o.get('status') == 'FAILED' and o.get('cleanup_complete') is True
+                    and 'LGD destination exists; reject policy preserved it' in (o.get('error') or {}).get('message', '')]
         assert rejected, 'LGD_DEFAULT_REJECT_MISSING'
         first = [(n, o, r) for n, o, r in final if r.get('destination_check', {}).get('existed') is False]
         replaced = [(n, o, r) for n, o, r in final if r.get('destination_check', {}).get('existed') is True
                     and r['destination_check'].get('decision') == 'replace' and r['destination_check'].get('overwrite') == 'replace']
-        assert any(a < reject < b and ra.get('node') == rb.get('node')
-                   and files(oa, destination)[0]['sha256'] != files(ob, destination)[0]['sha256']
-                   for a, oa, ra in first for b, ob, rb in replaced for reject in rejected), 'LGD_REPLACE_CHAIN_MISSING'
+        confirmed = [refusal for reject, refusal in rejected
+                     if any(a < reject < b and ra.get('node') and ra['node'] == rb.get('node') == refusal.get('node')
+                            and files(oa, destination)[0]['sha256'] != files(ob, destination)[0]['sha256']
+                            for a, oa, ra in first for b, ob, rb in replaced)]
+        assert confirmed, 'LGD_REPLACE_CHAIN_MISSING'
+        return {op: refusal['node'] for refusal in confirmed if isinstance(op := refusal.get('operation_id'), str) and op}
     elif case == 'variable':
         first = [(n, o, r) for n, o, r in successful if r.get('destination') == initial_destination and files(o, initial_destination)]
         binding = {'destination': {'variable': 'LgdPath'}}
@@ -2116,6 +2501,7 @@ def check_lgd_export_case(replies, case, destination, initial_destination):
                    for a, _, ra in first for b, _, rb in final), 'LGD_VARIABLE_REEVALUATION_MISSING'
     else:
         raise AssertionError('LGD_EXPORT_CASE_UNKNOWN')
+    return {}
 
 
 def check_lgd_checksum_switch(replies, filename):
@@ -2199,9 +2585,150 @@ def check_tree(port, expected):
             assert actual.get('is_null') is (kind == 'null') and (kind != 'null' or actual.get('precision') == 'exact_null'), 'TREE_NULL'
 
 
-def downloaded_csv(profile, destination):
-    files = [p for p in profile.rglob(Path(destination).name) if 'artifacts/input/' not in str(p)]
-    assert len(files) == 1, 'DOWNLOAD_MISSING_OR_AMBIGUOUS'
+def receipt_start_mtime(profile):
+    runtime = profile / 'loginom/runtime'
+    # File creation and receipts must use the same filesystem's clock, even
+    # when the shared CLI profile and the run's ACK directory are on separate mounts.
+    for directory in (runtime / 'generations', runtime, profile):
+        if directory.is_dir():
+            break
+    with NamedTemporaryFile(dir=directory, prefix='.receipt-start-') as marker:
+        return os.fstat(marker.fileno()).st_mtime_ns
+
+
+def current_runtime_paths(profile, name, session, started_ns):
+    generations = profile / 'loginom/runtime/generations'
+    if generations.is_dir():
+        # Loginom Host stores the SHA-256 of the chat ID in managed paths.
+        chat = hashlib.sha256(session.encode()).hexdigest()
+        paths = (*generations.glob(f'*/chats/{chat}/attempts/*/{name}'),
+                 *generations.glob(f'*/chats/{chat}/{name}'))
+    else:
+        paths = profile.rglob(name)
+    return [path for path in paths if path.stat().st_mtime_ns >= started_ns]
+
+
+def check_export_conflicts(profile, session, started_ns, model_started_at, expected_operations, *, lgd_destination=None):
+    journals = current_runtime_paths(profile, 'execution-events.jsonl', session, started_ns)
+    # A live chain can append to a journal that also holds earlier turns.
+    conflicts = set()
+    for journal in journals:
+        requests, native_destinations = {}, {}
+        for _, event in records(journal):
+            if event.get('recorded_at', '') < model_started_at:
+                continue
+            operation, phase = event.get('operation_id'), event.get('phase')
+            if operation in expected_operations:
+                if phase == 'node_apply_prepared':
+                    requests[operation] = event['request']
+                elif phase == 'lgd_export_native_read':
+                    configuration = event['configuration']
+                    # The first native read can precede a change to the path.
+                    native_destinations[operation] = (
+                        configuration['values']['destination']['value'] if configuration.get('verified') is True else None)
+            receipt = event.get('receipt') or {}
+            if phase != 'node_phase_refused' or receipt.get('verification') != 'text_export_conflict_rejected':
+                continue
+            conflicts.add(operation)
+            if lgd_destination is not None and operation in expected_operations:
+                request = requests.get(operation, {})
+                target = request.get('target', {})
+                settings = request.get('parameters', {}).get('lgd_export', {})
+                assert (target.get('kind') == 'existing' and target.get('type') == 'exports.lgd'
+                        and target.get('ref') == receipt.get('before_node') == expected_operations[operation]
+                        and settings.get('destination', lgd_destination) == lgd_destination
+                        and native_destinations.get(operation) == lgd_destination), 'TEXT_EXPORT_CONFLICT_REJECTED'
+    assert len(conflicts) <= 1 and conflicts.issubset(expected_operations), 'TEXT_EXPORT_CONFLICT_REJECTED'
+    assert lgd_destination is None or conflicts, 'LGD_REJECT_PROOF_MISSING'
+
+
+def close_record(path):
+    try:
+        value = read(path)
+    except InterruptedError:
+        raise
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def invocation_close_acks(directory):
+    attempts = {path.stem.removeprefix('runtime-attempt-') for path in directory.glob('runtime-attempt-*.expected')}
+    acks = [close_record(path) for path in directory.glob('runtime-close-*.json')]
+    if len(acks) != len(attempts) or not all(
+            type(ack.get('closed_ack')) is bool and isinstance(ack.get('attempt_id'), str) for ack in acks):
+        return []
+    return acks if {ack['attempt_id'] for ack in acks} == attempts else []
+
+
+def acknowledged_cleanups(paths, acks):
+    sessions = {ack['session_id'] for ack in acks if isinstance(ack.get('session_id'), str) and ack['session_id']}
+    if not sessions:
+        return []
+    return [receipt for receipt in map(close_record, paths)
+            if isinstance(receipt.get('session_id'), str) and receipt['session_id'] in sessions]
+
+
+def cleanup_confirmed(receipts, package):
+    return bool(receipts) and all(receipt.get('status') == 'SUCCEEDED'
+        and receipt.get('package_closed') is True and receipt.get('logged_out') is True
+        and receipt.get('package_path') == package
+        and not receipt.get('unsaved_changes_discarded') for receipt in receipts)
+
+
+class PackageCloseUnconfirmed(AssertionError):
+    pass
+
+
+class CasePortReadbackMismatch(AssertionError):
+    pass
+
+
+def require_cli_close(cleanups, acks, package):
+    if not acks:
+        raise PackageCloseUnconfirmed('RUNTIME_CLOSE_ACK_MISSING')
+    if not cleanup_confirmed(cleanups, package):
+        raise PackageCloseUnconfirmed('MANUAL_EDIT_CLI_PACKAGE_CLOSE_UNCONFIRMED')
+    if len(acks) < len(cleanups) or not all(a.get('closed_ack') is True for a in acks):
+        raise PackageCloseUnconfirmed('MANUAL_EDIT_CLI_CLOSE_ACK_MISSING')
+
+
+def check_case_excel_artifact(replies, profile, folder, artifact, output, started_ns):
+    destination = artifact['destination']
+    assert any(reply.get('status') == 'SUCCEEDED'
+               and any(file.get('destination') == destination and file.get('bytes', 0) > 0
+                       for file in reply.get('output', {}).get('file_artifacts', []))
+               for _, reply in replies), 'CASE_EXCEL_ARTIFACT_MISSING'
+    actual = folder / Path(destination).name
+    shutil.copyfile(downloaded_csv(profile, destination, started_ns), actual)
+    oracle = runpy.run_path(str(REPO / 'docs/node-development/nodes/exports-excel/acceptance/oracle.py'))
+    columns = output['columns']
+    default_order = 'exact' if artifact['header'] == 'none' else output.get('column_order', 'any')
+    oracle['verify'](actual, dict(artifact, filename=actual.name, output_port=None, ordered=output['ordered'],
+        column_order=artifact.get('column_order', default_order),
+        columns=columns, rows=[[row[col['name']] for col in columns] for row in output['rows']], row_count=len(output['rows'])))
+
+
+def downloaded_csv(profile, destination, started_ns, replies=()):
+    name = Path(destination).name
+    files = [p for p in profile.rglob(name) if p.is_file() and p.stat().st_mtime_ns >= started_ns
+             and 'artifacts/input/' not in p.relative_to(profile).as_posix()]
+    if files or not replies:
+        assert len(files) == 1, 'DOWNLOAD_MISSING_OR_AMBIGUOUS'
+        return files[0]
+
+    # A native export can keep its original name in the retained output slot
+    # even when the separately delivered copy has a different name.
+    receipts = {(f.get('artifact_id'), f.get('bytes'), f.get('sha256'))
+                for _, reply in replies if reply.get('status') == 'SUCCEEDED' and reply.get('cleanup_complete') is True
+                for f in reply.get('output', {}).get('file_artifacts', []) if f.get('destination') == destination}
+    assert len(receipts) == 1, 'DOWNLOAD_MISSING_OR_AMBIGUOUS'
+    artifact_id, size, digest = receipts.pop()
+    assert isinstance(artifact_id, str) and re.fullmatch(r'[\w-]+', artifact_id), 'DOWNLOAD_MISSING_OR_AMBIGUOUS'
+    files = [p / name for p in profile.glob(f'**/artifacts/input/output-{artifact_id}')
+             if (p / name).is_file() and (p / name).stat().st_mtime_ns >= started_ns]
+    assert len(files) == 1 and files[0].resolve().is_relative_to(profile.resolve()), 'DOWNLOAD_MISSING_OR_AMBIGUOUS'
+    assert files[0].stat().st_size == size and hashlib.sha256(files[0].read_bytes()).hexdigest() == digest, 'DOWNLOAD_RECEIPT_MISMATCH'
     return files[0]
 
 
@@ -2216,14 +2743,16 @@ def wait_for_phase_exit(pid, timeout):
 
 
 class Runner:
-    def __init__(self, directory):
+    def __init__(self, directory, *, auth_source=None):
         self.out = directory
         self.report = read(directory / 'results.json')
         self.options = read(directory / 'request.json')
         self.deadline = self.report['started'] + 85 * 60
         self.last_model_start = 0
         self.current = None
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(('MULTICA_', 'CODEX_'))}
+        self.closing_live = self.cancel_requested = False
+        self.auth_source = auth_source
+        self.env = {k: v for k, v in os.environ.items() if k != 'RUN_CHECK_AUTH' and not k.startswith(('MULTICA_', 'CODEX_'))}
         self.env['LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT'] = self.options.get('viewport', '1280x800')
         proxy = self.env.get('HTTP_PROXY') or self.env.get('http_proxy') or 'http://127.0.0.1:2080'
         https_proxy = self.env.get('HTTPS_PROXY') or self.env.get('https_proxy') or proxy
@@ -2253,6 +2782,7 @@ class Runner:
                 if role:
                     match = re.search(r'^VmRSS:\s+(\d+) kB$', (proc / 'status').read_text(), re.M)
                     if match: totals[role] += int(match[1]) * 1024
+            except InterruptedError: raise  # SIGTERM must reach the live-chain handler.
             except (OSError, ValueError): pass  # A child may exit between /proc reads.
         return totals
 
@@ -2260,19 +2790,33 @@ class Runner:
         write(self.out / 'results.json', self.report)
         (self.out / 'summary.md').write_text(summary(self.report))
 
-    def failure(self, result, error, folder):
-        result.update(status='UNKNOWN' if isinstance(error, TimeoutError) else 'FAIL', failure_class=str(error).split(':')[0] or type(error).__name__, detail=str(error), failure_load=list(os.getloadavg()), failed_phase=self.report['phase'], failed_at=time.time())
+    def failure(self, result, error, folder, *, manual_edit=None):
+        detail = str(error)
+        phase = 'manual-edit' if manual_edit is not None else self.report['phase']
+        result.update(status='UNKNOWN' if isinstance(error, TimeoutError) else 'FAIL',
+                      failure_class=detail.split(':')[0] or type(error).__name__, detail=detail,
+                      failure_load=list(os.getloadavg()), failed_phase=phase, failed_at=time.time())
+        if isinstance(error, PackageCloseUnconfirmed):
+            result['failure_category'] = 'product'
+        elif manual_edit is not None:
+            result['failure_category'] = 'runner/setup'
         journal = folder / (result['scenario'] + '-checks.jsonl')
         result['location'] = str(journal) + ':1'
+        if manual_edit is not None:
+            manual_edit.update({key: result[key] for key in ('status', 'failure_category', 'failure_class', 'detail', 'location')})
+            if not Path(manual_edit['journal']).is_file():
+                manual_edit.pop('journal')
         journal.write_text(json.dumps(result, ensure_ascii=False) + '\n')
 
-    def phase(self, name, command, folder, timeout=1800, stdin=None, env=None, cwd=None):
+    @contextmanager
+    def timed_phase(self, name, folder, spacing=True):
         timing = dict(name=name, scenario=self.current['scenario'] if self.current else None,
-                      queued=time.time(), started=None)
+                      case_folder=str(folder), queued=time.time(), started=None)
         self.report.setdefault('phase_timings', []).append(timing)
         self.report['phase'] = 'gate:' + name
         self.report['phase_folder'] = str(folder)
         self.save()
+        child = None
         try:
             model_phase = name in ('model', 'model-missing', 'model-sidecar', 'model-new-month')
             spacing = self.options['spacing'] if model_phase else 0
@@ -2281,46 +2825,73 @@ class Runner:
                 if load_ready(os.getloadavg(), self.options['host_load_max']) and time.time() - self.last_model_start >= spacing: break
                 time.sleep(1)
             timing['started'] = time.time()
+            timing['load1'] = os.getloadavg()[0]
             if model_phase: self.last_model_start = timing['started']
             self.report['phase'] = name
             if self.current is not None:
                 self.current.setdefault('started', timing['started'])
                 self.current.setdefault('start_load', list(os.getloadavg()))
             self.save()
-            with (folder / (name + '.stdout')).open('wb') as stdout, (folder / (name + '.stderr')).open('wb') as stderr, (folder / 'loads.jsonl').open('a') as loads:
-                child = subprocess.Popen(list(map(str, command)), cwd=cwd or folder, env=env or self.env, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, stdout=stdout, stderr=stderr, start_new_session=True)
-                self.report['child_pid'] = child.pid
-                self.save()
-                if stdin:
-                    child.stdin.write(stdin.encode())
-                    child.stdin.close()
-                end = min(self.deadline, time.time() + timeout)
-                while child.poll() is None:
-                    loads.write(json.dumps({'at': time.time(), 'phase': name, 'load': os.getloadavg(), 'rss_bytes': self.memory(child.pid)}) + '\n')
-                    loads.flush()
-                    if time.time() >= end:
-                        pid = child.pid
-                        if pid in (os.getsid(0), os.getpgrp()) or (os.getsid(pid), os.getpgid(pid)) != (pid, pid):
-                            raise RuntimeError('Cannot terminate an unowned phase group')
-                        try:
-                            # The CLI owns runtime close/ACK, which may take 90 seconds.
-                            os.kill(pid, signal.SIGINT)
-                            if not wait_for_phase_exit(pid, 100):
-                                os.killpg(pid, signal.SIGINT)
-                                wait_for_phase_exit(pid, 40)
-                        finally:
-                            try: os.killpg(pid, signal.SIGKILL)
-                            except ProcessLookupError: pass
-                            child.wait()
-                        raise TimeoutError(name + ' deadline')
-                    try: child.wait(timeout=1)
-                    except subprocess.TimeoutExpired: pass
-                assert child.returncode == 0, f'{name} exit={child.returncode}: {folder / (name + ".stderr")}:1'
+            yield
         finally:
             timing['finished'] = time.time()
             timing['queue_seconds'] = (timing['started'] if timing['started'] is not None else timing['finished']) - timing['queued']
             timing['duration_seconds'] = timing['finished'] - timing['started'] if timing['started'] is not None else 0
             self.save()
+
+    def phase(self, name, command, folder, timeout=1800, stdin=None, env=None, cwd=None, check_exit=True,
+              on_start=None, model_finishes=None):
+        child = None
+        try:
+            with self.timed_phase(name, folder), (folder / (name + '.stdout')).open('wb') as stdout, \
+                    (folder / (name + '.stderr')).open('wb') as stderr, (folder / 'loads.jsonl').open('a') as loads:
+                if on_start is not None:
+                    on_start()
+                launched = time.time()
+                child = subprocess.Popen(list(map(str, command)), cwd=cwd or folder, env=env or self.env, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, stdout=stdout, stderr=stderr, start_new_session=True)
+                self.report['child_pid'] = child.pid
+                self.save()
+                if stdin:
+                    try:
+                        with child.stdin:
+                            child.stdin.write(stdin.encode())
+                    except BrokenPipeError:
+                        pass  # Read the command exit status and masked stderr below.
+                end = min(self.deadline, (launched if model_finishes is not None else time.time()) + timeout)
+                closing = False
+                while True:
+                    exited = child.poll() is not None
+                    if exited and model_finishes is None:
+                        break
+                    if not exited:
+                        loads.write(json.dumps({'at': time.time(), 'phase': name, 'load': os.getloadavg(), 'rss_bytes': self.memory(child.pid)}) + '\n')
+                        loads.flush()
+                    # A deadline observed here must include evidence already written to the journal.
+                    now = time.time()
+                    finished = next(model_finishes) if model_finishes is not None and not closing else None
+                    if finished is not None and int(launched * 1000) / 1000 <= finished <= end:
+                        end = min(self.deadline, finished + MODEL_CLOSE_TIMEOUT)
+                        closing = True
+                    if now >= end:
+                        # Polling can resume after the close deadline even if the CLI has exited.
+                        if closing and child.poll() is not None:
+                            break
+                        # The CLI owns runtime close/ACK. Let it close children
+                        # before interrupting the whole process group.
+                        if not exited:
+                            stop_phase(child)
+                        raise TimeoutError(name + (' close deadline' if closing else ' deadline'))
+                    if exited:
+                        break
+                    try: child.wait(timeout=min(1, end - now))
+                    except subprocess.TimeoutExpired: pass
+                if check_exit:
+                    assert child.returncode == 0, f'{name} exit={child.returncode}: {folder / (name + ".stderr")}:1'
+                return child.returncode
+        except (InterruptedError, SystemExit):
+            if child is not None and child.poll() is None:
+                stop_phase(child)
+            raise
 
     def build(self):
         cache = Path.home() / '.cache/loginom-run-check' / socket.gethostname() / self.report['head']
@@ -2342,7 +2913,8 @@ class Runner:
                 if not source.exists(): git('worktree', 'add', '--detach', str(source), self.report['head'])
                 restore_source_modes(source)
                 assert git('rev-parse', 'HEAD', cwd=source) == self.report['head'] and not git('status', '--porcelain', cwd=source), 'Dirty build source'
-                bun = Path.home() / '.cache/loginom-bootstrap/bun-linux-x64/bun'
+                bun = shutil.which('bun')
+                assert bun, 'Bun is required on PATH'
                 env = dict(self.env, LOGINOM_AI_AGENT_NODE_SOURCE=os.environ.get('LOGINOM_AI_AGENT_NODE_SOURCE') or str(next((Path.home() / '.cache/loginom-bootstrap/node').glob('*/bin/node'))), LOGINOM_AI_AGENT_BROWSER_SOURCE=os.environ.get('LOGINOM_AI_AGENT_BROWSER_SOURCE', str(Path.home() / '.cache/loginom-wave2-browsers')), LOGINOM_AI_AGENT_BROWSER_RECOVERY='1')
                 # Keep Bun's shared warm cache; serialize installations across
                 # SHAs on this host, releasing the lock before compilation.
@@ -2357,7 +2929,10 @@ class Runner:
                     self.phase('dependencies', ['nice', '-n', '19', bun, 'install', '--frozen-lockfile', '--ignore-scripts', '--linker', 'hoisted'], cache, env=env, cwd=source)
                 restore_source_modes(source)
                 assert not git('status', '--porcelain', cwd=source), 'Dependencies modified tracked source'
-                self.phase('build', ['nice', '-n', '19', bun, '--no-install', 'run', 'script/build-cli.ts', build, '--no-archive', *(['--baseline'] if socket.gethostname().split('.')[0] == 'mas2' else [])], cache, env=env, cwd=source / 'packages/loginom-host')
+                build_args = ['--baseline'] if sys.platform == 'linux' and os.uname().machine == 'x86_64' else []
+                env.pop('LOGINOM_CLI_BASELINE_CHILD', None)
+                self.phase('build', ['nice', '-n', '19', bun, '--no-install', 'run', 'script/build-cli.ts',
+                                     build, '--no-archive', *build_args], cache, env=env, cwd=source / 'packages/loginom-host')
             meta = read(build / 'cli-manifest.json')['metadata']
         assert meta['sourceCommit'] == self.report['head'] and meta['sourceDirty'] is False, 'Build SHA/cleanliness mismatch'
         assert (build / 'resources/loginom/help/help-manifest.json').is_file(), 'Build has no shipped Loginom Help'
@@ -2523,13 +3098,16 @@ class Runner:
         assert all(delivered['cleanup'].get(k) is True for k in ['package_closed', 'logged_out']), 'TEXT_MASK_INPUT_CLEANUP_MISSING'
         return books
 
-    def model(self, case, folder, profile, workspace, package, login, build, session=None):
+    def model(self, case, folder, profile, workspace, package, login, build, session=None, baseline=None, live=None):
         spec = (self.prepared_case if isinstance(case, str) and case in D87 and not getattr(self, 'options', {}).get('case_root') else
                 dict(source=case, prompt=case / 'task.md', data=case / 'data')
                 if isinstance(case, Path) else scenario(case, getattr(self, 'options', {}).get('case_root'),
                     cases=getattr(self, 'options', {}).get('cases')))
         src = spec['source']
         prompt = spec['prompt'].read_text().replace('{{PACKAGE_PATH}}', package)
+        export_prefix = f'{self.out.name}-{folder.parent.name}-{uuid4().hex}-'
+        if spec.get('attach_all') and folder.name != folder.parent.name:
+            export_prefix += folder.name + '-'
         if spec.get('native_server_import'):
             spec['data'] = folder / 'server-inputs'
             source = spec['data'] / spec['input_files'][0]
@@ -2553,7 +3131,7 @@ class Runner:
             self.fs_files(spec, folder, login, build, 'fs-fixtures', prepare=True)
         if spec.get('excel_mode') == 'replace': prompt = prompt.replace('existing.xlsx либо\nexisting.xls', 'existing.xlsx')
         if spec.get('lgd') == 'roundtrip':
-            lgd_destination = login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + folder.parent.name + '-roundtrip.lgd'
+            lgd_destination = login['package_directory'].rstrip('/') + '/' + export_prefix + 'roundtrip.lgd'
             prompt = prompt.replace('{{EXPORT_DIRECTORY}}/roundtrip.lgd', lgd_destination)
             lgd_initial_destination = str(Path(lgd_destination).with_name(Path(lgd_destination).stem + '-first.lgd'))
             prompt = prompt.replace('{{LGD_INITIAL_DESTINATION}}', lgd_initial_destination)
@@ -2565,11 +3143,13 @@ class Runner:
         source_dir = self.source_dir(spec, login)
         if spec.get('text_folder_masks'): prompt = prompt.replace('{{SOURCE_DIR}}', source_dir)
         expected = bind_source_dir(expected_for(spec, package), source_dir)
+        if case in ('tree-repeat', 'tree-no-repeat'):
+            expected['tree_outputs'] = [expected['proposed_tree_output']]
         if spec.get('excel_auto'):
             self.phase('fixture-oracle', [sys.executable, '-B', spec['oracle'], '--check'], folder, timeout=60)
         if spec.get('lgd_empty_variant') or spec.get('lgd_export_compression'):
             for fmt in expected['lgd']['formats']:
-                fmt['destination'] = login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + folder.parent.name + '-' + fmt['name'] + '.lgd'
+                fmt['destination'] = login['package_directory'].rstrip('/') + '/' + export_prefix + fmt['name'] + '.lgd'
                 prompt = prompt.replace('{{EXPORT_DIRECTORY}}/' + fmt['name'] + '.lgd', fmt['destination'])
         if spec.get('tree_conversion'):
             labels = [n['label'] for n in expected['nodes'] if n.get('label')]
@@ -2577,6 +3157,8 @@ class Runner:
         rejection = expected.get('rejection')
         refusal = expected.get('refusal')
         execution_error = expected.get('execution_error')
+        only_graph = graph_only(spec, expected)
+        port_output = spec.get('output_mode') == 'ports' and bool(expected['outputs'])
         lgd_corrupt = spec.get('lgd') == 'corrupt'
         if refusal is not None:
             assert (isinstance(refusal, dict) and set(refusal) == {'text'}
@@ -2593,7 +3175,7 @@ class Runner:
         if rejection is not None:
             assert rejection == dict(code='LOGINOM_FILE_CHANGED', node_type='transform.group_data') and expected['outputs'] == [], 'INVALID_REJECTION_ORACLE'
         filenames = re.findall(r'[\w-]+\.(?:csv|xlsx|txt)', prompt)
-        exports = ([Path(output['export_destination']).name for output in expected['outputs']]
+        exports = [] if port_output else ([Path(output['export_destination']).name for output in expected['outputs']]
                    if spec.get('external') else
                    list(dict.fromkeys(name for name in filenames if not (spec['data'] / name).exists()
                                         and name != (spec.get('local_file').name if spec.get('local_file') else None))))
@@ -2601,12 +3183,19 @@ class Runner:
         if spec.get('text_mask'): exports = ['text-mask-initial.csv', 'text-mask-final.csv']
         if spec.get('excel_mode'): exports = [b['filename'] for b in expected['excel_books']]
         if spec.get('text_file_variable'): exports = [Path(o['export_destination']).name for o in expected['outputs']]
+        if (artifact := expected.get('excel_artifact')):
+            assert port_output, 'CASE_EXCEL_PORT_OUTPUT_REQUIRED'
+            filename = artifact['filename']
+            assert re.fullmatch(r'[\w-]+\.xlsx', filename) and filename in prompt, 'CASE_EXCEL_FILENAME_INVALID'
+            destination = package.removesuffix('.lgp') + '-' + filename
+            prompt = prompt.replace(filename, destination)
+            artifact['destination'] = destination
         if spec.get('external'):
             assert all(re.fullmatch(r'[\w-]+\.csv', name) for name in exports), 'Invalid CSV export filename'
             if exports and not any(name in prompt for name in exports):
                 prompt += '\nВыгрузи и скачай итоговые таблицы в файлы ' + ', '.join(exports) + '.'
-        if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or spec.get('upload_only') or rejection or refusal or execution_error or lgd_corrupt: exports = []
-        if not exports and not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('upload_only') and not rejection and not refusal and not execution_error and not lgd_corrupt:
+        if only_graph or spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or spec.get('upload_only') or rejection or refusal or execution_error or lgd_corrupt: exports = []
+        if not exports and not port_output and not only_graph and not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('upload_only') and not rejection and not refusal and not execution_error and not lgd_corrupt:
             count = spec.get('export_count', 2 if src.parent.name == 'datamining-clustering' else 1)
             exports = [f'{src.parent.name}-{i + 1}.csv' for i in range(count)]
             prompt += '\nВыгрузи и скачай таблицы в файлы ' + ', '.join(exports) + '.'
@@ -2617,7 +3206,7 @@ class Runner:
             if spec.get('sampling_uniform'):
                 prompt += (' Порядок файлов: общее, обучающее, тестовое множество для начала набора, затем те же три выхода для конца набора.' if spec.get('sampling_priority') else ' Порядок файлов: общее, обучающее, тестовое множество.' if len(exports) == 3 else ' Порядок файлов: первый расчёт, затем повторный расчёт того же узла.')
             if spec.get('export_count') == 3 and not spec.get('sampling_uniform') and not spec.get('import_initial') and not spec.get('binding_initial') and spec.get('grouping_mode') != 'concat': prompt += ' Порядок файлов: обработанные данные, выбросы, экстремальные значения.'
-        destinations = [login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + folder.parent.name + '-' + name for name in exports]
+        destinations = [login['package_directory'].rstrip('/') + '/' + export_prefix + name for name in exports]
         if exports:
             routes = dict(zip(exports, destinations))
             names = '|'.join(map(re.escape, sorted(exports, key=len, reverse=True)))
@@ -2631,19 +3220,16 @@ class Runner:
         if spec.get('text_file_variable'):
             # The model computes each path from {{EXPORTS_DIR}} and the name prefix;
             # a run-unique prefix keeps the reject policy from meeting older runs.
-            prefix = self.out.name + '-' + folder.parent.name + '-'
             assert prompt.count('{{EXPORTS_DIR}}') == 1 and prompt.count('`report-`') == 1, 'TEXT_FILE_VARIABLE_TASK_PLACEHOLDERS'
-            prompt = prompt.replace('{{EXPORTS_DIR}}', login['package_directory'].rstrip('/')).replace('`report-`', '`' + prefix + 'report-`')
-            assert destinations == [login['package_directory'].rstrip('/') + '/' + prefix + name for name in exports], 'TEXT_FILE_VARIABLE_DESTINATIONS'
+            prompt = prompt.replace('{{EXPORTS_DIR}}', login['package_directory'].rstrip('/')).replace('`report-`', '`' + export_prefix + 'report-`')
         if spec.get('text_mask'):
             prompt += '\nВыгрузи и скачай первоначальную таблицу в ' + destinations[0] + '. Новая выгрузка придёт следующим сообщением.'
         if not spec.get('upload_only'):
             if spec.get('logreg_normalization'):
                 prompt += '\n' + logreg_normalization_exports(destinations)
             prompt += f'\nСохрани пакет как {package}.'
-            if not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('text_export_cases') and not spec.get('text_file_variable') and not rejection and not refusal and not execution_error and not lgd_corrupt: prompt += ' Выгрузи и скачай полную итоговую книгу XLSX.' if spec.get('xlsx') else ' Доставь все итоговые книги Excel.' if spec.get('excel_mode') else ' Выгрузи и скачай полный итоговый CSV.'
-        (folder / 'task.md').write_text(prompt)
-        for index, output in enumerate(expected['outputs']):
+            if not only_graph and not port_output and not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('text_export_cases') and not spec.get('text_file_variable') and not rejection and not refusal and not execution_error and not lgd_corrupt: prompt += ' Выгрузи и скачай полную итоговую книгу XLSX.' if spec.get('xlsx') else ' Доставь все итоговые книги Excel.' if spec.get('excel_mode') else ' Выгрузи и скачай полный итоговый CSV.'
+        for index, output in enumerate(expected['outputs'] if not port_output else []):
             if spec.get('excel_mode') or spec.get('fs_case') == 'paths' or spec.get('text_file_variable'): output['export_destination'] = destinations[index]
             elif output['output_node_type'] == 'export_input' or spec.get('xlsx'): output['export_destination'] = destinations[-1]
             elif spec.get('external') or output['output_node_type'] == 'integration.rest_request':
@@ -2691,7 +3277,10 @@ class Runner:
                 parameter='/sort_result' if grouping else '/compare_with_locale', mode='variable',
                 variable=dict(kind='control', input=0, name='Flag', type='boolean', is_null=False), source=dict(type='variables.user', output=4))]
         write(folder / 'expected.json', expected)
-        command = [build / 'bin/loginom-ai-agent-cli', 'run', '--headless', '--format', 'json', '--dir', workspace, '--model', MODEL, *(['--variant', VARIANT] if VARIANT else []), '--dangerously-skip-permissions']
+        model_id = self.env.get('RUN_CHECK_MODEL') or MODEL
+        variant = self.env.get('RUN_CHECK_VARIANT')
+        command = [build / 'bin/loginom-ai-agent-cli', 'run', '--headless', '--format', 'json', '--dir', workspace, '--model', model_id, '--dangerously-skip-permissions']
+        if variant: command += ['--variant', variant]
         if session: command += ['--session', session]
         # Initial requests need their inputs even when the prose omits names.
         # Continuations only admit new, explicitly requested files (r3/r4).
@@ -2753,21 +3342,70 @@ class Runner:
             delivered = read(folder / 'text-folder-inputs' / 'result.json')
             assert [d['destination'] for d in delivered['delivered']] == [b['destination'] for b in books], 'TEXT_FOLDER_INPUT_DELIVERY_MISSING'
             files = []
+        attachments = []
         for file in files:
             if not file.is_file(): continue
             target = workspace / file.name
-            if target.exists(): continue
+            if target.exists():
+                if not spec.get('attach_all'):
+                    continue
+                # Preserve paths admitted by earlier turns when filenames recur.
+                target = workspace / '.turn-inputs' / folder.name / file.name
+                target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, target)
             if spec.get('lgd') and target.suffix.lower() == '.lgd':
                 # Native binary input uses the existing local-path admission flow.
                 prompt += f'\nИсходный файл LGD: {target}.'
             else:
                 command += ['--file', target]
+                attachments.append(target)
         (folder / 'task.md').write_text(prompt)
         env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile), LOGINOM_AI_AGENT_DISABLE_PROJECT_CONFIG='1', LOGINOM_AI_AGENT_DISABLE_CLAUDE_CODE='1', LOGINOM_AI_AGENT_PURE='1')
-        if spec.get('two_turn'):
+        graph_start = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        cleanup_name = 'package-cleanup.json' if spec.get('two_turn') else 'saved-package-cleanup.json'
+
+        def cli_phase(name, args, **options):
+            # Each process owns its ACK directory, even when it reuses a chat and profile.
+            ack_dir = Path(mkdtemp(prefix=name + '-close-', dir=folder.resolve()))
+            cleanup_started_ns = None
+
+            def mark_start():
+                nonlocal cleanup_started_ns
+                cleanup_started_ns = receipt_start_mtime(profile)
+
+            two_turn = bool(spec.get('two_turn'))
+            finish_log = folder / ('turns.jsonl' if two_turn else name + '.stdout')
+            status = self.phase(name, args, folder, env=dict(env, **{ACK_DIR_ENV: str(ack_dir)}),
+                                cwd=workspace, on_start=mark_start,
+                                model_finishes=model_finish_times(finish_log, session, two_turn=two_turn), **options)
+            return status, (cleanup_started_ns, ack_dir)
+
+        def current_close_evidence(invocation):
+            cleanup_started_ns, ack_dir = invocation
+            acks = invocation_close_acks(ack_dir)
+            paths = current_runtime_paths(profile, cleanup_name, session, cleanup_started_ns)
+            return acknowledged_cleanups(paths, acks), acks
+
+        def check_cli_close(invocation, package, *, cleanup_error='MAIN_CLEANUP_UNCONFIRMED', known_ack=False):
+            cleanups, acks = current_close_evidence(invocation)
+            assert acks, 'RUNTIME_CLOSE_ACK_MISSING'
+            assert cleanup_confirmed(cleanups, package), cleanup_error
+            assert len(acks) >= len(cleanups) and all(a.get('closed_ack') is True or known_ack
+                and a.get('closed_ack') is False and a.get('request_error') == 'LOGINOM_RUNTIME_TIMEOUT'
+                and a.get('exit_code') == 0 and a.get('exit_signal') is None for a in acks), 'RUNTIME_CLOSE_ACK_MISSING'
+            return cleanups
+
+        exit_status = 0
+        if live:
+            self.current['cleanup'] = 'pending live shutdown'
+            timeout = spec.get('model_timeout', 1800)
+            with self.timed_phase('model', folder, spacing=live.child is None):
+                started_ns = receipt_start_mtime(profile)
+                deadline = time.monotonic() + max(0, min(timeout, self.deadline - time.time()))
+                session = live.turn(folder, command[0], env, session, prompt, attachments, deadline)
+        elif spec.get('two_turn'):
+            assert not variant, 'TWO_TURN_VARIANT_UNSUPPORTED'
             assert session is None, 'TWO_TURN_REQUIRES_FRESH_CHAT'
-            assert MODEL == 'openai/gpt-6.1-sol', 'TWO_TURN_REQUIRES_DEFAULT_MODEL'
             # Unique physical name prevents collisions with prior attempts (#1157).
             source = workspace / 'rows.csv'
             unique = workspace / (self.out.name + '-' + folder.parent.name + '-rows.csv')
@@ -2778,27 +3416,69 @@ class Runner:
             second += '\n' + prompt[prompt.rfind('\nСохрани пакет как '):]
             config_path = profile / 'config/loginom-ai-agent.json'
             config = read(config_path)
-            config['model'] = 'openai/gpt-6.1-sol'
+            config['model'] = model_id
             write(config_path, config)
             (profile / 'state').mkdir(exist_ok=True)
-            write(profile / 'state/model.json', dict(recent=[], favorite=[], variant={'openai/gpt-6.1-sol':'medium'}))
+            write(profile / 'state/model.json', dict(recent=[], favorite=[], variant={}))
             write(folder / 'two-turn.json', dict(executable=str(command[0]), workspace=str(workspace),
-                  profile=str(profile), folder=str(folder), kind=spec['two_turn'], prompts=[first, second], require_medium=True, daemon_pid=daemon_pid()))
-            self.phase('model', [sys.executable, '-B', REPO / 'scripts/node-acceptance/run-check-two-turn.py',
-                       folder / 'two-turn.json'], folder, timeout=1800, env=env, cwd=workspace)
+                  profile=str(profile), folder=str(folder), package=package, kind=spec['two_turn'],
+                  prompts=[first, second], model=model_id, daemon_pid=daemon_pid()))
+            _, invocation = cli_phase('model', [sys.executable, '-B', REPO / 'scripts/node-acceptance/run-check-two-turn.py',
+                                               folder / 'two-turn.json'])
         else:
-            self.phase('model', command + ['--', prompt], folder, timeout=spec.get('model_timeout', 1800), env=env, cwd=workspace)
+            exit_status, invocation = cli_phase('model', command + ['--', prompt],
+                                                timeout=spec.get('model_timeout', 1800),
+                                                **({'check_exit': False} if port_output else {}))
+        if not live:
+            started_ns, _ = invocation
+        if getattr(self, 'auth_source', None):
+            try:
+                (profile / 'data/auth.json').unlink(missing_ok=True)
+            except OSError as error:
+                self.current['oauth_cleanup_error'] = str(error)
+                raise
         events = list(records(folder / 'model.stdout'))
-        session = next(e['sessionID'] for _, e in events if e.get('sessionID'))
-        replies = model_replies(events)
+        if exit_status:
+            cli_error = next((line for line, event in reversed(events)
+                              if event.get('type') == 'error' and (event.get('error') or {}).get('name') == 'CLI_TOOL_FAILED'), None)
+            assert port_output and exit_status == 1 and cli_error is not None, f'model exit={exit_status}: {folder / "model.stderr"}:1'
+        observed_session = next((e['sessionID'] for _, e in events if e.get('sessionID')), None)
+        assert observed_session, 'MODEL_SESSION_MISSING'
+        assert not (spec.get('attach_all') and session and observed_session != session), 'CASE_SESSION_CHANGED'
+        session = observed_session
+        events = [(line, event) for line, event in events if event.get('sessionID') in (None, session)]
+
+        if live:
+            terminal = next(((line, event['error']['name']) for line, event in reversed(events)
+                             if event.get('source') == 'standalone_tool_outcome'), None)
+            if terminal:
+                line, code = terminal
+                location = f'{folder / "model.stdout"}:{line}'
+                if not (port_output and code == 'CLI_TOOL_FAILED' and live.turn_saved):
+                    raise RuntimeError(f'{code}: {location}')
+                self.current['cli_exit'] = dict(code=code, location=location)
+                self.close_live(live)
+        if exit_status:
+            self.current['cli_exit'] = dict(code='CLI_TOOL_FAILED', location=f'{folder / "model.stdout"}:{cli_error}')
+            # A nonzero CLI exit remains a failed turn. Later checks may prove
+            # the requested work and its saved, closed package are usable.
+            cleanups, acks = current_close_evidence(invocation)
+            require_cli_close(cleanups, acks, package)
+        replies = model_replies(events, session)
+        if spec.get('attach_all') and 'graph' in expected:
+            self.current['graph'] = 'FAIL'
+            observed = observed_case_graph(profile, graph_start)
+            write(folder / 'graph-observed.json', observed)
+            browser_followup = spec.get('manual_edit') or (
+                port_output and self.options.get('cold') and case == self.current['scenario'])
+            check_case_graph(expected['graph'], observed, baseline, defer_position=bool(browser_followup))
+            self.current['graph'] = 'PASS'
         if spec.get('two_turn'):
             self.current['execution_id'] = check_read_turns(profile, folder, spec['two_turn'])
             self.current['two-turn'] = 'PASS'
         if spec.get('fs_case') == 'paths':
             assert any(save_confirmed(spec, reply, package) for _, reply in replies), 'FS_PATH_INITIAL_SAVE_MISSING'
-            cleanups = [read(p) for p in profile.rglob('saved-package-cleanup.json')]
-            assert cleanups and all(c.get('package_closed') is True and c.get('logged_out') is True
-                and not c.get('unsaved_changes_discarded') for c in cleanups), 'FS_PATH_INITIAL_CLEANUP_MISSING'
+            check_cli_close(invocation, package, cleanup_error='FS_PATH_INITIAL_CLEANUP_MISSING')
             saved = self.fs_files(spec, folder, login, build, 'fs-saved')
             moved = self.fs_files(spec, folder, login, build, 'fs-moved', path_action='move')
             parent = self.fs_directory('paths', login)
@@ -2815,12 +3495,13 @@ class Runner:
                     + ('LGP физически перемещён; sidecar пока остался в original. Не ищи его и не копируй.' if suffix == 'missing'
                        else 'Sidecar отдельно доставлен рядом с перемещённым LGP. Файлы не изменяй.'))
                 (folder / ('task-' + suffix + '.md')).write_text(continuation)
-                self.phase('model-' + suffix, command + ['--session', session, '--', continuation], folder, timeout=1800, env=env, cwd=workspace)
+                _, continuation_run = cli_phase('model-' + suffix, command + ['--session', session, '--', continuation])
                 extra = list(records(folder / ('model-' + suffix + '.stdout')))
-                assert any(save_confirmed(spec, reply, package) for _, reply in model_replies(extra)), 'FS_PATH_CONTINUATION_SAVE_MISSING'
+                assert any(save_confirmed(spec, reply, package) for _, reply in model_replies(extra, session)), 'FS_PATH_CONTINUATION_SAVE_MISSING'
+                check_cli_close(continuation_run, package)
                 offset = events[-1][0] + 1
                 events += [(n + offset, event) for n, event in extra]
-            replies = model_replies(events)
+            replies = model_replies(events, session)
             expected['package_path'] = package
             write(folder / 'expected.json', expected)
             stages = [{**out, 'output_node_type': 'programming.javascript'} for out in expected['outputs']]
@@ -2842,10 +3523,8 @@ class Runner:
         if spec.get('text_mask'):
             check_text_mask(replies, self.text_mask_directory(login) + '/sales_*.csv')
             assert any(save_confirmed(spec, reply, package) for _, reply in replies), 'TEXT_MASK_INITIAL_SAVE_MISSING'
-            cleanups = [read(p) for p in profile.rglob('saved-package-cleanup.json')]
-            assert cleanups and all(c.get('package_closed') is True and c.get('logged_out') is True
-                                   and not c.get('unsaved_changes_discarded') for c in cleanups), 'TEXT_MASK_INITIAL_CLEANUP_MISSING'
-            initial_csv = downloaded_csv(profile, destinations[0])
+            check_cli_close(invocation, package, cleanup_error='TEXT_MASK_INITIAL_CLEANUP_MISSING')
+            initial_csv = downloaded_csv(profile, destinations[0], started_ns)
             check_csv(initial_csv, bind_source_dir(read(src / spec['lgd_initial']), source_dir)['outputs'][0], null_marker=None,
                       export_events=events, destination=destinations[0])
             books = self.text_mask_inputs(spec, folder, login, build, late=True)
@@ -2853,11 +3532,14 @@ class Runner:
             continuation = (REPO / 'scripts/node-acceptance/scenarios/text-mask/task-new-month.md').read_text()
             continuation = continuation.replace('{{PACKAGE_PATH}}', package).replace('{{SOURCE_PATH}}', books[0]['destination']).replace('{{CSV_PATH}}', destinations[1])
             (folder / 'task-new-month.md').write_text(continuation)
-            self.phase('model-new-month', command + ['--session', session, '--', continuation], folder, timeout=1800, env=env, cwd=workspace)
-            assert any(save_confirmed(spec, reply, package) for _, reply in model_replies(list(records(folder / 'model-new-month.stdout')))), 'TEXT_MASK_FINAL_SAVE_MISSING'
+            _, continuation_run = cli_phase('model-new-month', command + ['--session', session, '--', continuation])
+            extra = list(records(folder / 'model-new-month.stdout'))
+            assert any(save_confirmed(spec, reply, package) for _, reply in model_replies(extra, session)), 'TEXT_MASK_FINAL_SAVE_MISSING'
+            check_cli_close(continuation_run, package)
             offset = events[-1][0] + 1
-            events += [(n + offset, event) for n, event in records(folder / 'model-new-month.stdout')]
-            replies = model_replies(events)
+            events += [(n + offset, event) for n, event in extra]
+            replies = model_replies(events, session)
+        expected_conflicts = {}
         if spec.get('lgd_case'):
             for n, event in events:
                 state = event.get('part', {}).get('state', {})
@@ -2866,6 +3548,9 @@ class Runner:
                 except (ValueError, TypeError): continue
                 if isinstance(value, dict): replies.append((n, value))
             replies.sort(key=lambda item: item[0])
+            expected_conflicts = check_lgd_export_case(replies, spec['lgd_case'], lgd_destination, lgd_initial_destination)
+        check_export_conflicts(profile, session, started_ns, graph_start, expected_conflicts,
+                               lgd_destination=lgd_destination if spec.get('lgd_case') == 'overwrite' else None)
         if spec.get('corr_ranks'):
             evidence = [event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)]
             evidence.sort(key=lambda event: event.get('recorded_at', ''))
@@ -2959,12 +3644,8 @@ class Runner:
                        and o.get('state') == 'settled' and o.get('cleanup_complete') is True
                        and o.get('output', {}).get('bytes') == spec['local_file'].stat().st_size
                        and o.get('output', {}).get('upload_completion_verified') is True for _, o in replies), 'UPLOAD_NOT_READY'
-            cleanups = [read(p) for p in profile.rglob('saved-package-cleanup.json')]
-            acks = [read(p) for p in profile.rglob('runtime-close-*.json')]
-            assert cleanups and all(c.get('package_closed') is True and c.get('logged_out') is True
-                and c.get('package_path') is None and c.get('save_operation_id') is None
-                and not c.get('unsaved_changes_discarded') for c in cleanups), 'MAIN_CLEANUP_UNCONFIRMED'
-            assert acks and all(a.get('closed_ack') is True for a in acks), 'RUNTIME_CLOSE_ACK_MISSING'
+            cleanups = check_cli_close(invocation, None)
+            assert all(c.get('save_operation_id') is None for c in cleanups), 'MAIN_CLEANUP_UNCONFIRMED'
             self.current.update(save='0', cleanup='main PASS', upload='ready', cold='—', csv='—')
             return session, expected, None, None
         assert any(save_confirmed(spec, o, package) for _, o in replies), 'SAVE_NOT_CONFIRMED'
@@ -3119,12 +3800,18 @@ class Runner:
         self.current['read-path'] = '/'.join(sorted((set(self.current.get('read-path', '').split('/')) | paths) - {''}))
         delivered = any(ports([o for _, o in replies]))
         assert not (lgd_corrupt and delivered), 'LGD_CORRUPT_PORTS_FORBIDDEN'
+        # Some graph turns assert native tables without exporting them as CSV.
+        graph_without_tables = only_graph and not expected.get('tables')
+        port_optional = graph_without_tables or rejection or refusal or execution_error or lgd_corrupt
         invalid = (port_failure(replies, folder / 'model.stdout')
-                   if not spec.get('variable_only') and (not (rejection or refusal or execution_error or lgd_corrupt) or delivered) else None)
+                   if not spec.get('variable_only') and (delivered or not port_optional) else None)
         if invalid:
             self.current.update(failure_class='PORT_READ_INVALID', detail='Port source or native binding/exactness/Preview cleanup absent or invalid', location=invalid, failure_load=list(os.getloadavg()))
             self.current['port-read'] = 'FAIL'
-        self.current.setdefault('port-read', '— (expected execution error)' if execution_error and not delivered else 'PASS')
+        elif graph_without_tables and not delivered:
+            self.current.setdefault('port-read', '— (graph only)')
+        elif self.current.get('port-read') in (None, '— (graph only)'):
+            self.current['port-read'] = '— (expected execution error)' if execution_error and not delivered else 'PASS'
         if expected.get('proposed_tree_output'):
             trees = [(owner, port) for _, reply in replies for owner, port in ports(reply) if port.get('port_kind') == 'tree']
             assert trees, 'TREE_READ_MISSING'
@@ -3142,19 +3829,22 @@ class Runner:
                 matched_trees += 1
             assert matched_trees, 'TREE_SELECTED_READ_MISSING'
             self.current['tree-read'] = 'PASS'
-        cleanups = [read(p) for p in profile.rglob('package-cleanup.json' if spec.get('two_turn') else 'saved-package-cleanup.json')]
-        acks = [read(p) for p in profile.rglob('runtime-close-*.json')]
-        assert cleanups and all(c.get('package_closed') is True and c.get('logged_out') is True and not c.get('unsaved_changes_discarded') for c in cleanups), 'MAIN_CLEANUP_UNCONFIRMED'
-        known_ack = spec.get('two_turn') and (folder / 'shutdown-signature.json').exists() and read(folder / 'shutdown-signature.json').get('kind') == 'known_two_turn_shutdown_ack_timeout'
-        assert acks and all(a.get('closed_ack') is True or known_ack and a.get('closed_ack') is False and a.get('request_error') == 'LOGINOM_RUNTIME_TIMEOUT' and a.get('exit_code') == 0 and a.get('exit_signal') is None for a in acks), 'RUNTIME_CLOSE_ACK_MISSING'
-        if known_ack: self.current['shutdown-signature'] = 'known_two_turn_shutdown_ack_timeout; cleanup confirmed'
-        self.current['cleanup'] = 'main PASS'
+        if live:
+            if live.child is not None:
+                self.current['cleanup'] = 'pending live shutdown'
+        else:
+            if not (spec.get('fs_case') == 'paths' or spec.get('text_mask')):
+                known_ack = spec.get('two_turn') and (folder / 'shutdown-signature.json').exists() and read(folder / 'shutdown-signature.json').get('kind') == 'known_two_turn_shutdown_ack_timeout'
+                check_cli_close(invocation, package, known_ack=known_ack)
+                if known_ack: self.current['shutdown-signature'] = 'known_two_turn_shutdown_ack_timeout; cleanup confirmed'
+            self.current['cleanup'] = 'main PASS'
         if spec.get('reopened_cleanup'):
             # #986: the final cleanup must bind the package reopened by Save As.
             assert any(save_confirmed(spec, o, package) and o.get('action_key') == 'package.save_as'
                        and o.get('output', {}).get('reopened') is True for _, o in replies), 'SAVE_AS_REOPEN_MISSING'
-            bindings = [event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)
-                        if event.get('phase') == 'reopened_package_cleanup_binding']
+            bindings = [event for log in current_runtime_paths(profile, 'execution-events.jsonl', session, started_ns)
+                        for _, event in records(log) if event.get('recorded_at', '') >= graph_start
+                        and event.get('phase') == 'reopened_package_cleanup_binding']
             assert any(b.get('accepted') is True and b.get('package_path') == package for b in bindings), 'REOPENED_CLEANUP_BINDING_MISSING'
             self.current['cleanup'] = 'main PASS (reopened binding)'
         if spec.get('text_folder_masks'):
@@ -3204,8 +3894,74 @@ class Runner:
         if rejection:
             self.current.update(csv='— (expected rejection)', cold='— (expected rejection)')
             return session, expected, None, None
+        if artifact:
+            check_case_excel_artifact(replies, profile, folder, artifact, expected['outputs'][0], started_ns)
+        if port_output:
+            candidates = []
+            parts = {line: event.get('part', {}) for line, event in events}
+            # Wait/status receipts keep the operation ID but omit the original read options.
+            zero_row_operations = set()
+            for line, reply in replies:
+                part = parts[line]
+                if (part.get('tool') in ('loginom_dock_node_apply', 'loginom_dock_node_read')
+                        and not reply.get('request_rejected')
+                        and (reply.get('state') == 'running' or reply.get('status') == 'SUCCEEDED')):
+                    request = part['state'].get('input') or {}
+                    operation = reply.get('operation_id')
+                    sample_rows = (request.get('read') or {}).get('sample_rows')
+                    if operation and request.get('operation_id') == operation and sample_rows == 0 and sample_rows is not False:
+                        zero_row_operations.add(operation)
+                for owner, port in ports(reply):
+                    node_id = owner.get('node', {}).get('node_id')
+                    node = observed['nodes'].get(node_id)
+                    if node and port_path(owner, port) and owner.get('status') == 'SUCCEEDED':
+                        candidate = dict(node_id=node_id, type=node['type'], label=node['label'], port=port.get('port'), data=port)
+                        if owner.get('operation_id') in zero_row_operations:
+                            candidate['requested_sample_rows'] = 0
+                        candidates.append(candidate)
+            write(folder / 'case-port-evidence.json', candidates)
+            live_turn = live and live.child is not None
+            before_next_turn = live_turn and folder.name != self.current.get('scenario')
+            intermediate = before_next_turn and not spec.get('manual_edit')
+            oracle = [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/case-ports.mjs',
+                      *(['--all'] if intermediate else []),
+                      folder / 'expected.json', folder / 'case-port-evidence.json']
+            self.phase('case-port-oracle', oracle, folder, timeout=60)
+            targets = read(folder / 'case-port-oracle.stdout')
+
+            if intermediate:
+                write(folder / 'case-port-final-expected.json', case_port_expected(package, targets, expected,
+                      save_index=len(live.save_history) - 1))
+            readback = [target for target in targets if target.get('partial', True)]
+            check_original = readback or (before_next_turn and expected.get('nodes'))
+            if check_original:
+                write(folder / 'case-port-expected.json', case_port_expected(package, readback, expected))
+            if (check_original or intermediate) and live_turn:
+                self.current['csv'] = PENDING_PORT_READBACK
+                live.port_readbacks.append((folder, package, login, build, saved_file_version(live.turn_saved)))
+                return session, expected, None, None
+            if readback:
+                if live:
+                    version = saved_file_version(live.turn_saved)
+                else:
+                    from run_check_live import package_save_states
+                    journals = sorted((event for log in current_runtime_paths(profile, 'execution-events.jsonl', session, started_ns)
+                                       for _, event in records(log) if event.get('phase') == 'saved_package_state_observed'),
+                                      key=lambda event: event.get('recorded_at', ''))
+                    saves = [save for save in package_save_states(journals, graph_start,
+                             (event['part'] for _, event in events if event.get('type') == 'tool_use'))
+                             if save.get('account') == login['username'] and save.get('package_path') == package]
+                    version = saved_file_version(saves[-1]) if saves else None
+                reason = self.case_port_readback(folder, package, login, build, version=version)
+                if reason:
+                    self.current.update(csv='UNKNOWN', readback_reason=reason)
+                    return session, expected, None, None
+            self.current['csv'] = '— (native outputs PASS)'
+            return session, expected, None, None
+        if only_graph:
+            self.current.update(csv='— (graph only)', cold='— (graph only)')
+            return session, expected, None, None
         if spec.get('lgd') == 'roundtrip':
-            if spec.get('lgd_case'): check_lgd_export_case(replies, spec['lgd_case'], lgd_destination, lgd_initial_destination)
             assert any(o.get('status') == 'SUCCEEDED' and o.get('configuration', {}).get('readback', {}).get('kind') == 'lgd_export'
                        and o.get('configuration', {}).get('readback', {}).get('destination') == lgd_destination
                        and o.get('configuration', {}).get('readback', {}).get('settings', {}).get('compression') == 2
@@ -3213,7 +3969,7 @@ class Runner:
                        and not o.get('output', {}).get('ports')
                        and any(f.get('destination') == lgd_destination and f.get('bytes', 0) > 0 for f in o.get('output', {}).get('file_artifacts', []))
                        for _, o in replies), 'LGD_SINK_FILE_EVIDENCE_MISSING'
-            lgd_file = downloaded_csv(profile, lgd_destination)
+            lgd_file = downloaded_csv(profile, lgd_destination, started_ns)
             binary = lgd_file.read_bytes()
             assert len(binary) > 20 and binary[:6] == b'BGDATA' and binary[16:20] == bytes.fromhex('04224d18'), 'LGD_LZ4_HEADER'
             shutil.copyfile(lgd_file, folder / 'roundtrip.lgd')
@@ -3231,7 +3987,7 @@ class Runner:
                            and o['configuration']['readback']['source'].get('compression') == fmt['compression_display']
                            and o['configuration']['readback']['source'].get('written_checksum') == fmt['checksum_display']
                            for _, o in replies), 'LGD_COMPRESSION_IMPORT_METADATA:' + fmt['name']
-                lgd_file = downloaded_csv(profile, destination)
+                lgd_file = downloaded_csv(profile, destination, started_ns)
                 binary = lgd_file.read_bytes()
                 assert len(binary) > 20 and binary[:6] == b'BGDATA', 'LGD_COMPRESSION_HEADER:' + fmt['name']
                 if spec.get('lgd_empty_variant'):
@@ -3242,7 +3998,7 @@ class Runner:
             assert len(destinations) == len(cases), 'TEXT_EXPORT_FILE_COUNT'
             for index, (destination, kind) in enumerate(zip(destinations, cases)):
                 actual = folder / Path(destination).name
-                shutil.copyfile(downloaded_csv(profile, destination), actual)
+                shutil.copyfile(downloaded_csv(profile, destination, started_ns), actual)
                 self.phase('oracle-' + str(index + 1), [sys.executable, '-B', src / 'oracle.py',
                     '--case', kind, '--file', actual], folder, timeout=60)
             self.current['csv'] = 'PASS (exact text bytes)'
@@ -3261,7 +4017,7 @@ class Runner:
                 assert matches, 'EXCEL_VARIABLE_EXPORT_MISSING:' + book['phase']
                 stages.append(matches[0])
                 actual = folder / book['filename']
-                shutil.copyfile(downloaded_csv(profile, book['export_destination']), actual)
+                shutil.copyfile(downloaded_csv(profile, book['export_destination'], started_ns), actual)
                 self.phase('oracle-' + book['phase'], [sys.executable, '-B', src / 'oracle.py', '--verify', book['phase'], actual], folder, timeout=60)
                 manifest.append(dict(file=str(actual), phase=book['phase']))
             assert stages[0][0] < stages[1][0] and stages[0][1]['node'] == stages[1][1]['node'], 'EXCEL_VARIABLE_SAME_NODE'
@@ -3296,7 +4052,7 @@ class Runner:
                     and o['configuration']['readback'].get('destination')==destination
                     and any(f.get('destination')==destination and f.get('bytes',0)>0 for f in o.get('output',{}).get('file_artifacts',[])) for _,o in replies), 'EXCEL_SINK_FILE_EVIDENCE_MISSING'
                 actual = folder / Path(destination).name
-                shutil.copyfile(downloaded_csv(profile,destination),actual)
+                shutil.copyfile(downloaded_csv(profile, destination, started_ns), actual)
                 self.phase('oracle', [sys.executable, '-B', src / 'modes/oracle.py', '--case', expected['excel_case'], '--file', actual], folder, timeout=60)
                 manifest.append(dict(file=str(actual), case=expected['excel_case']))
             actual = folder / 'excel-books.json'
@@ -3306,7 +4062,7 @@ class Runner:
         if spec.get('xlsx'):
             assert len(destinations) == 1, 'XLSX_SINGLE_SINK'
             actual = folder / Path(destinations[0]).name
-            shutil.copyfile(downloaded_csv(profile, destinations[0]), actual)
+            shutil.copyfile(downloaded_csv(profile, destinations[0], started_ns), actual)
             sink = dict(expected['outputs'][0], filename=actual.name)
             write(folder / 'xlsx-expected.json', sink)
             self.phase('oracle', [sys.executable, '-B', src / 'oracle.py', '--xlsx', actual, '--expected', folder / 'xlsx-expected.json'], folder, timeout=60)
@@ -3449,13 +4205,13 @@ class Runner:
             check_text_file_variable(replies, events, destinations)
             for index, destination in enumerate(destinations):
                 actual = folder / Path(destination).name
-                shutil.copyfile(downloaded_csv(profile, destination), actual)
+                shutil.copyfile(downloaded_csv(profile, destination, started_ns), actual)
                 self.phase('oracle-' + str(index + 1), [sys.executable, '-B', src / 'oracle.py', '--export', '--actual', actual], folder, timeout=60)
             self.current['file_variable'] = 'PASS'
         sampling_csvs = []
         for index, destination in enumerate(destinations):
             actual = folder / ('actual.csv' if len(destinations) == 1 else f'actual-{index + 1}.csv')
-            shutil.copyfile(downloaded_csv(profile, destination), actual)
+            shutil.copyfile(downloaded_csv(profile, destination, started_ns, replies), actual)
             if spec.get('text_export_encodings'):
                 self.phase('oracle-' + str(index + 1), [sys.executable, '-B', src / 'oracle.py',
                     '--csv', actual, '--encoding', spec['text_export_encodings'][index]], folder, timeout=60)
@@ -3532,6 +4288,319 @@ class Runner:
         self.current['csv'] = D76_STATUS if any(self.current.get('d76', {}).values()) else 'PASS'
         return session, expected, actual, delimiter
 
+    def manual_edit(self, edit, stage, profile, package, login, build, before, *, prior=None, expected_graph=None, live=None):
+        if live:
+            self.close_live(live)
+        else:
+            ack_dirs = list(stage.glob('model-close-*'))
+            acks = invocation_close_acks(ack_dirs[0]) if len(ack_dirs) == 1 else []
+            cleanups = acknowledged_cleanups(set(profile.rglob('saved-package-cleanup.json')) - before, acks)
+            require_cli_close(cleanups, acks, package)
+        output = stage / 'manual'
+        output.mkdir()
+        config = dict(login=login, packagePath=package, edit=edit)
+        if prior and prior.get('moved_node_id') and expected_graph and expected_graph.get('retain'):
+            bindings = check_case_graph(expected_graph, read(stage / 'graph-observed.json'), prior, defer_position=True)
+            moved = prior['moved_node_id']
+            if moved in (bindings[local_id] for local_id in expected_graph['retain']):
+                config['positionProof'] = dict(node_id=moved, position=prior['nodes'][moved]['position'])
+        self.phase('manual-edit', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/manual-edit.mjs',
+                   build / 'resources/loginom', output], stage, timeout=300, stdin=json.dumps(config))
+        result = read(output / 'result.json')
+        assert result['status'] == 'PASS' and all(
+            proof.get('package_closed') is True and proof.get('logged_out') is True and not proof.get('unsaved_changes_discarded')
+            for proof in (result['cleanup'], result['reopen_cleanup'])), 'MANUAL_EDIT_PERSISTENCE_UNCONFIRMED'
+        baseline = native_case_graph(result['persisted'], str(output / 'result.json'))
+        if edit['kind'] == 'move':
+            baseline['moved_node_id'] = result['delta']['changed_nodes'][0]['node_id']
+        return baseline
+
+    def case_port_readback(self, folder, package, login, build, *, version, final=False):
+        if version is None:
+            return 'CASE_PORT_SAVE_VERSION_UNKNOWN'
+        node = build / 'resources/loginom/bin/node'
+        prefix = 'case-port-final' if final else 'case-port'
+        saved = folder / (prefix + '-save-version.json')
+        expected = folder / (prefix + '-expected.json')
+        output = folder / (prefix + '-readback')
+        write(saved, dict(path=package, file_version=version))
+        with cold_config(folder, login) as config:
+            exit_code = self.phase(prefix + '-readback', [node, REPO / 'scripts/node-acceptance/cold-check.mjs',
+                '--config', config, '--resources', build / 'resources/loginom', '--saved', saved,
+                '--expected', expected, '--output', output], folder, check_exit=False)
+        result = output / 'result.json'
+        if exit_code and not result.is_file():
+            raise AssertionError(f'{prefix}-readback exit={exit_code}: {folder / (prefix + "-readback.stderr")}:1')
+        verified = read(result)
+        assert verified.get('path') == package and all(verified['cleanup'].get(key) is True
+            for key in ('package_closed', 'logged_out')), 'CASE_PORT_READBACK_UNCONFIRMED'
+        observed = saved_file_version(verified)
+        if verified['status'] == 'FAIL' and observed == version:
+            error = verified.get('error') or 'CASE_PORT_READBACK_UNCONFIRMED'
+            if error.partition(':')[0] == 'COLD_NODE_TYPE_MISSING' or not read(expected)['case_port_node_ids']:
+                # Graph requirements belong to this Save even if port verification uses a later one.
+                raise AssertionError(error)
+            raise CasePortReadbackMismatch(error)
+        assert not exit_code and verified['status'] in ('PASS', 'UNKNOWN'), 'CASE_PORT_READBACK_UNCONFIRMED'
+        if observed is None:
+            return 'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'
+        if observed != version:
+            return 'CASE_PORT_OPENED_FILE_VERSION_CHANGED'
+        assert verified['status'] == 'PASS', 'CASE_PORT_READBACK_UNCONFIRMED'
+        node_ids = read(expected)['case_port_node_ids']
+        if not node_ids:
+            assert verified['correspondence'] == [], 'CASE_PORT_READBACK_NODE_CHANGED'
+            return
+        if [match['node']['node_id'] for match in verified['correspondence']] != node_ids:
+            raise CasePortReadbackMismatch('CASE_PORT_READBACK_NODE_CHANGED')
+        try:
+            self.phase(prefix + '-sample-oracle', [node, REPO / 'scripts/node-acceptance/case-ports.mjs',
+                *(['--all'] if final else []), folder / 'expected.json', folder / 'case-port-evidence.json', result],
+                folder, timeout=60)
+        except AssertionError as error:
+            raise CasePortReadbackMismatch(str(error)) from error
+
+    def checkpoint_live_port_readback(self, live):
+        stage, package, login, build, version = live.port_readbacks[-1]
+        if version is not None:
+            self.close_live(live, defer_ports=True)
+        try:
+            outcome = self.case_port_readback(stage, package, login, build, version=version)
+        except InterruptedError:
+            raise
+        except CasePortReadbackMismatch as error:
+            # The reader closed cleanly. Keep its failure in case this version is needed.
+            outcome = error
+        except Exception as error:
+            turn = next(turn for turn in self.current['turns'] if turn['case'] == stage.name)
+            self.fail_live_port_readback(turn, error)
+            self.finish_pending_port_readbacks(self.current, 'CASE_PORT_READBACK_SKIPPED')
+            raise
+        live.port_checkpoints[stage] = outcome
+
+    @staticmethod
+    def fail_live_port_readback(turn, error):
+        turn.update(status='UNKNOWN' if isinstance(error, TimeoutError) else 'FAIL', csv='FAIL',
+                    failure_class=str(error).split(':')[0] or type(error).__name__)
+
+    def close_live(self, live, *, verify_ports=True, defer_ports=False):
+        if live.child is None:
+            return
+        cancellation_pending = getattr(self, 'cancel_requested', False)
+        self.closing_live = True
+        cleanup = 'FAIL'
+        cleanup_errors = []
+        try:
+            close_error = None
+            try:
+                live.close()
+            except InterruptedError:
+                raise
+            except (AssertionError, OSError) as error:
+                if live.child is not None:
+                    raise PackageCloseUnconfirmed(str(error)) from error
+                close_error = 'LIVE_CHAIN_CLI_CLOSE_UNCONFIRMED'
+
+            def close_evidence(path):
+                try:
+                    value = read(path)
+                except (OSError, ValueError):
+                    return {}
+                return value if isinstance(value, dict) else {}
+
+            attempts = live.segment_attempts()
+            acks = [close_evidence(path) for path in (live.profile / 'loginom/runtime').glob('runtime-close-*.json')
+                    if path not in live.previous_acks]
+            ack = len(acks) >= len(attempts) and all(
+                item.get('closed_ack') is True and item.get('exit_code') == 0 and item.get('exit_signal') is None
+                for item in acks)
+            try:
+                end = time.monotonic() + 5
+                remaining = live.remaining_browsers()
+                while remaining and time.monotonic() < end:
+                    time.sleep(0.1)
+                    remaining = live.remaining_browsers()
+                chromium_exited = not remaining and (not attempts or bool(live.browsers_seen) or ack)
+            except OSError:
+                chromium_exited = False
+
+            package_closed = logged_out = None
+            if attempts:
+                package_closed = logged_out = True
+                for attempt in attempts:
+                    path = attempt / 'saved-package-cleanup.json'
+                    receipt = close_evidence(path)
+                    owned = (receipt.get('account') == live.account and receipt.get('package_path') == live.package
+                             and bool(receipt.get('document_id')))
+                    if live.saved and live.browser and attempt == live.browser[2]:
+                        owned = owned and receipt.get('document_id') == live.saved.get('document_id')
+                    package_closed &= (owned and receipt.get('package_closed') is True
+                                       and receipt.get('unsaved_changes_discarded') is False)
+                    logged_out &= owned and receipt.get('logged_out') is True and receipt.get('status') == 'SUCCEEDED'
+
+            proof = dict(cli_exited=True, cli_shutdown_confirmed=close_error is None, chromium_exited=chromium_exited,
+                         package_closed=package_closed, logged_out=logged_out,
+                         runtime_ack=ack if acks or attempts else None, attempts=len(attempts))
+            with live.turn_log.open('a') as log:
+                print(json.dumps(dict(event='cleanup_verified', at=time.time(), **proof)), file=log)
+            if not chromium_exited:
+                cleanup_errors.append('LIVE_CHAIN_CHROMIUM_EXIT_UNCONFIRMED')
+            if package_closed is False or logged_out is False:
+                cleanup_errors.append('LIVE_CHAIN_PACKAGE_CLEANUP_UNCONFIRMED')
+            if not ack:
+                cleanup_errors.append('LIVE_CHAIN_RUNTIME_ACK_MISSING')
+            if close_error:
+                cleanup_errors.append(close_error)
+            if cleanup_errors:
+                raise PackageCloseUnconfirmed(cleanup_errors[0])
+            cleanup = 'main PASS' if attempts else 'no workspace started'
+        except PackageCloseUnconfirmed as error:
+            self.current['live_cleanup_error'] = str(error)
+            self.current['live_cleanup_errors'] = cleanup_errors or [str(error)]
+            raise
+        finally:
+            self.current['cleanup'] = cleanup
+            for turn in self.current['turns']:
+                if turn.get('cleanup') == 'pending live shutdown':
+                    turn['cleanup'] = cleanup
+                    if cleanup == 'FAIL' and turn['status'] == 'PASS':
+                        turn.update(status='UNKNOWN', failure_class='LIVE_CHAIN_SHUTDOWN_UNCONFIRMED')
+            self.closing_live = False
+            cancelled = getattr(self, 'cancel_requested', False)
+            if cancelled or cleanup == 'FAIL' or not verify_ports:
+                reason = ('LIVE_CHAIN_CANCELLED' if cancelled else 'CASE_PORT_READBACK_CLOSE_UNCONFIRMED'
+                          if cleanup == 'FAIL' else 'CASE_PORT_READBACK_SKIPPED')
+                self.finish_pending_port_readbacks(self.current, reason)
+                live.port_readbacks.clear()
+            if cancelled and not cancellation_pending:
+                raise InterruptedError('LIVE_CHAIN_CANCELLED')
+
+        if not defer_ports:
+            self.complete_live_port_readbacks(live)
+
+    @staticmethod
+    def finish_port_readback(turn, reason, *, final=False):
+        if reason is None:
+            turn['csv'] = '— (native outputs PASS)'
+            if final:
+                turn['readback_reason'] = FINAL_SAVED_PACKAGE_PORT_MATCH
+            return
+        outcome = dict(csv='UNKNOWN', readback_reason=reason)
+        if turn['status'] in ('PASS', 'PENDING') or turn.get('failure_class') == 'LIVE_CHAIN_CANCELLED':
+            outcome.update(status='UNKNOWN', failure_class=reason)
+        turn.update(outcome)
+
+    def finish_pending_port_readbacks(self, result, reason):
+        for turn in result.get('turns', ()):
+            if turn.get('csv') == PENDING_PORT_READBACK:
+                self.finish_port_readback(turn, reason)
+        if result.get('csv') == PENDING_PORT_READBACK:
+            result['csv'] = 'UNKNOWN'
+
+    def complete_live_port_readbacks(self, live):
+        if not live.port_readbacks:
+            live.save_history.clear()
+            return
+        turns = self.current['turns']
+        turns_by_case = {turn['case']: turn for turn in turns}
+
+        try:
+            final_version = saved_file_version(live.saved)
+            for stage, package, login, build, version in live.port_readbacks:
+                turn = turns_by_case[stage.name]
+                final = False
+                final_expected = stage / 'case-port-final-expected.json'
+                intermediate = final_expected.is_file()
+                try:
+                    checkpoint = live.port_checkpoints.get(stage)
+                    types_unverified = (isinstance(checkpoint, str)
+                                        and read(stage / 'case-port-expected.json').get('nodes'))
+                    if intermediate and not types_unverified and version is not None and final_version is not None:
+                        evidence = read(final_expected)
+                        start = evidence['save_index']
+                        saves = live.save_history[start:] if start >= 0 else []
+                        final = (len(saves) > 1 and saved_file_version(saves[0]) == version
+                                 and saved_file_version(saves[-1]) == final_version
+                                 and saved_port_settings_unchanged(evidence['case_port_node_ids'], saves))
+                    if final:
+                        reason = self.case_port_readback(stage, package, login, build, version=final_version, final=True)
+                    elif intermediate and stage in live.port_checkpoints:
+                        reason = checkpoint
+                        if isinstance(reason, CasePortReadbackMismatch):
+                            raise reason
+                    elif intermediate and not (stage / 'case-port-expected.json').is_file():
+                        reason = None  # The complete native port already passed on this turn.
+                    elif version is None or final_version is None:
+                        reason = 'CASE_PORT_SAVE_VERSION_UNKNOWN'
+                    elif version != final_version:
+                        reason = 'CASE_PORT_SAVE_VERSION_CHANGED'
+                    else:
+                        reason = self.case_port_readback(stage, package, login, build, version=version)
+                except InterruptedError:
+                    raise
+                except Exception as error:
+                    self.fail_live_port_readback(turn, error)
+                    raise
+                self.finish_port_readback(turn, reason, final=final)
+        finally:
+            # A cancelled or failed cold reader may have left a lock on the package.
+            reason = 'LIVE_CHAIN_CANCELLED' if getattr(self, 'cancel_requested', False) else 'CASE_PORT_READBACK_SKIPPED'
+            self.finish_pending_port_readbacks(self.current, reason)
+            if live.port_readbacks[-1][0].name == turns[-1]['case']:
+                self.current['csv'] = turns[-1]['csv']
+            live.port_readbacks.clear()
+            live.port_checkpoints.clear()
+            live.save_history.clear()
+
+    def preserve_live_evidence(self, profile, folder, *, journals_only=False, keep_profile=False):
+        runtime = profile / 'loginom/runtime'
+        destination = folder / ('private-receipts' if journals_only else 'live-evidence')
+        key = 'private_receipts' if journals_only else 'live_evidence'
+        patterns = ('execution-events.jsonl',) if journals_only else (
+            'execution-events.jsonl', '*-cleanup.json', 'runtime-close-*.json')
+        evidence = {path for pattern in patterns for path in runtime.rglob(pattern)
+                    if not path.is_symlink() and path.is_file()}
+        if journals_only:
+            if not evidence or (self.current['status'] not in ('FAIL', 'UNKNOWN')
+                                and not any(node_journal_refused(path) for path in evidence)):
+                return
+            if keep_profile:
+                self.current[key] = str(runtime)
+                return
+        elif not evidence:
+            destination.rmdir()
+            return
+        keep_dirs = {parent for path in evidence for parent in path.parents}
+
+        def prune(directory):
+            for entry in directory.iterdir():
+                if entry in keep_dirs:
+                    prune(entry)
+                elif entry not in evidence:
+                    if entry.is_symlink() or not entry.is_dir():
+                        entry.unlink()
+                    else:
+                        shutil.rmtree(entry)
+
+        try:
+            if journals_only:
+                runtime.chmod(0o700)
+                destination.mkdir(mode=0o700)
+            prune(runtime)
+            runtime.rename(destination)
+        except InterruptedError:
+            raise
+        except OSError as error:
+            # A failed rename leaves the only receipts in place. Remove the rest of the profile.
+            self.current.update(status=EVIDENCE_UNMOVED, status_before_evidence_failure=self.current.get('status'),
+                                live_evidence=str(runtime), live_evidence_error=str(error))
+            self.current.setdefault('failure_class', EVIDENCE_UNMOVED)
+            prune(profile)
+            if destination.is_dir():
+                destination.rmdir()
+        else:
+            self.current[key] = str(destination)
+
     def run(self):
         try:
             build = self.build()
@@ -3541,6 +4610,10 @@ class Runner:
                 return
             account = read(Path(self.options['pair']) / 'worker.json')
             login = pair_login(account, 'worker.json')
+            model_id = self.env.get('RUN_CHECK_MODEL') or MODEL
+            variant = self.env.get('RUN_CHECK_VARIANT')
+            auth = self.auth_source
+            live_chain = self.options.get('live_chain')
             for r in self.report['runs']:
                 self.current = r
                 if time.time() >= self.deadline:
@@ -3550,34 +4623,107 @@ class Runner:
                 folder = self.out / r['scenario']
                 folder.mkdir()
                 profile, workspace = folder / 'profile', folder / 'workspace'
+                auth_path = profile / 'data/auth.json'
                 workspace.mkdir()
-                r.update(profile=str(profile), package=login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + r['scenario'] + '.lgp', model=MODEL + ('/' + VARIANT if VARIANT else ''))
+                package_name = f"{self.out.name}-{r['scenario']}-{uuid4().hex}.lgp"
+                r.update(profile=str(profile), package=login['package_directory'].rstrip('/') + '/' + package_name, model=model_id)
+                if variant: r['variant'] = variant
                 env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile))
+                active_turn = live = None
                 try:
+                    if auth and live_chain:
+                        (folder / 'live-evidence').mkdir(mode=0o700)
+                    case = r['scenario']
+                    steps = scenario_steps(case, self.options.get('case_root'), cases=self.options.get('cases'))
+                    spec = steps[-1][1]
+                    r['turns'] = [dict(turn=number, case=step.parent.name if isinstance(step, Path) else step, status='NOT_RUN')
+                                  for number, (step, _) in enumerate(steps, 1)]
                     if r['scenario'] in D87 and not self.options.get('case_root'):
                         self.prepared_case = self.prepare_d87(r['scenario'], folder)
                     self.phase('setup', [build / 'bin/loginom-ai-agent-cli', 'loginom', 'setup', '--headless', '--stdin-json', '--format', 'json'], folder, timeout=180, env=env, stdin=json.dumps(dict(url=login['url'], username=login['username'], password=login['password'])))
                     assert read(folder / 'setup.stdout').get('browser', {}).get('state') == 'verified', 'SETUP_NOT_VERIFIED'
-                    (profile / 'data/auth.json').symlink_to(AUTH)
-                    write(profile / 'config/loginom-ai-agent.json', {'provider': {'openai': {'models': {'gpt-6.1-sol': {'name': 'GPT-6.1 Sol', 'reasoning': True, 'tool_call': True, 'limit': {'context': 400000, 'output': 128000}, 'variants': {'medium': {'reasoningEffort': 'medium'}}}}}}})
-                    case = r['scenario']
-                    spec = scenario(case, self.options.get('case_root'), cases=self.options.get('cases'))
+                    if auth:
+                        with auth.open('rb') as source, os.fdopen(
+                            os.open(auth_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb'
+                        ) as target:
+                            shutil.copyfileobj(source, target)
+                    selected = f'{model_id}#{variant}' if live_chain and variant else model_id
+                    config = dict(model=selected)
+                    if live_chain:
+                        config['agents'] = {'title': {'model': selected}}
+                    write(profile / 'config/loginom-ai-agent.json', config)
                     if spec.get('fs_case') == 'paths':
                         r['package'] = self.fs_directory('paths', login) + '/original/paths.lgp'
                     if spec.get('source_package'):
                         write(folder / 'source-config.json', dict(login=login, package=r['package']))
                         self.phase('source-package', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/variables-column-union.mjs', 'prepare', build / 'resources/loginom', folder / 'source-config.json', spec['source_package'], folder / 'source'], folder, timeout=300)
-                    base = spec['base']
                     session = None
-                    for step in ([base, case] if base else [case]):
+                    if live_chain:
+                        from run_check_live import LiveChain
+                        resources = build / 'resources/loginom'
+                        browser_executable = (resources / read(resources / 'resource-manifest.json')['browser']).resolve(strict=True)
+                        live = LiveChain(profile, workspace, folder, login['username'], r['package'],
+                                         model_id, variant or '', daemon_pid, browser_executable)
+                    baseline = None
+                    for (step, step_spec), turn in zip(steps, r['turns']):
+                        active_turn = turn
+                        turn['status'] = 'PENDING'
                         r.update(csv='—', save='—', cleanup='—')
-                        stage = folder / (step.parent.name if isinstance(step, Path) else step)
+                        r.pop('graph', None)
+                        r.pop('cli_exit', None)
+                        r.pop('readback_reason', None)
+                        stage = folder / turn['case']
                         stage.mkdir()
-                        session, expected, actual, delimiter = self.model(step, stage, profile, workspace, r['package'], login, build, session)
+                        prior = baseline
+                        manual = step_spec.get('manual_edit')
+                        cli_before = set(profile.rglob('saved-package-cleanup.json')) if manual and not live else None
+                        model_options = {}
+                        if baseline is not None:
+                            model_options['baseline'] = baseline
+                        if live:
+                            model_options['live'] = live
+                        session, expected, actual, delimiter = self.model(step, stage, profile, workspace, r['package'],
+                            login, build, session, **model_options)
+                        observed_graph = stage / 'graph-observed.json'
+                        if observed_graph.is_file():
+                            baseline = read(observed_graph)
+                        turn.update({k: r[k] for k in ('csv', 'save', 'cleanup', 'graph', 'failure_class', 'failure_category', 'cli_exit') if k in r},
+                                    status='FAIL' if r.get('failure_class') or r.get('cli_exit') else 'PASS')
+                        if 'cli_exit' in turn:
+                            turn.setdefault('failure_class', turn['cli_exit']['code'])
+                        if r.get('readback_reason'):
+                            turn['readback_reason'] = r['readback_reason']
+                            if turn['status'] == 'PASS':
+                                turn.update(status='UNKNOWN', failure_class=r['readback_reason'])
+                        active_turn = None
+                        if manual and not r.get('failure_class'):
+                            edit_result = turn['manual_edit'] = dict(kind=manual['kind'], status='PENDING',
+                                journal=str(stage / 'manual/execution-events.jsonl'))
+                            try:
+                                baseline = self.manual_edit(manual, stage, profile, r['package'], login, build, cli_before,
+                                    prior=prior, expected_graph=expected.get('graph'), live=live)
+                            except InterruptedError:
+                                raise
+                            except Exception as error:
+                                self.failure(r, error, folder, manual_edit=edit_result)
+                                break
+                            edit_result['status'] = 'PASS'
+                        elif (live and (stage / 'case-port-final-expected.json').is_file()
+                              and (stage / 'case-port-expected.json').is_file()):
+                            self.checkpoint_live_port_readback(live)
+                        if spec.get('attach_all') and r.get('failure_class'):
+                            break
+                    if live:
+                        self.close_live(live)
+                    if spec.get('attach_all') and r.get('failure_class'):
+                        if r['status'] == 'PENDING':
+                            r['status'] = 'FAIL'
+                        self.save()
+                        continue
                     if spec.get('fs_case'):
                         self.fs_files(spec, folder, login, build, 'fs-warm')
                     assert case != 'types300' or (self.options['cold'] and not spec.get('upload_only') and not expected.get('rejection')), 'TYPES300_COLD_REQUIRED'
-                    if self.options['cold'] and not spec.get('upload_only') and not expected.get('rejection') and not expected.get('refusal') and not expected.get('execution_error') and spec.get('lgd') != 'corrupt':
+                    if self.options['cold'] and not graph_only(spec, expected) and not spec.get('upload_only') and not expected.get('rejection') and not expected.get('refusal') and not expected.get('execution_error') and spec.get('lgd') != 'corrupt':
                         r['cold'] = 'FAIL'
                         cold_expected = stage / 'expected.json'
                         if spec.get('fs_case') == 'paths' or spec.get('text_file_variable'):
@@ -3593,11 +4739,14 @@ class Runner:
                         if case in COLD_COLUMNS_BY_NAME_SCENARIOS:
                             cold_expected = stage / 'expected-cold.json'
                             write(cold_expected, cold_columns_by_name(expected, case))
-                        write(folder / 'cold-config.json', {'loginom_url': login['url'], 'workflow_profile': {'loginom_user': login['username'], 'password': login['password'], 'passwordless_login': login.get('passwordless_login', False)}})
-                        self.phase('cold', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/cold-check.mjs', '--config', folder / 'cold-config.json', '--resources', build / 'resources/loginom', '--saved', r['package'], '--expected', cold_expected, '--output', folder / 'cold', *(['--xlsx', actual, '--xlsx-expected', stage / 'xlsx-expected.json'] if spec.get('xlsx') else ['--excel-books', actual] if spec.get('excel_mode') else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') else ['--csv', actual, '--csv-delimiter', delimiter, '--csv-header', spec.get('csv_header', 'names')]), *(['--csv-encoding', spec['csv_encoding'], '--text-export-case', spec['text_export_cases'][-1]] if spec.get('text_export_cases') else []), *(['--exact-port-windows'] if case == 'types300' else []), *(['--sampling-baseline', stage / 'sampling-baseline.json'] if expected.get('sampling_modes') else [])], folder)
+                        read_windows = spec.get('cold_port_windows') or case == 'types300'
+                        with cold_config(folder, login) as config:
+                            self.phase('cold', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/cold-check.mjs', '--config', config, '--resources', build / 'resources/loginom', '--saved', r['package'], '--expected', cold_expected, '--output', folder / 'cold', *(['--xlsx', actual, '--xlsx-expected', stage / 'xlsx-expected.json'] if spec.get('xlsx') else ['--excel-books', actual] if spec.get('excel_mode') else [] if spec.get('variable_only') or spec.get('tree_only') or spec.get('text_folder_masks') or spec.get('output_mode') == 'ports' else ['--csv', actual, '--csv-delimiter', delimiter, '--csv-header', spec.get('csv_header', 'names')]), *(['--csv-encoding', spec['csv_encoding'], '--text-export-case', spec['text_export_cases'][-1]] if spec.get('text_export_cases') else []), *(['--exact-port-windows'] if read_windows else []), *(['--sampling-baseline', stage / 'sampling-baseline.json'] if expected.get('sampling_modes') else [])], folder)
                         cold = read(folder / 'cold/result.json')
                         assert cold['status'] == 'PASS' and cold.get('settingsReapplied') is False, 'COLD_FAILED'
                         assert all(cold['cleanup'].get(k) is True for k in ['package_closed', 'logged_out']), 'COLD_CLEANUP_UNCONFIRMED'
+                        if spec.get('output_mode') == 'ports' and expected.get('graph', {}).get('exact'):
+                            check_case_graph(expected['graph'], native_case_graph(cold['case_graph'], 'cold/result.json'), prior)
                         if spec.get('variable_audit') == 'variables-union-inputs':
                             self.phase('cold-inputs-audit', [build / 'resources/loginom/bin/node', spec['oracle'], 'cold', stage / 'variable-oracle.stdout', folder / 'cold/result.json'], folder, timeout=60)
                         if spec.get('loop_for'):
@@ -3611,24 +4760,86 @@ class Runner:
                         r.update(cold='PASS', cleanup='both PASS')
                         if spec.get('fs_case'):
                             self.fs_files(spec, folder, login, build, 'fs-cold')
-                    r['status'] = 'FAIL' if r.get('failure_class') else (D76_STATUS if r.get('csv') == D76_STATUS else 'PASS')
+                    cli_failures = [turn['cli_exit'] for turn in r['turns'] if 'cli_exit' in turn]
+                    if cli_failures and not r.get('failure_class'):
+                        r.update(failure_class=cli_failures[0]['code'], location=cli_failures[0]['location'],
+                                 detail='CLI returned a nonzero exit after the validated turn')
+                    unknown_readback = next((turn for turn in r['turns'] if turn['status'] == 'UNKNOWN'), None)
+                    if r.get('failure_class'):
+                        r['status'] = 'FAIL'
+                    elif unknown_readback:
+                        r.update(status='UNKNOWN', failure_class=unknown_readback['failure_class'])
+                    else:
+                        r['status'] = D76_STATUS if r.get('csv') == D76_STATUS else 'PASS'
                 except Exception as error:
                     if isinstance(error, TimeoutError) and not r.get('started') and self.report['phase'].startswith('gate:'):
                         r.update(status='NOT_RUN', reason='BATCH_BUDGET_EXHAUSTED')
                     else:
                         self.failure(r, error, folder)
+                    if active_turn is not None:
+                        active_turn.update({k: r[k] for k in ('csv', 'save', 'cleanup', 'graph', 'failure_class', 'failure_category', 'cli_exit') if k in r},
+                                           status='UNKNOWN' if isinstance(error, PackageCloseUnconfirmed) else r['status'])
+                    if isinstance(error, InterruptedError):
+                        raise
                 finally:
+                    try:
+                        if live and live.child is not None:
+                            try:
+                                self.close_live(live, verify_ports=False)
+                            except InterruptedError as error:
+                                self.failure(r, error, folder)
+                                raise
+                            except Exception as error:
+                                r['live_cleanup_error'] = str(error)
+                                if r['status'] not in ('FAIL', 'UNKNOWN'):
+                                    self.failure(r, error, folder)
+                                if live.child is not None:
+                                    raise  # Do not start another scenario with a live CLI.
+                    finally:
+                        if live:
+                            reason = ('LIVE_CHAIN_CANCELLED' if getattr(self, 'cancel_requested', False)
+                                      else 'CASE_PORT_READBACK_SKIPPED')
+                            self.finish_pending_port_readbacks(r, reason)
+                        if auth or not live_chain:
+                            try:
+                                safe_to_remove_profile = False
+                                try:
+                                    if not live_chain:
+                                        self.preserve_live_evidence(profile, folder, journals_only=True, keep_profile=not auth)
+                                    elif (folder / 'live-evidence').is_dir():
+                                        self.preserve_live_evidence(profile, folder)
+                                    safe_to_remove_profile = not r.get('live_evidence_error')
+                                finally:
+                                    if auth and profile.exists():
+                                        try:
+                                            auth_path.unlink(missing_ok=True)
+                                        finally:
+                                            if safe_to_remove_profile:
+                                                shutil.rmtree(profile)
+                                            elif auth_path.parent.is_dir():
+                                                shutil.rmtree(auth_path.parent)
+                            except InterruptedError:
+                                raise
+                            except OSError as error:
+                                r['oauth_cleanup_error'] = str(error)
+                                if r['status'] not in ('FAIL', EVIDENCE_UNMOVED): self.failure(r, error, folder)
+                            else:
+                                if auth and not r.get('live_evidence_error'):
+                                    r.pop('profile', None)
                     if r.get('dataset'):
                         try: self.cleanup_d87(folder, login, build)
                         except Exception as error:
                             # Retain the original model failure if cleanup also fails.
                             r['dataset_cleanup_error'] = str(error)
-                            if r.get('status') != 'FAIL': self.failure(r, error, folder)
+                            if r.get('status') not in ('FAIL', EVIDENCE_UNMOVED): self.failure(r, error, folder)
                 self.save()
         except Exception as error:
             for r in self.report['runs']:
                 if r['status'] == 'PENDING': self.failure(r, error, self.out)
         finally:
+            if getattr(self, 'cancel_requested', False):
+                for r in self.report['runs']:
+                    self.finish_pending_port_readbacks(r, 'LIVE_CHAIN_CANCELLED')
             self.report.update(finished=time.time(), phase='complete')
             self.save()
 
@@ -3650,29 +4861,59 @@ def active_worker_pid(out):
 def main():
     os.umask(0o077)
     args = arguments()
-    if args.command == '_worker': return Runner(args.directory.resolve()).run()
+    if args.command == '_worker':
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        source = sys.stdin.buffer.read()
+        runner = Runner(args.directory.resolve(), auth_source=Path(os.fsdecode(source)) if source else None)
+        if runner.options.get('live_chain'):
+            def interrupted(signum, frame):
+                if not runner.cancel_requested:
+                    runner.cancel_requested = True
+                    if not runner.closing_live:
+                        raise InterruptedError('LIVE_CHAIN_CANCELLED')
+
+            signal.signal(signal.SIGINT, interrupted)
+            signal.signal(signal.SIGTERM, interrupted)
+        return runner.run()
     if args.command == 'wait':
         end = time.monotonic() + args.timeout
         while True:
             report = read(args.directory / 'results.json')
             if report.get('finished'):
                 print(summary(report), end='')
+                for run in report['runs']:
+                    if run.get('private_receipts'):
+                        print(f"Приватный журнал {run['scenario']}: {run['private_receipts']}")
                 return 0 if all(r['status'] in ['PASS', D76_STATUS] or (r['status'] == 'NOT_RUN' and r.get('reason') == 'PREPARE_ONLY' and r.get('preparation_only') is True) for r in report['runs']) else 1
             if time.monotonic() >= end:
-                ready = sum(r['status'] in ['PASS', D76_STATUS, 'FAIL', 'UNKNOWN', 'NOT_RUN'] for r in report['runs'])
+                ready = sum(r['status'] in ['PASS', D76_STATUS, 'FAIL', 'UNKNOWN', EVIDENCE_UNMOVED, 'NOT_RUN'] for r in report['runs'])
                 current = next((r['scenario'] for r in report['runs'] if r['status'] == 'PENDING'), report['phase'])
                 print(f"{ready}/{len(report['runs'])} готово, идёт {current}")
                 return 2
             time.sleep(min(1, max(0, end - time.monotonic())))
+    # Chromium also puts its Unix singleton socket under TMPDIR. Keep the
+    # default short enough even when the checkout is in a deep task directory.
+    out = (args.out or Path.home() / '.cache/loginom-runs' / str(time.time_ns())).expanduser().resolve()
+    if any((parent / '.git').exists() for parent in (out, *out.parents)):
+        raise ValueError('Result directory must be outside Git checkout')
+    auth = os.environ.pop('RUN_CHECK_AUTH', None)
+    if auth:
+        auth_path = Path(auth).expanduser().resolve()
+        if not auth_path.is_file() or not os.access(auth_path, os.R_OK):
+            raise ValueError('RUN_CHECK_AUTH must point to a readable file')
+    variant = os.environ.get('RUN_CHECK_VARIANT')
     head = git('rev-parse', '--verify', args.head + '^{commit}')
     names = scenario_names(args.scenarios, args.case_root)
+    assert not args.live_chain or args.cases and not args.case_root, 'LIVE_CHAIN_REQUIRES_CASES'
     assert 'types300' not in names or args.cold, 'TYPES300_COLD_REQUIRED'
     for name in names:
-        spec = scenario(name, args.case_root, cases=args.cases)
-        if spec.get('generated'): continue
-        assert spec['prompt'].is_file(), 'Scenario prompt missing'
-        assert args.case_root or spec.get('oracle', spec['source'] / 'oracle.py').is_file(), 'Scenario oracle missing'
-        expected_for(spec, '/preflight/package.lgp')
+        for step, spec in scenario_steps(name, args.case_root, cases=args.cases):
+            if variant and spec.get('two_turn'):
+                raise ValueError('TWO_TURN_VARIANT_UNSUPPORTED')
+            if spec.get('generated') or isinstance(step, Path): continue
+            assert spec['prompt'].is_file(), 'Scenario prompt missing'
+            assert args.case_root or spec.get('oracle', spec['source'] / 'oracle.py').is_file(), 'Scenario oracle missing'
+            expected_for(spec, '/preflight/package.lgp')
     pair = args.pair.expanduser().resolve()
     for role in ['worker', 'reviewer']:
         pair_login(read(pair / (role + '.json')), role + '.json')
@@ -3699,13 +4940,18 @@ def main():
     # Set this before spawning so direct children (including oracles) inherit it.
     env = {k: v for k, v in os.environ.items() if not k.startswith('CODEX_')}
     env.update(TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary))
+    if auth:
+        print('Warning: do not run scenarios in parallel with the same OAuth file. '
+              'Refresh-token rotation can invalidate copies; the source is not updated.', file=sys.stderr)
     request = vars(args) | {'pair': str(pair), 'build': str(build) if build else None, 'out': str(out),
                             'cases': str(args.cases.expanduser().resolve()) if args.cases else None,
                             'case_root': str(args.case_root.expanduser().resolve()) if args.case_root else None}
     write(out / 'request.json', request)
     write(out / 'results.json', {'head': head, 'tree': git('rev-parse', head + '^{tree}'), 'started': time.time(), 'phase': 'build', 'runs': [{'scenario': n, 'status': 'PENDING'} for n in names]})
     with (out / 'worker.log').open('wb') as log:
-        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '_worker', str(out)], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '_worker', str(out)], env=env, stdin=subprocess.PIPE if auth else subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        if auth:
+            with child.stdin as channel: channel.write(os.fsencode(auth_path))
     write(out / 'worker.json', {'pid': child.pid})
     print(out)
     return 0

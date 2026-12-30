@@ -12,9 +12,30 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // #1310 lists control input support (+272 full, +136 compact).
  // LAB-2021 adds the graph-only mode and its empty request constraints.
  // #1383 expands composite_names guidance (+112 full, 0 compact).
+ // LAB-2108 adds the calculator JavaScript read-once guidance (+320 full, 0 compact).
+ // LAB-2105 explains when a label separator applies (+164 full, 0 compact).
+ // LAB-4315 registers SOAP parameters and admits the three native output ports.
+ // LAB-4326 extends parameters.soap with response and diagnostics in the full schema.
+ // LAB-4327 adds WSDL sources and node metadata.
+ // LAB-4366 clarifies when to set SOAP diagnostics (-238 full, 0 compact).
+ // LAB-4333 adds SOAP access settings.
+ // LAB-4384 clarifies SOAP response defaults and makes binding optional (+352 full, 0 compact).
+ // beta-stabilize D7 adds the train-first sequential allocation order (+210 full, 0 compact).
+ // beta-stabilize 1a adds optional top-level remove_inputs to apply and resume (+1437 full, +538 compact).
+ // beta-stabilize D27 admits an empty text export qualifier for raw JSON lines (+6 full, 0 compact).
+ // beta-stabilize D45 admits datetime variables and manual fields in the variables column union (+22 full, 0 compact).
+ // beta-stabilize D74 tells the model to leave the place of a new node to the program (+76 full, +38 compact).
+ // An existing Excel import keeps its saved worksheet when sheet_name is omitted (-16 full, 0 compact).
+ // An existing REST changes its URL, method and query list in place; its repeated guidance is shortened to keep the type card within 12000 bytes (-364 full, 0 compact).
+ // A choice in the review card and an agreed plan count as the request to replace or remove a link (+140 full, +70 compact).
+ // A caption says what comes out of the node, proved by the node's own settings, with last and only as they are (+490 full, +245 compact).
+ // dock_node_group moves finished nodes into a submodel (+1414 full, +1023 compact).
+ // dock_node_ungroup expands a submodel again (+1360 full, +969 compact).
+ // The source name of an Excel column takes a title above the table, up to 500 characters (+21 full, 0 compact).
+ // An existing join keeps what a request leaves out, and a named new source field gets its column (+134 full, +67 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,205179,'c15fc9697afa16e671be18c17f916dc220fb8b3491992ea37766958632f41105'],
-  [nodeApiTools.map(userNodeTool),14839,'6d59bccb09e8d3fd7d56aa2711c7ccfc2bef03461ab1fd6273177cb3f75763a0'],
+  [nodeApiTools,226466,'ee85985ab453bdeb5c4ce26bbd706847b98ffca462e1c548eda50f015eb6840b'],
+  [nodeApiTools.map(userNodeTool),17816,'44a4f5ce058edc53b4ad0e8e38ef8beeb35a3380aa6ad1311d12c13f4155ba94'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);

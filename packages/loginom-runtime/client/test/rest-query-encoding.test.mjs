@@ -189,7 +189,8 @@ test('LAB-1904 refusal names the replaced REST, its generated encoder and each c
   {ref:id('rest'),type:'integration.rest_request'},{ref:id('import'),type:'imports.text'},
   {ref:id('old'),type:'programming.javascript',label:'URL query encoding '+'d'.repeat(32)},
   {ref:id('union'),type:'transform.col_union_data'},{ref:id('calc'),type:'transform.calculator'}],
-  links:[{source:'import',output:0,target:'old',input:0},{source:'old',output:0,target:'rest',input:0},
+  // The old encoder reads another table than the request names.
+  links:[{source:'sheet',output:0,target:'old',input:0},{source:'old',output:0,target:'rest',input:0},
    {source:'rest',output:1,target:'union',input:1},{source:'rest',output:0,target:'union',input:0},
    {source:'import',output:0,target:'union',input:2},{source:'union',output:0,target:'calc',input:0}],
   rest_connection_links:[{tid:'t',source:'conn',target:'rest',output:'connection:0',input:'connection:0'}]},before=structuredClone(graph);
@@ -242,6 +243,89 @@ test('LAB-1904 changed connection on an existing REST names the same replacement
  assert.match(error.message,/dock_node_delete the replaced REST rest and then its generated URL encoder old \(NodeRef only, no label\)\./);
  assert.match(error.message,/transform\.col_union_data union inputs:\[\{output:0,input:0\},\{output:1,input:1\}\]/);
  assert.deepEqual(calls,['observe','connection','observe']);assert.deepEqual(graph,before);
- const other=await run('REST connection: saved query parameters differ');
- assert.equal(other.message,'REST connection: saved query parameters differ');assert.deepEqual(calls,['observe','connection']);
+ // #1408: a changed query list on the saved connection is the same replacement case.
+ const other=await run('REST connection: saved query parameters differ; use a NEW connection name for another query list');
+ assert.match(other.message,/saved query parameters differ.*next_step: 1\) dock_node_apply with a NEW operation_id/);
+ assert.deepEqual(calls,['observe','connection','observe']);assert.deepEqual(graph,before);
+ const foreign=await run('REST connection: package, module or active tab changed');
+ assert.equal(foreign.message,'REST connection: package, module or active tab changed');assert.deepEqual(calls,['observe','connection']);
+});
+
+// #1408: a new query list on an existing REST without a data link reached the saved-connection refusal
+// only after the generated encoder existed; that child effect then kept release from settling.
+test('#1408 existing REST checks its saved connection before creating a query encoder',async()=>{
+ const r={...request(),target:{kind:'existing',type:'integration.rest_request',ref:{document_id:'doc',workflow_id:'flow',node_id:'rest'}},
+  mode:'request',finish:'execute',mappings:[],read:{ports:[],sample_rows:0,require_exact_numbers:false}};
+ r.parameters.connection={name:'Echo',base_url:'https://echo.test/anything'};
+ const id=node_id=>({document_id:'doc',workflow_id:'flow',node_id});
+ const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:r.workflow_ref,
+  nodes:[{ref:id('rest'),type:'integration.rest_request'},{ref:id('import'),type:'variables.to_table'}],links:[]};
+ const before=structuredClone(graph),calls=[],events=[];
+ const operation={id:r.operation_id,parameters:r,nodeTargetAdapter:{observe:async()=>{calls.push('observe');return structuredClone(graph);}}};
+ const drivers=createRestRequestNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyDriverFactory({operation,now:Date.now,
+  onRecord:async e=>{events.push(e);return e;},receiptOptions:()=>({}),
+  execute:async code=>{
+   if(!/rest_connection/.test(code))throw Error('encoder started before the saved connection check');
+   calls.push('connection');
+   return {status:'AMBIGUOUS',action_key:'node.rest.connection.internal',action_revision:'1',operation_id:operation.id+':n'+operation.nodeStepSequence,
+    phase:'connection',effect_possible:true,cleanup_complete:true,
+    output:{verified:false,effect_possible:true,cleanup_complete:true,pre_target_checkpoint:{graph:before,connection:r.parameters.connection}},
+    error:{code:'REST_STEP_UNCONFIRMED',message:'REST connection: saved query parameters differ; use a NEW connection name for another query list'},trace:[]};
+  }});
+ const error=await drivers.beforeTarget({deadline:Date.now()+60000}).then(()=>assert.fail('must refuse'),e=>e);
+ assert.match(error.message,/saved query parameters differ.*next_step: 1\) dock_node_apply with a NEW operation_id/);
+ assert.deepEqual(calls,['observe','connection','observe']);
+ assert.equal(operation.restQueryEncoder,undefined);
+ assert.equal(events.some(e=>e.operation_id?.startsWith('rest-url-')),false);
+ assert.deepEqual(graph,before);
+});
+
+// A REST edit (headers, for one) repeats the raw table, while input 0 holds the
+// encoder this runtime generated from it: that is the same source.
+test('an existing REST behind its own query encoder keeps it while the bindings stay and gets a new one for others',async()=>{
+ const id=node_id=>({document_id:'doc',workflow_id:'flow',node_id});let made=0;const all=[];
+ const support=()=>createRestRequestNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2',prepareRestQueryEncoder:async()=>{all.at(-1).push('encoder');return {source:id('fresh'+ ++made),output:0,input:0};}});
+ const run=async(node,{change=()=>{},parameters={},enc='enc',method='GET',edited}={})=>{
+  const r={...request(),target:{kind:'existing',type:'integration.rest_request',ref:id('rest')},mode:'request',finish:'execute',mappings:[],read:{ports:[],sample_rows:0,require_exact_numbers:false}};
+  r.parameters={connection:{name:'Echo'},query_parameters:[{name:'Key',field:'Source'}],headers:[{name:'X-Trace',value:'2'}],...parameters};
+  const graph={complete:true,document_id:'doc',workflow_ref:r.workflow_ref,
+   nodes:[{ref:id('rest'),type:'integration.rest_request'},{ref:id('import'),type:'imports.text'},{ref:id(enc),type:'programming.javascript',label:'URL query encoding '+'d'.repeat(32)}],
+   links:[{source:'import',output:0,target:enc,input:0},{source:enc,output:0,target:'rest',input:0}]};
+  change(graph);const calls=[];all.push(calls);
+  const operation={id:r.operation_id,parameters:r,nodeTargetAdapter:{observe:async()=>structuredClone(graph)}};
+  const drivers=node.nodeApplyDriverFactory({operation,now:Date.now,onRecord:async e=>e,receiptOptions:()=>({}),
+   execute:async code=>{assert.match(code,/rest_connection/);calls.push('connection');return {status:'SUCCEEDED',action_key:'node.rest.connection.internal',action_revision:'1',operation_id:operation.id+':n'+operation.nodeStepSequence,
+    phase:'connection',effect_possible:false,cleanup_complete:true,output:{verified:true,effect_possible:false,cleanup_complete:true,connection:{name:'Echo',method},...(edited?{connection_edited:{before:{method:'GET',base_url:'https://echo.test/get',query_parameters:['Key'],...edited}}}:{})},error:null,trace:[]};}});
+  const result=await drivers.beforeTarget({deadline:Date.now()+60000}).catch(error=>error);
+  return {result,operation,calls,input:result.target_inputs?.[0].source.node_id};
+ };
+ // An encoder of an earlier session: headers and another URL leave it, another query list or method does not.
+ for(const [edited,method] of [[undefined,'GET'],[{base_url:'https://echo.test/other'},'GET']]){
+  const kept=await run(support(),{edited,method});assert.equal(kept.input,'enc');assert.deepEqual(kept.calls,['connection']);
+  assert.equal(kept.operation.restQueryInput,undefined);assert.equal(kept.operation.restEncodedInput,true);
+ }
+ for(const [edited,method] of [[{query_parameters:['Old']},'GET'],[{method:'POST'},'GET']]){
+  const swapped=await run(support(),{edited,method});assert.deepEqual(swapped.calls,['connection','encoder']);
+  assert.deepEqual(swapped.operation.restQueryInput,{edge:{source:'enc',output:0,target:'rest',input:0},encoder:id(swapped.input),retired:id('enc'),delete_retired:false});assert.equal(swapped.operation.restEncodedInput,false);
+ }
+ // One made in this session is known by its columns: another column, one more or a body asks for a new one, the same ones do not.
+ for(const [parameters,again] of [[{},false],[{query_parameters:[{name:'Key',field:'Other'}]},true],[{query_parameters:[{name:'Key',field:'Source'},{name:'Two',field:'Other'}]},true],[{body_field:'Body'},true]]){
+  const node=support(),first=await run(node,{edited:{query_parameters:[]}}),second=await run(node,{enc:first.input,parameters});
+  assert.deepEqual(second.calls,again?['connection','encoder']:['connection'],JSON.stringify(parameters));assert.equal(second.input===first.input,!again);
+  if(again)assert.equal(second.operation.restQueryInput.delete_retired,true,'the encoder of this session goes away with its bindings');
+ }
+ // Not this runtime's encoder, or an encoder of another table: still refused.
+ for(const change of [g=>g.nodes[2].label='Parse',g=>g.links[0].source='other',g=>g.links[0].output=1,g=>g.links.push({source:'enc',output:0,target:'else',input:0})]){
+  const refused=await run(support(),{change});
+  assert.match(refused.result.message,/different raw source or output/);assert.deepEqual(refused.calls,[]);
+ }
+ // The first query list of a REST fed by its raw table puts an encoder in between; one the user feeds himself stays direct.
+ const direct=g=>{g.nodes.splice(2);g.links=[{source:'import',output:0,target:'rest',input:0}];};
+ const first=await run(support(),{change:direct,edited:{query_parameters:[]}});
+ assert.deepEqual(first.calls,['connection','encoder']);assert.deepEqual(first.operation.restQueryInput,{edge:{source:'import',output:0,target:'rest',input:0},encoder:id(first.input)});
+ // The connection is changed but the encoder did not come up: the repeated request must not send the raw values.
+ const node=support(),again=await run(node,{change:direct,edited:{query_parameters:[]}});assert.deepEqual(again.calls,['connection','encoder']);
+ const repeated=await run(node,{change:direct});assert.deepEqual(repeated.calls,['connection','encoder']);assert.equal(repeated.operation.restQueryInput.edge.source,'import');
+ const own=await run(support(),{change:direct,edited:{query_parameters:['Old']}});
+ assert.deepEqual(own.calls,['connection']);assert.equal(own.input,'import');
 });

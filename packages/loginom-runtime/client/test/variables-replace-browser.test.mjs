@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {variablesReplaceLocator,configureVariablesReplace} from '../lib/variables-replace-procedure.mjs';
 test('native pair cell duplicated by the summary selects only the rendered data row',{
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:15000,
 },async t=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
  t.after(()=>browser.close());const page=await browser.newPage();
  const tid='MF;TF-1;WizrdMCF;ReplaceVariablesWizard;colReplaceValue_0';
  await page.setContent(`<table><tbody><tr id="data"><td data-tid="${tid}">2</td></tr><tr class="x-grid-row-summary" id="summary"><td data-tid="${tid}">Итого</td></tr></tbody></table>`);
@@ -18,7 +19,7 @@ test('native pair cell duplicated by the summary selects only the rendered data 
 test('replacement selects Zero below the native grid viewport before its guarded click',{
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:15000,
 },async t=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
  t.after(()=>browser.close());const page=await browser.newPage();
  await page.route('http://variables.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));await page.goto('http://variables.test/');
  await page.evaluate(()=>{

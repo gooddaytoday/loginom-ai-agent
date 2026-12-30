@@ -1,10 +1,11 @@
 # Калькулятор (`transform.calculator`)
 
 <!-- mode: expression -->
-Для формул с переменными сценария используй `dock_node_apply` с
-`target.type:"transform.calculator"`, `mode:"expression"`.
-В `parameters.expressions[].formula` пиши `Var.Amount`; табличное поле
-`Amount` сохраняет своё имя. Таблицу подключи через `inputs` (input 0),
+Тип готового поля, которое берут узлы ниже, оставь прежним: другой тип дай
+новому полю и переведи эти узлы на него.
+
+Переменную сценария в `parameters.expressions[].formula` пиши `Var.Amount`;
+табличное поле `Amount` сохраняет своё имя. Таблицу подключи через `inputs` (input 0),
 выход 4 узла `variables.user` — через
 `variable_inputs:[{source:ref,output:4,input:0,kind:"variables"}]`.
 Переменную сначала задай на существующем `variables.user`, mode `values`,
@@ -25,7 +26,8 @@ output mapping port 0 с autosync:false.
 исправь формулу и выполни `next_step` с новым operation_id на том же узле. После
 подтверждённой отмены черновика не вызывай `node_wait`; сохрани связи.
 
-В строковом литерале Loginom кавычку удваивай `""`, например `RegExMatchedSubExp("""id"":([0-9]+)", Values, 1)`; обратный слэш её не экранирует.
+Кавычку в строке удваивай: `RegExMatchedSubExp("""id"":([0-9]+)", Values, 1)`; `\` её не экранирует.
+Функции: `Upper`, `Lower`, `SubStr`, `Count` (длина), не `UpperCase`, `Len`.
 
 Накопительные суммы, доли и ранги в одной таблице считай функциями Калькулятора
 после Сортировки нужного порядка; слияние таблицы с собой не нужно.
@@ -61,8 +63,7 @@ output mapping port 0 с autosync:false.
 `transform.calculator` подтверди выход того же табличного источника:
 `loginom_dock_node_read` с успешной локальной операцией текущей подготовки, иначе
 existing apply с точным ref, прежним типом/mode, `inputs:[]`, пустым patch и
-`finish=execute` ([Граф и узлы](../canvas.md#продолжение-пакета)). Дождись
-подтверждённого выполнения источника.
+`finish=execute` ([Граф и узлы](../canvas.md#продолжение-пакета)).
 Отказ `calculator preflight requires an active source output` (`NOT_APPLIED`,
 `effect_possible=false`): узел не создан; после выполнения источника повтори запрос
 с новым operation_id, не пересоздавая источник. Повтор неизвестного запуска и

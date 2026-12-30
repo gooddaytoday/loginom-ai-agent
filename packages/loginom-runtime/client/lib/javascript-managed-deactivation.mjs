@@ -17,7 +17,7 @@ export function inspectManagedJavascriptDeactivationPoint({held,task},inspect) {
   const question='Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет';
   if(dialogs.length!==1||String(dialog.innerText??'').replace(/\s+/g,' ').trim()!==question)
     throw Error('Managed JavaScript deactivation dialog changed');
-  const buttons=[...dialog.querySelectorAll('[data-tid="msgbox;tlb;yes"]')].filter(visible);
+  const buttons=[...dialog.querySelectorAll('[data-tid^="msgbox"]')].filter(e=>/^msgbox(?:-\d+)?;tlb;yes$/.test(e.getAttribute('data-tid')??'')&&visible(e));
   const button=buttons[0],control=button&&globalThis.Ext?.getCmp?.(button.id);
   if(buttons.length!==1||control?.el?.dom!==button||control.disabled===true
     ||button.closest('.x-item-disabled,.x-btn-disabled')||button.getAttribute('aria-disabled')==='true'
@@ -27,7 +27,7 @@ export function inspectManagedJavascriptDeactivationPoint({held,task},inspect) {
   const hit=document.elementFromPoint(x,y);
   if(x<0||y<0||x>=innerWidth||y>=innerHeight||!(hit===button||button.contains(hit)))
     throw Error('Managed JavaScript deactivation Yes covered');
-  return {x,y,tid:'msgbox;tlb;yes',node_id:task.owner.node_id};
+  return {x,y,tid:button.getAttribute('data-tid'),node_id:task.owner.node_id};
 }
 
 export async function runManagedJavascriptDeactivationPoint(page,task,inspect) {
@@ -68,7 +68,7 @@ export function makeJavascriptManagedDeactivationPointCode(task) {
 export function makeJavascriptManagedDeactivationCode(task) {
   const {gesture_id,point,...base}=task??{};
   makeJavascriptManagedDeactivationPointCode(base);
-  if(gesture_id!==task.operation_id+':deactivation'||point?.tid!=='msgbox;tlb;yes'
+  if(gesture_id!==task.operation_id+':deactivation'||!/^msgbox(?:-\d+)?;tlb;yes$/.test(point?.tid??'')
     ||point.node_id!==task.owner.node_id||!Number.isFinite(point.x)||!Number.isFinite(point.y))
     throw Error('Invalid managed JavaScript deactivation gesture');
   const inspect=`function inspect(args){const native=${inspectJavascriptWizardSettlement.toString()};`+

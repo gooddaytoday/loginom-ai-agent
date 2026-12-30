@@ -5,6 +5,7 @@ import {decodeVariantFrame} from './variant-native-decode.mjs';
 import {adaptCell} from './variant-native-values.mjs';
 import {collectNativeRuntime} from './collapse-native-runtime.mjs';
 import {nativeRuntimeProfiles,nativeVariablePins,nativeTreePins,nativeDataSourcePins} from './collapse-native-runtime-pins.mjs';
+import {nodeOutputCleanupProbeTimeout} from '../../src/call-timeout.mjs';
 export const variantCapability={read:createNativeVariantReader.toString(),decode:decodeVariantFrame.toString(),adapt:adaptCell.toString(),collect:collectNativeRuntime.toString(),pins:nativeRuntimeProfiles,treePins:nativeTreePins,
  variables:readNativeVariableCells.toString(),variablePins:nativeVariablePins,sourcePins:nativeDataSourcePins};
 
@@ -29,6 +30,8 @@ export function makeBuiltinVariablesPreviewCode(binding,options){
 export async function readNodeVariableOutput(page,task,readNode,readOutputs,readRecords,decode,variant){
  const b=task.binding,root=b.workflow_ref.prefix+';ModelForm;PreviewWindow';let effect=false,opened=false,output,error,pending=false,nativeRead=false;
  const remaining=()=>{const n=task.deadline-Date.now();if(n<=0)throw Error('Variable output deadline');return n;};
+ // The call stack of a page error would crowd the reason out of the bounded text.
+ const said=cause=>String(cause.message).split('\n')[0].slice(0,250);
  const at=t=>page.locator('[data-tid='+JSON.stringify(t)+']:visible');
  const inspect=mode=>page.evaluate(async({task,mode,recordsCode,decoderCode,variant})=>{
   const snapshot=()=>{
@@ -70,8 +73,19 @@ export async function readNodeVariableOutput(page,task,readNode,readOutputs,read
   const root=b.workflow_ref.prefix+';ModelForm;PreviewWindow',pf=m.FPreviewManager?.FPreviewForm,windows=exact(root).filter(visible);
   if(mode==='port'){
    if(windows.length||exact('mn').some(visible))throw Error('A previous preview or menu is open');
-   const es=task.builtin_snapshot?[g.view.getState(port.FCell)?.shape?.node].filter(e=>e&&g.container.contains(e)&&(e.getAttribute('data-tid')===null||e.getAttribute('data-tid')===cached.tid)):exact(task.port_tid).filter(e=>g.container.contains(e));if(es.length!==1)throw Error('Unique variable port drawing required');
-   const box=es[0].getBoundingClientRect(),gb=g.container.getBoundingClientRect();if(g.getCellAt(box.x-gb.x+g.container.scrollLeft+box.width/2,box.y-gb.y+g.container.scrollTop+box.height/2)!==port.FCell)throw Error('Variable output native hit changed');return point(es[0]);
+   const drawings=exact(task.builtin_snapshot?cached.tid:task.port_tid).filter(e=>g.container.contains(e));
+   // Inside a submodel Loginom draws the graph 3 px away from its own coordinates: at a small scale the centre of a port is a
+   // link or nothing there. Another node at that place still refuses, and the opened menu is checked to be of this port.
+   const gb=g.container.getBoundingClientRect(),nativeHit=e=>{const box=e.getBoundingClientRect(),hit=g.getCellAt(box.x-gb.x+g.container.scrollLeft+box.width/2,box.y-gb.y+g.container.scrollTop+box.height/2);return !hit||hit.edge===true||hit===port.FCell;};
+   const native=task.builtin_snapshot?g.view.getState(port.FCell)?.shape?.node:undefined;
+   if(task.builtin_snapshot){
+    const tid=native?.getAttribute('data-tid');
+    if(!native||!g.container.contains(native)||drawings.length>1||tid!==null&&(tid!==cached.tid||drawings[0]!==native))throw Error('Unique variable port drawing required');
+   }else if(drawings.length!==1)throw Error('Unique variable port drawing required');
+   // The SVG retaining the port data-tid can cover the unlabelled native <g>.
+   const drawing=drawings[0]??native;
+   if((native&&native!==drawing&&!nativeHit(native))||!nativeHit(drawing))throw Error('Variable output native hit changed');
+   return point(drawing);
   }
   if(mode==='menu'){
    const menus=exact('mn').filter(visible),es=exact('mn;mniShowDataPreview').filter(visible);
@@ -119,15 +133,27 @@ export async function readNodeVariableOutput(page,task,readNode,readOutputs,read
   nativeRead=inventory.native_read===true;delete inventory.native_read;
   output={...inventory,port:task.port,kind:'variables',port_guid:task.port_guid,read_id:task.operation_id,
    execution_id:task.builtin_snapshot?null:task.execution.execution_id,source:task.builtin_snapshot?'snapshot':'execution',native_source:'VariablesForm',fresh:!task.builtin_snapshot,freshness_basis:task.builtin_snapshot?'active_builtin_variables_preview':'completed_execution_variables_preview'};
- }catch(cause){error=String(cause.message).slice(0,500);}
- let clean=!effect;
- if(effect&&!pending)try{if(opened){const point=await inspect('close');await page.mouse.click(point.x,point.y);await page.locator('[data-tid='+JSON.stringify(root)+']').waitFor({state:'hidden',timeout:remaining()});}
+ }catch(cause){error=said(cause);}
+ // Loginom redraws the scheme while its preview goes away, so one early look proves nothing: the same look is repeated.
+ const settled=async look=>{const until=Math.min(task.deadline,Date.now()+15000);for(;;){try{return await look();}catch(cause){if(Date.now()>=until)throw cause;}await page.waitForTimeout(100);}};
+ let clean=!effect,nodeContext=null,unclosed;
+ if(!effect)nodeContext=await readNode(page,b).catch(()=>null);
+ else if(pending)unclosed='its native read is unsettled';
+ else try{
+  if(opened){const point=await settled(()=>inspect('close'));await page.mouse.click(point.x,point.y);}
   else await page.keyboard.press('Escape');
   // Native preview redraw can retain an unbound hover port until pointer exit.
   if(nativeRead)await page.mouse.move(10,10);
-  const after=await readNode(page,b);clean=after.verified===true&&after.surface==='graph';}catch{clean=false;}
- const nodeContext=clean?await readNode(page,b):null;
- return {status:output&&!error&&clean?'SUCCEEDED':effect?'AMBIGUOUS':'NOT_APPLIED',verified:!!output&&!error&&clean,effect_possible:effect,cleanup_complete:clean,node_context:nodeContext,...(output&&!error&&clean?{output,...(task.builtin_snapshot?{source_active:true,independent_readback:true,variables:output.variables}:{})}:{}),...(error?{error}:{})};
+  nodeContext=await settled(async()=>{
+   if(await page.evaluate(ts=>ts.some(t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')].some(e=>e.checkVisibility({checkVisibilityCSS:true}))),[root,'mn']))throw Error('the preview or the port menu is still open');
+   const after=await readNode(page,b);if(after.verified!==true||after.surface!=='graph')throw Error('the scheme is not back: '+(after.reason??after.surface??'still loading'));
+   return after;
+  });
+  clean=true;
+ }catch(cause){unclosed=said(cause);}
+ if(!clean)error=((error??'The variables were read')+'; the preview is not confirmed closed: '+unclosed).slice(0,500);
+ const read=!!output&&!error;
+ return {status:read?'SUCCEEDED':effect?'AMBIGUOUS':'NOT_APPLIED',verified:read,effect_possible:effect,cleanup_complete:clean,node_context:nodeContext,...(pending?{native_pending:true}:{}),...(read?{output,...(task.builtin_snapshot?{source_active:true,independent_readback:true,variables:output.variables}:{})}:{}),...(error?{error}:{})};
 }
 
 // Fixed W1 chain and method1141 only. No generic method IDs or inferred tags.
@@ -147,7 +173,8 @@ export async function readNativeVariableCells(port,metadata,{deadline,stable},ca
   for(const m of methods)need(m.object[m.name]===m.fn,'loaded variable implementation changed');
  };
  const pin=async(object,name,key)=>{check();const fn=object[name];need(typeof fn==='function','method '+key);
-  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(Function.prototype.toString.call(fn))))).map(n=>n.toString(16).padStart(2,'0')).join('');
+  const text=new TextEncoder().encode(Function.prototype.toString.call(fn));
+  const hash=Array.from(new Uint8Array(await (crypto.subtle?crypto.subtle.digest('SHA-256',text):globalThis.__loginomDockSha256(text)))).map(n=>n.toString(16).padStart(2,'0')).join('');
   need(hash===capability.variablePins[key],'loaded implementation '+key);methods.push({object,name,fn});check();};
  const call=async fn=>{check();const value=await fn();check();return value;};
  const acquire=async(fn,interfaceId)=>call(async()=>{const proxy=await fn(),identity=proxy?.$;
@@ -184,7 +211,8 @@ export async function readNativeVariableCells(port,metadata,{deadline,stable},ca
 
 // The native reader indexes the ordered list passed to GetReader; array row
 // ranges are bound to their parent row, rather than inferred from leaf counts.
-export async function readTreePortSource(source,call,track,decode,native,schemaOnly=false,allowPreview=false) {
+// countArrays (internal preview reads only): also report each array instance's native item count by path.
+export async function readTreePortSource(source,call,track,decode,native,schemaOnly=false,allowPreview=false,countArrays=false) {
  const need=(ok,reason)=>{if(!ok)throw Error(reason);};
  const schema=[],definitions=[];
  const rpc=async(name,fn,parameters={})=>call(async()=>{try{return await fn();}catch(error){
@@ -265,6 +293,7 @@ export async function readTreePortSource(source,call,track,decode,native,schemaO
    if(index!==0)await rpc('row_range',()=>reader.GetRowRange(index,row,start,size),{schema_index:index,parent_row:row});
    need(Number.isSafeInteger(start.$)&&start.$>=0&&Number.isSafeInteger(size.$)&&size.$>=0
     &&Number.isSafeInteger(start.$+size.$),'tree_instance_limit');
+   if(countArrays)(result.array_lengths??={})[path]=size.$;
    if(!append({...base,type:'array',children:[]},depth))return false;
    if(!allowPreview)need(size.$<=limits.max_nodes-instances.length,'tree_instance_limit');
    for(let i=0;i<size.$;i++)
@@ -347,13 +376,41 @@ export function decodePortCell(raw,type) {
  throw Error('unsupported_type');
 }
 
+export async function cancelNodePortOutput(pages,documentId,cancelId) {
+ await Promise.allSettled(pages.map(async page=>page.evaluate(({documentId,cancelId})=>{
+  const prep=globalThis.__loginomDockPreparationV1;
+  if(prep?.document===document&&prep.id===documentId)
+   globalThis.__loginomDockSampleCancelledThroughV1=Math.max(globalThis.__loginomDockSampleCancelledThroughV1??0,cancelId);
+ },{documentId,cancelId})));
+}
+
+export async function nodePortOutputCleanupConfirmed(pages,receipt) {
+ const checks=pages.map(async page=>{
+  const confirmed=await page.evaluate(({documentId,cancelId,origin})=>{
+   const cleanup=globalThis.__loginomDockSampleCleanupV1;
+   return location.origin===origin&&cleanup?.document===document
+    &&cleanup.documentId===documentId&&cleanup.cancelId===cancelId;
+  },receipt);
+  if(!confirmed)throw Error('No matching sample cleanup');
+  return true;
+ });
+ let timer;
+ try {
+  return await Promise.race([Promise.any(checks).catch(()=>false),
+   new Promise(resolve=>{timer=setTimeout(resolve,nodeOutputCleanupProbeTimeout,false);})]);
+ }finally{clearTimeout(timer);}
+}
+
 export function makeNodePortOutputCode(binding,request,options,quality=null) {
  validatePreparedNodeContext(binding);
- if(!request||!['execution,port,requireExactNumbers,sampleRows','execution,port,requireExactNumbers,rowOffset,sampleRows'].includes(Object.keys(request).filter(k=>!['typedVariants','variantEmptyIsNull','treeSchemaOnly','treePreview'].includes(k)).sort().join(','))
+ if(!request||!['execution,port,requireExactNumbers,sampleRows','execution,port,requireExactNumbers,rowOffset,sampleRows'].includes(Object.keys(request).filter(k=>!['typedVariants','variantEmptyIsNull','treeSchemaOnly','treePreview','treeArrayLengths','captureInput','expectedPortGuid'].includes(k)).sort().join(','))
+  ||Object.hasOwn(request,'captureInput')&&request.captureInput!==true
+  ||Object.hasOwn(request,'expectedPortGuid')&&(typeof request.expectedPortGuid!=='string'||!request.expectedPortGuid)
   ||Object.hasOwn(request,'treeSchemaOnly')&&(request.treeSchemaOnly!==true||request.port!==0||request.sampleRows!==0
    ||Object.hasOwn(request,'rowOffset'))
   ||Object.hasOwn(request,'treePreview')&&(request.treePreview!==true||request.port!==0
    ||Object.hasOwn(request,'treeSchemaOnly')||Object.hasOwn(request,'rowOffset'))
+  ||Object.hasOwn(request,'treeArrayLengths')&&(request.treeArrayLengths!==true||request.treePreview!==true)
   ||Object.hasOwn(request,'typedVariants')&&typeof request.typedVariants!=='boolean'
   ||Object.hasOwn(request,'variantEmptyIsNull')&&(request.variantEmptyIsNull!==true||request.typedVariants!==true)
   ||!Number.isInteger(request.port)||request.port<0||request.port>99
@@ -362,27 +419,92 @@ export function makeNodePortOutputCode(binding,request,options,quality=null) {
   ||typeof request.requireExactNumbers!=='boolean'
   ||request.execution?.verified!==true||request.execution.owner_verified!==true||request.execution.status!=='completed'
   ||typeof request.execution.execution_id!=='string'||typeof request.execution.process_id!=='string'||typeof request.execution.process_record_id!=='string'
-  ||!options||Object.keys(options).sort().join(',')!=='build,deadline,origin'
+  ||!options||Object.keys(options).some(key=>!['build','deadline','origin','cancelId'].includes(key))
+  ||Object.hasOwn(options,'cancelId')&&(!Number.isSafeInteger(options.cancelId)||options.cancelId<=0)
   ||typeof options.origin!=='string'||typeof options.build!=='string'||!Number.isSafeInteger(options.deadline))throw Error('Exact bounded completed port read required');
  if(quality&&(request.port!==4||typeof quality.binding_id!=='string'||typeof quality.read!=='function'||typeof quality.decode!=='function'))throw Error('Private Quality Moda capability required');
- return `async page=>(${readNodePortOutput.toString()})(page,${JSON.stringify(binding)},${JSON.stringify(request)},${JSON.stringify(options)},${readPreparedNodeContext.toString()},${readOutputContext.toString()},${decodePortCell.toString()},${readTreePortSource.toString()},${quality?JSON.stringify({binding_id:quality.binding_id,read:quality.read.toString(),decode:quality.decode.toString()}):'null'},${JSON.stringify(variantCapability)})`;
+ return `async page=>(${readNodePortOutput.toString()})(page,${JSON.stringify(binding)},${JSON.stringify(request)},${JSON.stringify(options)},${readPreparedNodeContext.toString()},${readOutputContext.toString()},${decodePortCell.toString()},${readTreePortSource.toString()},${quality?JSON.stringify({binding_id:quality.binding_id,read:quality.read.toString(),decode:quality.decode.toString()}):'null'},${JSON.stringify(variantCapability)},${inspectCompletedPortExecution.toString()})`;
+}
+
+function inspectCompletedPortExecution({documentId,execution,nodeData,schemaLaunch},need,expected) {
+ const trees=['ConsoleForm','MF;ConsoleForm'].flatMap(prefix=>
+  [...document.querySelectorAll('[data-tid="'+prefix+';ProgressForm;trpProgress;treepanel;tree"]')]);
+ need(trees.length===1,'execution_tree');
+ const store=Ext.getCmp(trees[0].id)?.getStore(),root=store?.getRoot();
+ need(store&&!store.isLoading()&&root?.data.loaded===true,'execution_store');
+ const prefix=documentId+':';need(execution.execution_id.startsWith(prefix),'foreign_execution');
+ const parts=execution.execution_id.slice(prefix.length).split(':');
+ need(parts.length===2&&String(root.internalId)===parts[0]&&/^[1-9][0-9]*$/.test(parts[1]),'execution_root_changed');
+ if(expected)need(store===expected.store&&root===expected.root,'binding_changed');
+ const executionGroup=BigInt(parts[1]);
+ const records=[],parents=new Map(),seen=new Set();
+ const walk=(parent,group)=>{
+  need(Array.isArray(parent.childNodes),'process_children');
+  for(const record of parent.childNodes){
+   need(!seen.has(record)&&records.length<2000&&!record.data.loading,'process_bound');
+   seen.add(record);records.push(record);parents.set(record,parent);
+   const ownerGroup=group??record;
+   // A native upstream launch can stale the label while the output stays readable.
+   if(schemaLaunch?.dependencies.has(record.data.ModelNode)){
+    const id=String(ownerGroup.data.id);
+    need(/^[1-9][0-9]*$/.test(id),'schema_process_group');
+    if(BigInt(id)>executionGroup){
+     schemaLaunch.invalidate();
+     need(false,'stale_schema_execution');
+    }
+   }
+   walk(record,ownerGroup);
+  }
+ };
+ walk(root);
+ const groups=records.filter(r=>String(r.data.id)===parts[1]);
+ need(groups.length===1&&parents.get(groups[0])===root&&groups[0].data.Status===3&&groups[0].data.ErrorDetails===''&&groups[0].data.loaded===true,'execution_incomplete');
+ const own=records.filter(r=>r.data.ModelNode===nodeData),children=own.filter(r=>String(r.data.id)===execution.process_id&&String(r.internalId)===execution.process_record_id);
+ need(children.length===1&&children[0].data.Status===3&&children[0].data.ErrorDetails===''
+  &&String(children[0].data.id).startsWith(parts[1]+'.')&&!own.some(r=>BigInt(String(r.data.id).split('.')[0])>executionGroup),'stale_execution');
+ let ancestor=parents.get(children[0]);while(ancestor&&ancestor!==groups[0])ancestor=parents.get(ancestor);need(ancestor===groups[0],'execution_owner');
+ const relevant=[groups[0],...own];
+ const fingerprint=JSON.stringify(relevant.map(r=>[r.internalId,r.data.id,r.data.Status,r.data.ErrorDetails,r.data.loaded,r.data.ModelNode===nodeData]));
+ if(expected){
+  need(fingerprint===expected.fingerprint
+   &&relevant.length===expected.records.length&&relevant.every((record,index)=>record===expected.records[index]),'binding_changed');
+  return expected;
+ }
+ return {store,root,records:relevant,fingerprint};
 }
 
 // One dispatch retains native identity and owns only the proxies acquired here.
-export async function readNodePortOutput(page,binding,request,options,readNode=readPreparedNodeContext,readOutputs=readOutputContext,decodeCell=decodePortCell,treeReader=readTreePortSource,quality=null,variant=variantCapability) {
- const before=await readNode(page,binding);
- if(before.verified!==true||before.surface!=='graph')return {verified:false,cleanup_complete:false,reason:'node_context'};
- const inventory=await readOutputs(page,binding,readNode);
+export async function readNodePortOutput(page,binding,request,options,readNode=readPreparedNodeContext,readOutputs=readOutputContext,decodeCell=decodePortCell,treeReader=readTreePortSource,quality=null,variant=variantCapability,inspectExecution=inspectCompletedPortExecution) {
+ const sampling=options.cancelId!==undefined;
+ const observe=async probe=>{
+  try{return await probe();}
+  catch(error){if(!sampling)throw error;}
+ };
+ const before=await observe(()=>readNode(page,binding));
+ if(before?.verified!==true||before.surface!=='graph')return {verified:false,cleanup_complete:sampling,reason:'node_context'};
+ const inventory=await observe(()=>readOutputs(page,binding,readNode));
+ if(!inventory?.verified||JSON.stringify(inventory.node_context)!==JSON.stringify(before))return {verified:false,cleanup_complete:sampling,reason:'output_context'};
  const target=inventory.ports?.find(p=>p.index===request.port);
- if(!inventory.verified||JSON.stringify(inventory.node_context)!==JSON.stringify(before))return {verified:false,cleanup_complete:false,reason:'output_context'};
  if(!target?.active)return {verified:false,cleanup_complete:true,reason:'inactive_output'};
+ if(request.expectedPortGuid&&target.port_guid!==request.expectedPortGuid)return {verified:false,cleanup_complete:true,reason:'port_changed'};
+ if(options.cancelId!==undefined&&target.kind==='tree')return {verified:false,cleanup_complete:true,reason:'not_a_table_output'};
  if((request.treeSchemaOnly||request.treePreview)&&target.kind!=='tree')return {verified:false,cleanup_complete:true,reason:'not_a_tree_output'};
- const result=await page.evaluate(async ({binding:b,request:q,options:o,before,target,decoder,treeReader,quality,variant})=>{
-  const decode=eval(' ('+decoder+')'),readTree=eval(' ('+treeReader+')');
+ const result=await page.evaluate(async ({binding:b,request:q,options:o,before,target,decoder,treeReader,quality,variant,inspectExecution})=>{
+  const decode=eval(' ('+decoder+')'),readTree=eval(' ('+treeReader+')'),inspect=eval(' ('+inspectExecution+')');
   const need=(ok,code)=>{if(!ok){reason=code;throw Error('Port read refused');}},value=(obj,key)=>Object.getOwnPropertyDescriptor(obj??{},key)?.value;
   const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
-  const live=()=>need(Date.now()<o.deadline,'deadline');
+  const sampling=o.cancelId!==undefined;
+  const live=()=>{
+   if(o.cancelId<=globalThis.__loginomDockSampleCancelledThroughV1){
+    reason='sample_cancelled';throw Object.assign(Error('Port read cancelled'),{code:'NODE_OUTPUT_SAMPLE_CANCELLED'});
+   }
+   if(sampling&&Date.now()>=o.deadline){
+    reason='deadline';throw Object.assign(Error('Port read deadline'),{code:'NODE_OUTPUT_SAMPLE_DEADLINE'});
+   }
+   need(Date.now()<o.deadline,'deadline');
+  };
   let baseline,sourceBaseline,cacheBaseline,output,dataSource,columns,result,readDiagnostic,nativeReader,reason='read_failed',released=true,qualityNativeUncertain=false;
+  let acquiring=false;
   const items=[];
   const snapshot=()=>{
    const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
@@ -409,28 +531,44 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
     &&roots[0].contains(dom)&&exact(tid).filter(e=>roots[0].contains(e)).length===1,'port_binding_changed');
    const images=[...dom.querySelectorAll('image')],icon=images.length===1?(images[0].getAttribute('href')??images[0].getAttribute('xlink:href'))?.split('/').at(-1):null;
    need(target.kind==='tree'?images.length===1&&typeof icon==='string':['output_table_active.svg','output_table_active_no_automapping.svg'].includes(icon),'inactive_output');
-   const trees=['ConsoleForm','MF;ConsoleForm'].flatMap(prefix=>exact(prefix+';ProgressForm;trpProgress;treepanel;tree'));
-   need(trees.length===1,'execution_tree');
-   const store=Ext.getCmp(trees[0].id)?.getStore(),root=store?.getRoot();
-   need(store&&!store.isLoading()&&root?.data.loaded===true,'execution_store');
-   const prefix=b.document_id+':';need(q.execution.execution_id.startsWith(prefix),'foreign_execution');
-   const parts=q.execution.execution_id.slice(prefix.length).split(':');
-   need(parts.length===2&&String(root.internalId)===parts[0]&&/^[1-9][0-9]*$/.test(parts[1]),'execution_root_changed');
-   const records=[],parents=new Map(),seen=new Set();
-   const walk=parent=>{need(Array.isArray(parent.childNodes),'process_children');for(const r of parent.childNodes){need(!seen.has(r)&&records.length<2000&&!r.data.loading,'process_bound');seen.add(r);records.push(r);parents.set(r,parent);walk(r);}};walk(root);
-   const groups=records.filter(r=>String(r.data.id)===parts[1]);
-   need(groups.length===1&&parents.get(groups[0])===root&&groups[0].data.Status===3&&groups[0].data.ErrorDetails===''&&groups[0].data.loaded===true,'execution_incomplete');
-   const own=records.filter(r=>r.data.ModelNode===node.data),children=own.filter(r=>String(r.data.id)===q.execution.process_id&&String(r.internalId)===q.execution.process_record_id);
-   need(children.length===1&&children[0].data.Status===3&&children[0].data.ErrorDetails===''
-    &&String(children[0].data.id).startsWith(parts[1]+'.')&&!own.some(r=>BigInt(String(r.data.id).split('.')[0])>BigInt(parts[1])),'stale_execution');
-   let ancestor=parents.get(children[0]);while(ancestor&&ancestor!==groups[0])ancestor=parents.get(ancestor);need(ancestor===groups[0],'execution_owner');
-   const relevant=[groups[0],...own];
+   const process=inspect({documentId:b.document_id,execution:q.execution,nodeData:node.data},need,baseline?.process);
    return {prep,receipt,tab:tabs[0],workflow,packageNode,model,diagram,node,nodeData:node.data,nodeCell:node.FCell,port,portData:port.data,portCell:port.FCell,portGuid:port.FGuid,
     portSubtype:port.FSubType,nodeSession:value(node.data,'$S'),nodeIdentity:value(node.data,'$'),nodeOwner:value(value(node.data,'$'),'$OW'),nodeObject:value(value(node.data,'$'),'$O'),
     portSession:value(port.data,'$S'),portIdentity:value(port.data,'$'),portOwner:value(value(port.data,'$'),'$OW'),portObject:value(value(port.data,'$'),'$O'),
-    store,root,records:relevant.map(r=>r),fingerprint:JSON.stringify(relevant.map(r=>[r.internalId,r.data.id,r.data.Status,r.data.ErrorDetails,r.data.loaded,r.data.ModelNode===node.data]))};
+    process};
   };
-  const same=(a,b)=>Object.keys(a).every(k=>k==='records'?a.records.length===b.records.length&&a.records.every((r,i)=>r===b.records[i]):a[k]===b[k]);
+  const same=(a,b)=>Object.keys(a).every(k=>a[k]===b[k]);
+  const inputSource=()=>{
+   try{
+    const {root}=baseline.process;
+    const links=baseline.diagram.FLinks?.FCollection;
+    if(!Array.isArray(links)||links.length>400)return;
+    const incoming=links.filter(link=>link.FTargetPort?.parent===baseline.node&&link.FTargetPort.FType===0&&link.FTargetPort.FSubType===1);
+    if(incoming.length!==1)return;
+    const link=incoming[0],input=link.FTargetPort,source=link.FSourcePort,node=source?.parent,edge=link.FCell;
+    if(!node||node===baseline.node||!baseline.diagram.FNodes.FCollection.includes(node)||node.FStatus!==1||node.FRunning!==false
+     ||!source.FGuid||source.FType!==1||source.FSubType!==1||source.FStatus!==1||!input.FGuid||!link.FGuid
+     ||!edge||edge.source!==source.FCell||edge.target!==input.FCell||!source.FCell.edges?.includes(edge)||!input.FCell.edges?.includes(edge))return;
+    const seen=new Set(),own=[],parents=new Map();
+    const walk=parent=>{for(const record of parent.childNodes){
+     if(seen.has(record)||seen.size>=2000||record.data.loading)throw Error('Unstable process inventory');
+     seen.add(record);parents.set(record,parent);if(record.data.ModelNode===node.data)own.push(record);walk(record);
+    }};
+    walk(root);
+    const latest=own.reduce((last,record)=>!last||BigInt(String(record.data.id).split('.')[0])>BigInt(String(last.data.id).split('.')[0])?record:last,null);
+    const groupId=String(latest?.data.id).split('.')[0];
+    const targetGroup=q.execution.process_id.split('.')[0];
+    const group=root.childNodes.find(record=>String(record.data.id)===groupId);
+    if(!group||!/^[1-9][0-9]*$/.test(groupId)||BigInt(groupId)>BigInt(targetGroup)
+     ||group.data.Status!==3||group.data.ErrorDetails!==''||group.data.loaded!==true
+     ||own.filter(record=>String(record.data.id).startsWith(groupId+'.')).length!==1
+     ||latest.data.Status!==3||latest.data.ErrorDetails!=='')return;
+    let ancestor=parents.get(latest);while(ancestor&&ancestor!==group)ancestor=parents.get(ancestor);
+    if(ancestor!==group)return;
+    return {nodeId:node.FGuid,portGuid:source.FGuid,inputPortGuid:input.FGuid,linkGuid:link.FGuid,
+     executionId:b.document_id+':'+String(root.internalId)+':'+groupId};
+   }catch{return undefined;}
+  };
   const source=()=>{
    const helper=value(dataSource,'$FHelper'),identity=value(dataSource,'$'),outputIdentity=value(output,'$');
    const interfaceId=value(identity,'$I'),treeInterface=target.kind==='tree'?bg.IBGDataTree:null,treeInterfaceId=value(treeInterface,'__riid');
@@ -444,21 +582,37 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
    return {helper,identity,interfaceId,treeInterface,treeInterfaceId,batchProxy,getValues:batchProxy?.GetValues,getValueAsString,session:value(dataSource,'$S'),owner:value(identity,'$OW'),object:value(identity,'$O'),outputIdentity,outputOwner:value(outputIdentity,'$OW'),outputObject:value(outputIdentity,'$O')};
   };
   const stable=()=>{need(same(baseline,snapshot()),'binding_changed');if(sourceBaseline){need(same(sourceBaseline,source()),'source_changed');if(sourceBaseline.interfaceId===116&&!cacheBaseline&&value(sourceBaseline.helper,'$FCacheInitialized')===true)cacheBaseline={data:value(sourceBaseline.helper,'$FData'),initialized:true};}if(cacheBaseline)need(value(sourceBaseline.helper,'$FData')===cacheBaseline.data&&value(sourceBaseline.helper,'$FCacheInitialized')===cacheBaseline.initialized,'cache_changed');};
+  let inputBefore,schemaLaunch;
   try {
    live();baseline=snapshot();
-   output=await baseline.portData.get_Output();live();stable();
-   dataSource=await output.QueryInterface(target.kind==='tree'?bg.IBGDataTree:bg.IBGDataSource);live();sourceBaseline=source();stable();
+   if(q.captureInput&&target.kind!=='tree')inputBefore=inputSource();
+   if(!sampling&&target.kind!=='tree'){
+    const launch=baseline.prep.schemaLaunches?.get(b.node.node_id), process=baseline.process;
+    if(launch?.confirmed&&launch.node===baseline.node&&launch.diagram===baseline.diagram&&launch.workflow===baseline.workflow
+     &&launch.rootId===String(process.root.internalId)&&launch.current()
+     &&[...launch.outputs.values()].some(connection=>connection.output===baseline.port)){
+     const group=process.records[0];
+     const newGroups=process.root.childNodes.filter(record=>!launch.previousIds.includes(String(record.data.id)));
+     if(launch.group?launch.group===group:newGroups.length===1&&newGroups[0]===group){
+      launch.group=group;
+      schemaLaunch=launch;
+     }
+    }
+   }
+   acquiring=true;output=await baseline.portData.get_Output();acquiring=false;live();stable();
+   acquiring=true;dataSource=await output.QueryInterface(target.kind==='tree'?bg.IBGDataTree:bg.IBGDataSource);acquiring=false;live();sourceBaseline=source();stable();
    if(target.kind==='tree'){
     need(q.rowOffset===undefined,'tree_row_offset');
     const call=async read=>{live();stable();const result=await read();live();stable();return result;};
     const tree=await readTree(dataSource,call,proxy=>{items.push(proxy);return proxy;},decode,async reader=>{
      const getter=dataSource.GetReader;
-     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(Function.prototype.toString.call(getter))))).map(n=>n.toString(16).padStart(2,'0')).join('');
+     const text=new TextEncoder().encode(Function.prototype.toString.call(getter));
+     const hash=Array.from(new Uint8Array(await (crypto.subtle?crypto.subtle.digest('SHA-256',text):globalThis.__loginomDockSha256(text)))).map(n=>n.toString(16).padStart(2,'0')).join('');
      need(hash===variant.treePins.get_reader&&reader.$S===dataSource.$S,'tree_reader_implementation');
      const nativeDecode=eval('('+variant.decode+')'),adapt=eval('('+variant.adapt+')');
      nativeReader=await eval('('+variant.read+')')(reader,{deadline:o.deadline,treeValue:true,stable:()=>{live();stable();need(dataSource.GetReader===getter,'tree_reader_changed');}},nativeDecode,eval('('+variant.collect+')'),variant.pins,variant.treePins);
      return async(row,index)=>{const raw=await nativeReader.read(row,index);return adapt(raw,{type:'variant'},{dateProfile:'loginom-7.4.2-native-oadate',civilTime:raw.civilTime},nativeDecode);};
-    },q.treeSchemaOnly,q.treePreview);
+    },q.treeSchemaOnly,q.treePreview,q.treeArrayLengths===true);
     result={port:q.port,port_guid:baseline.portGuid,port_kind:'tree',fresh:true,execution_id:q.execution.execution_id,
      freshness_basis:'completed_execution_port_source',tree,sample_complete:tree.complete===true};
    }else{
@@ -466,12 +620,12 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
    need(Number.isSafeInteger(rowCount)&&rowCount>=0,'row_count');
    const offset=q.rowOffset??0;
    need(offset<=rowCount,'row_offset');
-   columns=await dataSource.get_Columns();live();stable();
+   acquiring=true;columns=await dataSource.get_Columns();acquiring=false;live();stable();
    const total=await columns.get_Count();live();stable();need(Number.isInteger(total)&&total>0&&total<=10000,'column_count');
    const schema=[],types={1:'boolean',2:'datetime',3:'real',4:'integer',5:'string',6:'variant'};
    const batchTypes=[];
    for(let index=0;index<total;index++){
-    const column=await columns.getItem(index);items.push(column);live();stable();
+    acquiring=true;const column=await columns.getItem(index);acquiring=false;items.push(column);live();stable();
     const name=await column.get_Name();live();stable();
     const label=await column.get_DisplayName();live();stable();
     const typeId=await column.get_DataType();live();stable();
@@ -488,8 +642,8 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
    const baseDecode=exactVariants?eval('('+variant.decode+')'):null;
    // Replacement-only opt-in: a VT_EMPTY frame (tag 0) is the NULL that keep carries over from the source; every other path refuses it.
    const nativeDecode=exactVariants&&q.variantEmptyIsNull===true?(payload,size)=>payload[0]===0&&payload[1]===0?baseDecode([1,...payload.slice(1)],size):baseDecode(payload,size):baseDecode,adaptNative=exactVariants?eval('('+variant.adapt+')'):null;
-   if(exactVariants)nativeReader=await eval('('+variant.read+')')(dataSource,{deadline:o.deadline,directSource:sourceBaseline.interfaceId===71,stable:()=>{live();stable();}},(p,s)=>{try{return nativeDecode(p,s);}catch(e){e.variantDecode=true;throw e;}},eval('('+variant.collect+')'),variant.pins,undefined,variant.sourcePins);
-   const moda=quality?await eval('('+quality.read+')')({source:dataSource,node:baseline.node,port:baseline.port,portIndex:q.port,rowCount,rows:requested,schema,bindingId:quality.binding_id,deadline:o.deadline,stable:()=>{live();stable();}},eval('('+quality.decode+')')):null;
+   if(exactVariants)nativeReader=await eval('('+variant.read+')')(dataSource,{deadline:o.deadline,directSource:sourceBaseline.interfaceId===71,drainPending:sampling,stable:()=>{live();stable();}},(p,s)=>{try{return nativeDecode(p,s);}catch(e){e.variantDecode=true;throw e;}},eval('('+variant.collect+')'),variant.pins,undefined,variant.sourcePins);
+   const moda=quality?await eval('('+quality.read+')')({source:dataSource,node:baseline.node,port:baseline.port,portIndex:q.port,rowCount,rows:requested,schema,bindingId:quality.binding_id,deadline:o.deadline,drainPending:sampling,stable:()=>{live();stable();}},eval('('+quality.decode+')')):null;
    const direct=sourceBaseline.interfaceId===71;
    const batch=direct&&requested>0?await (async()=>{
     need(typeof sourceBaseline.getValues==='function','source_batch');
@@ -538,7 +692,7 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
      // Verify absence through the existing guarded native reader; never publish
      // that stale cache as fresh output or silently substitute another value.
      if(raw==null&&baseline.node.FIconCls==='bg-vendor-icon-calcdata'){
-      nativeReader??=await eval('('+variant.read+')')(dataSource,{deadline:o.deadline,stable:()=>{live();stable();}},
+      nativeReader??=await eval('('+variant.read+')')(dataSource,{deadline:o.deadline,drainPending:sampling,stable:()=>{live();stable();}},
        eval('('+variant.decode+')'),eval('('+variant.collect+')'),variant.pins);
       const current=await nativeReader.read(row,column);live();stable();
       need(current.tag===1,'calculator_output_cache_not_current: read the output again without Execute or settings changes');
@@ -582,16 +736,46 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
   }finally{
    // A timed-out fixed321 request still owns its buffers. Retain its source
    // handles until the owning browser is closed; never claim native cancel.
-   if(!nativeReader?.unsettled)for(const proxy of [...items.reverse(),columns,dataSource,output])if(proxy)try{await proxy.dispose();}catch{released=false;}
+   if(!nativeReader?.unsettled&&!qualityNativeUncertain)for(const proxy of [...items.reverse(),columns,dataSource,output])if(proxy)try{await proxy.dispose();}catch{released=false;}
   }
-  let context=false;try{context=!!baseline&&same(baseline,snapshot());}catch{}
   if(nativeReader?.unsettled)return {verified:false,cleanup_complete:false,reason:'variant_native_pending'};
   if(qualityNativeUncertain)return {verified:false,cleanup_complete:false,reason:'quality_native_pending'};
-  if(!released||!context)return {verified:false,cleanup_complete:false,reason:released?'context_changed':'dispose_failed'};
+  if(sampling&&acquiring)return {verified:false,cleanup_complete:false,reason:'acquire_unconfirmed'};
+  if(sampling&&released){
+   globalThis.__loginomDockSampleCleanupV1={document,documentId:b.document_id,cancelId:o.cancelId};
+   if(reason==='sample_cancelled'||!baseline)return {verified:false,cleanup_complete:true,reason};
+  }
+  let context=false;try{context=!!baseline&&same(baseline,snapshot());}catch{}
+  if(!released||!context)return {verified:false,cleanup_complete:sampling&&released,reason:released?'context_changed':'dispose_failed'};
   if(!result)return {verified:false,cleanup_complete:true,reason,...(readDiagnostic?{read_diagnostic:readDiagnostic}:{})};
-  return {verified:true,cleanup_complete:true,output:result};
- },{binding,request,options,before,target,decoder:decodeCell.toString(),treeReader:treeReader.toString(),quality,variant});
- const after=await readNode(page,binding);
- if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,cleanup_complete:false,reason:'node_context_changed'};
- return result.verified?{...result,node_context:after}:result;
+  // Publish the native link bindings only after the outer node check succeeds.
+  let schema_sequence;
+  if(schemaLaunch&&Number.isSafeInteger(result.row_count)){
+   const {prep,workflow,diagram,node,nodeCell,nodeData,port,portCell,portData,process}=baseline;
+   schema_sequence=prep.schemaPortSequence=(prep.schemaPortSequence??0)+1;
+   prep.pendingSchemaPortReceipt={schema_sequence,workflow,diagram,node,nodeCell,nodeData,port,portCell,portData,process,inspect,
+    launch:schemaLaunch,nodeGuid:b.node.node_id,port_guid:result.port_guid,row_count:result.row_count,
+    execution_started_at:schemaLaunch.startedAt,
+    execution:{execution_id:result.execution_id,process_id:q.execution.process_id,process_record_id:q.execution.process_record_id}};
+  }
+  return {verified:true,cleanup_complete:true,output:result,schema_sequence,
+   ...(inputBefore&&JSON.stringify(inputSource())===JSON.stringify(inputBefore)?{input_source:inputBefore}:{})};
+ },{binding,request,options,before,target,decoder:decodeCell.toString(),treeReader:treeReader.toString(),quality,variant,inspectExecution:inspectExecution.toString()});
+ if(sampling&&!result.verified)return result;
+ const after=await observe(()=>readNode(page,binding));
+ const verified=JSON.stringify(before)===JSON.stringify(after);
+ const schema_sequence=result.schema_sequence;
+ if(schema_sequence!==undefined)await page.evaluate(({documentId,sequence,verified})=>{
+  const prep=globalThis.__loginomDockPreparationV1,pending=prep?.pendingSchemaPortReceipt;
+  if(prep?.document!==document||prep.id!==documentId||pending?.schema_sequence!==sequence)return;
+  delete prep.pendingSchemaPortReceipt;
+  if(!verified||prep.schemaLaunches?.get(pending.nodeGuid)!==pending.launch||!pending.launch.current())return;
+  pending.inspect({documentId,execution:pending.execution,nodeData:pending.nodeData,schemaLaunch:pending.launch},
+   ok=>{if(!ok)throw Error('Schema execution changed');},pending.process);
+  (prep.schemaPortReceipts??=new WeakMap()).set(pending.port,pending);
+ },{documentId:binding.document_id,sequence:schema_sequence,verified}).catch(()=>{});
+ if(!verified)return {verified:false,cleanup_complete:sampling&&result.cleanup_complete,reason:'node_context_changed'};
+ if(!result.verified)return result;
+ delete result.schema_sequence;
+ return {...result,node_context:after};
 }

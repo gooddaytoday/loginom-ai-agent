@@ -1,8 +1,15 @@
 // The user supplies an issued workflow identity. Long UI paths remain pinned
 // locally; the normal node contract and all live identity guards stay intact.
 import {NODE_ADD_ONLY_MODE} from './node-contracts.mjs';
+import {captionOnlyRename} from './node-read-contract.mjs';
 
 export const userActionKeys=['package.save_checkpoint','package.save_as'];
+export function defaultUserNodeReadPorts(finish='',type='') {
+  if(finish!=='execute'||['variables.from_table','exports.text','exports.excel','exports.lgd'].includes(type))return [];
+  if(type==='research.quality')return [0,1,2,3,4];
+  if(['preprocessing.coarse_classes','integration.soap_request'].includes(type))return [0,1,2];
+  return ['datamining.assn_rules','transform.filter_data','integration.rest_request','datamining.clustering'].includes(type)?[0,1]:[0];
+}
 const exportCreationDefaults=Object.freeze({encoding:'UTF-8',delimiter:',',header:'names',bom:false,line_ending:'LF',decimal_separator:'.',null_marker:'',text_qualifier:'"'});
 export function userActionTool(tool) {
   if(!['dock_action_run','dock_action_describe'].includes(tool.name))return tool;
@@ -39,9 +46,9 @@ export function userActionInventory(value) {
   return copy;
 }
 export function userNodeTool(tool) {
-  if (!['dock_node_apply', 'dock_node_resume', 'dock_node_read', 'dock_node_delete'].includes(tool.name)) return tool;
+  if (!['dock_node_apply', 'dock_node_resume', 'dock_node_read', 'dock_node_delete', 'dock_node_group', 'dock_node_ungroup'].includes(tool.name)) return tool;
   const copy = structuredClone(tool);
-  if(tool.name==='dock_node_delete'){
+  if(['dock_node_delete','dock_node_group','dock_node_ungroup'].includes(tool.name)){
     // Same compact workflow identity as dock_node_apply; the bridge expands it.
     const workflow=copy.inputSchema.properties.workflow_ref;
     workflow.properties={workflow_id:workflow.properties.workflow_id};workflow.required=['workflow_id'];
@@ -101,7 +108,7 @@ export function createUserWorkflowBindings() {
   const references = new Map();
   const described=new Set();
   const deliveredDescriptions=new Set();
-  let describedDocument;
+  let describedDocument,describedRevision;
   const deliveryArtifacts=new Map(),uploads=new Map();
   const key = (document, workflow) => JSON.stringify([document, workflow]);
   const descriptionKey=(card,modes)=>JSON.stringify([card.type,card.cache_key,modes.filter(mode=>card.modes.includes(mode)).sort()]);
@@ -119,7 +126,7 @@ export function createUserWorkflowBindings() {
         if(card.modes?.includes(mode))described.add(JSON.stringify([card.type,mode]));
     },
     checkNodeDescription(request) {
-      if(request.mode===NODE_ADD_ONLY_MODE)return null;
+      if(request.mode===NODE_ADD_ONLY_MODE||captionOnlyRename(request))return null;
       if(describedDocument&&describedDocument!==request.document_id)return null;
       if(described.has(JSON.stringify([request.target?.type,request.mode])))return null;
       return {result_version:'user-v1',operation_id:request.operation_id??null,
@@ -136,16 +143,18 @@ export function createUserWorkflowBindings() {
         &&typeof outcome.destination==='string'&&outcome.destination.startsWith('/'))
         uploads.set(result.upload_operation_id,{artifact_id:artifact,destination:outcome.destination});
     },
-    remember({ document_id, workflow_ref, previous_workflow_ref }) {
+    remember({ document_id, workflow_ref, previous_workflow_ref, skill_revision }) {
       if (typeof document_id !== 'string' || !workflow_ref?.workflow_id || !Array.isArray(workflow_ref.navigation_path)) return;
-      if(describedDocument!==document_id)resetDescriptions();
-      describedDocument=document_id;
+      // 11 (owner decision 15.12): cards stay valid inside one document (Подмодель, existing_workflow);
+      // another document (package or draft) or another card revision needs them again.
+      if(describedDocument!==document_id||skill_revision!==undefined&&describedRevision!==undefined&&describedRevision!==skill_revision)resetDescriptions();
+      describedDocument=document_id;if(skill_revision!==undefined)describedRevision=skill_revision;
       if(previous_workflow_ref?.workflow_id)references.delete(key(document_id,previous_workflow_ref.workflow_id));
       references.set(key(document_id, workflow_ref.workflow_id), structuredClone(workflow_ref));
     },
-    expandNodeDelete(request) {
+    expandGraphChange(request) {
       const ref=references.get(key(request.document_id,request.workflow_ref?.workflow_id));
-      if(!ref)throw Error('UNKNOWN_PREPARED_WORKFLOW: use document_id and workflow_id issued together by successful dock_prepare. Nothing was deleted.');
+      if(!ref)throw Error('UNKNOWN_PREPARED_WORKFLOW: use document_id and workflow_id issued together by successful dock_prepare. Nothing was changed.');
       return {...request,workflow_ref:structuredClone(ref)};
     },
     expandNodeRead(request) {
@@ -165,8 +174,7 @@ export function createUserWorkflowBindings() {
     expandNode(request) {
       const ref = references.get(key(request.document_id, request.workflow_ref?.workflow_id));
       if (!ref) throw Error('UNKNOWN_PREPARED_WORKFLOW: use document_id and workflow_id issued together by successful dock_prepare. No node operation started.');
-      const ports=request.finish!=='execute'||['variables.from_table','exports.text','exports.excel','exports.lgd'].includes(request.target.type)?[]:
-        request.target.type==='research.quality'?[0,1,2,3,4]:request.target.type==='preprocessing.coarse_classes'?[0,1,2]:['datamining.assn_rules','transform.filter_data','integration.rest_request','datamining.clustering'].includes(request.target.type)?[0,1]:[0];
+      const ports=defaultUserNodeReadPorts(request.finish,request.target.type);
       let parameters=request.parameters;
       const firstConfiguration=request.mode!==NODE_ADD_ONLY_MODE&&request.target.kind==='new';
       if(firstConfiguration&&request.target.type==='exports.text'&&parameters&&typeof parameters==='object'&&!Array.isArray(parameters))

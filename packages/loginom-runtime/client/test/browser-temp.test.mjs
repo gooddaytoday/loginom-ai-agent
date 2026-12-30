@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, readlink, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {browserEnvironment} from '../../src/connection-check.mjs';
 
 for (const platform of ['linux', 'darwin']) {
@@ -51,7 +52,7 @@ test('real Chromium starts with a long profile and inherited TMPDIR', {
   try {
     context = await chromium.launchPersistentContext(profile, {
       executablePath: process.env.LOGINOM_DOCK_TEST_BROWSER,
-      headless: true, chromiumSandbox: true,
+      headless: true, chromiumSandbox,
       env: browserEnvironment(profile, {...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary}),
       args: ['--no-proxy-server'],
     });

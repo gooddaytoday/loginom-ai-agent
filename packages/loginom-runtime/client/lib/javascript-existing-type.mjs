@@ -7,6 +7,10 @@ export async function readJavascriptExistingGraphType(page, prepared, readNode =
   if (before?.verified !== true || before.surface !== 'graph')
     throw Error('JavaScript existing graph owner unavailable');
   const observed = await page.evaluate(binding => {
+    // The managed wizard (read, stage, Close) is bound to a single open package. Refuse before
+    // opening it: an opened wizard under a second package could be neither read nor closed.
+    if (globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.PackageNodes?.Count !== 1)
+      throw Error('JavaScript editing requires this package to be the only open Loginom package');
     const active = globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.();
     const model = active?.Controller?.FController;
     const diagram = model?.FDiagram;

@@ -22,11 +22,14 @@ export async function configureBinningOutputs(channel,c,p,mappings){
    &&['direction','port','native_index','port_guid','opening_operation_id','node_icon_class'].every(k=>b[k]===current.output_port?.[k]),'native output port owner differs');
   // Initial definitions are unconnected; materialized models expose a native
   // source collection. Both must retain the exact owned output schema/order.
+  // After the field was changed Loginom keeps the retained outputs in place and adds those of the new field at the end.
+  const complete=list=>list.length===expected.length&&expected.every(e=>list.filter(f=>f.name===e.name&&f.type===e.type).length===1)
+   &&[f=>f.label!==undefined,f=>f.label===undefined].every(kind=>{const names=expected.filter(kind).map(e=>e.name);
+    return JSON.stringify(list.filter(f=>names.includes(f.name)).map(f=>f.name))===JSON.stringify(names);});
   const sources=m.source_fields,sourceMapping=Array.isArray(sources)&&(sources.length===0?fields.every(f=>f.source===null)
-   :m.source_identity_verified===true&&sources.length===expected.length&&fields.length===expected.length
-    &&fields.every((f,i)=>sources[i].name===expected[i].name&&sources[i].type===expected[i].type&&JSON.stringify(f.source)===JSON.stringify(sources[i])));
-  need(m.mapping_wizard==='DerivedDataSourceOutputSocketWizard'&&sourceMapping
-   &&fields.length===expected.length&&fields.every((f,i)=>f.name===expected[i].name&&f.type===expected[i].type),'native output schema/order differs');
+   :m.source_identity_verified===true&&complete(sources)
+    &&fields.every(f=>f.source?.name===f.name&&sources.some(s=>JSON.stringify(s)===JSON.stringify(f.source))));
+  need(m.mapping_wizard==='DerivedDataSourceOutputSocketWizard'&&sourceMapping&&complete(fields),'native output schema/order differs');
   const definition=await readOutputDefinitionPages(channel,{expectedCount:m.target_fields.length});
   need(definition.fields.length===fields.length&&definition.fields.every((f,i)=>['name','label','type','data_kind'].every(k=>f[k]===fields[i][k])),'rendered output definition differs');
   ports.push({port,schema:fields.map(({name,label,type,data_kind})=>({name,label,type,data_kind}))});

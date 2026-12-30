@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { copyIcons } from "./copy-icons"
+import { copyIcons } from "../script/copy-icons"
 
 const directories: string[] = []
 

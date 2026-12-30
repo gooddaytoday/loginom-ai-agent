@@ -50,3 +50,54 @@ test('enrich omitted parameters preserve complete observed keys and prefixes wit
  const before=structuredClone(f.c),r=await configureEnrich(f.channel,{}, {request:{finish:'done'}});
  assert.deepEqual(r.configuration,before);assert.deepEqual(f.actions,[]);
 });
+
+test('enrich chooses the explicit source option keyed by its label, not its field name (cr1 RequestID)',async()=>{
+ // Fields, labels and option tids as observed in cr1-credit-terms-1797243116737, step 89.
+ const root='MF;TF-1;WizrdMCF',base=root+';EnrichDataWizard;',list=base+'grdEnrichData;grd-1;tbl;celleditor;cbx;boundlist';
+ const check=base+'normalHeaderCt;chk2_SparkRequestKey',field=base+'normalHeaderCt;col2_SparkRequestKey';
+ const lookup=[['SparkPI','Платёжный индекс СПАРК'],['RequestID','Идентификатор запроса']].map(([name,label])=>({name,label,type:'integer'}));
+ const c={verified:true,input_fields:[[{name:'SparkRequestKey',label:'Порядковый номер запроса',type:'integer'},{name:'Customer_ID',label:'Customer_ID',type:'string'}],
+  [{name:'Customer_ID',label:'Customer_ID',type:'string'}],lookup],
+  mappings:[{port:1,pairs:[{main:'Customer_ID',source:'Customer_ID'}],unmatched:[]},{port:2,pairs:[],unmatched:['SparkPI','RequestID']}],
+  prefixes:{enabled:false,name:'',label:''},node_context:{node_id:'owned'}};
+ const s={wizard:{stage:'enrich',root_tid:root},node_enrich:c,ui:{elements:[check,field].map(tid=>({...hit,tid,ref:tid,allowed_actions:['click']}))}},actions=[];
+ const options=[list+';Платёжный_индекс_СПАРК',list+';Идентификатор_запроса'];
+ const channel={observe:async({condition,ready})=>{if(!ready(s))throw Error('Node procedure readiness timeout: '+condition);return structuredClone(s);},
+  perform:async({resolve})=>{const a=resolve(s);actions.push(a.ref);
+   if(a.ref===check)c.mappings[1]={port:2,pairs:[{main:'SparkRequestKey',source:'SparkPI'}],unmatched:['RequestID']};
+   else if(a.ref===field){c.editor={port:2,main:'SparkRequestKey',record_id:'7587',root_tid:base+'grdEnrichData;grd-1;tbl;celleditor',choices_tid:list};
+    s.ui.elements.push(...options.map(tid=>({...hit,tid,ref:tid,role:'option',allowed_actions:['click','press']})));}
+   else if(a.ref===options[1])c.mappings[1]={port:2,pairs:[{main:'SparkRequestKey',source:'RequestID'}],unmatched:['SparkPI']};}};
+ const wanted={enrichment:{prefixes:c.prefixes,tables:[{port:1,keys:[{main:'Customer_ID',lookup:'Customer_ID'}]},{port:2,keys:[{main:'SparkRequestKey',lookup:'RequestID'}]}]}};
+ const r=await configureEnrich(channel,wanted,{request:{finish:'execute'}});
+ assert.deepEqual(actions,[check,field,options[1]]);
+ assert.deepEqual(r.configuration.mappings[1].pairs,[{main:'SparkRequestKey',source:'RequestID'}]);
+});
+
+for(const dismissal of ['closes','fails','edited_before','edited_during','reread_fails','escape_throws'])test('a failed explicit enrich choice closes its own source list before it stops: Escape '+dismissal,async()=>{
+ // cr1 №2: the choice list stayed open after the stop and every release refused. The original failure is kept.
+ // Escape only over the configuration seen before the choice click: a user edit keeps the list and the user's decision.
+ const root='MF;TF-1;WizrdMCF',base=root+';EnrichDataWizard;',list=base+'grdEnrichData;grd-1;tbl;celleditor;cbx;boundlist';
+ const check=base+'normalHeaderCt;chk2_Key',field=base+'normalHeaderCt;col2_Key',other=list+';Индекс';
+ const c={verified:true,input_fields:[[{name:'Key',label:'Key',type:'integer'}],[{name:'Key',label:'Key',type:'integer'}],[{name:'Index',label:'Индекс',type:'integer'},{name:'RequestID',label:'Идентификатор запроса',type:'integer'}]],
+  mappings:[{port:1,pairs:[{main:'Key',source:'Key'}],unmatched:[]},{port:2,pairs:[],unmatched:['Index','RequestID']}],prefixes:{enabled:false,name:'',label:''},node_context:{node_id:'owned'}};
+ const s={wizard:{stage:'enrich',root_tid:root},node_enrich:c,ui:{elements:[check,field].map(tid=>({...hit,tid,ref:tid,allowed_actions:['click']}))}},actions=[];let stop;
+ const userEdit=()=>{c.mappings[0]={port:1,pairs:[],unmatched:['Key']};},refused=[];
+ const channel={observe:async({condition,ready})=>{if(condition==='own enrich source list closed'&&dismissal==='reread_fails')throw Error('Browser transport closed');
+   if(!ready(s)){const error=Error('Node procedure readiness timeout: '+condition);stop??=error;
+   if(dismissal==='edited_before')userEdit();throw error;}return structuredClone(s);},
+  perform:async({resolve})=>{const a=resolve(s);actions.push(a.key?a.key+':'+a.ref:a.ref);
+   if(a.ref===check)c.mappings[1]={port:2,pairs:[{main:'Key',source:'Index'}],unmatched:['RequestID']};
+   else if(a.ref===field){c.editor={port:2,main:'Key',record_id:'1',root_tid:base+'grdEnrichData;grd-1;tbl;celleditor',choices_tid:list};
+    s.ui.elements.push({...hit,tid:other,ref:other,role:'option',allowed_actions:['click','press']});}
+   else if(a.key==='Escape'&&a.ref===other&&dismissal!=='fails'){delete c.editor;s.ui.elements=s.ui.elements.filter(e=>e.tid!==other);
+    if(dismissal==='edited_during')userEdit();if(dismissal==='escape_throws')throw Error('Escape reply lost');}}};
+ const wanted={enrichment:{prefixes:c.prefixes,tables:[{port:1,keys:[{main:'Key',lookup:'Key'}]},{port:2,keys:[{main:'Key',lookup:'RequestID'}]}]}};
+ await assert.rejects(configureEnrich(channel,wanted,{request:{finish:'execute'},refuseDraft:check=>refused.push(check)}),error=>error===stop);
+ assert.match(stop.message,/readiness timeout: explicit enrich source choice$/);
+ assert.deepEqual(actions,dismissal==='edited_before'?[check,field]:[check,field,'Escape:'+other]);
+ assert.equal(c.editor===undefined,!['fails','edited_before'].includes(dismissal));
+ // Once Escape was sent, only a confirmed unchanged read-back keeps the snapshot.
+ assert.deepEqual(refused,{closes:[],edited_before:[],edited_during:['enrich_configuration_changed']}[dismissal]??['enrich_configuration_unconfirmed']);
+ assert.deepEqual(c.mappings[1].pairs,[{main:'Key',source:'Index'}]);
+});

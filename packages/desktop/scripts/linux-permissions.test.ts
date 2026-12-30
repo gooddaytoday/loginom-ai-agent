@@ -6,6 +6,7 @@ import { linuxPermissions, verifyLinuxPermissions } from "./linux-permissions"
 
 test("Linux payload becomes user-readable without following links outside the package", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-linux-modes-"))
+
   try {
     const payload = join(root, "payload")
     await mkdir(payload, { mode: 0o700 })

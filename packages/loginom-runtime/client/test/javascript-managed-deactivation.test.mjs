@@ -13,8 +13,9 @@ const task={operation_id:'owned-js',owner:{document_id:'doc',workflow_id:'flow',
       navigation_path:[{tid:'nav',label:''}]}},allowDeactivation:true};
 const point={x:30,y:40,tid:'msgbox;tlb;yes',node_id:'node'};
 
-test('managed deactivation point requires the exact owned dialog and uncovered Yes',()=>{
-  const button={id:'yes',isConnected:true,textContent:'Да',getAttribute:()=>null,closest:()=>null,
+for(const box of ['msgbox','msgbox-1'])
+test('managed deactivation point requires the exact owned dialog and uncovered Yes'+(box==='msgbox'?'':' [numbered '+box+', D48b]'),()=>{
+  const button={id:'yes',isConnected:true,textContent:'Да',getAttribute:k=>k==='data-tid'?box+';tlb;yes':null,closest:()=>null,
     getBoundingClientRect:()=>({x:10,y:20,width:40,height:40}),contains:()=>false};
   const dialog={isConnected:true,innerText:'Loginom 7.4.2 Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел? Да Да, больше не спрашивать Нет',
     getBoundingClientRect:()=>({width:100,height:100}),querySelectorAll:()=>[button]};
@@ -24,7 +25,8 @@ test('managed deactivation point requires the exact owned dialog and uncovered Y
     Ext:{getCmp:()=>({el:{dom:button},disabled:false})},innerWidth:100,innerHeight:100,
     getComputedStyle:()=>({visibility:'visible'})};
   const inspect=()=>vm.runInNewContext('('+inspectManagedJavascriptDeactivationPoint.toString()+')(args,read)',context);
-  assert.deepEqual({...inspect()},point);
+  assert.deepEqual({...inspect()},{...point,tid:box+';tlb;yes'});
+  for(const foreign of ['msgbox;tlb;no','other;tlb;yes','msgbox-1x;tlb;yes']){const was=button.getAttribute;button.getAttribute=k=>k==='data-tid'?foreign:null;assert.throws(inspect,/Yes unavailable/,foreign);button.getAttribute=was;}
   context.document.elementFromPoint=()=>null;
   assert.throws(inspect,/covered/);
   context.document.elementFromPoint=()=>button;dialog.innerText='foreign';
@@ -62,4 +64,11 @@ test('managed deactivation requires exact journal ACK before the gesture',async(
   calls=0;
   const result=await dispatchManagedJavascriptDeactivation({task,execute,record:async event=>event,receiptOptions});
   assert.equal(result.status,'SUCCEEDED');assert.equal(calls,2);
+});
+
+test('D48b numbered msgbox-1 Yes point is dispatchable, a foreign tid is not',async()=>{
+  const numbered={...point,tid:'msgbox-1;tlb;yes'};
+  assert.equal(typeof vm.runInNewContext('('+makeJavascriptManagedDeactivationCode({...task,gesture_id:task.operation_id+':deactivation',point:numbered})+')'),'function');
+  for(const tid of ['msgbox;tlb;no','other;tlb;yes','msgbox-1;tlb;no'])
+    assert.throws(()=>makeJavascriptManagedDeactivationCode({...task,gesture_id:task.operation_id+':deactivation',point:{...point,tid}}),/Invalid managed JavaScript deactivation gesture/);
 });

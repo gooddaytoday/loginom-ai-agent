@@ -99,7 +99,19 @@ export async function runManagedJavascriptSelectionBody(page,task,inspect) {
     operation_id:task.gesture_id,output,error,trace:[]});
   if(!lease||lease.identity!==identity||lease.bodyAttempted===true)
     return outcome('NOT_APPLIED','preflight',false,{}, {code:'SELECTION_LEASE_UNAVAILABLE',message:'Selection lease unavailable'});
-  const current=await page.evaluate(inspect,{held:lease.handle,task:{...task,inspectPhase:'managed_pre_select_click',afterGesture:false}});
+  let current;
+  try{current=await page.evaluate(inspect,{held:lease.handle,task:{...task,inspectPhase:'managed_pre_select_click',afterGesture:false}});}
+  catch(error){
+    // Loginom redrew the node shape after the capture and before this click: the
+    // refusal came before any gesture, so settle it with no effect. The caller
+    // takes a fresh capture. Every other refusal still propagates as uncertain.
+    let detail;
+    try{detail=JSON.parse(String(error?.message).match(/Private selection DOM changed: (\{[^{}]*\})/)?.[1]);}catch{}
+    if(detail?.kind==='replacement'&&detail.phase==='managed_pre_select_click'&&detail.after_gesture===false
+      &&detail.replacements===0&&detail.previous_connected===false&&detail.node_selected===false&&lease.bodyAttempted!==true)
+      return outcome('NOT_APPLIED','preflight',false,{}, {code:'SELECTION_DOM_REPLACED',message:'Selection shape redrawn before the click'});
+    throw error;
+  }
   const sameRedraw=current.dom_replacements===task.expected.dom_replacements
     ||task.expected.dom_replacements===0&&current.dom_replacements===1
       &&current.node_selected===task.expected.node_selected;
@@ -210,13 +222,17 @@ export async function dispatchManagedJavascriptBody({task,before,execute,record,
   if(JSON.stringify(Object.fromEntries(Object.keys(returned).map(key=>[key,ack?.[key]])))!==JSON.stringify(returned))
     throw Error('Managed JavaScript body returned journal ACK differs');
   if(result.status!=='SUCCEEDED')return result;
+  // Loginom can mask the page briefly after the click. Only read again: the settled click is never repeated.
+  const blockedUntil=Math.min(task.deadline,Date.now()+15000);
+  let blocked=false;
   while(Date.now()<task.deadline){
     const after=await execute(makeJavascriptManagedSelectionReadCode({...task,mode:'inspect',inspectPhase:'post_body'}));
-    if(after.blocked===true)throw Error('Managed JavaScript body blocked after gesture');
-    if(after.ready===true)return {...result,output:{...result.output,ready:true,selection:after}};
+    blocked=after.blocked===true;
+    if(blocked&&Date.now()>=blockedUntil)break;
+    if(!blocked&&after.ready===true)return {...result,output:{...result.output,ready:true,selection:after}};
     await wait(Math.min(100,Math.max(1,task.deadline-Date.now())));
   }
-  throw Error('Managed JavaScript body selection unconfirmed before original deadline');
+  throw Error(blocked?'Managed JavaScript body blocked after gesture':'Managed JavaScript body selection unconfirmed before original deadline');
 }
 
 export async function dispatchManagedJavascriptSetting({task,before,confirmation,execute,record,receiptOptions,onPrepared=async()=>{}}) {

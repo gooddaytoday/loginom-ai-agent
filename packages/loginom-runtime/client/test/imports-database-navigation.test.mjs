@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {databaseConnectionCapability} from '../lib/imports-database-connection.mjs';
+import {databaseConnectionCapability,databaseConnectionView,makeDatabaseConnectionViewCode} from '../lib/imports-database-connection.mjs';
+import {observeLinkGraph} from '../lib/node-target-browser.mjs';
+import {samePlacementGraph} from '../lib/node-placement.mjs';
 import {createDatabaseImportNodeSupport} from '../lib/imports-database-node.mjs';
 import {releaseNodeTarget} from '../lib/node-target.mjs';
+import {fixture as runtimeFixture,request as runtimeRequest} from './support/node-pending-release-fixture.mjs';
 
 const origin='https://app.loginom.ai',build='7.4.2',prefix='MF;TF-1';
 const moduleLabel='Модуль1',workflowLabel='Сценарий',errorText='При переходе на "Модуль1.Подключения" возникла ошибка.';
@@ -127,4 +130,89 @@ for(const kind of ['navigation','file test','file test with removed tile','file 
  assert.equal(proof.warnings.some(w=>w.includes('"SQLite" remains in the module')),kind==='file test'||kind==='file test with existing tile');
  operation.transportUncertain=true;
  await assert.rejects(release,/release boundary is unavailable/);
+});
+
+// The refusal itself is known, so the step ends with it: nothing waits for a release and the next step is accepted.
+async function refusedConnection(outcome,{transport,...output}={}){
+ const r=runtimeFixture({type:'imports.database'}),support=createDatabaseImportNodeSupport({targetOrigin:origin,targetBuild:build});
+ Object.assign(r.adapter,{verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id,workflow_ref:runtimeRequest().workflow_ref})});
+ const request=runtimeRequest(),checked={...graph,workflow_ref:request.workflow_ref};
+ r.drivers.beforeTarget=ctx=>{
+  const {operation}=r.context();operation.parameters.parameters={database:{database_path:connection.database_path,table:'sales'}};
+  return support.nodeApplyDriverFactory({operation,onRecord:async e=>e,receiptOptions:(id,key)=>{operation.lastReceipt={id,action_key:key};return {};},execute:async()=>{
+   if(transport)throw Error('lost');
+   return {operation_id:'apply:n1',action_key:'node.database.connection.internal',action_revision:'1',phase:'connection',trace:[],error:{code:'DATABASE_STEP_UNCONFIRMED',message:'Database connection: the reason'},
+    ...outcome,output:{verified:false,...(output.checkpoint?{pre_target_checkpoint:{graph:checked,...output.checkpoint}}:{})}};
+  }}).beforeTarget(ctx);
+ };
+ const run=async operation_id=>{r.runtime.startNodeApply({...runtimeRequest(),operation_id,target:{kind:'new',type:'imports.database',label:'Source',position:{x:320,y:280}}});return (await r.runtime.waitNodeApply(operation_id,{timeoutMs:1000})).outcome;};
+ return {...r,run,outcome:await run('apply')};
+}
+const closed={status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true};
+const tile={database_path:connection.database_path,tile_label:'SQLite',tile_created:true,tile_removed:false};
+for(const [name,checkpoint,text] of [
+ ['a file it is not linked to',{unchanged:true},/the reason$/],['a missing file',{connection_test_refused:tile},/the reason.*"SQLite" remains in the module/],
+ ['a refused navigation',{navigation_refused:true},/the reason/],['no room for the reference',{connection:{name:connection.name}},/the reason.*remains in the module/],
+])test('a known refusal of the database connection ends the step: '+name,async()=>{
+ const {outcome,runtime,drivers,run}=await refusedConnection(closed,{checkpoint});
+ assert.equal(outcome.status,'FAILED',JSON.stringify(outcome.error));
+ assert.deepEqual([outcome.cleanup_complete,outcome.output.pending_phase,outcome.output.node],[true,null,null]);
+ assert.match(outcome.error.message,text);
+ assert.match(outcome.output.next_step.instruction,/no inspection or release is needed.*what the error names.*NEW operation_id/);
+ assert.doesNotMatch(outcome.output.next_step.instruction,/target:/);
+ assert.equal(runtime.hasUnsettledWork(),false);
+ drivers.beforeTarget=undefined;
+ const next=await run('apply-next');assert.equal(next.status,'SUCCEEDED',JSON.stringify(next.error));
+});
+test('a database connection refused before the first click changed nothing',async()=>{
+ const {outcome,runtime}=await refusedConnection({status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+ assert.deepEqual([outcome.status,outcome.effect_possible,outcome.error.message],['NOT_APPLIED',false,'Database connection: the reason']);
+ assert.equal(runtime.hasUnsettledWork(),false);
+});
+for(const [name,outcome,output] of [
+ ['a window that may still be open',{...closed,cleanup_complete:false}],['no checked scenario',closed],['a lost reply',closed,{transport:true}],
+])test('the database connection stays unknown after '+name,async()=>{
+ const f=await refusedConnection(outcome,output);
+ assert.deepEqual([f.outcome.status,f.outcome.output.pending_phase],['AMBIGUOUS','target']);assert.equal(f.runtime.hasUnsettledWork(),true);
+});
+
+// Hunt 04c, 27.12.2026: the import was created, named and linked, and 14 ms later the view step read the scheme once, under the
+// loading mask of the redraw. «Graph is blocked» stopped the whole node, though the mask went away in a third of a second.
+async function viewed(shown){
+ const node=id=>({ref:{document_id,workflow_id:'flow',node_id:id},position:{x:64,y:64},locked:false});
+ const scheme={...graph,nodes:[node('reference'),node('import')]};
+ const seen={reads:0,waits:[],reveals:0};
+ const visible={getBoundingClientRect:()=>({width:10,height:10})},view={document:{querySelectorAll:selector=>selector.split(',').some(s=>shown[seen.reads-1]===s)?[visible]:[]},getComputedStyle:()=>({visibility:'visible'})};
+ const run=(fn,arg)=>Function(...Object.keys(view),'return ('+fn+')')(...Object.values(view))(arg);
+ const page={locator:()=>({}),evaluate:async(fn,arg)=>run(fn,arg),waitForFunction:async(fn,arg,{timeout})=>{
+  seen.waits.push(timeout);assert.equal(run(fn,arg),false);if(shown[seen.reads]===shown[seen.reads-1])throw Error('page.waitForFunction: Timeout exceeded');}};
+ const read=async()=>{seen.reads++;if(shown[seen.reads-1])throw Error('page.evaluate: Error: Graph is blocked');return structuredClone(scheme);};
+ const reveal=async options=>{seen.reveals++;await options.guard();return {fully_visible:true,zoom_steps:0};};
+ const task={document_id,workflow_ref:flow,node:{node_id:'import'},origin,build,types:{},deadline:Date.now()+60000,connection:{...connection,reference_node_id:'reference',linked:false}};
+ return {...seen,result:await databaseConnectionView(page,task,read,reveal,()=>{},()=>{},samePlacementGraph,observeLinkGraph),after:seen};
+}
+for(const mask of ['.bg-mask-message','.x-mask-msg'])test('the view before the connection link waits for the loading mask of the new node: '+mask,async()=>{
+ const {result,after}=await viewed([mask]);
+ assert.deepEqual(result,{verified:true,cleanup_complete:true,effect_possible:false,zoom_steps:0});
+ assert.equal(after.reads,3);assert.equal(after.reveals,1);assert.equal(after.waits.length,1);assert.ok(after.waits[0]>0&&after.waits[0]<=15000);
+});
+test('a dialog stops the view before the connection link at once, also one that the mask was hiding',async()=>{
+ for(const [shown,waits] of [[['[role="dialog"]'],0],[['.x-mask-msg','[role="dialog"]'],1]]){
+  const {result,after}=await viewed(shown);
+  assert.equal(result.verified,false);assert.equal(result.effect_possible,false);assert.equal(result.cleanup_complete,true);
+  assert.match(result.error,/Graph is blocked/);assert.equal(after.waits.length,waits);assert.equal(after.reveals,0);
+ }
+});
+test('a mask that stays, and one that comes while the view moves, still stop the view',async()=>{
+ const stays=await viewed(['.x-mask-msg','.x-mask-msg']);
+ assert.match(stays.result.error,/Graph is blocked/);assert.equal(stays.after.waits.length,1);assert.equal(stays.after.reveals,0);
+ const later=await viewed([null,'.x-mask-msg']);
+ assert.match(later.result.error,/Graph is blocked/);assert.equal(later.after.waits.length,0);assert.equal(later.after.reveals,1);
+});
+test('the view code that goes to the browser carries the wait',async()=>{
+ const steps=['read','dialog','read'];let waits=0;
+ const page={evaluate:async()=>{const step=steps.shift();if(step==='dialog')return false;throw Error(waits?'Prepared graph document changed':'page.evaluate: Error: Graph is blocked');},waitForFunction:async()=>{waits++;}};
+ const code=makeDatabaseConnectionViewCode({document_id,workflow_ref:flow,node:{node_id:'import'},origin,build,deadline:Date.now()+60000,connection:{...connection,reference_node_id:'reference',linked:false}});
+ const result=await (0,eval)('('+code+')')(page);
+ assert.deepEqual([waits,steps.length,result.error],[1,0,'Prepared graph document changed']);
 });

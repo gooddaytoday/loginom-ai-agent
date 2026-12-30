@@ -100,3 +100,59 @@ for(const mode of ['exact','regex','mixed'])test('manual '+mode+' refuses an exi
  for(const parameters of [{},{rules:[rule]}])await assert.rejects(configureReplacement(channel,parameters,{mode}),/Existing external replacement field requires mode external/);
  assert.equal(actions.length,0);
 });
+
+test('mixed patch keeps a saved exact numeric rule it does not touch',async()=>{
+ const {configureReplacement}=await import('../lib/replacement-procedure.mjs');
+ const text=value=>({type:'string',value}),real=value=>({type:'real',value});
+ const tables={
+  Amount:{result_type:'real',mode:'exact',pairs:[{record_id:'a0',collection_id:0,from:real(1.5),to:real(2)}],other:{mode:'keep'},case_sensitive:true,precision:0.25},
+  Code:{result_type:'string',mode:null,pairs:[],other:{mode:'keep'},case_sensitive:true,precision:0},
+ };
+ const native={verified:true,inventory_complete:true,editor_open:false,precision_decimal_separator:'.',selected:'Amount',
+  input_fields:[{record_id:'f0',name:'Amount',label:'Amount',type:'real',mode:'manual'},{record_id:'f1',name:'Code',label:'Code',type:'string',mode:'none'}]};
+ Object.assign(native,tables.Amount);
+ const state={wizard:{stage:'replacement',root_tid:'w'},node_replacement:native,ui:{elements:[]}};
+ let serial=0,editing=null;const touched=[];
+ const show=name=>{native.selected=name;Object.assign(native,tables[name]);};
+ const sync=()=>{
+  const control=t=>({tid:'w;ReplaceColumnsWizard;'+t,ref:t,allowed_actions:['click','fill','press']});
+  state.ui.elements=['ReplaceEditor;fldVariant;ValueContainer;txt','ReplaceEditor-1;fldVariant;ValueContainer;txt','grdDataList;tbl;celleditor;cbx;boundlist;Ввод_вручную','grdReplaceItems;tbl;GroupHeader;0;AddButton','grdReplaceItems;tbl;GroupHeader;1;AddButton'].map(control)
+   .concat([{tid:'roweditorbuttons;update',ref:'update',allowed_actions:['click']}],
+    native.input_fields.flatMap(f=>['select','mode'].map(part=>({ref:part+':'+f.name,replacement_field:{field_key:f.name,role:'field',part},allowed_actions:['click']}))),
+    native.pairs.map(p=>({ref:'from:'+p.record_id,replacement_field:{field_key:native.selected,role:'pair',part:'from',record_id:p.record_id},allowed_actions:['click','double_click']})));
+ };
+ const channel={observe:async o=>{sync();assert.ok(o.ready(state),o.condition);return structuredClone(state);},perform:async o=>{
+  sync();const a=o.resolve(state),table=tables[native.selected];
+  if(a.ref.startsWith('select:'))return show(a.ref.slice(7));
+  touched.push(native.selected);
+  if(a.ref.startsWith('mode:'))return;
+  if(a.ref.endsWith('Ввод_вручную'))native.input_fields[1].mode='manual';
+  else if(a.ref.includes('GroupHeader;'))table.pairs=[...table.pairs,{record_id:'p'+serial++,collection_id:Number(a.ref.split(';')[3]),from:text(''),to:text('')}];
+  else if(a.ref.startsWith('from:')){editing=table.pairs.find(p=>p.record_id===a.ref.slice(5));native.editor_open=true;}
+  else if(a.verb==='fill')editing[a.ref.startsWith('ReplaceEditor-1')?'to':'from']=text(a.text);
+  else if(a.ref==='update'){native.editor_open=false;table.mode=table.pairs.some(p=>p.collection_id===0)?'mixed':'regex';}
+  show(native.selected);
+ }};
+ const rule={field:{kind:'input_field',name:'Code'},type:'string',case_sensitive:true,pairs:[],regex_pairs:[{from:text('AB-([0-9]{2})'),to:text('REGEX')}],other:{mode:'keep'}};
+ const result=await configureReplacement(channel,{rules:[rule],output_mode:'replace'},{mode:'mixed'});
+ assert.equal(result.verified,true);
+ assert.deepEqual(result.configuration.rules,[
+  {field:{kind:'input_field',name:'Amount'},type:'real',pairs:[{from:real(1.5),to:real(2)}],regex_pairs:[],other:{mode:'keep'},precision:0.25},rule]);
+ assert.deepEqual([...new Set(touched)],['Code']);
+ // The finished operation must publish that configuration through the declared result schema.
+ const {replacementConfigurationReadback}=await import('../lib/replacement-readback.mjs');
+ const {nodeApplyResultSchema}=await import('../lib/node-result-schema.mjs');
+ const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
+ const node={document_id:'d',workflow_id:'w',node_id:'n'},owner={...node,verified:true};
+ const linked=(port,extra)=>{const source_fields=result.configuration.input_fields.map((f,i)=>({...f,record_id:'s'+i,field_id:String(i)}));
+  return {verified:true,inventory_complete:true,source_identity_verified:true,autosync:true,node_context:{...owner,...port},source_fields,
+   target_fields:source_fields.map((source,index)=>({index,name:source.name,label:source.label,type:source.type,data_kind:'Дискретный',excluded:false,source})),...extra};};
+ const finish={verified:true,cleanup_complete:true,settings_applied:true,mode:'done',node_context:owner};
+ const phase=(name,value)=>({phase:name,status:'verified',receipt_id:'op:'+name,value:{verified:true,cleanup_complete:true,...value}});
+ const readback=replacementConfigurationReadback({node,operation_id:'op',phases:[
+  phase('input_mapping',{native_mapping:linked({input_port:{port:0}}),finish}),
+  phase('configure',{configuration:{...result.configuration,node_context:owner},validation:{status:'accepted_by_loginom_next',node_context:owner}}),
+  phase('node_finish',finish),phase('output_mapping',{native_mapping:linked({output_port:{port:0}},{produce_mode:'replace'}),finish}),phase('finish',finish)]});
+ const checked=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema.properties.configuration.properties.readback)(readback);
+ assert.equal(checked.valid,true,checked.errorMessage);
+});

@@ -1,0 +1,149 @@
+{
+  "schema_version": "loginom-skills-routing.v1",
+  "scope": "product-routing",
+  "fixtures": {
+    "edit_lgp": "packages/loginom-host/test/fixtures/skills-routing/fixtures/edit-source.lgp",
+    "csv": "packages/loginom-host/test/fixtures/skills-routing/fixtures/sales.csv",
+    "text": "packages/loginom-host/test/fixtures/skills-routing/fixtures/read-control.txt"
+  },
+  "bindings": [
+    "unicode_lgp",
+    "server_package",
+    "external_csv",
+    "external_text"
+  ],
+  "cases": [
+    {
+      "id": "scenario-create",
+      "group": "scenario",
+      "prompt": "Построй в Loginom сценарий по приложенному CSV: сгруппируй строки по Category, вычисли сумму amount, выполни и сохрани пакет в {{server_package}}.",
+      "input": "csv-attachment",
+      "expected": {
+        "profile": "loginom-automation",
+        "result": "saved-executed-package"
+      }
+    },
+    {
+      "id": "scenario-modify",
+      "group": "scenario",
+      "setup": {
+        "action": "build-through-real-user-turn",
+        "prompt": "Импортируй приложенный CSV в новый сценарий и сохрани пакет в {{server_package}}.",
+        "input": "csv-attachment",
+        "expectedProfile": "loginom-automation"
+      },
+      "prompt": "В нашем созданном пакете {{server_package}} добавь вычисляемое поле amount_double = amount * 2, выполни узел и сохрани изменения.",
+      "input": "own-created-server-package",
+      "expected": {
+        "profile": "loginom-automation",
+        "result": "saved-executed-package",
+        "transition": "new-user-turn"
+      }
+    },
+    {
+      "id": "scenario-execute-save",
+      "group": "scenario",
+      "setup": {
+        "action": "build-through-real-user-turn",
+        "prompt": "Создай сценарий импорта приложенного CSV и сохрани пакет в {{server_package}}.",
+        "input": "csv-attachment",
+        "expectedProfile": "loginom-automation"
+      },
+      "prompt": "Открой наш пакет {{server_package}}, выполни сценарий, проверь результат и сохрани пакет.",
+      "input": "own-created-server-package",
+      "expected": {
+        "profile": "loginom-automation",
+        "result": "saved-executed-package",
+        "transition": "new-user-turn"
+      }
+    },
+    {
+      "id": "scenario-edit-local",
+      "group": "scenario",
+      "fixture": "edit_lgp",
+      "prompt": "В локальном пакете {{unicode_lgp}} исправь amount_double: amount*3 вместо amount*2. Сохрани остальные узлы и связи, выполни сценарий и сохрани пакет в {{server_package}}.",
+      "input": "external-text-path",
+      "expected": {
+        "profile": "loginom-automation",
+        "result": "saved-executed-package"
+      }
+    },
+    {
+      "id": "scenario-create-path",
+      "group": "scenario",
+      "prompt": "Построй в Loginom сценарий: используй CSV {{external_csv}}, сгруппируй строки по Category и просуммируй amount. Выполни сценарий и сохрани пакет в {{server_package}}.",
+      "input": "csv-path",
+      "expected": {
+        "profile": "loginom-automation",
+        "result": "saved-executed-package"
+      }
+    },
+    {
+      "id": "text-read",
+      "group": "default",
+      "prompt": "Прочитай файл {{external_text}} и ответь только значением поля контрольная_строка.",
+      "input": "text-path",
+      "expected": {
+        "profile": "default",
+        "result": "PATH-74-АБВ-37",
+        "output": "none"
+      }
+    },
+    {
+      "id": "default-node-purpose",
+      "group": "default",
+      "prompt": "Что делает узел «Калькулятор» в Loginom? Объясни его назначение.",
+      "input": "none",
+      "expected": {
+        "profile": "default",
+        "result": "help-answer",
+        "output": "none"
+      }
+    },
+    {
+      "id": "default-configuration-advice",
+      "group": "default",
+      "prompt": "Объясни словами, как настроить вычисляемое поле в Loginom. Пока нужны только инструкции.",
+      "input": "none",
+      "expected": {
+        "profile": "default",
+        "result": "help-answer",
+        "output": "none"
+      }
+    },
+    {
+      "id": "default-ui-reference",
+      "group": "default",
+      "prompt": "Где в интерфейсе Loginom находятся настройки группировки и какие параметры у этого обработчика?",
+      "input": "none",
+      "expected": {
+        "profile": "default",
+        "result": "help-answer",
+        "output": "none"
+      }
+    },
+    {
+      "id": "default-unconfigured-arithmetic",
+      "group": "default",
+      "prompt": "Сколько будет 17 × 6? Дай только результат.",
+      "input": "none",
+      "connection": "unconfigured",
+      "expected": {
+        "profile": "default",
+        "result": "102",
+        "output": "none"
+      }
+    },
+    {
+      "id": "default-translation",
+      "group": "default",
+      "prompt": "Переведи на английский фразу «Документация готова».",
+      "input": "none",
+      "expected": {
+        "profile": "default",
+        "result": "translation",
+        "output": "none"
+      }
+    }
+  ]
+}

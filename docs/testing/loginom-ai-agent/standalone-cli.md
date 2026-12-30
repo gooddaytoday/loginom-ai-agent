@@ -27,7 +27,7 @@ Chromium1246 без locale успешный `setInputFiles` для кирилл�
 с `LANG=C.UTF-8` проходит и для staging0400/0500. Это условие тестовой среды,
 не обход подтверждения upload; текущий результат #74 — в [журнале](local-file-paths.md).
 
-**Актуальный изолированный кандидат package-docs, 2026-10-08:** чистый
+**Исторический изолированный кандидат package-docs, 2026-10-08:** чистый
 `49b1584f23b4aa47e18b26119389d6f45623fc94`,0.1.17, полный CLI TAR.GZ SHA256
 `3de2ad8eabb0625dee91076ea02e12c2b09a71f82abdc140adbd80824a661f4f`, manifest
 `13896844e3ec3c3620d3c082aea2d426c3c64ac0ca10fb86da8bf931c06024f7`.
@@ -48,7 +48,7 @@ Desktop/CLI и second-model gate остаются открытыми. Устан
 исходный Loginom server/client не изменяются. Детали и конкретные ограничения:
 [отчёт live/installed](reports/2026-10-08-package-docs-live.md),
 [отчёт A/B](reports/2026-10-08-package-docs-harness.md),
-[активный checkpoint](package-docs-implementation.md#checkpoint).
+[checkpoint кандидата](package-docs-implementation.md#checkpoint).
 
 **Изолированный кандидат package-docs, 2026-10-07:** чистый
 `669822296615accbd6579c09244dacb24f77a056`, версия `0.1.17`, полный CLI tar.gz
@@ -387,25 +387,10 @@ Foundation tests дают лишь частичное исходное дока�
 переименовывать его в итоговый PASS нельзя. Нативные Windows/macOS проверки
 и signing/notarization не выполнялись.
 
-Историческая запись выше сохранена. Действующее правило — решение владельца
-`profile-lock-recovery` от 2026-11-26 (LAB-2052, PR #1375, дизайн §6.3). После аварии
-`.writer` забирает следующий запуск, но только при двух условиях:
-
-- прежний владелец доказуемо мёртв на этой машине;
-- новый запуск сам остановил и проверил оставшиеся host, runtime и Chromium.
-
-Ожидание до 35 с: 15 с штатного выхода, затем SIGTERM, через 15 с SIGKILL, ещё 5 с
-на подтверждение. Если подтвердить нельзя, ответ `PROFILE_BUSY`/3. В терминале
-выводятся pid и команды оставшихся процессов и путь `.writer`.
-
-Что делать при `PROFILE_BUSY` после аварии:
-
-1. Завершить названные процессы.
-2. Если ни один процесс CLI не использует профиль (owner не проверяется: другая
-   машина, `.writer` без `owner`, оставшийся `takeover`), удалить `.writer` вручную.
-
-Команда `loginom recover` подтверждает неопределённые операции Loginom и не
-является восстановлением writer guard.
+После аварии `.writer` не снимается автоматически. Для продолжения использовать
+другой профиль либо ручное offline-восстановление после полного завершения прежних
+backend/host/runtime/browser. Команда `loginom recover` подтверждает неопределённые
+операции Loginom и не является восстановлением writer guard.
 
 
 ### Source PTY startup/exit
@@ -649,10 +634,8 @@ Binary не запускался на macOS; полная поставка ре�
 с LOGINOM_AI_AGENT_TEST_CLI_EXECUTABLE и приватным LOGINOM_AI_AGENT_TEST_CONFIG
 создаёт отдельный профиль и несохранённый draft с fixture CSV. Первый аргумент
 в этом режиме игнорируется. Driver требует running receipt + recovery на диске,
-после SIGKILL проверяет процессы и сохранённый guard. Затем повторный `status`
-проходит с кодом 0 и без PROFILE_BUSY: после завершения всех процессов прежнего
-запуска guard забирается по решению `profile-lock-recovery` от 2026-11-26.
-Evidence сохраняется. Это не разрешение повторять импорт.
+после SIGKILL проверяет процессы и PROFILE_BUSY. Evidence и guard сохраняются;
+это не разрешение автоматически снимать guard или повторять импорт.
 
 Active-import driver также принимает SIGINT. Для этого случая требуется code4
 при сохранённой неопределённости, guard=false, recovery JSON и recoverable-error

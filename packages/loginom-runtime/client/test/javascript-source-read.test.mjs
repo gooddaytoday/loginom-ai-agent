@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {createJavascriptSourceReader,javascriptSourceIdentity,prepareJavascriptSourceDelivery} from '../lib/javascript-source-read.mjs';
+import {createJavascriptSourceReader,javascriptSourceDeliveryRefusal,javascriptSourceIdentity,prepareJavascriptSourceDelivery} from '../lib/javascript-source-read.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 import {javascriptSourceOwner,sourceFixture} from './support/javascript-source-fixture.mjs';
 const owner=javascriptSourceOwner;
@@ -22,8 +22,15 @@ for(const source of ['x'.repeat(32769),'\n'.repeat(1024),'\r','\0','\ud800','\ud
 test('source immutable owner and foreign owner before effects',async()=>{const original={...owner},f=readerFixture('x',{owner:original});original.node_id='foreign';await assert.rejects(()=>f.reader.read({owner:original}),/owner/);assert.equal(f.calls.length,0);assert.equal((await f.reader.read({owner})).receipt.owner.node_id,'node');});
 test('source cursor/digest refusal and changed source',async()=>{const f=readerFixture('abcdefgh',{chunkBytes:4}),{receipt}=await f.reader.read({owner});for(const req of [{owner,cursor:'foreign',expected_source_sha256:receipt.source_sha256},{owner,cursor:receipt.cursor,expected_source_sha256:'foreign'}])await assert.rejects(()=>f.reader.read(req),/cursor/);f.browser.setSource('abcdEfgh');await assert.rejects(()=>f.reader.read({owner,cursor:receipt.cursor,expected_source_sha256:receipt.source_sha256}),/digest/);assert.equal(f.calls.filter(x=>x==='discard').length,2);await assert.rejects(()=>f.reader.read({owner}),/uncertain/);});
 test('source consumed cursor cannot replay',async()=>{const f=readerFixture('abcdefghijkl',{chunkBytes:4}),first=await f.reader.read({owner}),req={owner,cursor:first.receipt.cursor,expected_source_sha256:first.receipt.source_sha256};await f.reader.read(req);await assert.rejects(()=>f.reader.read(req),/cursor/);assert.equal(f.calls.filter(x=>x==='open').length,2);});
-for(const source of ['abSECRETcd','// Bearer abcdefghijklmnop','[ 1, 2 ]'])test('source full cross-chunk redaction '+source,async()=>{const f=readerFixture(source,{chunkBytes:4,redactor:createRedactor(['SECRET'])});await assert.rejects(()=>f.reader.read({owner}),/redaction/);assert.equal(f.events.some(e=>e.phase==='source_delivery_verified'),false);assert.equal(f.calls.at(-1),'discard');});
-test('source JSON-like chunk refused though whole valid JS unchanged',async()=>{const source='aaaaaaa;[ 1, 2 ]';new vm.Script(source);const redactor=createRedactor();assert.equal(redactor.redact({source_text:source}).source_text,source);const f=readerFixture(source,{chunkBytes:8,redactor});await assert.rejects(()=>f.reader.read({owner}),/structured redaction/);assert.equal(f.events.some(e=>e.phase==='source_delivery_verified'),false);});
+for(const source of ['abSECRETcd','// Bearer abcdefghijklmnop'])test('source full cross-chunk redaction '+source,async()=>{const f=readerFixture(source,{chunkBytes:4,redactor:createRedactor(['SECRET'])});await assert.rejects(()=>f.reader.read({owner}),/redaction/);assert.equal(f.events.some(e=>e.phase==='source_delivery_verified'),false);assert.equal(f.calls.at(-1),'discard');});
+test('source with a pwd identifier passes the write preflight and is read back unchanged',async()=>{
+ for(const source of ['const pwd = InputTable.Get("p");\n','const conn = {user: "u", pwd: x};\n','if (pwd === "") f();\n',
+   'const conn = {\n  user: u,\n  pwd: x,\n};\n','let pwd;\npwd = f();\n','const o = {pwd: x};\n','a(); pwd = 1;\n']) {
+  prepareJavascriptSourceDelivery({source,owner,redactor:createRedactor()});
+  assert.equal((await collect(readerFixture(source))).source,source);
+ }
+});
+for(const [source,chunkBytes] of [['aaaaaaa;[ 1, 2 ]',8],['[ 1, 2 ]',4],['[ 1, 2 ]',4096]])test('a JSON-like source or chunk is delivered exactly '+source+' '+chunkBytes,async()=>{assert.equal((await collect(readerFixture(source,{chunkBytes,redactor:createRedactor()}))).source,source);});
 for(const fault of ['open','read','discard','open-ack','close-ack','delivery-ack'])test('source lost reply/ACK '+fault,async()=>{const f=readerFixture('x');if(['open','read','discard'].includes(fault))f.adapter[fault]=async()=>{f.calls.push(fault);throw Error('lost reply');};const reader=createJavascriptSourceReader({owner,deadline:Date.now()+60000,adapter:f.adapter,redactor:createRedactor(),record:async e=>e.phase===({'open-ack':'source_open_settled','close-ack':'source_discard_settled','delivery-ack':'source_delivery_verified'}[fault])?{}:e});await assert.rejects(()=>reader.read({owner}));const calls=[...f.calls];await assert.rejects(()=>reader.read({owner}),/uncertain/);assert.deepEqual(f.calls,calls);});
 test('source timeout/late reply never publish/replay',async()=>{let finish;const f=readerFixture('x');f.adapter.open=()=>new Promise(resolve=>{finish=resolve;f.calls.push('open');});const reader=createJavascriptSourceReader({owner,deadline:Date.now()+30,adapter:f.adapter,redactor:createRedactor(),record:async e=>e});await assert.rejects(()=>reader.read({owner}),/timeout|deadline/);finish(f.browser.capture());await assert.rejects(()=>reader.read({owner}),/uncertain/);assert.deepEqual(f.calls,['open']);});
 const changes={page:f=>f.codePage.isConnected=false,document:f=>f.environment.__loginomDockPreparationV1.document={},prepared:f=>f.environment.__loginomDockPreparationV1.id='foreign',workflow:f=>f.binding.workflow={},node:f=>f.node.FGuid='foreign',cell:f=>f.node.FCell={},root:f=>f.model.FView.el.dom={},doc:f=>f.cm.getDoc=()=>({...f.doc}),input:f=>f.cm.getInputField=()=>({...f.input}),wrapper:f=>f.wrapper.CodeMirror={...f.cm},focus:f=>f.document.activeElement={},epoch:f=>f.binding.wizardAddress.epoch++,readonly:f=>f.cm.getOption=()=>true,account:f=>f.environment.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.UserName='other'};
@@ -177,4 +184,29 @@ test('source pre-dispatch continuation cancellation leaves its cursor unconsumed
  const next={owner,cursor:first.receipt.cursor,expected_source_sha256:first.receipt.source_sha256};controller.abort(reason);
  const calls=[...f.calls];await assert.rejects(f.reader.read(next,{signal:controller.signal}),error=>error===reason);
  assert.deepEqual(f.calls,calls);assert.equal((await f.reader.read(next)).receipt.source_text,'efgh');
+});
+
+test('source delivery preserves operators and non-secret query text byte for byte',()=>{
+ const source="if(row.ok&&row.kind==='A') return flags&mask===0 ? '?q=a%20b&x=1,2' : 'https://example.test/?q=a%20b&x=1,2';";
+ const redactor=createRedactor();
+ assert.equal(redactor.text(source),source);
+ assert.equal(redactor.text('?q=a%20b&x=1,2'),'?q=a%20b&x=1,2');
+ assert.equal(prepareJavascriptSourceDelivery({source,owner,redactor}).chunks.join(''),source);
+});
+
+test('Dock replies keep access and refresh fields; only service logs mask OAuth pairs',()=>{
+ const reply=[{node:'Import',access:'Full',refresh:'Manual'},'Full table import, Manual mode'];
+ assert.equal(JSON.stringify(createRedactor().redact(reply)),JSON.stringify(reply));
+ const logs=createRedactor([],{logQueries:true});
+ assert.equal(JSON.stringify(logs.redact({access:'fixture-access',refresh:'fixture-refresh'})),'{"access":"[redacted]","refresh":"[redacted]"}');
+});
+
+test('a source refused for a real credential names the lines and never repeats the value',()=>{
+ const redactor=createRedactor(['connection-value']),source='const total = 1;\nconst a = "connection-value";\nconst b = "sk-abcdefghijklmnop1234";\n';
+ assert.throws(()=>prepareJavascriptSourceDelivery({source,owner,redactor}),/redaction refused/);
+ const error=javascriptSourceDeliveryRefusal(source,redactor);
+ assert.match(error.message,/^JavaScript source delivery preflight refused: line 2, line 3 /);
+ assert.doesNotMatch(error.message,/connection-value|sk-abc/);
+ assert.deepEqual(error.nodePhaseRefusal,{phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+ assert.equal(javascriptSourceDeliveryRefusal('const a = 1;',redactor).message,'JavaScript source delivery preflight refused');
 });

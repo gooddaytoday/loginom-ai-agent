@@ -7,6 +7,9 @@ import {createSkillLoader} from '../lib/skill.mjs';
 import {createUserWorkflowBindings,userNodeTool} from '../lib/user-workflow.mjs';
 import {nodeApiTools} from '../lib/node-api.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
+import {createCandidateNodeSupport} from '../lib/node-support.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {pinActionCatalog,BUNDLED_CATALOG_RELEASES} from '../lib/action-catalog.mjs';
 import {createBundledSkillFixture,refreshSkillFixtureManifest} from './support/bundled-skill-fixture.mjs';
 
 test('outlier edit guidance delivers native limit behavior for SD and IQR',async t=>{
@@ -176,7 +179,8 @@ test('LAB-1162 skill text covers repeated model refusals from live runs',async t
  const source=await createBundledSkillFixture(t);
  const loader=createSkillLoader({resources:source.resources});
  const skill=await readFile(source.main,'utf8');
- assert.match(skill,/[Пп]осле каждого `loginom_dock_prepare`[^\n]*(open_package|повторн)[^\n]*\n?[^\n]*describe/);
+ // 11 (owner decision 15.12): only a package change resets the cards; transitions inside it keep them.
+ assert.match(skill,/Смена пакета \(`open_package`, `new_draft`\) сбрасывает карточки: снова `dock_action_describe`[^\n]*внутри пакета они сохраняются/);
  const workflow=await readFile(join(source.directory,'references/workflow.md'),'utf8');
  assert.match(workflow,/source_operation_id[\s\S]{0,80}finish:"execute"/);
  assert.match(workflow,/табличного узла[\s\S]{0,60}finish:"execute"[\s\S]{0,20}`finish:"done"` и экспорт не подходят[\s\S]{0,20}снимок\s+`variables\.user` — по его карточке/);
@@ -186,4 +190,46 @@ test('LAB-1162 skill text covers repeated model refusals from live runs',async t
  assert.match(aggregate.guidance,/configured_field\.name[\s\S]{0,40}текущее выходное имя: после apply с `measures`[\s\S]{0,20}`name` меры/);
  assert.match(aggregate.guidance,/не составляй имя из поля и функции \(`Amount_Median`\), если узел его не выдал/);
  assert.doesNotMatch(aggregate.guidance,/native-имена[^\n]*не подходят/);
+});
+
+// Live r06 (P1s, 15.12): describe {node_types:[transform.filter_data], modes:[row_number]} delivered the card
+// whose guidance and parameter_schema prescribe mode conditions; apply mode conditions was then refused
+// NODE_TYPE_NOT_DESCRIBED. The Filter handler accepts only conditions, so row_number was never applicable.
+test('every advertised node mode is applicable, and describing it admits the apply its card prescribes',async t=>{
+ const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+ const pinned=await pinActionCatalog({callTool:()=>assert.fail('unexpected remote catalog read')},{
+  manifestUri:release.actionManifestUri,manifestSha256:release.actionManifestSha256,
+  allowCandidate:true,releases:BUNDLED_CATALOG_RELEASES});
+ const support=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:pinned.compatibility.loginom_build});
+ const runtime=createActionRuntime({pinned,...support,allowCandidate:true,getNodeContractPins:()=>({}),
+  execute:()=>assert.fail('describe must not access the browser')});
+ for(const type of runtime.describe().available_node_types){
+  const card=runtime.describe({node_types:[type]}).node_types[0];
+  for(const mode of card.modes)
+   assert.ok(card.candidate_modes?.includes(mode),`${type} advertises mode ${mode}; dock_node_apply accepts ${card.candidate_modes}`);
+ }
+ const source=await createBundledSkillFixture(t),loader=createSkillLoader({resources:source.resources});
+ const [filter]=runtime.describe({node_types:['transform.filter_data']}).node_types;
+ for(const mode of filter.modes){
+  const b=createUserWorkflowBindings();
+  b.rememberDescriptions({node_types:await loader.describeNodes([filter],[mode])},[mode]);
+  assert.equal(b.checkNodeDescription({operation_id:'baseline-09',mode:filter.candidate_modes[0],
+   target:{kind:'existing',type:'transform.filter_data'}}),null,`described ${mode}`);
+ }
+});
+
+// 11 (owner decision 15.12): cards survive another preparation of the same document
+// (Подмодель, existing_workflow); another document or another card revision resets them.
+test('delivered cards survive re-preparation of the same document and reset on another document or card revision',()=>{
+ const b=createUserWorkflowBindings(),cards={node_types:[{type:'transform.sorting',modes:['keys']}]};
+ const sorting=document_id=>({document_id,mode:'keys',target:{type:'transform.sorting'}});
+ b.remember({document_id:'one',workflow_ref:{workflow_id:'main',navigation_path:[]},skill_revision:'r1'});
+ b.rememberDescriptions(cards,['keys']);
+ b.remember({document_id:'one',workflow_ref:{workflow_id:'supernode',navigation_path:[{tid:'n',label:'Подмодель'}]},skill_revision:'r1'});
+ assert.equal(b.checkNodeDescription(sorting('one')),null);
+ b.remember({document_id:'one',workflow_ref:{workflow_id:'main',navigation_path:[]},skill_revision:'r2'});
+ assert.equal(b.checkNodeDescription(sorting('one')).error.code,'NODE_TYPE_NOT_DESCRIBED');
+ b.rememberDescriptions(cards,['keys']);
+ b.remember({document_id:'two',workflow_ref:{workflow_id:'main',navigation_path:[]},skill_revision:'r2'});
+ assert.equal(b.checkNodeDescription(sorting('two')).error.code,'NODE_TYPE_NOT_DESCRIBED');
 });

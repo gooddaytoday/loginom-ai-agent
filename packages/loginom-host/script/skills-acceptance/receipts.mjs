@@ -10,19 +10,10 @@ export function verifyPreservedGraph(source, saved, calculator) {
   }
 }
 
-export function verifyLocalFileAnswer(id, tools, path, text, markdown) {
+export function verifyLocalFileAnswer(id, tools, path, text) {
   if (id === "text-read") {
     assert.ok(tools.some(tool => tool.tool === "read" && tool.state.status === "completed" && tool.state.input.filePath === path), "PATH_READ_NOT_VERIFIED")
     assert.equal(text.trim(), "PATH-74-АБВ-37")
-  }
-  if (id === "docs-after-edit") {
-    assert.ok(tools.some(tool => tool.tool === "package_docs_run" && tool.state.status === "completed" && tool.state.input.operation === "extract" && tool.state.input.lgp === path), "MODIFIED_DOC_SOURCE_NOT_VERIFIED")
-    assert.ok(tools.some(tool => tool.tool === "package_docs_run" && tool.state.status === "completed" && tool.state.input.operation === "emit" && tool.state.input.lgp === path && tool.state.input.format === "md"), "MODIFIED_DOC_EMIT_SOURCE_NOT_VERIFIED")
-    // This is a tripwire for the known refusal, alongside manual review of the document.
-    const formula = markdown?.split(/(?<=[.!?])\s+|\n\s*\n/).some(sentence =>
-      !/(?:нельзя|невозможно|отсутству|не\s+(?:указан|подтвержд|представлен)|cannot\s+(?:verify|confirm))/iu.test(sentence) &&
-      /\bamount\s*\*\s*3(?![\p{L}\p{N}_]|\.\d)/u.test(sentence.replace(/[`\[\]\\]/g, "")))
-    assert.ok(markdown?.includes("amount_double") && formula, "MODIFIED_DOC_FACTS_NOT_VERIFIED")
   }
 }
 

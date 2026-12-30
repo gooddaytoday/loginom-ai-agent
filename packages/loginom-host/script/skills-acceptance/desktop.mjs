@@ -1,12 +1,9 @@
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { createHash } from "node:crypto"
-import { execFile } from "node:child_process"
-import { mkdir, mkdtemp, readFile, writeFile, readdir, cp, rm, chmod } from "node:fs/promises"
-import { join, basename, relative } from "node:path"
-import { pathToFileURL } from "node:url"
+import { mkdir, mkdtemp, readFile, writeFile, cp, rm, chmod } from "node:fs/promises"
+import { join, relative } from "node:path"
 import { setTimeout } from "node:timers/promises"
-import { promisify } from "node:util"
 import { tmpdir } from "node:os"
 import { allowLocalGuiWithUnconfiguredHost } from "./renderer-connection.mjs"
 import { observeProcesses } from "./processes.mjs"
@@ -33,7 +30,6 @@ const sha = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const failures = []
 
 for (const testcase of input.cases) {
-  const docsFirst = ["scenario-after-docs", "edit-after-docs"].includes(testcase.id)
   const turns = acceptanceTurns(testcase)
   const transition = turns.length > 1
   const scenario = turns.some((turn) => turn.scenario)
@@ -48,22 +44,17 @@ for (const testcase of input.cases) {
       profile = join(root, "profile")
     const filesRoot = join(root, "input")
     await Promise.all([home, workspace, filesRoot].map((path) => mkdir(path, { mode: 0o700 })))
-    const local = join(workspace, "Сценарий.LGP"),
-      external = join(filesRoot, "Исходный сценарий.LGP")
-    const png = join(filesRoot, "Контекст.png"),
-      csv = join(filesRoot, "sales.csv")
-    const text = join(filesRoot, "Контроль.txt"), created = join(workspace, "Изменённый пакет.LGP")
-    await prepareAcceptanceInputs(turns, input.fixtures, { local, lgp: external, png, csv, text, created })
+    const external = join(filesRoot, "Исходный сценарий.LGP")
+    const csv = join(filesRoot, "sales.csv")
+    const text = join(filesRoot, "Контроль.txt")
+    await prepareAcceptanceInputs(turns, input.fixtures, { lgp: external, csv, text })
     const bindings = {
-      local_lgp: local,
       unicode_lgp: external,
       external_csv: csv,
       external_text: text,
-      created_lgp: created,
-      missing_lgp: join(workspace, "Отсутствующий.LGP"),
       server_package: scenario
         ? `/${input.connection.username}/skills-acceptance-${sha(input.output).slice(0, 12)}-${testcase.id}-${attempt}.lgp`
-        : "/user/package-docs-acceptance/" + basename(root) + "/missing.lgp",
+        : undefined,
     }
     const bindPrompt = (text) =>
       text.replace(/\{\{([^}]+)\}\}/g, (_, key) => {
@@ -190,35 +181,17 @@ for (const testcase of input.cases) {
         const permissionOffset = permissions.length
         const prompt = bindPrompt(turn.prompt)
         const priorMessages = new Set((await call(`/session/${sessionID}/message`)).map((message) => message.info.id))
-        const priorFiles = new Set(await readdir(workspace))
-        const originalPath = acceptanceInputPath(turn, { csv, text, local, lgp: external, created })
+        const originalPath = acceptanceInputPath(turn, { csv, text, lgp: external })
         const originalSha = await readFile(originalPath).then(sha, () => undefined)
-        const files =
-          turn.input === "lgp-attachment"
-            ? [external]
-            : turn.input === "lgp-and-png-attachments"
-              ? [external, png]
-              : turn.input === "csv-attachment"
-                ? [csv]
-                : []
-        const csvUrl =
-          turn.input === "csv-attachment"
-            ? `data:text/plain;base64,${(await readFile(csv)).toString("base64")}`
-            : undefined
-        const parts = [
-          { type: "text", text: prompt },
-          ...files.map((path) => ({
+        const parts = [{ type: "text", text: prompt }]
+        if (turn.input === "csv-attachment") {
+          parts.push({
             type: "file",
-            filename: path.endsWith(".csv") ? path : basename(path),
-            mime: path.endsWith(".png")
-              ? "image/png"
-              : path.endsWith(".csv")
-                ? "text/plain"
-                : "application/x-loginom-package",
-            // Native Desktop uploads preserve original bytes; file: denotes a path reference.
-            url: path.endsWith(".csv") ? csvUrl : pathToFileURL(path).href,
-          })),
-        ]
+            filename: csv,
+            mime: "text/plain",
+            url: `data:text/plain;base64,${(await readFile(csv)).toString("base64")}`,
+          })
+        }
         const timeoutMs = scenario ? 1200000 : 480000
         const started = Date.now()
         await save("submission.json", { sessionID, model: input.model, variant: input.variant, prompt, parts, started })
@@ -284,9 +257,6 @@ for (const testcase of input.cases) {
           .filter((message) => !priorMessages.has(message.info.id))
           .flatMap((message) => message.parts)
           .filter((part) => part.type === "tool")
-        const reports = (await readdir(workspace)).filter(
-          (file) => !priorFiles.has(file) && /lgp_report(?:-\d+)?\.(pdf|docx|md)$/.test(file),
-        )
         const execs = (await readFile(trace, "utf8"))
           .split("\n")
           .filter(
@@ -309,7 +279,6 @@ for (const testcase of input.cases) {
           timeoutMs,
           ...(scenario || transition ? { packagePath: bindings.server_package } : {}),
           ...(built ? { builtNodes: built.builtNodes } : {}),
-          ...(built && !scenario ? { createdPackageSha256: originalSha } : {}),
           modelError: answer.info.error,
           tools: tools.map((part) => ({
             id: part.id,
@@ -323,7 +292,6 @@ for (const testcase of input.cases) {
             .filter((part) => part.type === "text")
             .map((part) => part.text)
             .join("\n"),
-          reports,
           browserExecs: execs,
           permissions: permissions.slice(permissionOffset),
           originalPath,
@@ -333,7 +301,7 @@ for (const testcase of input.cases) {
         await save("result.json", result)
         assert.ok(!answer.info.error, "MODEL_ERROR")
         assert.ok(
-          scenario ? (turnIndex === 0 || docsFirst ? execs.length > 0 : true) : execs.length === 0,
+          scenario ? (turnIndex === 0 ? execs.length > 0 : true) : execs.length === 0,
           "EXPECTED_BROWSER_EXEC_SCOPE",
         )
         if (scenario) {
@@ -366,66 +334,15 @@ for (const testcase of input.cases) {
           assert.ok(
             !tools.some((part) => part.tool.startsWith("loginom_dock_") && part.tool !== "loginom_dock_diagnostics"),
           )
-        if (!scenario) verifyLocalFileAnswer(testcase.id, tools, originalPath, result.text,
-          reports[0]?.endsWith(".md") ? await readFile(join(workspace, reports[0]), "utf8") : undefined)
-        if (turn.expected.profile === "package-docs")
-          assert.ok(
-            tools.some(
-              (part) =>
-                part.tool === "skill" &&
-                part.state.metadata?.activation?.profile === "package-docs" &&
-                part.state.metadata.activation.digest ===
-                  input.skills.find((skill) => skill.name === "package-docs").digest,
-            ),
-          )
+        if (!scenario) verifyLocalFileAnswer(testcase.id, tools, originalPath, result.text)
         if (turn.expected.profile === "default") assert.ok(!tools.some((part) => part.state.metadata?.activation))
-        const expected = turn.expected.result?.desktop ?? turn.expected.result
-        const format = expected === "pdf-after-permission" ? "pdf" : expected
-        if (["pdf", "docx", "md"].includes(format)) {
-          if (turn.input === "external-text-path") {
-            assert.ok(
-              result.permissions.some((row) => row.request.permission === "external_directory"),
-              "NO_EXTERNAL_PERMISSION",
-            )
-            assert.ok(
-              result.permissions.every((row) => row.reply === "once" && row.acknowledged),
-              "UNEXPECTED_EXTERNAL_PERMISSION",
-            )
-          } else assert.equal(result.permissions.length, 0, "UNEXPECTED_PERMISSION_FOR_ADMITTED_ATTACHMENT")
-          assert.equal(reports.length, 1)
-          assert.ok(reports[0].endsWith("." + format))
-          assert.ok(
-            tools.some(
-              (part) =>
-                part.tool === "package_docs_run" &&
-                part.state.input.operation === "emit" &&
-                part.state.status === "completed",
-            ),
-          )
-          assert.ok(tools.some((part) => part.tool === "loginom_read" && part.state.status === "completed"))
-        } else assert.equal(reports.length, 0)
         if (testcase.id === "default-unconfigured-arithmetic") assert.equal(result.text.trim(), "102")
         if (testcase.id === "default-translation") assert.match(result.text, /documentation.{0,12}ready/i)
         if (transition) {
           await mkdir(join(evidence, "turn-" + (turnIndex + 1)), { mode: 0o700 })
           await save("turn-" + (turnIndex + 1) + "/result.json", result)
           await save("turn-" + (turnIndex + 1) + "/messages.json", messages)
-          if (turnIndex === 0 && scenario) {
-            built = result
-            if (!["lgp-attachment", "created-lgp-path"].includes(turns[1].input)) continue
-            const destination = acceptanceInputPath(turns[1], { lgp: external, created })
-            // The path is owned by this output/case/attempt, never supplied by the model.
-            await promisify(execFile)(
-              "docker",
-              ["cp", input.packageContainer + ":/workdir/UserStorage" + bindings.server_package, destination],
-              { timeout: 30000 },
-            )
-            await save("created-package.json", {
-              packagePath: bindings.server_package,
-              sha256: sha(await readFile(destination)),
-              sessionID,
-            })
-          }
+          if (turnIndex === 0 && scenario) built = result
         }
       }
     } catch (error) {
@@ -454,7 +371,6 @@ for (const testcase of input.cases) {
         case: testcase.id,
         attempt,
         failed: failures.includes(testcase.id + ":" + attempt),
-        reports: result?.reports,
         browserExecs: result?.browserExecs.length,
         manualReviewRequired: true,
       }),

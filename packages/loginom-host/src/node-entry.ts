@@ -1,27 +1,43 @@
+import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { isAbsolute } from "node:path"
 import { Option, Schema } from "effect"
-import { Loginom } from "@opencode-ai/schema/loginom"
+import { SessionID } from "@opencode/schema/session-id"
+import { Loginom } from "./loginom"
 import { createLoginomHost } from "./host"
-import { loginomHostPort, type HostPort } from "./host-port"
+import { chatId, loginomHostPort, type HostPort } from "./host-port"
 import { cliCredentials } from "./connection/cli-credentials"
 import { hostFailure } from "./errors"
-import { validAcceptanceProbe } from "../../loginom-runtime/src/start-input.mjs"
 import { DashboardRead } from "./dashboard"
+import { PackageSchemaSession } from "./package-schema"
+import { ReadFolder, StoredPackage } from "./package-folder"
+import { ReadReferences } from "./package-references-contract"
+import { UploadInput } from "./package-upload"
+import { WindowChat, WindowPlacement } from "./browser-window"
+import { WindowIdentity } from "./window-identity"
+import { WindowPanel } from "./windows"
+import { writeStep, type WriteRecord } from "./connection/write-outcomes"
+import { type WriteCallRef, ResumeWriteCheck, StepOperationId, WriteOutcomeAccept, WriteOutcomeClear, WriteOutcomeInput, WriteOutcomeResult } from "./step-state"
+import { PackageRecheck, PackageViewRequest } from "./package-access"
+import { PackageQuitAttempt, PreparePackageQuit } from "./package-quit"
+
+declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
 
 if (!process.send) throw new Error("LOGINOM_PRIVATE_IPC_REQUIRED")
 
 const events = new EventEmitter()
 const operations = new Set<Promise<void>>()
+const cancellable = new Map<string, AbortController>()
 const stopped = Promise.withResolvers<void>()
 const state: {
   starting?: Promise<void>
   host?: Awaited<ReturnType<typeof createLoginomHost>>
   port?: ReturnType<typeof loginomHostPort>
   stopping?: Promise<void>
+  preparingClose: boolean
   closed: boolean
   setupVerified: boolean
-} = { closed: false, setupVerified: false }
+} = { preparingClose: false, closed: false, setupVerified: false }
 const port: HostPort = {
   postMessage: (value) => reply(value),
   on: (event, listener) => {
@@ -31,10 +47,23 @@ const port: HostPort = {
 }
 const candidate = Schema.decodeUnknownOption(Loginom.Candidate)
 const save = Schema.decodeUnknownOption(Loginom.Save)
+const turn = Schema.decodeUnknownOption(
+  Schema.Struct({ id: Schema.String, session: Schema.NonEmptyString, active: Schema.Boolean }),
+)
 const cancel = Schema.decodeUnknownOption(Loginom.Cancel)
 const recover = Schema.decodeUnknownOption(Loginom.AcknowledgeRecovery)
+const Network = Schema.Struct({
+  mode: Schema.Literals(["online", "closed"]),
+  allowed: Schema.Array(Schema.String),
+  collects: Schema.optionalKey(Schema.Literal(true)),
+})
+const PanelRequest = Schema.Struct({ sessionID: Schema.NonEmptyString, panel: WindowPanel })
 
 process.on("message", (message: unknown) => {
+  if (message && typeof message === "object" && "cancel" in message && typeof message.cancel === "string") {
+    cancellable.get(message.cancel)?.abort()
+    return
+  }
   const operation = dispatch(message)
   operations.add(operation)
   void operation
@@ -74,13 +103,22 @@ async function dispatch(message: unknown) {
     if (message.method === "close") {
       // Close is also valid after a rejected or still pending start. Exclude
       // this close request from its own drain.
-      void stop().then(
-        () => reply({ id: message.id, result: { closed: true } }, true),
-        () => reply({ id: message.id, error: "LOGINOM_HOST_CLEANUP_FAILED" }, true),
-      )
+      state.preparingClose = true
+      const prepared = state.host?.preparePackageViewShutdown() ?? true
+      const finish = async (ready: boolean) => {
+        if (ready === false) {
+          state.preparingClose = false
+          reply({ id: message.id, result: { closed: false, packageViewBlocked: true } })
+          return
+        }
+        await stop()
+        reply({ id: message.id, result: { closed: true } }, true)
+      }
+      const closing = prepared === true ? finish(true) : prepared.then(finish)
+      void closing.catch(() => reply({ id: message.id, error: "LOGINOM_HOST_CLEANUP_FAILED" }, true))
       return
     }
-    if (state.closed) throw new Error("LOGINOM_HOST_CLOSED")
+    if (state.preparingClose || state.closed) throw new Error("LOGINOM_HOST_CLOSED")
     if (message.method === "start") {
       if (state.starting || state.host) throw new Error("LOGINOM_HANDSHAKE_INVALID")
       if (
@@ -96,30 +134,49 @@ async function dispatch(message: unknown) {
         !isAbsolute(input.resources) ||
         !("headless" in input) ||
         typeof input.headless !== "boolean" ||
+        ("desktopWindow" in input && typeof input.desktopWindow !== "boolean") ||
+        ("resourceVersion" in input && typeof input.resourceVersion !== "string") ||
         ("strictRecovery" in input && typeof input.strictRecovery !== "boolean") ||
+        ("desktopWriteOutcomes" in input && typeof input.desktopWriteOutcomes !== "boolean") ||
         ("closeSavedPackageOnShutdown" in input && typeof input.closeSavedPackageOnShutdown !== "boolean") ||
-        ("browserRecovery" in input && typeof input.browserRecovery !== "boolean")
+        ("browserRecovery" in input && typeof input.browserRecovery !== "boolean") ||
+        ("network" in input && !Schema.is(Network)(input.network))
       )
         throw new Error("LOGINOM_HANDSHAKE_INVALID")
-      const acceptanceProbe = "acceptanceProbe" in input ? input.acceptanceProbe : undefined
-      if (acceptanceProbe !== undefined && !validAcceptanceProbe(acceptanceProbe))
-        throw new Error("LOGINOM_HANDSHAKE_INVALID")
-      const options = {
-        acceptanceProbe,
+      const fixture =
+        typeof LOGINOM_AI_AGENT_CON08_TEST_BUILD !== "undefined" && LOGINOM_AI_AGENT_CON08_TEST_BUILD
+          ? await import("./connection/con08-fixture")
+          : undefined
+      const options: Parameters<typeof createLoginomHost>[0] = {
         root: input.root,
         resources: input.resources,
         headless: input.headless,
-        preflightHeadless: input.headless,
+        desktopWindow: "desktopWindow" in input && input.desktopWindow === true,
+        // Desktop shows the browser only where the agent works; a sign-in check opens no window of its own.
+        preflightHeadless: input.headless || ("desktopWindow" in input && input.desktopWindow === true),
+        resourceVersion:
+          "resourceVersion" in input && typeof input.resourceVersion === "string" ? input.resourceVersion : undefined,
         strictRecovery: "strictRecovery" in input && input.strictRecovery === true,
+        desktopWriteOutcomes: "desktopWriteOutcomes" in input && input.desktopWriteOutcomes === true,
         closeSavedPackageOnShutdown:
           "closeSavedPackageOnShutdown" in input && input.closeSavedPackageOnShutdown === true,
         browserRecovery: "browserRecovery" in input && input.browserRecovery === true,
-        codec: cliCredentials(process.platform, { root: input.root, resources: input.resources }),
+        network: "network" in input && Schema.is(Network)(input.network) ? input.network : undefined,
+        codec: cliCredentials(process.platform, {
+          root: input.root,
+          resources: input.resources,
+          desktop: process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop",
+        }),
         environment: process.env,
+        checkKnowledge: fixture?.knowledgeAuthFixture(input.root),
+        prepareConnectionSwitch: fixture?.connectionSwitchFixture(input.root),
+        onConnectionApplication: (outcome, data) => reply({ event: `connection.${outcome}`, data }),
       }
       state.starting = createLoginomHost(options).then(async (host) => {
         state.host = host
         state.port = loginomHostPort(port, host)
+        events.once("close", host.onWindowsChanged(() => reply({ event: "windows.changed" })))
+        events.once("close", host.onWindowPanel((sessionID, action) => reply({ event: "window.panel", data: { sessionID, action } })))
         await host.settled()
       })
       await state.starting
@@ -128,10 +185,43 @@ async function dispatch(message: unknown) {
       return
     }
     if (!state.host) throw new Error("LOGINOM_HOST_NOT_READY")
-    if (message.method === "acceptance.bindProbe") {
-      if (typeof input !== "string") throw new Error("LOGINOM_HANDSHAKE_INVALID")
-      state.host.bindAcceptanceProbe(input)
-      reply({ id: message.id, result: true })
+    if (message.method === "connection.probe") {
+      const controller = new AbortController()
+      cancellable.set(message.id, controller)
+      try {
+        reply({ id: message.id, result: await state.host.probe(controller.signal) })
+      } finally {
+        cancellable.delete(message.id)
+      }
+      return
+    }
+    if (message.method === "network.set") {
+      await state.host.setNetwork(Schema.decodeUnknownSync(Network)(input))
+      reply({ id: message.id, result: {} })
+      return
+    }
+    if (message.method === "package.recheck") {
+      const result = await state.host.packageAccess(Schema.decodeUnknownSync(PackageRecheck)(input))
+      reply({ id: message.id, result })
+      return
+    }
+    if (message.method === "window.place") {
+      reply({ id: message.id, result: await state.host.placeWindow(Schema.decodeUnknownSync(WindowPlacement)(input)) })
+      return
+    }
+    if (message.method === "window.show") {
+      const target = Schema.decodeUnknownSync(WindowChat)(input)
+      reply({ id: message.id, result: await state.host.showWindow(target.sessionID, target.identity) })
+      return
+    }
+    if (message.method === "window.panel") {
+      const { sessionID, panel } = Schema.decodeUnknownSync(PanelRequest)(input)
+      reply({ id: message.id, result: await state.host.windowPanel(sessionID, panel) })
+      return
+    }
+    if (message.method === "window.openPackage") {
+      const { generation, path } = Schema.decodeUnknownSync(PackageViewRequest)(input)
+      reply({ id: message.id, result: await state.host.openPackageView(generation, path) })
       return
     }
     if (message.method === "dashboard.read") {
@@ -139,8 +229,149 @@ async function dispatch(message: unknown) {
       reply({ id: message.id, result })
       return
     }
+    if (message.method === "package.schema") {
+      const { sessionID, target } = Schema.decodeUnknownSync(PackageSchemaSession)(input)
+      reply({ id: message.id, result: await state.host.packageSchema(sessionID, target) })
+      return
+    }
+    if (message.method === "package.state") {
+      if (!input || typeof input !== "object" || !("sessionID" in input) || typeof input.sessionID !== "string")
+        throw new Error("LOGINOM_INPUT_INVALID")
+      const result = await state.host.packageState(input.sessionID)
+      reply({ id: message.id, result })
+      return
+    }
+    if (message.method === "package.inventory") {
+      if (!Array.isArray(input) || !input.every((sessionID): sessionID is string => typeof sessionID === "string"))
+        throw new Error("LOGINOM_INPUT_INVALID")
+      reply({ id: message.id, result: await state.host.packageInventory(input) })
+      return
+    }
+    if (message.method === "package.quit.prepare") {
+      const request = Schema.decodeUnknownSync(Schema.Union([PackageQuitAttempt, PreparePackageQuit]))(input)
+      const prepared = typeof request === "string"
+        ? await state.host.preparePackageQuit(request)
+        : await state.host.preparePackageQuit(request.attempt, request.uncheckedSessions)
+      reply({ id: message.id, result: prepared })
+      return
+    }
+    if (message.method === "package.quit.release") {
+      const attempt = Schema.decodeUnknownSync(PackageQuitAttempt)(input)
+      reply({ id: message.id, result: await state.host.releasePackageQuit(attempt) })
+      return
+    }
+    if (message.method === "package.action") {
+      if (!input || typeof input !== "object" || !("sessionID" in input) || typeof input.sessionID !== "string"
+        || !("path" in input) || (input.path !== null && typeof input.path !== "string")
+        || !("decision" in input) || (input.decision !== "save" && input.decision !== "discard" && input.decision !== "clean")
+        || !("close" in input) || typeof input.close !== "boolean"
+        || ("targetId" in input && input.targetId !== undefined && typeof input.targetId !== "string")) throw new Error("LOGINOM_INPUT_INVALID")
+      reply({ id: message.id, result: await state.host.packageAction({
+        sessionID: input.sessionID, decision: input.decision, path: input.path, close: input.close,
+        targetId: "targetId" in input && typeof input.targetId === "string" ? input.targetId : undefined,
+        identity: "identity" in input && input.identity !== undefined
+          ? Schema.decodeUnknownSync(WindowIdentity)(input.identity)
+          : undefined,
+      }) })
+      return
+    }
+    if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.schema" ||
+        message.method === "packages.variables" || message.method === "packages.references") {
+      const host = state.host
+      const method = message.method
+      const run = method === "packages.list"
+        ? Schema.is(ReadFolder)(input) && ((signal: AbortSignal) => host.readPackageFolders(input, signal))
+        : method === "packages.upload"
+          ? Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+          : method === "packages.references"
+            ? Schema.is(ReadReferences)(input) && ((signal: AbortSignal) => host.readPackageReferences(input, signal))
+            : Schema.is(StoredPackage)(input) && ((signal: AbortSignal) => method === "packages.schema"
+                ? host.storedPackageSchema(input, signal)
+                : host.storedPackageVariables(input, signal))
+      if (!run) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      const controller = new AbortController()
+      cancellable.set(message.id, controller)
+      try {
+        const result = await run(controller.signal)
+        reply({ id: message.id, result })
+      } finally {
+        cancellable.delete(message.id)
+      }
+      return
+    }
+    if (message.method === "loginom.write-outcome.check" || message.method === "loginom.write-outcome.accept" ||
+        message.method === "loginom.write-outcome.clear" ||
+        message.method === "loginom.write-outcome.checkBeforeContinue" || message.method === "loginom.write-outcome.acceptedCalls") {
+      const host = state.host
+      const controller = new AbortController()
+      cancellable.set(message.id, controller)
+      try {
+        if (message.method === "loginom.write-outcome.check") {
+          const value = Schema.decodeUnknownSync(WriteOutcomeInput)(input)
+          return reply({ id: message.id, result: await checkWriteOutcome(host, value, controller.signal) })
+        }
+        if (message.method === "loginom.write-outcome.accept") {
+          const value = Schema.decodeUnknownSync(WriteOutcomeAccept)(input)
+          return reply({ id: message.id, result: await checkWriteOutcome(host, value, controller.signal, true, value.conflict) })
+        }
+        if (message.method === "loginom.write-outcome.clear") {
+          const value = Schema.decodeUnknownSync(WriteOutcomeClear)(input)
+          return reply({ id: message.id, result: await clearWriteOutcome(host, value) })
+        }
+        const { sessionID } = Schema.decodeUnknownSync(ResumeWriteCheck)(input)
+        const journal = host.writes
+        const chat = createHash("sha256").update(sessionID).digest("hex")
+        const acceptedCalls = () => journal?.acceptedCalls(chat).map((call) => ({ sessionID, ...call })) ?? []
+        if (message.method === "loginom.write-outcome.acceptedCalls") {
+          const confirmed = journal?.confirmedAcceptances(chat)
+          return reply({ id: message.id, result: {
+            acceptedCalls: acceptedCalls(),
+            ...(confirmed?.length && { confirmedAcceptances: confirmed }),
+          } })
+        }
+        if (!journal) return reply({ id: message.id, result: { ready: false } })
+        // Only the open window or the journal of a copy can still tell how the step ended. Without an answer the turn goes
+        // on all the same: its prompt has the model look at the package first. Only a write that runs now is waited for.
+        for (const entry of journal.pending(chat)) {
+          if (entry.copyRetryKey || host.hasRuntime(entry.generation, chat))
+            await checkWriteOutcome(host, { sessionID, writeID: entry.id }, controller.signal)
+        }
+        controller.signal.throwIfAborted()
+        const ready = !journal.unsettled(chat).some((entry) => journal.active(entry))
+        const accepted = ready ? journal.resumeAcceptances(chat) : undefined
+        const calls = ready ? acceptedCalls() : []
+        reply({ id: message.id, result: {
+          ready,
+          ...(accepted?.savedFile && { resolvedByUser: true }),
+          ...(accepted?.packageCopy && { resolvedCopyByUser: true }),
+          ...(calls.length && { acceptedCalls: calls }),
+        } })
+      } finally {
+        cancellable.delete(message.id)
+      }
+      return
+    }
+    if (message.method === "work.recovery") {
+      const { sessionID } = Schema.decodeUnknownSync(Schema.Struct({ sessionID: SessionID }))(input)
+      reply({ id: message.id, result: { unsettledWork: await state.host.runRecovery(sessionID) } })
+      return
+    }
     if (!message.method.startsWith("connection.")) {
-      events.emit("message", { data: message })
+      if (message.method === "windows.list") reply({ id: message.id, result: await state.host.listWindows() })
+      else events.emit("message", { data: message })
+      return
+    }
+    if (message.method === "connection.settings.check") {
+      const value = candidate(input)
+      if (Option.isNone(value)) throw new Error("LOGINOM_CANDIDATE_INVALID")
+      const controller = new AbortController()
+      cancellable.set(message.id, controller)
+      try {
+        const result = await state.host.api.check(value.value, true, controller.signal)
+        reply({ id: message.id, result })
+      } finally {
+        cancellable.delete(message.id)
+      }
       return
     }
     const result = await management(message.method, input, state.host)
@@ -150,8 +381,65 @@ async function dispatch(message: unknown) {
   }
 }
 
+async function checkWriteOutcome(
+  host: Awaited<ReturnType<typeof createLoginomHost>>,
+  input: typeof WriteOutcomeInput.Type,
+  signal: AbortSignal,
+  accept = false,
+  conflict?: typeof WriteCallRef.Type,
+): Promise<typeof WriteOutcomeResult.Type> {
+  signal.throwIfAborted()
+  const journal = host.writes
+  const chat = createHash("sha256").update(input.sessionID).digest("hex")
+  const entry = journal?.find(chat, input.writeID, input.operationId, input.callID)
+  if (!journal || !entry) return { status: "unknown" }
+  const operationId = entry.receipt.operationID
+  const ref = { writeID: entry.id, ...(Schema.is(StepOperationId)(operationId) ? { operationId } : {}) }
+  if (journal.active(entry)) return { ...ref, status: "unknown", step: writeStep("unknown") }
+  if (conflict && entry.status !== "resolved_by_user") return { ...ref, status: "unknown" }
+  const alreadyAccepted = conflict && entry.reacceptedCalls?.some((call) =>
+    call.messageID === conflict.messageID && call.callID === conflict.callID)
+  if ((!accept && entry.status !== "unknown") || alreadyAccepted) return {
+    ...ref, status: entry.status, step: entry.step ?? writeStep(entry.status),
+    ...(entry.status === "resolved_by_user" && { acceptAvailable: journal.canReaccept(entry) }),
+    ...(entry.clearedByUser && { clearedByUser: true as const }),
+  }
+  const { observation, acceptAvailable, ...result } = await host.checkRecordedStep(entry, signal, accept, conflict)
+  // An unknown Save needs no decision of the user: the model opens the package and goes on from what the file holds.
+  const offered = acceptAvailable && !(result.status === "unknown" && entry.effect === "save")
+  return { ...ref, ...result, ...(offered !== undefined && { acceptAvailable: offered }) }
+}
+
+// Only the user's UI clears the conversation's own unknown write, after its confirmation. Nothing is read, so a lost
+// runtime or file cannot fail it.
+async function clearWriteOutcome(
+  host: Awaited<ReturnType<typeof createLoginomHost>>,
+  input: typeof WriteOutcomeClear.Type,
+): Promise<typeof WriteOutcomeResult.Type> {
+  const journal = host.writes
+  const chat = createHash("sha256").update(input.sessionID).digest("hex")
+  const entry = journal?.find(chat, input.writeID)
+  if (!journal || !entry) return { status: "unknown" }
+  await journal.clear(entry)
+  const current = journal.find(entry.chat, entry.id) ?? entry
+  const operationId = current.receipt.operationID
+  return {
+    writeID: current.id,
+    ...(Schema.is(StepOperationId)(operationId) && { operationId }),
+    status: current.status,
+    step: current.step ?? writeStep(current.status),
+    ...(current.clearedByUser && { clearedByUser: true as const }),
+  }
+}
+
 async function management(method: string, input: unknown, host: Awaited<ReturnType<typeof createLoginomHost>>) {
-  if (method === "connection.status" || method === "connection.read") return host.api.status()
+  if (method === "connection.status") return host.api.status()
+  if (method === "connection.read") return host.api.read()
+  if (method === "connection.acknowledge-pending-notice") {
+    const notice = Schema.decodeUnknownOption(Loginom.AcknowledgePendingNotice)(input)
+    if (Option.isNone(notice)) throw Error("LOGINOM_INPUT_INVALID")
+    return host.api.acknowledgePendingNotice(notice.value)
+  }
   if (method === "connection.ready") {
     const before = await host.api.status()
     if (!before.generation) throw new Error("LOGINOM_CONFIG_REQUIRED")
@@ -177,19 +465,28 @@ async function management(method: string, input: unknown, host: Awaited<ReturnTy
     state.setupVerified = true
     return { verified: true }
   }
+  if (method === "connection.settings.turn") {
+    const value = turn(input)
+    if (Option.isNone(value)) throw new Error("LOGINOM_INPUT_INVALID")
+    host.turn(value.value.id, chatId(value.value.session), value.value.active)
+    return {}
+  }
   if (method === "connection.check") {
     const value = candidate(input)
     if (Option.isNone(value)) throw new Error("LOGINOM_CANDIDATE_INVALID")
     return host.api.check(value.value)
   }
-  if (method === "connection.save") {
+  if (method === "connection.save" || method === "connection.settings.save") {
     const value = save(input)
     if (Option.isNone(value)) throw new Error("LOGINOM_SAVE_INVALID")
-    // Setup prepares resources before check mints its five-minute token.
-    // No hashing may consume that validation lifetime between check and save.
-    if (!state.setupVerified) throw new Error("LOGINOM_RUNTIME_START_FAILED")
-    state.setupVerified = false
-    await host.api.save(value.value)
+    const settings = method === "connection.settings.save"
+    if (!settings) {
+      // CLI setup verifies resources explicitly before check mints its token.
+      if (!state.setupVerified) throw new Error("LOGINOM_RUNTIME_START_FAILED")
+      state.setupVerified = false
+    }
+    const saved = await host.api.save(value.value, settings)
+    if (settings) return saved
     await host.settled()
     return host.api.status()
   }

@@ -37,7 +37,8 @@ export function readElimOutlierBrowser(prefix){
  const queues=Object.getOwnPropertySymbols(wizardView).filter(s=>s.description==='LockQueue');
  if(queues.length!==1||wizardView[queues[0]]?.IsEmpty!==true
   ||(selection[0]??null)!==(controller.FCurrentRecord??null)
-  ||selection[0]&&(selection[0].data.ChkUsable?!Array.isArray(controller.FColumnPropEditors)||!controller.FColumnPropEditors.length:controller.FColumnPropEditors!==null))return fail('elim_outlier_binding_pending');
+  // Unchecking the selected field keeps its editors until another row is selected; they are not read for an unused field.
+  ||selection[0]?.data.ChkUsable&&(!Array.isArray(controller.FColumnPropEditors)||!controller.FColumnPropEditors.length))return fail('elim_outlier_binding_pending');
  // A newly opened native page has no selected row. The complete inventory
  // authorizes selecting a field, never inferring that field's parameters.
  const selected=selection.length===1?fields[rs.indexOf(selection[0])]:null,values={},switches={};

@@ -1,14 +1,14 @@
 const need=(v,m)=>{if(!v)throw Error('Logistic regression normalization: '+m);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-export async function configureLogRegressionNormalization(channel,p,{request,baseline}){
+export async function configureLogRegressionNormalization(channel,p,{request,baseline,kept}){
  const one=(s,predicate,message)=>{const es=s.ui.elements.filter(predicate);need(es.length===1,message);return es[0];};
  const normReady=s=>s.wizard?.stage==='normalization'&&s.node_logregression?.verified===true&&s.node_logregression.kind==='normalization';
  const norm=condition=>channel.observe({condition,readLogRegression:true,ready:normReady});
  let state=await norm('complete logistic normalizers');
  const features=baseline.fields.filter(f=>p.input_fields.includes(f.name));
  need(features.length===p.input_fields.length,'normalizers differ from predictors');
- const wantedNorm=p.normalization===undefined&&request.target.kind==='existing'?features[0]?.norm_type:{none:0,standardize:5}[p.normalization??'none'];
- need([0,5].includes(wantedNorm)&&(p.normalization!==undefined||request.target.kind==='new'||features.every(f=>f.norm_type===wantedNorm)),
+ const wantedNorm=p.normalization===undefined&&request.target.kind==='existing'?kept??features[0]?.norm_type:{none:0,standardize:5}[p.normalization??'none'];
+ need([0,5].includes(wantedNorm)&&(p.normalization!==undefined||request.target.kind==='new'||kept!==undefined||features.every(f=>f.norm_type===wantedNorm)),
   'existing mixed normalization requires explicit none or standardize');
  const normLabel=wantedNorm===5?'Стандартизация':'Нет';
  for(const field of features){

@@ -1,3 +1,4 @@
+import {foreignLinksMiss} from './foreign-links.mjs';
 const need=(condition,message)=>{if(!condition)throw Error(message);};
 const same=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
 // A request ref may list its three keys in any order; graph refs are canonical.
@@ -8,7 +9,7 @@ export function javascriptUnconnectedInputVerified(graph,node,ownedVariableLinks
   return graph?.complete===true&&graph.document_id===node.document_id
     &&graph.workflow_ref?.workflow_id===node.workflow_id&&Array.isArray(graph.nodes)
     &&graph.nodes.filter(item=>sameRef(item.ref,node)).length===1
-    &&Array.isArray(graph.links)&&Array.isArray(graph.foreign_links)&&graph.foreign_links.length===0
+    &&Array.isArray(graph.links)&&foreignLinksMiss(graph,node.node_id,['target'])
     &&[graph.links,graph.service_links??[],graph.rest_connection_links??[]].every(edges=>Array.isArray(edges)
       &&edges.every(edge=>typeof edge?.target==='string'&&edge.target!==node.node_id))
     &&Array.isArray(variableLinks)&&variableLinks.every(edge=>typeof edge?.target==='string')

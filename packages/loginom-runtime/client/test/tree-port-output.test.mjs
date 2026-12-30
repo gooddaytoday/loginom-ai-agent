@@ -44,6 +44,15 @@ function fixture({count=4,depth=0,precision=false,duplicate=false,nativeContaine
  return {source,call,track,owned,released};
 }
 async function read(options){const f=fixture(options);return readTreePortSource(f.source,f.call,f.track,decodePortCell);}
+// D15: a tree above 256 nodes is read as a bounded preview; the internal count of each array is its native item count.
+test('D15 a bounded preview reports the native item count of its array only on request',async()=>{
+ const f=fixture({count:100});
+ const preview=await readTreePortSource(f.source,f.call,f.track,decodePortCell,null,false,true,true);
+ assert.equal(preview.complete,false);assert.equal(preview.instances.length,256);
+ assert.deepEqual(preview.array_lengths,{'/items':100});
+ const g=fixture({count:100});
+ assert.equal((await readTreePortSource(g.source,g.call,g.track,decodePortCell,null,false,true)).array_lengths,undefined);
+});
 test('scalar arrays keep parent row ranges, empty arrays and exact leaf types',async()=>{
  const node=(name,type,children=[],array=false)=>({name,
   get_Name:async()=>name,get_DisplayName:async()=>name,get_DataType:async()=>type,
@@ -266,4 +275,23 @@ test('a private schema read neither loads nor truncates the native tree instance
  const result=await readTreePortSource(source,call,track,decodePortCell,undefined,true);
  assert.deepEqual(Object.keys(result),['schema']);
  assert.deepEqual(result.schema.map(n=>n.path),['','/id','/active','/items','/items/sku','/items/qty','/items/price','/items/note']);
+});
+// D25 live B09 №1 (ses_d845836bfffeknUP2B2ukbSXdk, call 18): «Таблица в дерево» built a complete 242-node site tree
+// (60 items × code/title/price). Its complete tree preview exceeded the model reply budget, so dock_node_wait delivered
+// only USER_RESPONSE_BUDGET. A complete Table-to-Tree preview is trimmed like a JSON tree; the local receipt stays complete.
+for(const kind of ['table_to_tree','json_to_tree'])test('D25 user delivery trims an oversized complete '+kind+' preview instead of refusing the reply',async()=>{
+ const tree=await read();
+ for(const n of tree.instances)if(n.type==='string'&&n.is_null===false)n.value='x'.repeat(20000);
+ assert.equal(tree.complete,true);
+ const carrier={operation_id:'op',state:'settled',outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{
+  configuration:{verified:true,readback:{kind}},execution:{status:'completed',execution_id:'exec'},
+  output:{status:'complete',execution_id:'exec',evidence_ref:'receipt',ports:[{port:0,port_guid:'port',port_kind:'tree',fresh:true,execution_id:'exec',
+   freshness_basis:'completed_execution_port_source',tree,sample_complete:true}]}}}};
+ const original=structuredClone(tree);
+ const result=compactNodeResult(carrier);
+ assert.ok(previewWireSize(result)<=USER_PREVIEW_WIRE_BUDGET,'reply '+previewWireSize(result)+' bytes');
+ assert.deepEqual(tree,original);
+ const [port]=result.output.ports;
+ assert.equal(result.output.status,'partial');assert.equal(port.tree.complete,false);assert.equal(port.sample_complete,false);
+ assert.equal(port.tree.node_count,port.tree.instances.length);assert.ok(port.tree.node_count<tree.node_count);
 });

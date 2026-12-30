@@ -20,10 +20,12 @@ const connectionConfigured = (view: View, expected?: boolean) => passwordMatches
 
 export const migrationMarker = "loginom/connection/v040-migration.json"
 
+// Without its 0.4.0 migration marker the next Host removes a connection to any stand but app.loginom.ai.
 const retainedProfileFiles = new Set([
   migrationMarker,
   "cli-profile.json", "data/auth.json", "config/loginom-ai-agent.json", "config/loginom-ai-agent.jsonc",
-  "config/config.json", "config/.gitignore", "loginom/connection/connection.json", "cache/models.json", "state/model.json",
+  "config/config.json", "config/.gitignore", "loginom/connection/connection.json", "loginom/connection/v040-migration.json",
+  "cache/models.json", "state/model.json",
 ])
 
 // Retain exact settings files, never whole data/cache/loginom directories.
@@ -247,7 +249,7 @@ async function linuxProfileOwners(profileDir: string) {
       const args = ((await readable(readFile(`/proc/${pid}/cmdline`, "utf8"), named)) ?? "").split("\0")
       const host = args.slice(1).some((arg) => path.basename(arg) === "node-host.mjs")
       const cli = path.basename(args[0] ?? "") === "loginom-ai-agent-cli" || args.slice(1).some((arg) =>
-        arg === "src/standalone.ts" || arg.endsWith("/packages/opencode/src/standalone.ts"))
+        arg === "src/loginom-cli.ts" || arg.endsWith("/packages/cli/src/loginom-cli.ts"))
       const desktop = /^loginom-ai-agent(-dev|-beta)?$/.test(path.basename(args[0] ?? ""))
       const known = named || host || cli || desktop
       const environment = ((await readable(readFile(`/proc/${pid}/environ`, "utf8"), known)) ?? "").split("\0")
@@ -324,7 +326,9 @@ export async function verifyProfile(config: EvalConfig, command: AgentCommand) {
   const observed = await management(command, ["loginom", "status", "--format", "json"])
   const view = parseView(observed.stdout)
   if (view?.browser?.state === "failed") throw new EvalFailure("LOGINOM_BROWSER_NOT_READY", 2)
-  if (observed.exitCode !== 0 || !view || !["ready", "starting", "configured"].includes(view.state) || view.failure || view.recoveries?.length || !connectionConfigured(view, Boolean(config.loginom.password)) ||
+  // `configured`: a saved connection whose Help this status's own Host has not loaded yet (B2.7b); the built-in knowledge
+  // key left no `hasApiKey` in the status.
+  if (observed.exitCode !== 0 || !view || !["ready", "starting", "configured"].includes(view.state) || view.failure || view.recoveries?.length || !(view.hasApiKey === undefined && view.hasPassword === undefined ? passwordMatches : connectionConfigured)(view, Boolean(config.loginom.password)) ||
     view.url !== config.loginom.url || view.username !== config.loginom.username)
     throw new EvalFailure("PROFILE_NOT_PREPARED", 2)
   const saved = await Bun.file(path.join(config.profileDir, "config/loginom-ai-agent.json")).json().catch(() => undefined)
@@ -335,13 +339,14 @@ export async function verifyProfile(config: EvalConfig, command: AgentCommand) {
 
 export async function ensureProfile(config: EvalConfig, command: AgentCommand) {
   await mkdir(config.profileDir, { recursive: true, mode: 0o700 })
+  // The CLI opens only an empty directory or its own profile, so the seed below follows its first command.
+  const observed = await management(command, ["loginom", "status", "--format", "json"])
   // Native embeds the product snapshot; source mode has no catalogue without this seed.
   const modelsCache = path.join(config.profileDir, "cache", "models.json")
   if (config.agent.cliMode === "source" && !(await exists(modelsCache))) {
     await mkdir(path.join(config.profileDir, "cache"), { recursive: true, mode: 0o700 })
     await Bun.write(modelsCache, Bun.file(path.join(repoRoot, "packages", "product", "models.json")))
   }
-  const observed = await management(command, ["loginom", "status", "--format", "json"])
   if (config.slotsFile && observed.exitCode !== 0) throw new EvalFailure("PROFILE_STATUS_FAILED", 2)
   const view = parseView(observed.stdout)
   if (view && !passwordMatches(view)) throw new EvalFailure("PROFILE_STATUS_INVALID", 2)
@@ -387,41 +392,42 @@ export async function setupProfile(config: EvalConfig, command: AgentCommand) {
   }
 }
 
-export async function assertAuth(config: EvalConfig, command: AgentCommand) {
+export async function assertAuth(config: EvalConfig, command: AgentCommand, historyDir?: string) {
   const providerId = config.agent.model.split("/")[0] ?? ""
-  if (config.auth) {
-    if (command.env.LOGINOM_AI_AGENT_SHARED_AUTH_DIR !== config.auth.sharedDir ||
-      command.env.LOGINOM_AI_AGENT_EXPERIMENTAL_WEBSOCKETS !== "false")
-      throw new EvalFailure("SHARED_AUTH_ENV_MISMATCH", 2)
-    const result = await management(command, ["providers", "status", "--provider", providerId, "--format", "json"])
-    const value = await new Response(result.stdout).json().catch(() => null) as {
-      format?: unknown; provider?: unknown; status?: unknown; code?: unknown
-      generation?: unknown; principal_sha256?: unknown; refresh_required?: unknown
-    } | null
-    if (value?.format !== "shared-oauth-status-v1" || value.provider !== providerId)
-      throw new EvalFailure("SHARED_AUTH_STATUS_INVALID", 2)
-    if (result.exitCode === 2 && value.status === "not_ready" && typeof value.code === "string" && /^SHARED_AUTH_[A-Z_]+$/.test(value.code))
-      throw new EvalFailure(value.code, 2)
-    if (result.exitCode !== 0 || value.status !== "ready" || typeof value.generation !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.generation) ||
-      typeof value.principal_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(value.principal_sha256) || typeof value.refresh_required !== "boolean")
-      throw new EvalFailure("SHARED_AUTH_STATUS_INVALID", 2)
-    return { generation: value.generation, principal_sha256: value.principal_sha256, refresh_required: value.refresh_required }
-  }
+  // The product CLI on OpenCode 2 has neither a shared OAuth store nor `providers status` with its receipt
+  // (`shared-oauth-status-v1`): no command reports a login's generation, principal or refresh state (B2.7b2).
+  if (config.auth)
+    throw new EvalFailure("SHARED_AUTH_UNSUPPORTED: общий OAuth (auth.sharedDir) не поддерживается CLI продукта на OpenCode 2 — " +
+      "уберите auth из файла слотов; ключ провайдера — в <профиль>/data/auth.json или EVAL_AGENT_PROVIDER_*", 2)
   if (config.agent.provider?.id === providerId) return
-  const file = Bun.file(path.join(config.profileDir, "data", "auth.json"))
-  const entries = (await file.exists()) ? ((await file.json()) as Record<string, unknown>) : {}
-  if (providerId in entries) return
-  const envLine = Object.entries(command.env)
-    .filter(([key]) => key.startsWith("LOGINOM_AI_AGENT_CLI_"))
-    .map(([key, value]) => `${key}=${value}`)
-    .join(" ")
-  throw new EvalFailure(
-    `Нет авторизации провайдера "${providerId}" в eval-профиле ${config.profileDir}.\n` +
-      `Выполните один раз:\n  cd ${command.cwd} && ${envLine} ${command.cmd.join(" ")} providers login\n` +
-      "или задайте EVAL_AGENT_PROVIDER_* в evals/.env.",
-    2,
+  // OpenCode 2 keeps provider keys in the profile's database, and the archive takes it after every attempt: each run
+  // creates a new one, which imports data/auth.json (B2.7b2). `auth list` creates and lists such a database here; a
+  // database left in the profile would answer instead, with keys that go to the archive before the run.
+  const data = await readdir(path.join(config.profileDir, "data")).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return []
+    throw error
+  })
+  if (data.some((name) => name.endsWith(".db")))
+    throw new EvalFailure("PROFILE_DATABASE_PRESENT: ключ провайдера проверяется на новой базе профиля — перенесите историю профиля в архив", 2)
+  const listed = await management(command, ["auth", "list", "--standalone", "--format", "json"])
+  const integrations = await new Response(listed.stdout).json().catch(() => undefined) as { id?: unknown }[] | undefined
+  if (listed.exitCode !== 0 || !Array.isArray(integrations))
+    // Not its stderr: no redaction knows the keys of data/auth.json; the output stays in the management evidence.
+    return refuseAuth(config, `AUTH_LIST_FAILED: auth list завершился кодом ${listed.exitCode}`, historyDir)
+  if (integrations.some((integration) => integration.id === providerId)) return
+  return refuseAuth(config,
+    `Нет ключа провайдера "${providerId}" для прогона в eval-профиле ${config.profileDir}: новая база его не получает.\n` +
+      `Запишите ключ в ${path.join(config.profileDir, "data", "auth.json")} (формат 0.4: каждая новая база берёт ключи оттуда) ` +
+      "или задайте EVAL_AGENT_PROVIDER_* в evals/.env; `auth login` хранит ключ только в базе, а она уходит в архив после попытки.",
+    historyDir,
   )
+}
+
+// The check's `auth list` created a database in the profile; a refusal leaves no run to take it to the archive, and the
+// next admission would stop on it. A failed move does not hide the refusal.
+async function refuseAuth(config: EvalConfig, message: string, historyDir?: string): Promise<never> {
+  await archiveProfileHistory(config.profileDir, "auth-refused", historyDir).catch(() => undefined)
+  throw new EvalFailure(message, 2)
 }
 
 export async function recoverIfNeeded(command: AgentCommand, exitCode: 1 | 2, expectedHasPassword?: boolean) {
@@ -438,7 +444,8 @@ export async function recoverIfNeeded(command: AgentCommand, exitCode: 1 | 2, ex
     !connectionConfigured(restored, expectedHasPassword)) throw new EvalFailure("PROFILE_NOT_PREPARED", exitCode)
   // Each standalone status has its own Help startup. Polling another process
   // cannot finish that startup; an explicit check proves readiness in one host.
-  const checked = needsConnectionCheck(restored) && connectionConfigured(restored, expectedHasPassword) && !restored.failure && !restored.recoveries?.length
+  const checked = needsConnectionCheck(restored) && (restored.state === "configured" || connectionConfigured(restored, expectedHasPassword)) &&
+    !restored.failure && !restored.recoveries?.length
     ? await checkConnection(command, exitCode) : false
   const view = checked ? restored : await settle(command, restored, exitCode)
   if ((view.state !== "ready" && !checked) || view.recoveries?.length || view.failure)

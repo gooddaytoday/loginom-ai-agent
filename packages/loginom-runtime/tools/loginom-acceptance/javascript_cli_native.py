@@ -81,16 +81,27 @@ class NativeJournalWatch:
         if (path.resolve()!=path or path.is_symlink() or not path.is_file() or stat.st_uid!=os.getuid()
                 or stat.st_mode & 0o077):raise ValueError('cli_native_private_journal')
         previous=self.files.get(str(path))
-        if previous is None:
+        if previous is None or (previous['device'],previous['inode'])!=(stat.st_dev,stat.st_ino):
             descriptor=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
-            info=os.fstat(descriptor)
-            if (info.st_dev,info.st_ino)!=(stat.st_dev,stat.st_ino):
-                os.close(descriptor);raise ValueError('cli_native_journal_open_identity')
-            previous=dict(descriptor=descriptor,device=stat.st_dev,inode=stat.st_ino,offset=0,
-                digest=hashlib.sha256(),browser=copy.deepcopy(browser),identity=identity,
-                first_observed_at_ms=time.time_ns()//1000000)
-            self.files[str(path)]=previous
-        if (previous['device'],previous['inode'])!=(stat.st_dev,stat.st_ino) or stat.st_size<previous['offset']:
+            try:
+                info=os.fstat(descriptor)
+                if (info.st_dev,info.st_ino)!=(stat.st_dev,stat.st_ino):
+                    raise ValueError('cli_native_journal_open_identity')
+                if previous is not None:
+                    self.verify_terminal_seal(previous,descriptor,info)
+                    os.lseek(descriptor,previous['offset'],os.SEEK_SET)
+            except (OSError,ValueError):
+                os.close(descriptor)
+                raise
+            if previous is None:
+                previous=dict(descriptor=descriptor,device=stat.st_dev,inode=stat.st_ino,offset=0,
+                    digest=hashlib.sha256(),browser=copy.deepcopy(browser),identity=identity,
+                    first_observed_at_ms=time.time_ns()//1000000)
+                self.files[str(path)]=previous
+            else:
+                os.close(previous['descriptor'])
+                previous.update(descriptor=descriptor,device=stat.st_dev,inode=stat.st_ino,sealed_size=info.st_size)
+        if stat.st_size<previous['offset'] or stat.st_size!=previous.get('sealed_size',stat.st_size):
             raise ValueError('cli_native_journal_replaced_or_truncated')
         remaining=stat.st_size-previous['offset']
         while remaining:
@@ -98,6 +109,38 @@ class NativeJournalWatch:
             if not chunk:raise ValueError('cli_native_journal_truncated_during_read')
             previous['digest'].update(chunk);previous['offset']+=len(chunk)
             remaining-=len(chunk)
+
+    @staticmethod
+    def verify_terminal_seal(previous,descriptor,info):
+        source=previous['descriptor']
+        original=os.fstat(source)
+        replaced='cli_native_journal_replaced_or_truncated'
+        if ('sealed_size' in previous or original.st_dev!=info.st_dev
+                or not previous['offset']<=original.st_size<info.st_size):
+            raise ValueError(replaced)
+        # A terminal seal may add one row. Both the original inode's complete
+        # prefix and the independently witnessed bytes must survive byte for byte.
+        offset=0
+        digest=hashlib.sha256()
+        while offset<original.st_size:
+            length=min(65536,original.st_size-offset)
+            before=os.pread(source,length,offset)
+            if len(before)!=length or before!=os.pread(descriptor,length,offset):
+                raise ValueError('cli_native_journal_prefix_changed')
+            digest.update(before[:max(0,previous['offset']-offset)])
+            offset+=length
+        if digest.digest()!=previous['digest'].digest():
+            raise ValueError('cli_native_journal_prefix_changed')
+        length=info.st_size-offset
+        tail=os.pread(descriptor,length,offset)
+        if len(tail)!=length or not tail.endswith(b'\n') or tail.count(b'\n')!=1:
+            raise ValueError(replaced)
+        try:
+            event=json.loads(tail)
+        except ValueError:
+            raise ValueError(replaced) from None
+        if not isinstance(event,dict) or event.get('event')!='managed_saved_package_cleanup':
+            raise ValueError(replaced)
 
     def freeze(self,events,expected,runtime_pin):
         if self.result is not None:return copy.deepcopy(self.result)

@@ -24,7 +24,8 @@ export async function activatePreparedWorkflow(page, task) {
     const tabs=exact(request.workflow_ref.tab_tid);
     const visible=e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden';
     if(tabs.length!==1||tabs[0]!==r.tab||!r.tab.isConnected||!visible(r.tab))throw Error('Prepared workflow tab changed');
-    if([...document.querySelectorAll('[role="dialog"],.bg-mask-message,.x-mask-msg')].some(visible))throw Error('Workflow activation blocked');
+    if([...document.querySelectorAll('[role="dialog"]')].some(visible))throw Error('Workflow activation blocked by a dialog');
+    if([...document.querySelectorAll('.bg-mask-message,.x-mask-msg')].some(visible))throw Error('Workflow activation blocked: Loginom is still loading');
     const crumbs=[...document.querySelectorAll('[data-tid^='+JSON.stringify(request.workflow_ref.prefix+';cnrNaviMode;b.s_')+']')]
       .map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
     const expected=request.workflow_ref.navigation_path;
@@ -33,8 +34,14 @@ export async function activatePreparedWorkflow(page, task) {
     return {document_id:p.id,workflow_ref:request.workflow_ref,tab_tid:request.workflow_ref.tab_tid,
       active:r.tab.classList.contains('x-tab-active')};
   },task);
+  // Loginom redraws the scenario under its own loading mask after a wizard has closed. It goes away by itself.
+  const settled=async()=>{
+    const until=Math.min(task.deadline,Date.now()+15000);
+    for(;;)try{return await inspect();}
+    catch(error){if(!String(error.message).includes('Loginom is still loading')||Date.now()>=until)throw error;await page.waitForTimeout(150);}
+  };
   try{
-    remaining();const before=await inspect();trace.push({event:'prepared_workflow_observed',...before});
+    remaining();const before=await settled();trace.push({event:'prepared_workflow_observed',...before});
     if(!before.active){
       if(task.observeOnly===true)throw Error('Prepared workflow is no longer active');
       remaining();const tab=page.locator('[data-tid='+JSON.stringify(task.request.workflow_ref.tab_tid)+']');
@@ -49,7 +56,7 @@ export async function activatePreparedWorkflow(page, task) {
         return tabs.length===1&&tabs[0].isConnected&&tabs[0].classList.contains('x-tab-active');
       },before.tab_tid,{timeout:remaining()});
     }
-    remaining();const after=await inspect();
+    remaining();const after=await settled();
     if(!after.active)throw Error('Prepared workflow did not become active');
     trace.push({event:'prepared_workflow_active',...after});
     return {status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:effectPossible,

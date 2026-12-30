@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {configureTextExport} from '../lib/text-export-procedure.mjs';
 import {makeTextExportContextCode} from '../lib/text-export-context.mjs';
 import {readPreparedNodeContext} from '../lib/node-context.mjs';
@@ -14,7 +15,7 @@ const parameters={destination:'/test-2/a.csv',text_qualifier:'"',decimal_separat
 // Ext controls and owned loading mask finish at 19.7 s. Only time and the UI
 // observation transport are fixtures; Next and both native readers are real.
 async function fixture(t,{fault,deadline=30000}={}){
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
  t.after(()=>browser.close());
  const page=await browser.newPage();
  await page.route('http://export.test/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));

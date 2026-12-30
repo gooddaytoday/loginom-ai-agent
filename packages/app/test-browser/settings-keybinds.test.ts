@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import { createRoot } from "solid-js"
-import { createKeybindSettingsController } from "../src/components/settings-keybinds"
+import { createRoot, createSignal } from "solid-js"
+import { createKeybindSettingsController } from "../src/settings/keybinds/keybinds"
 
-function setup(overrides: Record<string, string> = {}) {
+function setup(
+  overrides: Record<string, string> = {},
+  plugins?: ReadonlySet<string>,
+  active?: () => boolean,
+  offers?: (id: string) => boolean,
+) {
   const changes: [string, string][] = []
   const suppression: boolean[] = []
   const notifications: { title: string; description?: string }[] = []
@@ -16,10 +21,16 @@ function setup(overrides: Record<string, string> = {}) {
           catalog: [
             { id: "session.alpha", title: "Alpha", keybind: "mod+a" },
             { id: "session.beta", title: "Beta", keybind: "mod+b" },
+            { id: "acme.open", plugin: "acme", title: "Open Acme", section: "session" },
           ],
           options: [],
-          keybinds: (enabled) => suppression.push(enabled),
+          suspend: () => {
+            suppression.push(false)
+
+            return () => suppression.push(true)
+          },
         },
+        plugins: plugins && (() => plugins),
         settings: {
           current: { keybinds: overrides },
           keybinds: {
@@ -34,16 +45,21 @@ function setup(overrides: Record<string, string> = {}) {
           },
         },
         notify: (toast) => notifications.push(toast),
+        active,
+        offers,
       },
       {
         locale: () => "en",
         t: (key, params) => {
           if (params) return `${key}:${Object.values(params).join("|")}`
+
           if (key === "common.key.alt") return "Alt"
+
           return String(key)
         },
       },
     )
+
     return dispose
   })
 
@@ -59,6 +75,7 @@ function setup(overrides: Record<string, string> = {}) {
 
 function modKey(key: string) {
   const mac = /(Mac|iPod|iPhone|iPad)/.test(navigator.platform)
+
   return new KeyboardEvent("keydown", { key, ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true })
 }
 
@@ -70,6 +87,17 @@ describe("keybind settings controller", () => {
     expect(state.controller.catalog.keybind("session.beta")).toBe("Alt+K")
     expect(state.controller.catalog.filtered("alt k").get("Session")).toEqual(["session.beta"])
     expect(state.controller.settings.hasOverrides()).toBe(true)
+
+    state.dispose()
+  })
+
+  test.each([
+    { plugins: new Set(["acme"]), listed: true },
+    { plugins: new Set(["other"]), listed: false },
+  ])("lists a plugin's remembered command only while the plugin is installed: $listed", (row) => {
+    const state = setup({}, row.plugins)
+
+    expect(state.controller.catalog.filtered("open acme").get("Session")).toEqual(row.listed ? ["acme.open"] : [])
 
     state.dispose()
   })
@@ -95,6 +123,45 @@ describe("keybind settings controller", () => {
     expect(state.changes).toEqual([["session.beta", "mod+x"]])
   })
 
+  test("moving the recording between rows keeps shortcuts suspended, and hiding the page resumes them", () => {
+    const [active, setActive] = createSignal(true)
+    const state = setup({}, undefined, active)
+
+    state.controller.capture.toggle("session.alpha")
+    state.controller.capture.toggle("session.beta")
+    expect(state.controller.capture.active()).toBe("session.beta")
+    expect(state.suppression).toEqual([false])
+
+    setActive(false)
+    expect(state.controller.capture.active()).toBeNull()
+    expect(state.suppression).toEqual([false, true])
+
+    state.dispose()
+    expect(state.suppression).toEqual([false, true])
+  })
+
+  test("focusing or typing in a search field ends the recording and keeps the typed key", () => {
+    const state = setup()
+    const search = document.createElement("input")
+    document.body.append(search)
+
+    state.controller.capture.toggle("session.alpha")
+    search.focus()
+    expect(state.controller.capture.active()).toBeNull()
+    expect(state.suppression).toEqual([false, true])
+
+    state.controller.capture.toggle("session.alpha")
+    const key = new KeyboardEvent("keydown", { key: "t", bubbles: true, cancelable: true })
+    search.dispatchEvent(key)
+    expect(key.defaultPrevented).toBe(false)
+    expect(state.changes).toEqual([])
+    expect(state.controller.capture.active()).toBeNull()
+    expect(state.suppression).toEqual([false, true, false, true])
+
+    search.remove()
+    state.dispose()
+  })
+
   test("resets persisted overrides and reports success", () => {
     const state = setup({ "session.alpha": "none" })
 
@@ -103,5 +170,21 @@ describe("keybind settings controller", () => {
     expect(state.notifications[0]?.title).toBe("settings.shortcuts.reset.toast.title")
 
     state.dispose()
+  })
+
+  test("a command the page does not offer still keeps its shortcut to itself", () => {
+    const current = setup({}, undefined, undefined, (id) => id !== "session.beta")
+
+    try {
+      expect(current.controller.catalog.filtered("").get("Session")).toEqual(["session.alpha", "acme.open"])
+      expect(current.controller.catalog.filtered("beta").get("Session")).toEqual([])
+      current.controller.capture.toggle("session.alpha")
+      document.dispatchEvent(modKey("b"))
+      expect(current.changes).toEqual([])
+      expect(current.notifications).toHaveLength(1)
+      expect(current.notifications[0].description).toContain("Beta")
+    } finally {
+      current.dispose()
+    }
   })
 })

@@ -1,9 +1,9 @@
 import {ensureJoinOutputComplete} from './join-output-sync.mjs';
-import {resolveConfiguredOutputMapping,configureOutputFields,reorderOutputFields,configureOutputAutosync,configureRequestedOutputAutosync} from './port-mapping-procedure.mjs';
+import {resolveConfiguredOutputMapping,configureOutputFields,reorderOutputFields,configureOutputAutosync,configureRequestedOutputAutosync,requireAppliedOutputMapping} from './port-mapping-procedure.mjs';
 import {readOutputDefinitionPages} from './import-definition-pages.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {validateColUnionSchemas,validateColUnionOutput} from './col-union-parameters.mjs';
-import {ensureGroupingOutputSources} from './grouping-output-sources.mjs';
+import {openDerivedOutput} from './derived-output-page.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 export const effectiveColUnionInput=(mapping,native)=>{
  need(native?.verified&&native.inventory_complete&&native.source_identity_verified
@@ -58,12 +58,11 @@ export async function configureColUnionInputs(channel,mappings,ctx,request,finis
 export async function configureColUnionOutput(channel,configuration,parameters,mapping={}){
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
  const requested={direction:'output',port:0,...mapping},changes=[];
- let s=await channel.observe({condition:'col-union output inventory',readMappings:true,ready});
- s=await ensureGroupingOutputSources(channel,s);
- s=await ensureJoinOutputComplete(channel,s);
+ const opened=await openDerivedOutput(channel,'col-union output inventory',m=>m.source_fields.length===configuration.input_fields.flat().length);let s=opened.state;changes.push(...opened.changes);
+ s=await ensureJoinOutputComplete(channel,s,requested);
  const sources=validateColUnionOutput(configuration,s.node_mapping);
  resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
- if(requested.fields){
+ if(requested.fields||requested.changes){
   changes.push(await configureOutputFields(channel,requested,sources));
   s=await channel.observe({condition:'col-union output fields configured',readMappings:true,ready});
   const resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
@@ -71,6 +70,6 @@ export async function configureColUnionOutput(channel,configuration,parameters,m
  }
  await configureRequestedOutputAutosync(channel,requested,changes);
  s=await channel.observe({condition:'col-union output mapping readback',readMappings:true,ready});
- resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
+ requireAppliedOutputMapping(requested,sources,s.node_mapping);
  return {verified:true,cleanup_complete:true,effect_possible:changes.length>0,source_identity_verified:true,native_mapping:s.node_mapping,changes};
 }

@@ -35,6 +35,13 @@ export function crossTableConfigurationReadback({node,phases,operation_id}){
    target_fields:outputMapping.target_fields.map(f=>({...pick(f,['index','name','label','type','excluded']),source:pick(f.source,['record_id','name','label','type'])}))}}:{})};
  if(finished.value.mode==='execute'&&phases.some(p=>p.phase==='read')){
   const executed=receipt('execute'),read=receipt('read'),port=read.value.ports?.[0];
+  // D26: an unchanged run may request no output (read.ports:[]). Its verified
+  // read still belongs to the same owned execution; the output stays unobserved.
+  if(Array.isArray(read.value.ports)&&read.value.ports.length===0){
+   need(executed.value.status==='completed'&&executed.value.owner_verified===true&&typeof executed.value.execution_id==='string'
+    &&read.value.execution_id===executed.value.execution_id,'fresh output ownership');
+   return result;
+  }
   need(executed.value.status==='completed'&&executed.value.owner_verified===true&&typeof executed.value.execution_id==='string'
    &&port?.port===0&&port.fresh===true&&port.execution_id===executed.value.execution_id,'fresh output ownership');
   const schema=resolveCrossTableSchema(port.schema,result);

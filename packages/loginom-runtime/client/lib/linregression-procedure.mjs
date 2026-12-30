@@ -11,6 +11,33 @@ export function linRegressionApplyRefusal(message,closed,phase){
   verification:'linregression_apply_preserved',proof:{closed}};
  return error;
 }
+// D23: a role option that never appears (Loginom lists only the roles a field
+// type admits) must not leave its list and the column editor over the wizard.
+// Dismiss both without a choice before the stop: release then finds the
+// unchanged wizard and its Close control.
+export async function dismissRegressionRoleEditor(channel,editor){
+ const own=s=>editor(s)&&s.wizard.column_parameters.root_tid;
+ // An open list is observed as its own root (its options only); otherwise the
+ // editor's combo input takes the Escape.
+ const input=s=>{const usage=e=>e.wizard_combo?.field?.scope==='output_column'&&e.wizard_combo.field.name==='usage';
+  const options=s.ui.elements.filter(e=>usage(e)&&e.wizard_combo.kind==='option'&&e.allowed_actions.includes('press'));
+  if(options.length)return options.slice(0,1);
+  const ids=new Set(s.ui.elements.filter(e=>usage(e)&&e.wizard_combo.kind==='picker'&&e.tid?.startsWith(own(s)+';')).map(e=>e.wizard_combo.field.input_ref));
+  return s.ui.elements.filter(e=>ids.has(e.ref)&&e.allowed_actions.includes('press'));};
+ const cancel=s=>s.ui.elements.filter(e=>e.column_close?.scope==='output'&&e.column_close.mode==='cancel'&&e.allowed_actions.includes('cancel_output_column'));
+ let s=await channel.observe({condition:'regression role editor before dismissal',ready:s=>!!own(s)});
+ if(input(s).length===1){
+  await channel.perform({condition:'close the regression role list without a choice',initialObservation:s,ready:s=>!!own(s)&&input(s).length===1,
+   identity:s=>s.wizard.column_parameters.selected_column,resolve:s=>({verb:'press',ref:input(s)[0].ref,key:'Escape'})});
+  s=await channel.observe({condition:'regression role list closed',ready:s=>!!own(s)||s.wizard?.column_parameters?.status!=='observed'});
+ }
+ if(own(s)){
+  need(cancel(s).length===1,'unchanged role editor Cancel unavailable');
+  await channel.perform({condition:'cancel the unchanged regression role editor',initialObservation:s,ready:s=>!!own(s)&&cancel(s).length===1,
+   identity:s=>s.wizard.column_parameters.selected_column,resolve:s=>({verb:'cancel_output_column',ref:cancel(s)[0].ref})});
+ }
+ return channel.observe({condition:'regression role editor dismissed',ready:s=>s.wizard?.status==='observed'&&s.wizard.column_parameters?.status!=='observed'});
+}
 export async function configureLinRegressionRoles(channel,p,inputMapping,{preserve=false}={}){
  const ready=s=>s.wizard?.stage==='input_mapping'&&s.node_linregression?.verified===true;
  const observe=condition=>channel.observe({condition,readLinRegression:true,ready});
@@ -40,7 +67,8 @@ export async function configureLinRegressionRoles(channel,p,inputMapping,{preser
   await channel.perform({condition:'open regression role choices',initialObservation:s,ready:editor,identity:()=>original,
    resolve:s=>({verb:'click',ref:unique(s,e=>choice(e,'picker')&&e.allowed_actions.includes('click')).ref})});
   const label={0:'Не задано',3:'Входное',4:'Выходное'}[wanted.usage_type];
-  s=await channel.observe({condition:'regression role option',ready:s=>editor(s)&&s.ui.elements.some(e=>choice(e,'option')&&e.wizard_combo.label===label)});
+  try{s=await channel.observe({condition:'regression role option',ready:s=>editor(s)&&s.ui.elements.some(e=>choice(e,'option')&&e.wizard_combo.label===label)});}
+  catch(error){if(error?.name==='NodeReadinessTimeout')await dismissRegressionRoleEditor(channel,editor).catch(()=>{});throw error;}
   await channel.perform({condition:'select regression role',initialObservation:s,ready:editor,identity:()=>original,
    resolve:s=>({verb:'select_wizard_option',ref:unique(s,e=>choice(e,'option')&&e.wizard_combo.label===label).ref})});
   s=await channel.observe({condition:'regression role applied in editor',ready:s=>editor(s)&&s.wizard.column_parameters.fields.usage.value===label

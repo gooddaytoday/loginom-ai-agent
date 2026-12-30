@@ -1,0 +1,53 @@
+name: "Smoke-test the Loginom PTY"
+description: "Check the binary version and exercise the daemon on the target platform"
+inputs:
+  binary:
+    description: "Absolute path to loginom-ai-agent-pty without the Windows .exe suffix"
+    required: true
+runs:
+  using: "composite"
+  steps:
+    - name: Check PTY version and protocol
+      shell: bash
+      env:
+        BINARY: ${{ inputs.binary }}
+      run: |
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          BINARY="$(cygpath -m "$BINARY.exe")"
+        else
+          chmod +x "$BINARY"
+        fi
+        source="$GITHUB_WORKSPACE/packages/process-daemon"
+        version="$(sed -nE 's/^version = "([^"]+)"[[:space:]]*$/\1/p' "$source/Cargo.toml")"
+        protocol="$(sed -nE 's/^pub const PROTOCOL_VERSION: u32 = ([0-9]+);[[:space:]]*$/\1/p' "$source/src/protocol.rs")"
+        [[ -n "$version" && -n "$protocol" ]]
+        output="$("$BINARY" --version | tr -d '\r')"
+        test "$output" = "loginom-ai-agent-pty $version (protocol $protocol)"
+
+    - name: Run a PTY play session
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        BINARY: ${{ inputs.binary }}
+      run: |
+        runtime="$RUNNER_TEMP/loginom-ai-agent-pty-smoke"
+        printf 'new /bin/sh -c "printf release-smoke; sleep 1"\nwait 250\nquit\n' | "$BINARY" play --runtime-dir "$runtime" --name smoke > "$RUNNER_TEMP/pty-smoke.log"
+        grep -q 'release-smoke' "$RUNNER_TEMP/pty-smoke.log"
+        grep -q 'checkpoint' "$RUNNER_TEMP/pty-smoke.log"
+
+    - name: Smoke test the Windows daemon
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        BINARY: ${{ inputs.binary }}
+      run: |
+        # Start a real daemon over a named pipe. It stops when nobody claims it.
+        $runtime = Join-Path $env:RUNNER_TEMP 'loginom-ai-agent-pty-smoke'
+        $daemon = Start-Process "$env:BINARY.exe" -ArgumentList @('daemon', '--runtime-dir', ('"{0}"' -f $runtime), '--name', 'smoke') -PassThru -NoNewWindow
+        $deadline = (Get-Date).AddSeconds(10)
+        while (!(Test-Path (Join-Path $runtime 'smoke/service.json'))) {
+          if ($daemon.HasExited -or (Get-Date) -gt $deadline) { throw 'daemon did not register' }
+          Start-Sleep -Milliseconds 50
+        }
+        if (!$daemon.WaitForExit(15000)) { $daemon.Kill(); throw 'unclaimed daemon did not stop' }
+        if (Test-Path (Join-Path $runtime 'smoke')) { throw 'runtime directory was not removed' }

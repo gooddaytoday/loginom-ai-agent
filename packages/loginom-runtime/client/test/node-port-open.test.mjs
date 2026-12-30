@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {portOpeningFixture as fixture} from './support/port-opening-fixture.mjs';
 import {makePreparedInputPortOpenCode,makePreparedInputPortReconcileCode,openPreparedOutputPort} from '../lib/node-port-open.mjs';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 
 for(const direction of ['input','output'])for(const fault of ['none','mf','foreign-store','foreign-node','no-owned-node','running','duplicate','foreign-close','disabled','covered-close','foreign-window','mask','changed-port','persistent','lost-reply','deadline','changed-before-close'])test(direction+' port recovers only its native completed graph console: '+fault,async()=>{
  const f=fixture(direction);await f.page.evaluate(()=>{globalThis.innerWidth=1280;},null);
@@ -55,12 +56,10 @@ test('port opening binds menu and wizard native identities and replays without a
  const again=await f.run();assert.equal(again.status,'SUCCEEDED',again.error);assert.equal(again.replayed,true);assert.equal(f.gestures.length,2);
 });
 
-for(const fault of ['none','missing','reserved','menu','foreign-port','foreign-node','foreign-workflow','foreign-root','changed-data','dialog'])
+for(const fault of ['none','missing','reserved','menu','foreign-port','foreign-node','foreign-workflow','foreign-root','replaced-root','changed-data','dialog'])
  test('reconcile a stopped input opening without issuing any gesture: '+fault,async()=>{
   const f=fixture('input');assert.equal((await f.run()).status,'SUCCEEDED');
   const opening=f.prep.inputPortOpenReceipts.get('open');
-  opening.phase='open_issued';
-  delete opening.wizard;delete opening.enginePort;delete opening.portTree;delete opening.nodeTree;
   if(fault==='missing')f.prep.inputPortOpenReceipts.clear();
   if(fault==='reserved')opening.phase='reserved';
   if(fault==='menu')opening.phase='menu_issued';
@@ -68,6 +67,11 @@ for(const fault of ['none','missing','reserved','menu','foreign-port','foreign-n
   if(fault==='foreign-node')f.portTree.ParentNode.ParentNode.FGuid='foreign';
   if(fault==='foreign-workflow')f.portTree.ParentNode.ParentNode.ParentNode={};
   if(fault==='foreign-root')f.wizard.FView.el.dom={};
+  if(fault==='replaced-root'){
+   const oldRoot=f.wizard.FView.el.dom,query=f.document.querySelectorAll;
+   f.wizard.FView.el.dom=f.el(oldRoot.tid);
+   f.document.querySelectorAll=selector=>query(selector).filter(element=>element!==oldRoot);
+  }
   if(fault==='changed-data')f.port.data={};
   if(fault==='dialog')f.dialog.visible=true;
   if(fault==='dialog')f.task.deadline=Date.now()+100;
@@ -80,6 +84,54 @@ for(const fault of ['none','missing','reserved','menu','foreign-port','foreign-n
   }else assert.notEqual(result.status,'SUCCEEDED',JSON.stringify(result));
   if(fault==='reserved')assert.equal(f.prep.inputPortOpenReceipts.get('open'),opening);
  });
+
+test('a timed-out native input click without a witnessed wizard can release only on its original graph',async()=>{
+ const f=fixture('input'),locator=f.page.locator,workflow=f.card.Controller.Node.data.node;
+ f.page.locator=selector=>{
+  const loc=locator(selector),click=loc.click;
+  loc.click=async options=>{
+   await click(options);
+   if(selector.includes('mniConfigurePort')&&!options.trial)throw Error('Native click deadline elapsed');
+  };
+  return loc;
+ };
+ const stopped=await f.run();
+ assert.equal(stopped.status,'AMBIGUOUS');
+ assert.ok(stopped.trace.some(e=>e.event==='input_port_open_issued'));
+ assert.ok(!stopped.trace.some(e=>e.event==='input_port_open_returned'));
+ const result=await openPreparedOutputPort(f.page,{...f.task,reconcile_only:true},f.readNode);
+ assert.equal(result.status,'NOT_APPLIED');
+ assert.match(result.error,/wizard instance was not witnessed/);
+ assert.equal(f.prep.inputPortOpenReceipts.get('open').phase,'open_issued');
+ f.card.Controller.FController=f.graph;
+ f.card.Controller.Node.data.node=workflow;
+ f.wizard.FView.el.dom.visible=false;
+ const released=await openPreparedOutputPort(f.page,{...f.task,
+  release_opening:{surface:'wizard',port_guid:'port',native_index:0}},f.readNode);
+ assert.equal(released.status,'SUCCEEDED',released.error);
+ assert.equal(released.opening_operation_id,'open');
+ assert.deepEqual(f.gestures,[f.portDom.tid,'mn;mniConfigurePort']);
+});
+
+for(const replaced of [false,true])test('release on the quiet graph checks the original input object: replaced='+replaced,async()=>{
+ const f=fixture('input'),workflow=f.card.Controller.Node.data.node;
+ assert.equal((await f.run()).status,'SUCCEEDED');
+ f.card.Controller.FController=f.graph;
+ f.card.Controller.Node.data.node=workflow;
+ f.wizard.FView.el.dom.visible=false;
+ if(replaced)f.node.FPorts[0].FCollection[0]={...f.port};
+ const task={...f.task,release_opening:{surface:'wizard',port_guid:'port',native_index:0}};
+ const result=await openPreparedOutputPort(f.page,task,f.readNode);
+ if(replaced){
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.match(result.error,/Retained port menu graph changed/);
+ }else{
+  assert.equal(result.status,'SUCCEEDED',result.error);
+  assert.equal(result.phase,'released');
+  assert.equal((await openPreparedOutputPort(f.page,task,f.readNode)).phase,'released');
+ }
+ assert.deepEqual(f.gestures,[f.portDom.tid,'mn;mniConfigurePort']);
+});
 
 test('serialized input reconciliation verifies the retained opening without using the opening path',async()=>{
  const f=fixture('input'),ref=f.task.binding.workflow_ref;
@@ -94,7 +146,7 @@ test('serialized input reconciliation verifies the retained opening without usin
  assert.equal(result.opening_operation_id,'open');assert.equal(f.gestures.length,2);
 });
 
-for(const icon of [null,'bg-vendor-icon-exportnative'])test('an input opening deadline after the click can be reconciled for cleanup without another click: '+icon,async()=>{
+for(const icon of [null,'bg-vendor-icon-exportnative'])test('an input opening deadline before witnessing a wizard cannot authorize wizard cleanup: '+icon,async()=>{
  const f=icon?textExportFixture(1):fixture('input'),locator=f.page.locator;
  if(icon)f.node.FIconCls=icon;
  f.page.locator=selector=>{
@@ -110,9 +162,9 @@ for(const icon of [null,'bg-vendor-icon-exportnative'])test('an input opening de
  assert.ok(failed.trace.some(e=>e.event==='input_port_open_returned'));
  assert.equal(f.prep.inputPortOpenReceipts.get('open').phase,'open_issued');
  const reconciled=await openPreparedOutputPort(f.page,{...f.task,deadline:Date.now()+10000,reconcile_only:true},f.readNode);
- assert.equal(reconciled.status,'SUCCEEDED',reconciled.error);assert.equal(reconciled.opening_operation_id,'open');
- assert.equal(reconciled.native_index,0);assert.equal(reconciled.wizard_index,icon?1:0);
- assert.equal(f.gestures.length,2);assert.equal(failed.cleanup_complete,false);
+ assert.equal(reconciled.status,'NOT_APPLIED');assert.match(reconciled.error,/wizard instance was not witnessed/);
+ assert.equal(f.prep.inputPortOpenReceipts.get('open').phase,'open_issued');
+ assert.equal(f.gestures.length,2);
 });
 
 for(const script of ['javascript','python'])
@@ -132,6 +184,27 @@ for(const fault of ['none','nonempty','foreign-type','foreign-column'])test('emp
  mask.classList={contains:name=>name==='x-mask'};
  f.flags.finishMasks=[mask];f.task.deadline=Date.now()+150;
  const result=await f.run();assert.equal(result.status,fault==='none'?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result));
+});
+
+// A reopened package whose upstream has not run yet: Loginom shows any node an empty mapping with the same disabled header.
+for(const [name,fills] of [['stays empty',false],['fills in late',true]])test('input of an ordinary node is admitted once its loaded mapping '+name,async()=>{
+ const f=fixture('input'),base='MF;TF;WizrdMCF;TuneDataSourceMappingWizard;',opened=Date.now(),items=[];
+ f.node.FIconCls='bg-vendor-icon-calcdata';
+ const root=f.wizard.FView.el.dom,column=f.el(base+'colTargetDelete');column.parent=root;
+ f.nativeControls.set(column.id,{el:{dom:column},disabled:true});
+ for(const key of ['grdSourceColumns;tbl','grdTargetColumns;tbl']){
+  const el=f.el(base+key);el.parent=root;
+  f.nativeControls.set(el.id,{el:{dom:el},getStore:()=>({$className:'Ext.data.Store',
+   isLoading:()=>false,getCount:()=>items.length,getTotalCount:()=>items.length,getData:()=>({items})})});
+ }
+ const mask=f.el(null);mask.parentElement=column;mask.textContent='';mask.getAttribute=()=>null;
+ mask.classList={contains:name=>name==='x-mask'};
+ f.flags.finishMasks=[mask];f.task.deadline=Date.now()+8000;
+ f.page.waitForTimeout=ms=>new Promise(done=>setTimeout(done,ms));
+ if(fills)setTimeout(()=>{items.push({});f.flags.finishMasks=[];},400);
+ const result=await f.run(),spent=Date.now()-opened;
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ assert.ok(fills?spent<1500:spent>=1500&&spent<4000,String(spent));
 });
 
 function groupingBusy(f){
@@ -560,6 +633,44 @@ test('foreign port tree cannot become a successful opening receipt',async()=>{
  const f=fixture();f.flags.foreignWizard=true;const r=await f.run();assert.equal(r.status,'AMBIGUOUS');assert.equal(f.gestures.length,2);
  assert.equal(f.prep.outputPortOpenReceipts.get('open').phase,'open_issued');
 });
+// Live r03 (7.4.2): after the canvas was scrolled, a node sat at its left edge and its input port lay under
+// Loginom's main toolbar, so the port had no free point and the opening stopped.
+for(const direction of ['input','output'])for(const fault of ['none','no-room','foreign-cover'])test('a port under the main toolbar scrolls only its own canvas once: '+direction+' '+fault,async()=>{
+ const f=fixture(direction),root=f.graph.FDiagram.FmxGraph.container;
+ const bar=f.el('MF;cntMain;tlbMainToolbar');bar.getBoundingClientRect=()=>({x:0,y:0,width:48,height:800});
+ const icon={tagName:'SPAN',parent:bar,getAttribute:key=>key==='role'?'presentation':null,getBoundingClientRect:()=>({x:0,y:192,width:48,height:48}),
+  closest:q=>fault!=='foreign-cover'&&q.includes('tlbMainToolbar')?bar:null};
+ root.scrollLeft=fault==='no-room'?0:300;root.getBoundingClientRect=()=>({x:48,y:0,width:952,height:800});
+ const initial=root.scrollLeft,at=()=>23+(initial-root.scrollLeft);
+ f.portDom.getBoundingClientRect=()=>({x:at(),y:222,width:6,height:9});
+ f.document.elementFromPoint=(x,y)=>x<48?icon:f.portDom;
+ const r=await f.run();
+ if(fault==='none'){
+  assert.equal(r.status,'SUCCEEDED',r.error);assert.equal(f.gestures.length,2);
+  assert.ok(at()>=64,String(at()));assert.equal(root.scrollLeft,300-Math.ceil(48+16-23));
+  assert.ok(r.trace.some(t=>t.event===direction+'_port_toolbar_scrolled'));
+ }else{
+  assert.notEqual(r.status,'SUCCEEDED');assert.equal(f.gestures.length,0);
+  assert.equal(root.scrollLeft,fault==='no-room'?0:300);assert.match(r.error,/Port has no observed interaction point/);
+ }
+});
+// Live r03 again: after clearing the toolbar the port lay under the workflow tree panel beside the canvas.
+for(const direction of ['input','output'])test('a port under docked panels scrolls its own canvas past each of them: '+direction,async()=>{
+ const f=fixture(direction),root=f.graph.FDiagram.FmxGraph.container;
+ const bar=f.el('MF;cntMain;tlbMainToolbar');bar.getBoundingClientRect=()=>({x:0,y:0,width:48,height:800});
+ const tree={tagName:'DIV',getAttribute:key=>key==='class'?'x-panel x-tree-panel':null,getBoundingClientRect:()=>({x:48,y:0,width:275,height:800}),contains:()=>false};
+ const cover=(panel,box)=>({tagName:'IMG',getAttribute:key=>key==='role'?'presentation':null,getBoundingClientRect:()=>box,
+  closest:q=>q.includes('tlbMainToolbar')?(panel===bar?bar:null):q.includes('.x-panel')?(panel===tree?tree:null):null});
+ const icon=cover(bar,{x:0,y:192,width:48,height:48}),elbow=cover(tree,{x:54,y:209,width:16,height:23});
+ root.scrollLeft=400;root.getBoundingClientRect=()=>({x:323,y:0,width:677,height:800});
+ const initial=root.scrollLeft,at=()=>23+(initial-root.scrollLeft);
+ f.portDom.getBoundingClientRect=()=>({x:at(),y:222,width:6,height:9});
+ f.document.elementFromPoint=(x,y)=>x<48?icon:x<323?elbow:f.portDom;
+ const r=await f.run();
+ assert.equal(r.status,'SUCCEEDED',r.error);assert.equal(f.gestures.length,2);
+ assert.ok(at()>=339,String(at()));
+ assert.equal(r.trace.filter(t=>t.event===direction+'_port_toolbar_scrolled').length,2);
+});
 test('unknown target and blocked graph cause no gesture',async()=>{
  for(const change of [f=>{f.task.port=1;},f=>{f.node.FLocked=true;},f=>{f.flags.loading=1;},f=>{f.menu.visible=true;}]){
   const f=fixture();change(f);const r=await f.run();assert.equal(r.status,'NOT_APPLIED',r.error);assert.equal(f.gestures.length,0);
@@ -657,6 +768,22 @@ test('deactivation ignores hidden controls retained by an earlier dialog',async(
   const observed=result.trace.find(t=>t.event===direction+'_port_deactivation_issued').confirmation_controls;
   assert.equal(observed.find(c=>c.tid==='msgbox;tlb;'+name).matches,2);
   assert.ok(observed.every(c=>c.visible_matches===1));
+ }
+});
+
+// D33 live B15 №2 (Beta 1, ses_d83e69b77ffeTQ0cRM8WvpvJ4d, switch-x): after a native error box Ext numbered the port
+// question «msgbox-1»; its buttons were looked up only as msgbox;tlb;* («Port confirmation control changed: yes
+// {"matches":1,"visible_matches":0…}») and the opening stayed AMBIGUOUS with the question still open.
+test('D33 deactivation confirms a numbered message box next to retained hidden msgbox buttons',async()=>{
+ for(const direction of ['input','output']){
+  const f=fixture(direction);f.flags.deactivation=true;
+  for(const c of Object.values(f.confirmation)){const tid=c.tid.replace(/^msgbox;/,'msgbox-1;');c.tid=tid;c.getAttribute=()=>tid;}
+  for(const name of ['yes','no','cancel']){const stale=f.el('msgbox;tlb;'+name);stale.visible=false;f.nativeControls.set(stale.id,{el:{dom:stale}});}
+  const result=await f.run();
+  assert.equal(result.status,'SUCCEEDED',direction+': '+result.error);
+  assert.equal(f.gestures.length,3);assert.equal(f.gestures.at(-1),'msgbox-1;tlb;yes');
+  const observed=result.trace.find(t=>t.event===direction+'_port_deactivation_issued').confirmation_controls;
+  assert.equal(JSON.stringify(observed.map(c=>[c.tid,c.matches,c.visible_matches])),JSON.stringify([['msgbox-1;tlb;yes',2,1],['msgbox-1;tlb;no',2,1],['msgbox-1;tlb;cancel',2,1]]));
  }
 });
 
@@ -771,7 +898,6 @@ for(const [name,icon] of [['Excel','exportexcelfile'],['Text','exporttextfile'],
 
 for(const index of [0,1])test('text export confirms its owned slot without materializing lazy FIndex '+index,async()=>{
  const f=textExportFixture(index);f.portTree.FIndex=null;
- f.task.deadline=Date.now()+150;
  const r=await f.run();
  assert.equal(r.status,'SUCCEEDED',r.error);
  assert.equal(r.native_index,0);assert.equal(r.wizard_index,index);
@@ -990,11 +1116,14 @@ test('an issued input Configure without its wizard still blocks a second opening
 });
 
 
-test('output wizard permits only its native disabled delete-column mask',async()=>{
+// D50 live A10 №5: Variables to Table opened an empty derived output. Its mapping wizard masked the same disabled
+// delete-all header, and the opening waited for it as for loading until its deadline.
+for(const wizard of ['DataSetOutputSocketWizard','DerivedDataSourceOutputSocketWizard'])
+test('output wizard permits only its native disabled delete-column mask: '+wizard,async()=>{
  const variants=['valid','enabled','foreign-native','foreign-root','foreign-tid','duplicate-column','duplicate-mask','loading','message','dialog','text','input','foreign-port'];
  for(const variant of variants){
   const f=fixture(variant==='input'?'input':'output');
-  const column=f.el('MF;TF;WizrdMCF;DataSetOutputSocketWizard;colTargetDelete');column.parent=f.wizard.FView.el.dom;
+  const column=f.el('MF;TF;WizrdMCF;'+wizard+';colTargetDelete');column.parent=f.wizard.FView.el.dom;
   f.nativeControls.set(column.id,{el:{dom:column},disabled:true});
   const classes=new Set(['x-mask','x-border-box']);
   const mask={parentElement:column,textContent:'',checkVisibility:()=>true,classList:{contains:name=>classes.has(name)},getAttribute:()=>null};
@@ -1023,7 +1152,7 @@ for(const direction of ['input','output'])for(const fault of ['own','foreign','w
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,timeout:30000,
 },async()=>{
  const {chromium}=await import('playwright-core');
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
  try{
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   await page.setContent(`<style>body{margin:0}#graph{position:absolute;inset:0}#port{position:absolute;left:1225px;top:757px;width:6px;height:9px}
@@ -1177,4 +1306,34 @@ test('REST variables input graph wait reaches the original deadline before any g
  f.task.deadline=Date.now()+20001;f.page.waitForTimeout=async ms=>{waits++;t.mock.timers.tick(ms);};
  const r=await f.run();assert.equal(r.status,'NOT_APPLIED',r.error);assert.match(r.error,/opening deadline/);
  assert.equal(r.effect_possible,false);assert.equal(r.cleanup_complete,true);assert.equal(f.gestures.length,0);assert.equal(waits,201);
+});
+
+test('the refusal of a port keeps its reason without the stack of the page',async()=>{
+ const f=fixture('input'),evaluate=f.page.evaluate;
+ f.page.evaluate=(fn,arg)=>{if(arg.mode==='begin')throw Error('page.evaluate: Error: Port opening graph binding\n    at fail (eval at evaluate (:367:30), <anonymous>:7:24)\n    at UtilityScript.evaluate (<anonymous>:369:16)');return evaluate(fn,arg);};
+ const r=await f.run();assert.equal(r.status,'NOT_APPLIED');assert.equal(r.error,'page.evaluate: Error: Port opening graph binding');
+});
+
+// Run 12d, body 24 and 22 px wide: inside a submodel Loginom draws the graph 3 px away from its own coordinates, so at the centre of a port
+// 6 px wide the diagram named the port's own link or nothing, and the opening was refused before any gesture.
+for(const direction of ['input','output'])for(const hit of ['link','nothing'])test('a small port is known by its drawing when the diagram finds '+hit+' at its centre: '+direction,async()=>{
+ const f=fixture(direction);f.graph.FDiagram.FmxGraph.getCellAt=()=>hit==='link'?{edge:true}:null;
+ const r=await f.run();assert.equal(r.status,'SUCCEEDED',r.error);assert.equal(r.port_guid,'port');assert.equal(f.gestures.length,2);
+});
+for(const hit of ['link','nothing'])test('a drawing of no port is refused when the diagram finds '+hit,async()=>{
+ const f=fixture('input'),g=f.graph.FDiagram.FmxGraph,state=g.view.getState;g.getCellAt=()=>hit==='link'?{edge:true}:null;
+ g.view.getState=c=>c===f.port.FCell?{cell:c,shape:{node:{}}}:state(c);
+ const r=await f.run();assert.equal(r.status,'NOT_APPLIED');assert.match(r.error,/Port native hit identity unavailable/);assert.equal(f.gestures.length,0);
+});
+
+// The live filter A inside a submodel at the scale 0.386: Loginom has redrawn its output, the labelled drawing is no longer that
+// of the native cell, and the diagram finds nothing at its centre. Its place beside the body of the node still tells the port.
+for(const [name,away] of [['its own place',0],['the place of the next port',10.8]])test('a redrawn small port at '+name+' is '+(away?'refused':'opened'),async()=>{
+ const f=fixture('output'),g=f.graph.FDiagram.FmxGraph,box=(e,x,y,width,height)=>{e.getBoundingClientRect=()=>({x,y,width,height});};
+ const body=g.view.getState(f.node.FCell).shape.node;box(body,374,218,22,29);box(f.portDom,395,222+away,6,9);
+ g.getCellAt=()=>null;
+ g.view.getState=c=>c===f.node.FCell?{cell:c,shape:{node:body},x:371,y:215,width:21.6,height:29.3}:{cell:c,shape:{node:{}},x:392.2,y:218.6,width:5.8,height:9.3};
+ const r=await f.run();
+ assert.equal(r.status,away?'NOT_APPLIED':'SUCCEEDED',r.error);assert.equal(f.gestures.length,away?0:2);
+ if(away)assert.match(r.error,/Port native hit identity unavailable/);
 });

@@ -482,7 +482,7 @@ export function validateActionParameters(schema, value, where = 'parameters') {
   if (typeof value === 'string') {
     if (schema.minLength !== undefined && value.length < schema.minLength) error('string is too short');
     if (schema.maxLength !== undefined && value.length > schema.maxLength) error('string is too long');
-    if (schema.pattern && !new RegExp(schema.pattern).test(value)) error('string does not match the required pattern');
+    if (schema.pattern && !new RegExp(schema.pattern).test(value)) error('string does not match the required pattern'+(schema.description?'. '+schema.description:''));
   }
   return value;
 }

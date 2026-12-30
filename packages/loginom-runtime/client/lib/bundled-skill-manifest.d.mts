@@ -13,4 +13,5 @@ export function verifyBundledSkills(resources: string, options?: { mode?: "insta
   directory: string
   location: string
   content: string
+  references: Record<string, string>
 }[]>

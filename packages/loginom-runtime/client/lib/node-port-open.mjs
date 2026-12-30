@@ -40,6 +40,16 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
   if(!['input','output'].includes(direction))throw Error('Invalid port direction');
   const b=task.binding,app=globalThis.bg?.app,p=globalThis.__loginomDockPreparationV1;
   const fail=m=>{throw Error(m);},exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
+  // Inside a submodel Loginom draws the graph 3 px away from its own coordinates. At the smallest scales a port is 6 px wide,
+  // so its centre on the page is past the port for getCellAt, which names a link there or nothing. Its own drawing is the proof.
+  const drawnAs=(graph,port,dom)=>graph.view.getState(port.FCell)?.shape?.node===dom;
+  // A redrawn port loses its name to another drawing. That one stands where the port does beside the body of its node: the same
+  // distance on the page and in the diagram, give or take the rounding. The next port is several times farther.
+  const besideBody=(graph,node,port,dom)=>{
+   const own=graph.view.getState(port.FCell),body=graph.view.getState(node.FCell),box=dom.getBoundingClientRect(),bodyBox=body?.shape?.node?.getBoundingClientRect?.();
+   return !!own&&!!bodyBox&&[['x','width'],['y','height']].every(([at,size])=>{
+    const centre=b=>b[at]+b[size]/2;return Math.abs(centre(box)-centre(bodyBox)-centre(own)+centre(body))<=2;});
+  };
   if(location.origin!==task.origin||app?.Version!==task.build||p?.document!==document||p.id!==b.document_id)fail('Port opening document changed');
   const receipts=input?(p.inputPortOpenReceipts??=new Map()):(p.outputPortOpenReceipts??=new Map()),r=receipts.get(task.operation_id);
   if(r&&(r.request!==JSON.stringify(b)+':'+task.port||variables!==(r.kind==='variables')))fail('Port opening operation reused with another target');
@@ -91,9 +101,11 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
        &&e.parentElement?.getAttribute('data-tid')==='MF')))fail('Port confirmation has an unrelated mask');
    let yes;const confirmationControls=[];
    for(const [name,label] of Object.entries({yes:'Да',no:'Да, больше не спрашивать',cancel:'Нет'})) {
-    // Ext retains hidden buttons from earlier dialogs with these same tids.
-    const matches=exact('msgbox;tlb;'+name),es=matches.filter(visible),e=es[0],control=e&&globalThis.Ext?.getCmp?.(e.id);
-    confirmationControls.push({tid:'msgbox;tlb;'+name,matches:matches.length,visible_matches:es.length});
+    // Ext retains hidden buttons from earlier dialogs with these same tids. D33: a box shown while such a
+    // retained one exists is numbered (msgbox-1;tlb;yes after a native error box), as elsewhere in the runtime.
+    const own=new RegExp('^msgbox(?:-\\d+)?;tlb;'+name+'$');
+    const matches=[...document.querySelectorAll('[data-tid^="msgbox"]')].filter(x=>own.test(x.getAttribute('data-tid')??'')),es=matches.filter(visible),e=es[0],control=e&&globalThis.Ext?.getCmp?.(e.id);
+    confirmationControls.push({tid:e?.getAttribute('data-tid')??'msgbox;tlb;'+name,matches:matches.length,visible_matches:es.length});
     if(es.length!==1||!dialog.contains(e)||!visible(e)||normalize(e.textContent)!==label
       ||control?.el?.dom!==e||control.disabled===true||e.closest('.x-item-disabled,.x-btn-disabled'))fail('Port confirmation control changed: '+name+' '+JSON.stringify({
        matches:matches.length,visible_matches:es.length,in_dialog:!!e&&dialog.contains(e),
@@ -104,7 +116,7 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
    if(r.confirmation&&(r.confirmation.dialog!==dialog||r.confirmation.native!==native||r.confirmation.yes!==yes))fail('Port confirmation instance changed');
    r.confirmation??={dialog,native,yes};
    if(mode==='deactivation_issued')r.phase='deactivation_issued';
-   return {deactivation:true,phase:r.phase,port_guid:r.portGuid,node_id:r.node_id,confirmation_controls:confirmationControls};
+   return {deactivation:true,phase:r.phase,port_guid:r.portGuid,node_id:r.node_id,yes_tid:yes.getAttribute('data-tid'),confirmation_controls:confirmationControls};
   }
   if(mode==='lookup')return r?{phase:r.phase,port_guid:r.port.FGuid}:null;
   if(['cleanup_menu','verify_menu_closed','reconcile_menu','release_opening'].includes(mode)) {
@@ -159,7 +171,7 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
     &&grid.length===1&&Ext.getCmp(grid[0].id).getStore().isLoading()===false;
    // Ext masks a disabled delete-all column even when the mapping wizard is ready.
    // This one native control mask is not a wizard loading overlay.
-   const emptyScriptInput=input&&task.port===0&&['bg-vendor-icon-javascript','bg-vendor-icon-python'].includes(r?.node?.FIconCls)
+   const emptyInput=input&&task.port===0
     &&['grdSourceColumns;tbl','grdTargetColumns;tbl'].every(key=>{
      const grids=exact(b.workflow_ref.prefix+';WizrdMCF;TuneDataSourceMappingWizard;'+key);
      const view=grids.length===1&&globalThis.Ext?.getCmp?.(grids[0].id),store=view?.getStore?.();
@@ -167,14 +179,23 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
       &&store?.$className==='Ext.data.Store'&&store.isLoading?.()===false&&store.getCount?.()===0
       &&store.getTotalCount?.()===0&&Array.isArray(store.getData?.()?.items)&&store.getData().items.length===0;
     });
-   const columnTid=b.workflow_ref.prefix+';WizrdMCF;'+(emptyScriptInput?'TuneDataSourceMappingWizard':variables?'VariablesEditValuesWizard':'DataSetOutputSocketWizard')+';colTargetDelete';
-   const ownDisabledDataHeader=mode==='finish'&&(!input||emptyScriptInput)&&e.classList?.contains('x-mask')
+   // D50: an empty derived output (Variables to Table) masks the same disabled header in its own wizard.
+   const columnTid=(emptyInput?['TuneDataSourceMappingWizard']:variables?['VariablesEditValuesWizard']
+    :['DataSetOutputSocketWizard','DerivedDataSourceOutputSocketWizard']).map(w=>b.workflow_ref.prefix+';WizrdMCF;'+w+';colTargetDelete')
+    .find(tid=>tid===parent?.getAttribute('data-tid'));
+   const ownDisabledDataHeader=mode==='finish'&&(!input||emptyInput)&&columnTid!==undefined&&e.classList?.contains('x-mask')
     &&!e.classList.contains('x-mask-msg')&&!e.classList.contains('bg-mask-message')
     &&e.getAttribute('role')!=='dialog'&&!e.textContent.trim()
     &&parent?.getAttribute('data-tid')===columnTid&&exact(columnTid).length===1
     &&roots.length===1&&model?.FView?.el?.dom===roots[0]&&roots[0].contains(parent)
     &&column?.el?.dom===parent&&column.disabled===true
     &&blockers.filter(mask=>mask.parentElement===parent).length===1;
+   // Only a script input is ordinarily empty. Other nodes show an empty mapping until their upstream has run (a reopened
+   // package): admit it once it has stayed loaded and empty, so that a mapping still being filled is not mistaken for it.
+   if(ownDisabledDataHeader&&emptyInput&&!['bg-vendor-icon-javascript','bg-vendor-icon-python'].includes(r?.node?.FIconCls)){
+    r.emptySince??=Date.now();
+    return Date.now()-r.emptySince<1500;
+   }
    return !ownDisabledHeader&&!ownDisabledDataHeader&&!ownGraphMask(e);
   });
   if(blocked){
@@ -224,7 +245,9 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
     if(index<0)fail('Control port native ordinal unavailable');
     if(box.width<=0||box.height<=0||exact(ptid).filter(e=>roots[0].contains(e)).length!==1)fail('Port DOM unavailable');
     const cell=d.FmxGraph.getCellAt(box.x-graphBox.x+roots[0].scrollLeft+box.width/2,box.y-graphBox.y+roots[0].scrollTop+box.height/2);
-    const matches=candidates.filter(port=>port.FCell===cell&&port.parent===node&&port.data);
+    const drawn=candidates.filter(port=>drawnAs(d.FmxGraph,port,dom));
+    const hit=candidates.filter(port=>port.FCell===cell);
+    const matches=(drawn.length===1?drawn:hit.length?hit:candidates.filter(port=>besideBody(d.FmxGraph,node,port,dom))).filter(port=>port.parent===node&&port.data);
     if(matches.length!==1)fail('Port native hit identity unavailable');
     ports.push({port:matches[0],dom,tid:ptid,index});
    }
@@ -285,7 +308,7 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
     ||drawings.length!==1)fail('Port changed before menu gesture');
    const dom=drawings[0],box=dom.getBoundingClientRect(),gb=graph.container.getBoundingClientRect();
    if(!graph.container.contains(dom)||box.width<=0||box.height<=0)fail('Port drawing unavailable');
-   if(graph.getCellAt(box.x-gb.x+graph.container.scrollLeft+box.width/2,box.y-gb.y+graph.container.scrollTop+box.height/2)!==r.port.FCell)fail('Port native hit changed');
+   if(!drawnAs(graph,r.port,dom)&&!besideBody(graph,r.node,r.port,dom)&&graph.getCellAt(box.x-gb.x+graph.container.scrollLeft+box.width/2,box.y-gb.y+graph.container.scrollTop+box.height/2)!==r.port.FCell)fail('Port native hit changed');
    // Hover may draw a transient SVG copy over a port. Use an observed point
    // directly; the following menu check must still bind the exact native port.
    const width=globalThis.innerWidth,height=globalThis.innerHeight;
@@ -337,6 +360,25 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
      return {console:true,point:{x,y},console_tid:panel.getAttribute('data-tid')};
     }
     if(mode==='console_close_issued')fail('Owned console disappeared before Close');
+    // After the canvas was scrolled, a node can sit at its left edge with a port under
+    // Loginom's main toolbar or the docked tree beside the canvas (live r03). Scroll only
+    // this owned canvas past that docked panel, at most three times; the graph model is
+    // unchanged and the port is hit-tested again. Tooltips, menus, windows and masks stay
+    // with their own handling below.
+    const bar=hit?.closest?.('[data-tid^="MF;cntMain;tlbMainToolbar"]');
+    const toolbar=bar?.getAttribute?.('data-tid')?.startsWith('MF;cntMain;tlbMainToolbar')===true;
+    const layer=hit?.closest?.('[data-tid="ttip"],[data-tid^="ttip-"],.x-tip,.x-menu,.x-window,[role="dialog"],.x-mask,.x-mask-msg');
+    const docked=toolbar?bar:layer?null:hit?.closest?.('.x-panel,.x-toolbar,.x-tree-panel');
+    if(mode==='menu_issued'&&docked&&!graph.container.contains(hit)&&docked.contains?.(graph.container)!==true
+      &&(r.canvasScrolls??0)<3){
+     const canvas=graph.container,edge=docked.getBoundingClientRect(),from=canvas.scrollLeft;
+     const clear=Math.ceil(edge.x+edge.width+16-box.x),shift=Math.min(clear,from);
+     if(box.x<edge.x+edge.width&&shift>0&&Number.isFinite(from)){
+      canvas.scrollLeft=from-shift;
+      r.canvasScrolls=(r.canvasScrolls??0)+1;
+      return {toolbar:true,scroll:{from,to:canvas.scrollLeft}};
+     }
+    }
     // Loginom can leave its hover tip over a freshly observed port. Move only
     // to a hit-tested empty point in this graph, then recheck the same owner.
     const tooltip=hit?.closest?.('[data-tid="ttip"],[data-tid^="ttip-"]');
@@ -393,6 +435,8 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
   }
   if(mode==='finish') {
    if(!['open_issued','deactivation_issued','verified'].includes(r.phase))fail('Port wizard was not opened by this operation');
+   // The node and port can outlive a manually closed and reopened draft.
+   if(task.reconcile_only&&(!r.wizard||!r.wizardRoot))fail('Original input wizard instance was not witnessed');
    const wizardTree=card.Controller.Node?.data?.node,portTree=wizardTree?.ParentNode,group=portTree?.ParentNode,nodeTree=group?.ParentNode;
    const roots=exact(b.workflow_ref.prefix+';WizrdMCF');
    // CollectionItem.FIndex is a lazy cache: SetCollection/Index can leave it
@@ -420,10 +464,11 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
      node:nodeTree?.FGuid===r.node_id&&nodeTree?.FModelNode===r.nodeData,port:portTree?.FModelNodePort===r.portData,
      workflow:nodeTree?.ParentNode===r.workflow,socket:!!(input||variables?model?.FModelSocket:model?.FModelEnginePort),model_node:!!model?.FModelNode,
      wizard:model?.constructor?.name==='WizardModelComponentForm',root:roots.length===1&&model?.FView?.el?.dom===roots[0]}));
-   if(r.wizard&&(r.wizard!==model||r.enginePort!==(input||variables?model.FModelSocket:model.FModelEnginePort)
+   if(r.wizard&&(r.wizard!==model||r.wizardRoot&&r.wizardRoot!==roots[0]||r.enginePort!==(input||variables?model.FModelSocket:model.FModelEnginePort)
     ||r.portTree!==portTree||r.nodeTree!==nodeTree||r.phase==='verified'&&(r.wizardIndex??r.nativeIndex)!==wizardIndex
     ||r.portCollection!==(collectionInput?portCollection:undefined)))fail('Port wizard receipt became stale');
    r.wizard=model;r.enginePort=input||variables?model.FModelSocket:model.FModelEnginePort;r.portTree=portTree;r.nodeTree=nodeTree;
+   r.wizardRoot=roots[0];
    if(collectionInput)r.portCollection=portCollection;
    r.wizardIndex=wizardIndex;r.phase='verified';
    return {phase:r.phase,verified:true,document_id:r.document_id,workflow_id:r.workflow_id,node_id:r.node_id,
@@ -490,6 +535,11 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
    if(JSON.stringify(await readNode(page,task.binding))!==JSON.stringify(before))throw Error('Prepared node changed after console Close');
    issued=await settled('menu_issued');
   }
+  while(issued.toolbar){
+   trace.push({event:direction+'_port_toolbar_scrolled',scroll:issued.scroll});
+   if(JSON.stringify(await readNode(page,task.binding))!==JSON.stringify(before))throw Error('Prepared node changed after canvas scroll');
+   issued=await settled('menu_issued');
+  }
   if(issued.tooltip){
    const until=Date.now()+Math.min(1000,remaining());
    trace.push({event:direction+'_port_tooltip_observed',point:issued.point});
@@ -524,7 +574,8 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
    if(transition.wizard)break;
    if(transition.deactivation) {
     trace.push({event:direction+'_port_deactivation_question_verified',...transition});
-    const yes=page.locator('[data-tid="msgbox;tlb;yes"]:visible');
+    if(!/^msgbox(?:-\d+)?;tlb;yes$/.test(transition.yes_tid??''))throw Error('Port confirmation control changed: yes');
+    const yes=page.locator('[data-tid='+JSON.stringify(transition.yes_tid)+']:visible');
     await yes.click({trial:true,timeout:remaining()});
     const issued=await inspect('deactivation_issued');
     trace.push({event:direction+'_port_deactivation_issued',...issued});
@@ -555,6 +606,6 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
    try{await inspect('release_reserved');}catch{}
   }
   return {status:effect?'AMBIGUOUS':'NOT_APPLIED',verified:false,effect_possible:effect,cleanup_complete:!effect,
-   error:String(error?.message??error).slice(0,500),trace};
+   error:String(error?.message??error).replace(/\n\s+at [\s\S]*$/,'').slice(0,500),trace};
  }
 }

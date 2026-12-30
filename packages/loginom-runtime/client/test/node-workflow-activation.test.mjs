@@ -34,6 +34,18 @@ test('equivalent JSON object key order does not change prepared navigation ident
  f.crumb.textContent='Changed';assert.equal((await f.run()).verified,false);
  assert.deepEqual(f.calls,['trial','click']);
 });
+// Live 2026-12-23: the step right after «Переменные сценария» was refused while Loginom was still redrawing the scenario.
+test('a loading mask is waited out before the first gesture; a dialog or a mask that stays is refused',async()=>{
+ const covered=selector=>f=>{const box={getBoundingClientRect:()=>({width:900,height:700})},query=f.context.document.querySelectorAll;let reads=0;
+  f.context.document.querySelectorAll=s=>s.includes(selector)?(reads++<f.covers?[box]:[]):query(s);
+  f.page.waitForTimeout=async()=>{f.waits=(f.waits??0)+1;};};
+ const passing=fixture();passing.covers=2;covered('.bg-mask-message')(passing);
+ assert.equal((await passing.run()).status,'SUCCEEDED');assert.equal(passing.waits,2);assert.deepEqual(passing.calls,['trial','click']);
+ const dialog=fixture();dialog.covers=Infinity;covered('[role="dialog"]')(dialog);
+ const refused=await dialog.run();assert.equal(refused.status,'NOT_APPLIED');assert.match(refused.error,/blocked by a dialog/);assert.equal(dialog.waits,undefined);
+ const stuck=fixture();stuck.covers=Infinity;covered('.bg-mask-message')(stuck);stuck.task.deadline=Date.now()+50;
+ const late=await stuck.run();assert.equal(late.status,'NOT_APPLIED');assert.match(late.error,/still loading/);assert.deepEqual(stuck.calls,[]);
+});
 test('continuation observation never switches an inactive tab',async()=>{
  const f=fixture();f.task.observeOnly=true;
  assert.equal((await f.run()).status,'NOT_APPLIED');assert.deepEqual(f.calls,[]);

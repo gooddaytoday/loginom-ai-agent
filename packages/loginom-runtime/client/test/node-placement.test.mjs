@@ -5,6 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {createNodeTargetBrowserAdapter,mutateGraph} from '../lib/node-target-browser.mjs';
 import {validateNodeTargetRequest} from '../lib/node-contracts.mjs';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementPosition,nodePlacementGap,nodePlacementOverflow,revealNodePlacement,revealPreparedGraphNode,samePlacementGraph} from '../lib/node-placement.mjs';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 
 // LAB-636 :2567 / LAB-656 DOM: the collapsed workarea splitter starts at
 // y=794, while the requested grid origin projects to y=793.9779209731565.
@@ -12,7 +13,7 @@ for(const cover of ['owned_splitter','splitter_child','foreign_splitter','dialog
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:20000,
 },async()=>{
  const {chromium}=await import('playwright-core');
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
  try{
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   await page.setContent(`<style>html,body{margin:0;overflow:hidden;user-select:none}#graph{position:absolute;left:324px;top:100px;width:950px;height:694px;overflow:auto}
@@ -102,6 +103,47 @@ function gapFixture(occupied=[]){
  }});
  return {adapter,request,graph};
 }
+// D74: a canvas as Loginom draws it: the body, its ports at both sides and the caption above. Zoomed and scrolled.
+function drawnFixture({scale=1,scroll={x:0,y:0}}={}){
+ const view={scale,translate:{x:0,y:0}},prefix='MF;TF-1',workflow_ref={workflow_id:'wf',prefix};
+ const nodes=[['source','imports.excel','Sales',128,120,[],[0]],['next','transform.group_data','Fact by day',304,120,[0],[0]]]
+  .map(([id,type,label,x,y,inputs,outputs])=>({ref:{document_id:'doc',workflow_id:'wf',node_id:id},type,label,position:{x,y},inputs,outputs,locked:false}));
+ const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref,nodes,links:[{source:'source',output:0,target:'next',input:0}]};
+ const drawing=(tid,x,y,width,height)=>{const left=x*scale-scroll.x,top=y*scale-scroll.y;
+  return {getAttribute:()=>tid,getBoundingClientRect:()=>({x:left,y:top,left,top,width:width*scale,height:height*scale,right:left+width*scale,bottom:top+height*scale})};};
+ const drawings=nodes.flatMap(({label,position:{x,y}})=>{const tid=prefix+';Graph;'+label.replaceAll(' ','_');
+  return [drawing(tid,x,y,56,76),drawing(tid+';Label',x-20,y-37,96,32),drawing(tid+';Input_Data-0',x-16,y+12,15,24),drawing(tid+';Output_Data-0',x+57,y+26,15,24)];});
+ // The link itself crosses the canvas; it is not an obstacle.
+ drawings.push(drawing(prefix+';Graph;Sales|Output_Data-0|Fact_by_day|Input_Data-0',200,0,2000,2000));
+ const box={x:0,y:0,left:0,right:800,top:0,bottom:600,width:800,height:600};
+ const canvas={getBoundingClientRect:()=>box,querySelectorAll:()=>drawings,scrollLeft:scroll.x,scrollTop:scroll.y};
+ const cells=new Map(nodes.map(node=>[node.ref.node_id,{FGuid:node.ref.node_id,FCell:{tid:prefix+';Graph;'+node.label.replaceAll(' ','_')}}]));
+ const FDiagram={FNodes:{FCollection:[...cells.values()]},FmxGraph:{container:canvas,view:{...view,getState:cell=>({shape:{node:{getAttribute:()=>cell.tid}}})}}};
+ const context={innerWidth:800,innerHeight:600,document:{elementFromPoint:()=>canvas},
+  bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:{FDiagram}}})}}}}}}}};
+ const adapter=createNodeTargetBrowserAdapter({build:'7.4.2',execute:async code=>code.includes('async function readGraph')?graph
+  :runInNewContext('('+code+')',context)({locator:()=>({evaluate:async(fn,arg)=>fn(canvas,arg)})})});
+ const place=async(target,sources)=>structuredClone(await adapter.choosePosition({document_id:'doc',workflow_ref,target,
+  inputs:sources.map((node_id,input)=>({source:{document_id:'doc',workflow_id:'wf',node_id},output:0,input}))},graph,Date.now()+10000));
+ return {place,nodes};
+}
+for(const view of [{},{scale:.5,scroll:{x:40,y:24}}])test('D74 new nodes follow their links on the drawn canvas: '+JSON.stringify(view),async()=>{
+ const {place}=drawnFixture(view),type='transform.calculator';
+ assert.deepEqual(await place({kind:'new',type,label:'Forecast'},['next']),{x:480,y:120},'a chain continues on its row');
+ assert.deepEqual(await place({kind:'new',type,label:'Branch'},['source']),{x:304,y:248},'a second branch takes the next row');
+ assert.deepEqual(await place({kind:'new',type,label:'Day',position:{x:248,y:112}},['source']),{x:304,y:248},'a covered place is not used');
+ assert.deepEqual(await place({kind:'new',type,label:'Day',position:{x:600,y:400}},['source']),{x:600,y:400},'a free place the user named is kept');
+ assert.deepEqual(await place({kind:'new',type:'imports.excel',label:'Clients'},[]),{x:128,y:248},'tables without inputs form the first column');
+});
+test('D74 a named place stays as named on an empty canvas',async()=>{
+ const f=gapFixture();f.request.target={kind:'new',type:'imports.text',position:{x:320,y:280}};
+ assert.deepEqual(structuredClone(await f.adapter.choosePosition(f.request,f.graph,Date.now()+10000)),{x:320,y:280});
+});
+test('D74 an existing node is not an obstacle to its own move',async()=>{
+ const {place,nodes}=drawnFixture();
+ assert.deepEqual(await place({kind:'existing',type:'transform.group_data',ref:nodes[1].ref},['source']),{x:304,y:120});
+});
+
 test('D32 automatic placement reserves the whole REST footprint above an observed encoder port',async()=>{
  const f=gapFixture([{left:80,right:136,top:160,bottom:244},{left:140,right:149,top:192,bottom:204}]);
  const p=await f.adapter.choosePosition(f.request,f.graph,Date.now()+10000);
@@ -240,7 +282,7 @@ test('automatic placement reveals free native canvas below the crowded viewport 
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:20000,
 },async()=>{
  const {chromium}=await import('playwright-core');
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
  try{
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   await page.setContent(`<style>body{margin:0}#canvas{position:absolute;left:324px;top:100px;width:800px;height:600px;overflow:auto}
@@ -325,6 +367,38 @@ function fixture({visible=false,stuck=false,changed=false,ambiguous=false,wrongT
 test('outline is awaited after opening; another workflow cannot provide the control',async()=>{
  const f=fixture({delayed:true});assert.equal((await revealNodePlacement(f.args)).fully_visible,true);assert.equal(f.state().open,false);
 });
+// Runs 08b and 08c: a node was selected, so Loginom changed the scale and left the canvas at the size of the previous one.
+// The canvas shrank during the drag and took the scheme along with the pointer: the node came back to its own place.
+test('after a zoom with a selected node the canvas has the size of the new scale before any gesture is planned',{
+ skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:20000,
+},async()=>{
+ const {chromium}=await import('playwright-core');
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
+ try{
+  const page=await browser.newPage({viewport:{width:1512,height:862}});
+  await page.setContent(`<style>html,body{margin:0;overflow:hidden}#graph{position:absolute;left:324px;top:100px;width:1182px;height:756px;overflow:auto;scrollbar-width:none}
+    svg{display:block;width:100%;height:100%}#node{position:absolute}#outline{position:absolute;left:1200px;top:150px}</style>
+   <button data-tid="MF;TF;ModelForm;btnShowOutline" onclick="outline.hidden=!outline.hidden">map</button>
+   <div style="width:1512px;height:862px" data-tid="MF;TF;ModelForm;cntDiagram"><div id="graph" data-tid="MF;TF;ModelForm;cmpDiagram"><svg></svg><div id="node" data-tid="MF;TF;Graph;New"></div></div>
+   <div id="outline" hidden class="bg-workflow-outline-toolbar"><button data-tid="cnt;tlb;b" data-qtip="Уменьшить масштаб">-</button></div></div>`);
+  await page.evaluate(()=>{
+   const canvas=document.querySelector('#graph'),svg=canvas.querySelector('svg'),body=document.querySelector('#node'),view={scale:1/1.1/1.1,translate:{x:0,y:0},getState:()=>({shape:{node:body}})};
+   const draw=()=>{body.style.left=2664*view.scale+'px';body.style.top=1119*view.scale+'px';body.style.width=87*view.scale+'px';body.style.height=131*view.scale+'px';};
+   const g=globalThis.testGraph={container:canvas,view,sizeDidChange(){svg.style.minWidth=Math.ceil(2903*view.scale)+'px';svg.style.minHeight=Math.ceil(1395*view.scale)+'px';}};
+   document.querySelector('[data-qtip]').addEventListener('click',()=>{view.scale/=1.1;draw();});
+   draw();g.sizeDidChange();canvas.scrollLeft=canvas.scrollTop=10000;
+   globalThis.bg={app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:{FDiagram:{FNodes:{FCollection:[{FGuid:'new',FCell:{}}]},FmxGraph:g}}}})}}}}}}};
+  });
+  const root=page.locator('#graph'),scroll=()=>root.evaluate(e=>({x:e.scrollLeft,y:e.scrollTop,width:e.scrollWidth,height:e.scrollHeight}));
+  assert.deepEqual(await scroll(),{x:1218,y:397,width:2400,height:1153});
+  const r=await revealNodePlacement({page,root,position:{x:2680,y:1144},destination:{x:2968,y:1288},nodeId:'new',scrollNode:true,prefix:'MF;TF',guard:async()=>{},remaining:()=>10000,
+   readViewport:nodePlacementViewport,project:nodePlacementPoint});
+  assert.ok(r.zoom_steps>=1);
+  // The next change of the model gives the canvas its size: nothing may move under a planned drag then.
+  const planned=await scroll();await page.evaluate(()=>globalThis.testGraph.sizeDidChange());
+  assert.deepEqual(await scroll(),planned);assert.deepEqual(r.view.scroll,{x:planned.x,y:planned.y});
+ }finally{await browser.close();}
+});
 test('ambiguous controls and wrong zoom direction never receive a zoom gesture',async()=>{
  for(const options of [{ambiguous:true},{wrongTip:true}]){
   const f=fixture(options);await assert.rejects(revealNodePlacement(f.args),/zoom-out control/);assert.equal(f.state().clicks,0);assert.equal(f.state().open,false);
@@ -350,7 +424,8 @@ test('distant positions stop after the bounded number of zoom steps',async()=>{
 // A valid drop point does not guarantee that the node's lower data port fits.
 test('created node zoom uses its full rendered footprint, not only the drop point',async()=>{
  const f=fixture();f.args.position={x:400,y:900};f.args.nodeId='created';
- f.args.root.evaluate=async(_fn,id)=>{
+ f.args.root.evaluate=async(fn,id)=>{
+  if(fn!==f.args.readViewport)return;
   assert.equal(id,'created');const v=f.state().v;
   return {...structuredClone(v),node_bounds:{x:v.x+386*v.scale,y:v.y+870*v.scale,width:88*v.scale,height:142*v.scale}};
  };
@@ -426,6 +501,26 @@ test('D15 top inset grows through native zoom-in and scroll without moving the m
  assert.deepEqual(f.args.position,position);
  assert.ok(r.navigation_steps.some(s=>s.action==='zoom_in'&&s.before.scale<s.after.scale));
  assert.ok(r.navigation_steps.some(s=>s.action==='scroll'&&s.after.scroll.x>s.before.scroll.x));
+});
+// Hunt run 05a: the view had been scrolled 409 px right to a new node at the smallest scale. The scenario variables stay at
+// x 16: scrolling back shows them 6 px from the left edge, and only a larger scale makes that inset 8 px.
+test('a prepared node left of a scrolled view is scrolled back to and its small inset grows',async()=>{
+ const f=insetFixture(),v=f.state().v,smallest=0.3855432894295314;Object.assign(v,{width:1182,height:756,viewportWidth:1512,viewportHeight:862,scale:smallest});
+ let left=409;const canvas={get scrollLeft(){return left;},set scrollLeft(x){left=Math.max(0,Math.min(x,409));},scrollTop:0};
+ const root={count:async()=>1,isVisible:async()=>true,evaluate:async(fn,arg)=>{
+  if(typeof arg==='object'){fn(canvas,arg);canvas.scrollTop=0;return;}
+  return {...structuredClone(v),scroll:{x:left,y:0},node_bounds:{x:324+16*v.scale-left,y:100+24*v.scale,width:57*v.scale,height:200*v.scale}};}};
+ const locate=f.args.page.locator;f.args.page.locator=s=>{
+  if(s.endsWith(';cmpDiagram"]'))return root;
+  const owner=locate(s);if(!s.endsWith(';cntDiagram"]'))return owner;
+  // Loginom does not zoom out below its smallest scale.
+  return {...owner,locator:child=>{const zoom=owner.locator(child);return child.endsWith(';tlb;b"]')?{...zoom,click:async()=>{}}:zoom;}};
+ };
+ const ref={document_id:'doc',workflow_id:'flow',node_id:'variables'},graph={complete:true,interaction_ready:true,nodes:[{ref,locked:false,position:{x:16,y:164}}],links:[]};
+ const args={scroll:true,binding:{document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF'},node:ref},deadline:Date.now()+10000};
+ const r=await revealPreparedGraphNode(f.args.page,args,async()=>structuredClone(graph),revealNodePlacement,()=>{},nodePlacementPoint,samePlacementGraph);
+ assert.equal(r.status,'SUCCEEDED');assert.equal(r.navigation_steps[0].action,'scroll');assert.equal(r.viewport.scroll.x,0);
+ assert.ok(r.viewport.node_bounds.x>=332);assert.equal(f.state().open,false);
 });
 test('D15 lost native scroll reply stops navigation and retains uncertainty',async()=>{
  const f=insetFixture({lost:true});
@@ -533,20 +628,21 @@ for(const fault of ['visible-toggle','overflow-open','overflow-toggle','zoom','o
 });
 
 // LAB-151 line 3905: pinning the process console clips a minimum-scale node.
-for(const maxScroll of [151,148])test('D28 minimum zoom scroll range '+maxScroll+' preserves full drawing inset',async()=>{
+// Range 148 is the live canvas of a submodel: it ends 7.5 px past the last node, whose drawing is still whole. 140 cuts it.
+for(const maxScroll of [151,148,140])test('D28 minimum zoom scroll range '+maxScroll+' shows the whole drawing or refuses',async()=>{
  const f=fixture({stuck:true});Object.assign(f.state().v,{x:324,y:100,width:950,height:494,viewportWidth:1280,viewportHeight:800,scale:0.3855432894295314});
  f.args.nodeId='rest-country-de';f.args.position={x:208,y:1536};let top=0;
  const canvas={scrollLeft:0,get scrollTop(){return top;},set scrollTop(value){top=Math.max(0,Math.min(maxScroll,value));}};
  f.args.root.evaluate=async(fn,arg)=>{
   if(typeof arg==='object'){fn(canvas,arg);canvas.scrollLeft=0;return;}
-  return {...structuredClone(f.state().v),scroll:{x:0,y:top},node_bounds:{x:398,y:673-top,width:34.5,height:61.5}};
+  return {...structuredClone(f.state().v),scroll:{x:0,y:top},scroll_end:{x:true,y:top===maxScroll},node_bounds:{x:398,y:673-top,width:34.5,height:61.5}};
  };
  const run=runInNewContext('('+revealNodePlacement.toString()+')');
  const r=await run(f.args);
- assert.equal(r.fully_visible,maxScroll===151);assert.equal(top,maxScroll);
+ assert.equal(r.fully_visible,maxScroll!==140);assert.equal(top,maxScroll);
  assert.equal(r.view.scale,0.3855432894295314);assert.equal(r.zoom_steps,1);assert.equal(f.state().open,false);
  assert.equal(r.navigation_steps.filter(s=>s.action==='scroll').length,1);
- assert.equal(r.view.node_bounds.y+r.view.node_bounds.height<=586,maxScroll===151);
+ assert.equal(r.view.node_bounds.y+r.view.node_bounds.height<=594,maxScroll!==140);
 });
 
 // Connection placement has no nodeId: its projected point still needs the inset.
@@ -589,6 +685,31 @@ for(const available of [12,11,0])test('D28 prepared cold top96 requires12px upwa
  assert.equal(r.zoom_steps,11);assert.equal(top,0);assert.equal(r.graph_unchanged,true);assert.equal(r.settings_applied,false);
  const scroll=r.navigation_steps.find(s=>s.action==='scroll');assert.ok(scroll);assert.equal(scroll.before.node_bounds.y,96);
  assert.equal(scroll.after.node_bounds.y,96+available);assert.equal(scroll.after.scroll.y,0);assert.equal(f.state().open,false);
+});
+
+test('LAB-4327 reveals the node without counting its open comment tooltip',async()=>{
+ const drawing=(suffix,box)=>({getAttribute:()=> 'owned'+suffix,getBoundingClientRect:()=>box});
+ const body=drawing('',{x:884,y:180,width:56,height:104});
+ const drawings=[body,drawing(';Label;Label',{x:879,y:145,width:66,height:32}),
+  drawing(';Input_Connection-0',{x:868,y:192,width:15,height:24})];
+ const canvas={getBoundingClientRect:()=>({x:324,y:100,width:950,height:494}),contains:e=>e===body,
+  querySelectorAll:()=>drawings,scrollLeft:0,scrollTop:0};
+ const diagram={FNodes:{FCollection:[{FGuid:'soap',FCell:{}}]},FmxGraph:{container:canvas,
+  view:{scale:1,translate:{x:0,y:0},getState:()=>({shape:{node:body}})}}};
+ const read=runInNewContext('('+nodePlacementViewport.toString()+')',{
+  innerWidth:1280,innerHeight:800,bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{
+   getActiveTab:()=>({Controller:{FController:{FDiagram:diagram}}})
+  }}}}}}}});
+ const expected={x:868,y:145,width:77,height:139};
+ assert.deepEqual(structuredClone(read(canvas,'soap').node_bounds),expected);
+ // The visible comment panel and its SVG text both reach above the inset.
+ drawings.push(drawing(';Note',{x:964.5,y:100.5,width:102,height:60}),
+  drawing(';Note;Label',{x:973,y:102,width:90,height:44}));
+ assert.deepEqual(structuredClone(read(canvas,'soap').node_bounds),expected);
+ const f=fixture();f.args.nodeId='soap';f.args.root.evaluate=async()=>structuredClone(read(canvas,'soap'));
+ const result=await revealNodePlacement(f.args);
+ assert.equal(result.fully_visible,true);
+ assert.equal(result.zoom_steps,0);
 });
 
 // LAB-82 main-0-execution-events.jsonl:443: full body (1163,140,56,104),

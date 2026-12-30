@@ -57,9 +57,17 @@ export function validateGroupingParameters(p,mode,r) {
  requireValue(r.finish!=='close'||r.mappings.every(m=>m.direction!=='input'),'Close cannot commit separate input mappings');
  return p;
 }
+const fieldList=fields=>fields.slice(0,60).map(f=>f.name).join(', ')+(fields.length>60?' and '+(fields.length-60)+' more':'');
+// Fields that the saved settings use are gone from the input. New settings do without them; kept ones cannot run.
+export function groupingLostInput(request,gone,fields){
+ return request.parameters.group_by!==undefined?null:'The settings of this Grouping were not changed: its input no longer has '+gone.map(name=>'«'+name+'»').join(', ')+', which they use, so they were not run. '
+  +'Send the full parameters.group_by and parameters.measures over the present fields, with the same inputs and a NEW operation_id. Fields of the input now: '+fieldList(fields);
+}
 export function resolveGroupingParameters(p,fields) {
  requireValue(Array.isArray(fields)&&fields.length<=1000&&new Set(fields.map(f=>f.name)).size===fields.length,'Complete unique input schema required');
- const get=f=>{const matches=fields.filter(x=>x.name===f.name);requireValue(matches.length===1,'Grouping input field is missing: '+f.name);return matches[0];};
+ const missing=[...new Set([...p.group_by,...p.measures.map(m=>m.field)].map(f=>f.name).filter(name=>!fields.some(f=>f.name===name)))];
+ requireValue(!missing.length,'Grouping input field is missing: '+missing.join(', ')+'. Send group_by and measures over the present fields. Fields of the input now: '+fieldList(fields));
+ const get=f=>fields.find(x=>x.name===f.name);
  const keys=p.group_by.map(get),measures=p.measures.map(m=>{
   const input=get(m.field);
   requireValue(typeFits(m.function,input.type),'Grouping function is incompatible with input type: '+m.field.name+'/'+m.function);

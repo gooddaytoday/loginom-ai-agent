@@ -56,3 +56,15 @@ test('materialized mapping requires an owned completed first execution',()=>{
   const copy=structuredClone(ps);damage(copy.find(p=>p.phase==='output_mapping').value);assert.throws(()=>read(copy));
  }
 });
+
+// D26 (verify s3b06 on 67222e51f9): the reopened CrossTable was executed unchanged with read.ports:[]. Its read phase
+// verified no port, yet readback demanded port 0 and failed «CrossTable readback: fresh output ownership» after a good run.
+test('D26 an execution without a requested output read keeps the unmaterialized readback',()=>{
+ const ps=phases(true),r=ps.find(p=>p.phase==='read');
+ r.value={verified:true,cleanup_complete:true,effect_possible:false,status:'complete',ports:[],execution_id:'fresh',evidence_ref:'op:read'};
+ const result=read(ps);
+ assert.equal(result.output_scope,'not_materialized');assert.equal(result.execution_id,null);assert.deepEqual(result.category_fields,[]);
+ for(const damage of [ps=>ps.find(p=>p.phase==='read').value.execution_id='old',ps=>ps.find(p=>p.phase==='execute').value.owner_verified=false,
+  ps=>ps.find(p=>p.phase==='execute').value.status='failed'])
+  {const copy=structuredClone(ps);damage(copy);assert.throws(()=>read(copy),/fresh output ownership|execution/);}
+});

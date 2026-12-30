@@ -109,7 +109,9 @@ test('REST readback requires the same node and a verified Done receipt',()=>{
  ];
  const result=restRequestReadback({node,phases,operation_id});
  assert.equal(result.package_persistence_verified,false);
- assert.deepEqual(result.query_parameters,parameters().query_parameters);
+ assert.deepEqual(result.query_parameters,parameters().query_parameters);assert.equal(Object.hasOwn(result,'notes'),false);
+ const noted=structuredClone(phases);noted[0].value.configuration.notes=['The saved connection was changed in place.'];
+ assert.deepEqual(restRequestReadback({node,phases:noted,operation_id}).notes,['The saved connection was changed in place.']);
  for(const alter of [p=>{p[0].value.configuration.node_context={...node,node_id:'other'};},p=>{p[1].value.mode='close';},p=>{p[1].receipt_id='other:node_finish';}]){
   const changed=structuredClone(phases);alter(changed);assert.throws(()=>restRequestReadback({node,phases:changed,operation_id}));
  }

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import pty
+from runpy import run_path
 import select
 import signal
 import sqlite3
@@ -17,6 +18,8 @@ import subprocess
 import sys
 import termios
 import time
+
+runner = run_path(str(Path(__file__).with_name('run-check.py')))
 
 
 def transcript(profile):
@@ -69,16 +72,17 @@ def pending_execution(profile):
     return None
 
 
-def shutdown_signature(profile, exit_code, complete):
+def shutdown_signature(profile, ack_dir, exit_code, complete, session, package, started_ns):
     """Owner waiver 2026-11-16: only the known late ACK, after real cleanup."""
-    if exit_code != 1 or not complete: return None
-    cleanups = [json.loads(p.read_text()) for p in profile.rglob('package-cleanup.json')]
-    acks = [json.loads(p.read_text()) for p in profile.rglob('runtime-close-*.json')]
-    if not cleanups or not all(c.get('status') == 'SUCCEEDED' and c.get('package_closed') is True
-       and c.get('logged_out') is True and c.get('unsaved_changes_discarded') is False for c in cleanups): return None
+    if exit_code != 1 or not complete or not session: return None
+    acks = runner['invocation_close_acks'](ack_dir)
+    paths = runner['current_runtime_paths'](profile, 'package-cleanup.json', session, started_ns)
+    cleanups = runner['acknowledged_cleanups'](paths, acks)
+    if not runner['cleanup_confirmed'](cleanups, package) or not all(
+        c.get('unsaved_changes_discarded') is False for c in cleanups): return None
     def known(a):
         return a.get('closed_ack') is False and a.get('request_error') == 'LOGINOM_RUNTIME_TIMEOUT' and a.get('exit_code') == 0 and a.get('exit_signal') is None
-    if not acks or not any(known(a) for a in acks) or not all(a.get('closed_ack') is True or known(a) for a in acks): return None
+    if len(acks) < len(cleanups) or not any(known(a) for a in acks) or not all(a.get('closed_ack') is True or known(a) for a in acks): return None
     return dict(kind='known_two_turn_shutdown_ack_timeout', cleanup_confirmed=True, runtime_exit=0,
                 failed_ack_count=sum(known(a) for a in acks))
 
@@ -87,7 +91,8 @@ def run(config):
     folder, profile = Path(config['folder']), Path(config['profile'])
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 140, 0, 0))
-    child = subprocess.Popen([config['executable'], config['workspace'], '--headless', '--model', 'openai/gpt-6.1-sol',
+    started_ns = runner['receipt_start_mtime'](profile)
+    child = subprocess.Popen([config['executable'], config['workspace'], '--headless', '--model', config['model'],
                               '--dangerously-skip-permissions', '--prompt', config['prompts'][0]],
                              stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
                              env=dict(os.environ, TERM='xterm-256color'))
@@ -128,7 +133,7 @@ def run(config):
                 if finishing is not None:
                     if not exit_sent and time.monotonic() - finishing > 1:
                         os.write(master, b'\x04'); exit_sent = True
-                    if time.monotonic() - finishing > 60: raise TimeoutError('TWO_TURN_EXIT_TIMEOUT')
+                    if time.monotonic() - finishing > runner['MODEL_CLOSE_TIMEOUT']: raise TimeoutError('TWO_TURN_EXIT_TIMEOUT')
                     continue
                 if time.monotonic() > deadline: raise TimeoutError('TWO_TURN_MODEL_TIMEOUT')
                 try: messages, parts = transcript(profile)
@@ -141,10 +146,11 @@ def run(config):
                     session = actual
                 if any(m.get('role') == 'assistant' and m.get('error') for m in messages):
                     raise RuntimeError('TWO_TURN_MODEL_ERROR')
-                if config.get('require_medium'):
-                    for message in messages:
-                        if message.get('role') == 'user':
-                            assert message.get('model') == dict(providerID='openai', modelID='gpt-6.1-sol', variant='medium'), 'TWO_TURN_MODEL_VARIANT_CHANGED'
+                provider, model = config['model'].split('/', 1)
+                for message in messages:
+                    if message.get('role') == 'user':
+                        selected = message.get('model') or {}
+                        assert (selected.get('providerID'), selected.get('modelID')) == (provider, model) and not selected.get('variant'), 'TWO_TURN_MODEL_VARIANT_CHANGED'
                 if not completed_turn(messages, turn): continue
                 if turn == 1:
                     if not first_completed:
@@ -181,7 +187,9 @@ def run(config):
             print(json.dumps(dict(type='tool_use' if part['type'] == 'tool' else 'text',
                                   sessionID=part['sessionID'], part=part), ensure_ascii=False), flush=True)
     if error: raise error
-    signature = shutdown_signature(profile, child.returncode, completed_turn(messages, 2))
+    ack_dir = os.environ.get(runner['ACK_DIR_ENV'])
+    signature = shutdown_signature(profile, Path(ack_dir), child.returncode, completed_turn(messages, 2),
+                                   session, config['package'], started_ns) if ack_dir else None
     if signature: (folder / 'shutdown-signature.json').write_text(json.dumps(signature) + '\n')
     assert (child.returncode == 0 or signature) and completed_turn(messages, 2), 'TWO_TURN_INCOMPLETE'
 

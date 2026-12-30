@@ -1,0 +1,174 @@
+[data-component="composer-editor"]:empty::before {
+  content: "\200B";
+}
+
+/* Transcript session references match this (packages/session-ui/src/components/markdown.css). */
+[data-component="composer-editor"] [data-mention="session"] {
+  color: var(--v2-text-text-muted);
+  font-weight: var(--font-weight-medium);
+}
+
+/* Matches the 16px session title fade. The top fade only covers the editor's 16px top padding until text scrolls
+   under it. */
+[data-component="composer-scroll"],
+[data-slot="composer-content"][data-history-preview] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black 16px,
+    black calc(100% - var(--composer-fade-bottom, 0px)),
+    transparent
+  );
+}
+
+/* Chromium reveals the caret flush with the viewport edge after Enter or typing, ignoring the editor padding, so the
+   last line would land under the fade. Keep revealed carets clear of both 16px fades. */
+[data-component="composer-scroll"],
+[data-slot="composer-content"][data-history-preview] {
+  scroll-padding-block: 16px;
+}
+
+/* Reserving the scrollbar keeps a long prompt from rewrapping when it starts to scroll; the editor's end padding gives
+   the reserved width back, so text keeps the same 12px inset. */
+[data-component="composer-scroll"] {
+  --composer-scroll-end: calc(12px - var(--scrollbar-size, 0px));
+  scrollbar-gutter: stable;
+}
+
+/* History scrolls text and attachments together, so only the outer viewport applies the mask. */
+[data-slot="composer-content"][data-history-preview] [data-component="composer-scroll"] {
+  mask-image: none;
+}
+
+/* Masks only cover hidden content; they do not reserve space in the toolbar. */
+[data-slot="composer-controls"][data-overflow-start="true"] {
+  --mask-start: 16px;
+}
+
+[data-slot="composer-controls"][data-overflow-end="true"] {
+  --mask-end: 16px;
+}
+
+/* Focus scrolls a control clear of the 16px fade instead of under it. */
+[data-slot="composer-controls"] {
+  scroll-padding-inline: 16px;
+}
+
+[data-slot="composer-controls"]:dir(rtl) {
+  --mask-direction: to left;
+}
+
+[data-slot="composer-controls"]:is([data-overflow-start="true"], [data-overflow-end="true"]) {
+  mask-image: linear-gradient(
+    var(--mask-direction, to right),
+    transparent,
+    black var(--mask-start, 0px),
+    black calc(100% - var(--mask-end, 0px)),
+    transparent
+  );
+}
+
+@media (max-width: 639px) {
+  [data-component="new-session"] [data-slot="composer-toolbar"] {
+    height: auto;
+    min-height: 44px;
+    padding-block: 8px;
+  }
+
+  [data-component="new-session"] [data-slot="composer-controls-content"] {
+    width: 100%;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+}
+
+/* The controls viewport scrolls and clips, so toolbar rings sit inside each control where no edge can cut them. */
+[data-component="composer"]
+  :is([data-component="button-v2"], [data-component="icon-button-v2"]):is(:focus-visible, [data-state="focus"]) {
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  [data-component="composer"]:not(:hover) .composer-variant-default:not(:focus-visible, [data-expanded]) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+[data-color-scheme="dark"] [data-component="composer"][data-dock-border-underlay="true"],
+[data-color-scheme="dark"] [data-component="session-composer-dock"] [data-component="composer"],
+[data-color-scheme="dark"] [data-component="new-session"] [data-component="composer"],
+[data-color-scheme="dark"]
+  [data-component="composer-suggestions"]:has(~ [data-component="composer"][data-dock-border-underlay="true"]),
+[data-color-scheme="dark"] [data-component="session-composer-dock"] [data-component="composer-suggestions"],
+[data-color-scheme="dark"] [data-component="new-session"] [data-component="composer-suggestions"] {
+  background: var(--v2-background-bg-layer-01);
+}
+
+[data-moving][data-dock-border-underlay]
+  :is([data-component="composer"], [data-component="dock-prompt"], [data-component="session-websearch-dock"]) {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+/* The product's «+» menu: a few choices, each with an icon in one column and room to say what it is for. */
+[data-component="menu-v2-content"][data-composer-product="root"] {
+  width: min(320px, calc(100vw - 32px));
+}
+
+[data-component="menu-v2-content"][data-composer-product] {
+  padding: 6px;
+  border-radius: 10px;
+
+  [data-component="menu-v2-item"] {
+    height: auto;
+    min-height: 36px;
+    padding: 2px 10px 2px 4px;
+    border-radius: 6px;
+  }
+
+  [data-component="menu-v2-item"]:has([data-slot="composer-menu-description"]) {
+    min-height: 48px;
+  }
+
+  [data-slot="menu-v2-item-content"] {
+    gap: 10px;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  [data-slot="composer-menu-icon"] {
+    display: grid;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    place-items: center;
+    color: var(--v2-icon-icon-muted);
+  }
+
+  [data-component="menu-v2-item"]:has([data-slot="composer-menu-description"]) [data-slot="composer-menu-icon"] {
+    border-radius: 8px;
+    background: var(--v2-background-bg-layer-02);
+    color: var(--v2-icon-icon-base);
+  }
+
+  [data-slot="composer-menu-description"],
+  [data-slot="composer-menu-value"] {
+    overflow: hidden;
+    color: var(--v2-text-text-muted);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  [data-slot="composer-menu-value"] {
+    flex: 0 1 auto;
+    font-size: 13px;
+  }
+
+  [data-slot="menu-v2-separator"] {
+    width: calc(100% + 12px);
+    margin: 6px -6px;
+  }
+}

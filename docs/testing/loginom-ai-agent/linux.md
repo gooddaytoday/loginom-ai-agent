@@ -2,6 +2,18 @@
 
 Цель — Ubuntu 22.04+ и Debian 12+, x86_64. Windows и macOS собираются и отлаживаются на отдельных машинах по соседним инструкциям. Основной Linux-пакет — DEB; AppImage — дополнительный переносимый вариант. Выполненные проверки и их границы приведены в [итоговом отчёте от 16 сентября 2026](reports/2026-09-16-linux/report.md).
 
+## Требования
+
+- **DEB:** `sudo apt install ./loginom-ai-agent-linux-amd64.deb` установит пакет и его зависимости. Ничего вручную устанавливать не нужно.
+- **AppImage:** для запуска без предварительного извлечения нужна библиотека FUSE 2 (`libfuse.so.2`), для безопасного сохранения пароля — утилита `secret-tool`. AppImage не устанавливает эти зависимости:
+  - Ubuntu 22.04 / Debian 12: `sudo apt install libfuse2 libsecret-tools`.
+  - Ubuntu 24.04+ / Debian 13+: `sudo apt install libfuse2t64 libsecret-tools`.
+  - Fedora: `sudo dnf install fuse fuse-libs libsecret`.
+
+Для сохранения пароля в пользовательском сеансе должен работать Secret Service, например GNOME Keyring. Если форма сообщает, что безопасное хранилище недоступно, установите `secret-tool` командой для своей системы, разблокируйте связку ключей сеанса и перезапустите Desktop. При этой ошибке приложение не сохраняет пароль открытым текстом.
+
+AppImage также требует системные библиотеки GTK, NSS, GBM и ALSA. Для ALSA нужна настоящая библиотека: `libasound2t64` на Ubuntu 24.04+/Debian 13+, `libasound2` на Ubuntu 22.04/Debian 12; OSS shim её не заменяет.
+
 ## Сборка
 
 Из корня репозитория установить workspace-зависимости закреплённым Bun 1.3.14. Для сборки runtime нужны заранее подготовленные Node 24.19.0 и Chromium revision 1246; точные хеши и версии находятся в `packages/product/loginom-release.json`. Системные Node/Bun пользователя заменять не требуется.
@@ -34,7 +46,7 @@ bun test src/main/loginom electron-builder.config.test.ts scripts/release/artifa
 
 Начиная с 0.1.3, production DEB устанавливает файлы в `/opt/loginom-ai-agent`; название в меню остаётся `Loginom AI Agent`. При обновлении dpkg удаляет старый `/opt/Loginom AI Agent`, профиль пользователя не переносится и не удаляется.
 
-DEB устанавливается через `apt install ./loginom-ai-agent-linux-amd64.deb`: apt разрешает системные зависимости, включая GTK, NSS, GBM и ALSA. AppImage требует эти системные библиотеки и рабочий FUSE либо предварительное извлечение. Для ALSA нужна настоящая библиотека: `libasound2t64` на Ubuntu 24+/Debian 13, `libasound2` на Ubuntu 22/Debian 12; OSS shim её не заменяет. Sandbox Chromium остаётся включённым; запуск root и `--no-sandbox` не являются допустимыми обходами ошибок приёмки.
+Sandbox Chromium остаётся включённым; запуск root и `--no-sandbox` не являются допустимыми обходами ошибок приёмки.
 
 Исходный архив создавать из того же проверенного commit:
 
@@ -63,7 +75,7 @@ bun test/loginom/docker/run-matrix.ts --artifact dist/loginom-ai-agent-linux-amd
 
 Матрица: Ubuntu 22.04, 24.04, 26.04; Debian 12 и 13. Каждый образ устанавливает DEB в чистую ОС. Затем тест работает как UID 1200, с отключённой сетью, запускает встроенный Chromium с sandbox и настоящий Electron-мастер. Проверяются все resource hashes, четыре поля, начальные значения и отсутствие секретов/placeholder пароля. `--only ubuntu22` ограничивает диагностический прогон одной системой. Отчёт и отдельные build/smoke logs сохраняются в указанном каталоге.
 
-Для параллельной работы задать собственный `--image-prefix`, например
+Для каждого прогона укажите новый каталог `--output`. Для параллельной работы задайте собственный `--image-prefix`, например
 `loginom-package-docs-<source-sha>`, и отдельный `--output`: runner не заменит
 Docker tags другого направления. Каталоги результатов и artifact остаются
 абсолютными; существующие чужие images/containers не удалять.
@@ -71,6 +83,60 @@ Docker tags другого направления. Каталоги резуль
 Docker запускается с `--init` для корректного Xvfb startup, `seccomp=unconfined` и `apparmor=unconfined`, чтобы ограничения контейнера не запрещали Chromium создавать собственные namespaces. Это параметры тестовой среды, а не отключение sandbox браузера. Во время построения одноразового образа dpkg использует `--force-unsafe-io` для сокращения fsync на диске Docker. Проверки надёжности хранилища приложения выполняются отдельно с обычным fsync.
 
 Контейнеры не доказывают работу физических GPU, Wayland/portal, AppArmor политики конкретного desktop-дистрибутива, системного keyring или автообновления. Эти пункты проверяются нативно.
+
+## B3.3 — снимки Desktop
+
+Подготовьте `0.3.9`, `0.4.3` и `0.4.5` из релизных AppImage с проверенными контрольными суммами. Создавайте снимки в отдельных временных HOME и XDG в среде, где доступен только loopback. Нужен синтетический профиль с четырьмя сессиями, одним вложением и тестовыми ключом модели и паролем Loginom. Подходят снимки LAB-3499 для 0.3.9 и 0.4.3. Для нового снимка укажите в `old` URL Loginom отдельно от порта, на котором этот драйвер поднимает модель.
+
+Для 0.3.9 настройте `127.0.0.1 app.loginom.ai` в `/etc/hosts` отключённой от сети гостевой системы до создания снимка и сохраните эту привязку для прогона. Правило переносит подключение к `app.loginom.ai` из профиля без отметки миграции 0.4.0. Для готового снимка 0.3.9 из LAB-3499 используйте ту же привязку.
+
+```bash
+loginom_host=127.0.0.1
+if [[ $RELEASE == 0.3.9 ]]; then loginom_host=app.loginom.ai; fi
+node scripts/live-profiles/live.mjs old --app "$RELEASE_APP" --label "$RELEASE" --state "$OLD" \
+  --model test/fixture --connection-url "http://$loginom_host:19745/app/"
+```
+
+Используйте Node из ресурсов AppImage. Источник пароля — запись, сохранённая старым Desktop. После закрытия старого приложения скопируйте `old.json`, `pristine/` и всю папку `loginom/connection/` из `.places.desktop` в `$SNAPSHOTS/$RELEASE`. Сохраняйте владельца запуска и режимы `0700` для каталога подключения и `0600` для его файлов.
+
+```bash
+umask 077
+snapshot="$SNAPSHOTS/$RELEASE"
+mkdir -p "$snapshot"
+desktop=$(jq -er .places.desktop "$OLD/old.json")
+cp -a "$OLD/old.json" "$OLD/pristine" "$desktop/loginom/connection" "$snapshot/"
+url=$(jq -er .url "$snapshot/connection/connection.json")
+port=${url%/app/}
+port=${port##*:}
+
+config="$snapshot/pristine/config/loginom-ai-agent.jsonc"
+jq --arg base "http://127.0.0.1:$port/v1" '
+  .model = "test/fixture"
+  | .provider.test = (.provider.test // .provider.b33stub)
+  | .provider.test.models.fixture = (.provider.test.models.fixture // .provider.test.models["b33-model"])
+  | .provider.test.options.baseURL = $base
+  | del(.provider.b33stub, .provider.test.models["b33-model"])
+' "$config" > "$config.tmp" && mv "$config.tmp" "$config"
+auth="$snapshot/pristine/data/auth.json"
+jq 'if has("b33stub") then .test = .b33stub | del(.b33stub) else . end' "$auth" > "$auth.tmp" &&
+  mv "$auth.tmp" "$auth"
+jq --argjson port "$port" '.model = "test/fixture" | .modelPort = $port' "$snapshot/old.json" > "$snapshot/old.tmp" &&
+  mv "$snapshot/old.tmp" "$snapshot/old.json"
+```
+
+Меняются только настройки синтетического провайдера в копии. SQLite, пароль Loginom и значение тестового ключа остаются исходными. Драйвер обслуживает форму Loginom на `/app/` и модель на `/v1` одним слушателем. Запускайте его из корня репозитория в той же изолированной среде от обычного пользователя с рабочим Chromium sandbox. Каждый запуск получает новую папку доказательств.
+
+```bash
+scripts/candidate-check/b33-desktop-linux.sh "$DESKTOP" "$SNAPSHOTS" "$EVIDENCE"
+```
+
+### LIFE-01 в Xvfb/Fluxbox
+
+1. После запуска Fluxbox дождитесь, пока `xprop -root _NET_SUPPORTING_WM_CHECK` вернёт XID окна оконного менеджера. Проверьте, что `xprop -id "$wm" _NET_SUPPORTING_WM_CHECK _NET_WM_NAME` возвращает тот же XID и имя Fluxbox. Затем запустите приложение с отдельными HOME и XDG в контейнере без внешней сети.
+2. Найдите основное окно приложения по его PID и классу. Дождитесь появления его XID в `_NET_CLIENT_LIST`, активируйте его через `xdotool windowactivate --sync "$window"` и сверьте XID с `_NET_ACTIVE_WINDOW` и `xdotool getwindowfocus`. Закройте активное окно командой `xdotool key alt+F4`. Если оконный менеджер не готов или перед отправкой клавиш не удалось подтвердить активное окно, отметьте сбой стенда и сохраните свойства X11.
+3. Проверьте код выхода 0. Через 5 секунд после завершения проверьте отсутствие живых процессов приложения, фоновой службы и её потомков. Откройте приложение снова с тем же профилем, проверьте сохранённую настройку и отсутствие повторного мастера. Для каждой связки ОС и формата пакета зафиксируйте результаты трёх закрытий и остаток процессов после каждого.
+
+При тайм-ауте запишите время от старта до появления окна и до команды закрытия, XID, свойства окна и доставку `WM_DELETE_WINDOW` или событие Electron `close`. В LAB-3087 X11 записал `_NET_CLOSE_WINDOW` от `wmctrl -ic` за 707 мс до того, как Fluxbox переподчинил окно своей рамке. У корневого окна ещё отсутствовал `_NET_SUPPORTING_WM_CHECK`, доставки `_NET_CLOSE_WINDOW` и `WM_DELETE_WINDOW` не было. После готовности Fluxbox `Alt+F4` на том же окне дал `WM_DELETE_WINDOW`, выход с кодом 0 и остаток 0. `xdotool windowclose` вызывает `XDestroyWindow` и для LIFE-01 непригоден. [Спецификация EWMH](https://specifications.freedesktop.org/wm-spec/latest/ar01s04.html) · [Реализация xdotool](https://github.com/jordansissel/xdotool/blob/main/xdo.c#L1857-L1861)
 
 ## Нативные проверки
 

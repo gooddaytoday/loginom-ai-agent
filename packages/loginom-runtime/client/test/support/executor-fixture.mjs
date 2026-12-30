@@ -178,7 +178,7 @@ class Page extends EventEmitter {
         const nodeTid = (this.graphPrefix??this.prefix) + ';Graph;' + node.label;
         const box = { x: 300 + node.x * this.viewScale - this.graph.scrollLeft, y: 100 + node.y * this.viewScale - this.graph.scrollTop, width: 100 * this.viewScale, height: 60 * this.viewScale };
         result.push(this.element(nodeTid, { box, children: [this.element('', { tag: 'rect', box, attributes: { x: String(node.x * this.viewScale), y: String(node.y * this.viewScale) } })] }));
-        result.push(this.element(nodeTid + ';Label;Label', { box, label: node.label, visible: !(this.hideLabelWhileEditing && this.editor?.label === node.label) }));
+        result.push(this.element(nodeTid + ';Label;Label', { box, label: node.label, visible: !node.captionHidden && !(this.hideLabelWhileEditing && this.editor?.label === node.label) }));
         node.ports.forEach((port, index) => result.push(this.element(nodeTid + ';' + port, {
           kind: 'port', node: node.label, port,
           box: { x: box.x + (port.startsWith('Output') ? 100 : 0), y: box.y + 5 + index * 10, width: 8, height: 8 },
@@ -196,7 +196,12 @@ class Page extends EventEmitter {
   match(query, candidates = this.elements()) {
     if (query.endsWith(' > :nth-child(1)')) return this.match(query.slice(0, -' > :nth-child(1)'.length), candidates).flatMap(item => item.children ?? []).slice(0, 1);
     if (['rect', 'input', 'textarea'].includes(query)) return candidates.filter(item => item.tag === query);
-    if (query.startsWith('.bg-mask-message')) return [];
+    if (query.startsWith('[role="dialog"],')) {
+      const selectors = query.split(',');
+      return candidates.filter(item => selectors.some(selector => this.match(selector, [item]).length > 0));
+    }
+    if (query === '[role="dialog"]') return candidates.filter(item => item.attributes?.role === 'dialog');
+    if (query.startsWith('.')) return candidates.filter(item => item.classes?.includes(query.slice(1)));
     const parts = [...query.matchAll(/\[data-tid([\^$]?)=("(?:\\.|[^"\\])*")\]/g)];
     return candidates.filter(item => {
       for (const [, operator, text] of parts) {
@@ -208,7 +213,12 @@ class Page extends EventEmitter {
   }
   locator(query) { return new Locator(this, () => this.match(query)); }
   viewportSize() { return { width: 1600, height: 1000 }; }
-  async waitForTimeout(ms) { this.clock += ms; }
+  async waitForTimeout(ms) {
+    const due = this.clock + ms;
+    // Let ready locator reads settle before a competing timeout.
+    await new Promise(resolve => setImmediate(resolve));
+    this.clock = Math.max(this.clock, due);
+  }
   uiReference(tid) { if (!this.uiRefs.has(tid)) this.uiRefs.set(tid, 'ui-fixture-' + (this.uiRefs.size + 1)); return this.uiRefs.get(tid); }
   uiSnapshot() {
     const graph = this.elements(), workflow = { tab_tid: this.tabTid, prefix: this.prefix };
@@ -235,6 +245,7 @@ class Page extends EventEmitter {
       ui: { elements, dialogs: [], messages: [], masks: [], table_cells: [], truncated: {} } };
   }
   async evaluate(fn, arg) {
+    if (arg?.workflowRef && typeof arg.inspectState === 'boolean') return fn(arg);
     if (fn.toString().includes('return {document:state.epoch,revision:state.revision}')) return this.uiSnapshot().dom_epoch;
     if (fn.toString().includes("Symbol.for('loginom-dock.workspace-ui.identity.v1')")) return this.uiSnapshot();
     return fn(arg);
@@ -286,7 +297,7 @@ class Page extends EventEmitter {
   async execute(code) {
     const page = this;
     class Clock extends Date { static now() { return page.clock; } }
-    this.context ??= vm.createContext({ Date: Clock, bg: { app: this.app },
+    this.context ??= vm.createContext({ Date: Clock, bg: { app: this.app }, setTimeout, clearTimeout,
       getComputedStyle: element => ({ display: element.visible ? 'block' : 'none', visibility: element.visible ? 'visible' : 'hidden' }) });
     const fn = vm.runInContext(`(${code})`, this.context);
     return clone(await fn(this));
@@ -301,5 +312,22 @@ const run = (page, key, parameters, options = {}) => page.execute(makeCapability
 function runtime(page, options = {}) { return createActionRuntime({ pinned: { actions, selectors, pins: {}, compatibility: { loginom_build: build } }, allowCandidate: true,serverSourceCache:true,
   execute: code => page.execute(code), now: () => page.clock, targetOrigin: 'https://loginom.invalid', ...options }); }
 
+/** @param {{ actionKey?: 'package.save_checkpoint' | 'package.save_as', loseReply?: boolean, deadlineAt?: number }} [options] */
+async function savePackage(page, path, operationId, options = {}) {
+  const { actionKey = 'package.save_checkpoint', loseReply = false, deadlineAt } = options;
+  const engine = runtime(page, { execute: async code => {
+    const result = await page.execute(code);
+    if (loseReply && result.action_key === actionKey && result.status === 'SUCCEEDED' && page.storage.has(path))
+      throw Error('Lost Save response');
+    return result;
+  } });
+  const outcome = await engine.run(actionKey, { path, conflict_policy: 'fail' }, { operationId, deadlineAt });
+  return {
+    outcome,
+    inspect: () => engine.inspect({ operationId }),
+    hasUnsettledWork: engine.hasUnsettledWork,
+    savedGraphBefore: () => engine.savedGraphBefore(operationId),
+  };
+}
 
-export { actions, selectors, build, clone, Page, Locator, nodeParameters, linkPage, linkParameters, run, runtime };
+export { actions, selectors, build, clone, Page, Locator, nodeParameters, linkPage, linkParameters, run, runtime, savePackage };

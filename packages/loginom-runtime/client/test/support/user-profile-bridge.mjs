@@ -1,5 +1,6 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm,writeFile } from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {runInContext,runInNewContext} from 'node:vm';
@@ -8,6 +9,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createArtifactStore } from '../../lib/artifacts.mjs';
+import { packageReadOnlyAdvice } from '../../lib/workspace.mjs';
 import { createBundledSkillFixture } from './bundled-skill-fixture.mjs';
 import { createActionCatalogFixture } from './action-catalog-fixture.mjs';
 import { Page } from './workspace-ui-fixture.mjs';
@@ -31,7 +33,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     stepFixture.admissions.push(request);
     return {status:'SUCCEEDED',operation_id:request.operation_id,cleanup_complete:true};
   }});
-  const packageDeliveries=[];let expectedPackage=null,expectedOperation=null,openFailure=null,deliveryAbort=null,unconfirmedUpload=false,reloadedPage=null,identityPage=null,identityFault=null;
+  const packageDeliveries=[];let expectedPackage=null,expectedPackageReadOnly=false,expectedOperation=null,openFailure=null,deliveryAbort=null,unconfirmedUpload=false,reloadedPage=null,identityPage=null,identityFault=null;
   class ExternalClient {
     constructor(identity) { this.browser = identity.name === 'loginom-dock-browser'; }
     async connect(transport) { this.transport = transport; }
@@ -45,6 +47,8 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         return { content: [{ type: 'text', text }] };
       }
       assert.equal(request.name, 'browser_run_code_unsafe');
+      // A function that the page keeps for later calls is no step of the workspace.
+      if(request.arguments.code.includes("return 'kept'"))return {content:[{type:'text',text:'### Result\n"kept"'}]};
       browserCalls.push(request);
       const code = request.arguments.code;
       if(nativeReloadReply&&code.includes('"recoveryAccount":"user"')){
@@ -77,13 +81,13 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         if(identityFault==='created_draft')state.created_draft=true;
         return {content:[{type:'text',text:JSON.stringify(state)}]};
       }
-      if(reloadedPage&&code.includes('async function prepareWorkspace('))
+      if(reloadedPage&&/async function (?:prepareWorkspace|closePackageForSwitch)\(/.test(code))
         return {content:[{type:'text',text:JSON.stringify(await runInNewContext(code)(reloadedPage))}]};
       if(expectedPackage&&code.includes('async function prepareWorkspace(')&&!code.includes('"identityOnly":true'))
         assert.equal(session.metadata.workspaceReady,false,'open must not reuse the prior READY');
       if(openFailure&&code.includes('async function prepareWorkspace(')&&!code.includes('"identityOnly":true')){
         const failure=openFailure;openFailure=null;
-        return {content:[{type:'text',text:JSON.stringify({status:'NOT_READY',reason:'UI_BLOCKED',authenticated:true,
+        return {content:[{type:'text',text:JSON.stringify({status:'NOT_READY',reason:failure.reason??'UI_BLOCKED',authenticated:true,
           trace:[{blocking_windows:{windows:[{message_box:{title:'Loginom',text:'UNIT-NONSECRET',buttons:[]}}]}}],
           created_draft:false,target:compatibility,effect_possible:failure.effect_possible,operation_id:expectedOperation})}]};
       }
@@ -93,8 +97,9 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         : code.includes('async function prepareWorkspace(')
         ? { status: 'READY', target: compatibility, authenticated: true, created_draft: !expectedPackage,
           effect_possible: true, document_id: 'fixture-document', target_verified: true,
-          operation_id:expectedOperation??'prepare',package_ref: { path: expectedPackage, persisted: !!expectedPackage },loginom_account:'user',
-          workflow_ref: { tab_tid: 'fixture-tab', prefix: 'fixture-prefix', workflow_id: expectedPackage?'local-workflow':'fixture-workflow', navigation_path: [] } }
+          operation_id:expectedOperation??'prepare',package_ref: { path: expectedPackage, persisted: !!expectedPackage, ...(expectedPackageReadOnly?{read_only:true}:{}) },loginom_account:'user',
+          workflow_ref: { tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb', prefix: 'MF;TF',
+            workflow_id: expectedPackage?'local-workflow':'fixture-workflow', navigation_path: [{tid:'crumb',label:'Fixture scenario'}] } }
         : { version: 1, source: 'prepare_same_browser_page', observed: { document_id: 'fixture-document' }, fixture: true };
       assert.ok(code.includes('async function prepareWorkspace(') || code.includes('async function observeGeometry('));
       if(stepFixture&&code.includes('async function prepareWorkspace(')){
@@ -143,7 +148,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     loginomUrl: 'https://loginom.invalid/?testable=true', mode: 'executor-replay', resultProfile: 'user-v1',
     actionManifestUri: catalog.manifestUri, actionManifestSha256: catalog.manifestSha256,
     storageDirectories:{inputs:'/user',packages:'/user',exports:'/user'} };
-  const bridge = await createBridge(config, session, {reauthenticateReload:async options=>{
+  const bridge = await createBridge(config, session, {browserTransport:new ExternalTransport(),reauthenticateReload:async options=>{
     reloadLogins.push(options);
     return true;
   }});
@@ -152,7 +157,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const [agent, server] = InMemoryTransport.createLinkedPair();
     await Promise.all([client.connect(agent), bridge.server.connect(server)]);
     assert.match(client.getInstructions(), /activate.*loginom-automation/i);
-    assert.match(client.getInstructions(), /Help, diagnostics, and package reports do not require/i);
+    assert.match(client.getInstructions(), /Help and diagnostics do not require/i);
     const describeTool=(await client.listTools()).tools.find(tool=>tool.name==='dock_action_describe');
     assert.match(describeTool.description,/Pass JSON arrays directly for action_keys, node_types and modes/);
     for(const key of ['action_keys','node_types','modes'])assert.equal(describeTool.inputSchema.properties[key].type,'array');
@@ -165,7 +170,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     let restores=0,deliveryReads=0;
     connectionPage={viewportSize:()=>({width:1280,height:800}),
       evaluate:async(fn,input)=>runInNewContext('('+fn.toString()+')(input)',{...native,input}),
-      locator:selector=>({waitFor:async()=>{},count:async()=>1,isVisible:async()=>true,
+      locator:selector=>({waitFor:async()=>{},count:async()=>1,isVisible:async()=>true,getAttribute:async()=>'msgbox;p.h;p.t',
         innerText:async()=>selector.includes('p.h;p.t')?'Восстановление сессии':selector.includes('tlb;yes')?'Восстановить':'Обнаружен разрыв связи. Восстановить сессию?',
         click:async()=>{restores++;connection.Connected=true;form.FReconnecting=false;}}),
       waitForFunction:async fn=>assert.equal(await connectionPage.evaluate(fn),true),
@@ -242,6 +247,45 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.notEqual(cardReply.isError,true,JSON.stringify(cardReply));
     const card=JSON.parse(cardReply.content[0].text).node_types[0];
     assert.match(card.guidance,/Сортировка/);assert.deepEqual(card.guidance_modes,['keys']);
+
+    const crossTableReply=await client.callTool({name:'dock_action_describe',arguments:{node_types:['transform.cross_table'],modes:['pivot']}});
+    assert.notEqual(crossTableReply.isError,true,JSON.stringify(crossTableReply));
+    const [crossTableCard]=JSON.parse(crossTableReply.content[0].text).node_types;
+    assert.equal(crossTableCard.type,'transform.cross_table');
+    const crossTableCardBudget=12000-64;
+    const crossTableCardBytes=Buffer.byteLength(JSON.stringify(crossTableCard));
+    assert.ok(crossTableCardBytes<=crossTableCardBudget,`CrossTable card is ${crossTableCardBytes} bytes, budget ${crossTableCardBudget}`);
+    assert.match(crossTableCard.semantics,/Loginom rejects YYYY-MM names\. Use name: M_2026_01, label: 2026-01\./);
+
+    for(const [layout,name] of [['changes','2026-01'],['fields','Revenue-total'],['changes','Сумма']]){
+      const operation_id='invalid-mapping-'+layout+'-'+name.length;
+      const refused=await client.callTool({name:'dock_node_apply',arguments:{...undescribed,operation_id,
+        target:{kind:'existing',type:'transform.cross_table',ref:{document_id:undescribed.document_id,
+          workflow_id:undescribed.workflow_ref.workflow_id,node_id:'existing-cross-table'}},
+        mode:'pivot',finish:'execute',mappings:[{direction:'output',port:0,[layout]:[
+          {source:{kind:'configured_field',name:'C_1'},name,label:'2026-01'}]}]}});
+      const failure=JSON.parse(refused.content[0].text);
+      assert.equal(failure.status,'NOT_APPLIED',JSON.stringify(failure));
+      assert.equal(failure.operation_id,operation_id);
+      assert.equal(failure.effect_possible,false);
+      assert.equal(failure.cleanup_complete,true);
+      assert.equal(failure.error.parameter_path,`mappings[0].${layout}[0].name`);
+      assert.match(failure.error.message,/identifier.*2026-01.*label.*Omit name to keep the current name/);
+      assert.equal(browserCalls.length,beforeDescription,'invalid output names cannot start browser work');
+    }
+
+    await client.callTool({name:'dock_action_describe',arguments:{node_types:['exports.text'],modes:['delimited']}});
+    const rejectedExport=await client.callTool({name:'dock_node_apply',arguments:{...undescribed,operation_id:'invalid-export-mapping',
+      target:{kind:'existing',type:'exports.text',ref:{document_id:undescribed.document_id,
+        workflow_id:undescribed.workflow_ref.workflow_id,node_id:'existing-export'}},
+      mode:'delimited',finish:'execute',mappings:[{direction:'input',port:0,fields:[
+        {source:{kind:'configured_field',name:'C_1'},name:'2026-01'}]}]}});
+    const exportFailure=JSON.parse(rejectedExport.content[0].text);
+    assert.equal(exportFailure.status,'NOT_APPLIED');
+    assert.equal(exportFailure.error.parameter_path,'mappings');
+    assert.match(exportFailure.next_step.instruction,/mappings:\[\].*transform\.reform_columns/);
+    assert.equal(browserCalls.length,beforeDescription,'unsupported export mappings cannot start browser work');
+
     const invalidMode=await client.callTool({name:'dock_node_apply',arguments:{...undescribed,mode:'invented'}});
     assert.equal(JSON.parse(invalidMode.content[0].text).error.code,'REQUEST_REJECTED');
     assert.equal(browserCalls.length,beforeDescription,'mode validation remains before mutation');
@@ -250,8 +294,16 @@ test('managed user preparation returns local pins and dynamic knowledge without 
       workflow_id:'fixture-workflow',navigation_path:[{tid:'crumb',label:'Original'}]};
     const refreshedRef={...initialRef,navigation_path:[{tid:'crumb',label:'Manual Save'}]};
     stepFixture={prepareRef:initialRef,prepares:[],reads:0,admissions:[],pending:false};
+    const sortingCard=async()=>JSON.parse((await describe({node_types:['transform.sorting'],modes:['keys']})).content[0].text);
+    assert.match((await sortingCard()).description_notice,/already delivered/);
     const firstStep=await client.callTool({name:'dock_prepare',arguments:{}});
     assert.equal(JSON.parse(firstStep.content[0].text).prepared,true);
+    // 11 (owner decision 15.12): a package change (new_draft) still resets the delivered cards.
+    const switchedApply=await client.callTool({name:'dock_node_apply',arguments:{...undescribed,operation_id:'after-package-switch'}});
+    assert.equal(JSON.parse(switchedApply.content[0].text).error?.code,'NODE_TYPE_NOT_DESCRIBED',switchedApply.content[0].text);
+    const afterSwitch=await sortingCard();
+    assert.equal(afterSwitch.description_notice,undefined,JSON.stringify(afterSwitch).slice(0,300));
+    assert.ok(afterSwitch.node_types[0].parameter_schema);
     const priorPrepare={operation_id:'step-prepare',intent:'existing_workflow',
       workflow_ref:{...initialRef,document_id:'fixture-document'}};
     stepFixture.prepareRef=refreshedRef;
@@ -270,12 +322,29 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(JSON.parse(recoveredPrepare.content[0].text).prepared,true,JSON.stringify(recoveredPrepare));
     assert.deepEqual(stepFixture.prepares.at(-1).workflowRef,priorPrepare.workflow_ref);
     await client.callTool({name:'dock_action_describe',arguments:{node_types:['transform.sorting'],modes:['keys']}});
+    // 11 (owner decision 15.12): another preparation inside the SAME document (Подмодель,
+    // existing_workflow + graph_navigation) keeps the delivered cards; the apply below needs no new describe.
+    const samePackage=await client.callTool({name:'dock_prepare',arguments:priorPrepare});
+    assert.equal(JSON.parse(samePackage.content[0].text).prepared,true,JSON.stringify(samePackage));
     const nextRef={...refreshedRef,navigation_path:[{tid:'crumb',label:'Current browser navigation'}]};
     const packageRef={path:'/user/manual-save.lgp',name:'manual-save',persisted:true};
     stepFixture.output={status:'READY',document_id:'fixture-document',workflow_ref:nextRef,package_ref:packageRef};
     const apply=(id,args={})=>client.callTool({name:'dock_node_apply',arguments:{...undescribed,operation_id:id,...args}});
+    const treeCard=await describe({node_types:['trees.to_table'],modes:['selected_nodes']});
+    assert.notEqual(treeCard.isError,true,treeCard.content[0].text);
+    const beforeTree=browserCalls.length;
+    const rejectedTree=await apply('plain-tree-separator',{target:{kind:'new',type:'trees.to_table'},
+      inputs:[{source:{document_id:undescribed.document_id,workflow_id:undescribed.workflow_ref.workflow_id,node_id:'source-tree'},input:0,output:0}],
+      mode:'selected_nodes',parameters:{selected_paths:['/items/id'],repeat_parents:true,
+        composite_names:false,composite_labels:false,label_separator:'_'}});
+    const treeFailure=rejectedTree.structuredContent;
+    assert.equal(treeFailure.status,'NOT_APPLIED',JSON.stringify(treeFailure));
+    assert.equal(treeFailure.effect_possible,false);
+    assert.match(treeFailure.error.message,/drop label_separator or enable composite labels/);
+    assert.equal(browserCalls.length,beforeTree);
     const accepted=await apply('step-apply');
     assert.equal(accepted.isError,undefined,JSON.stringify(accepted));
+    assert.notEqual(accepted.structuredContent?.error?.code,'NODE_TYPE_NOT_DESCRIBED',JSON.stringify(accepted.structuredContent));
     assert.equal(stepFixture.reads,1);
     assert.deepEqual(stepFixture.admissions[0].workflow_ref,nextRef);
     assert.deepEqual(session.metadata.workspacePreparation.state.package_ref,packageRef);
@@ -306,10 +375,118 @@ test('managed user preparation returns local pins and dynamic knowledge without 
       package_ref:{...packageRef,read_only:true}};
     const readOnlyStep=JSON.parse((await apply('step-read-only')).content[0].text);
     assert.equal(readOnlyStep.status,'NOT_APPLIED');
-    assert.match(readOnlyStep.error.message,/read-only/);
+    assert.equal(readOnlyStep.error.message,packageReadOnlyAdvice);
     assert.equal(stepFixture.admissions.length,1,'native read-only refresh must not start Apply');
     assert.equal(session.metadata.workspacePreparation.state.package_ref.read_only,true);
     session.metadata.workspacePreparation=beforeReadOnlyStep;
+
+    // «Порядок выполнения» runs an export before the source of the new node, so the run needs the person's consent.
+    const sourceRef=node_id=>({document_id:undescribed.document_id,workflow_id:undescribed.workflow_ref.workflow_id,node_id});
+    const scheme=links=>({status:'READY',document_id:'fixture-document',workflow_ref:nextRef,package_ref:packageRef,
+      graph:{complete:true,interaction_ready:true,document_id:'fixture-document',workflow_ref:nextRef,links:[],foreign_links:[],native_links:links,
+        nodes:[['csv','exports.text','Выгрузка'],['source','imports.text','Продажи'],['other','transform.sorting','Соседний']].map(([id,type,label])=>({ref:sourceRef(id),type,label}))}});
+    const behind={finish:'execute',parameters:{keys:[{field:{kind:'input_field',name:'Amount'},direction:'ASC'}]},inputs:[{source:sourceRef('source'),output:0,input:0}]};
+    stepFixture.output=scheme([{source:'csv',target:'source'}]);
+    const expected=[{guid:'csv',label:'Выгрузка',type:'exports.text',package:packageRef.path}];
+    const planned=(args,approved=[])=>bridge.planReadExports('dock_node_apply',{...undescribed,operation_id:'planned',...args},approved,AbortSignal.timeout(8000));
+    assert.deepEqual(await planned(behind),expected);
+    assert.deepEqual(await planned({...behind,target:{kind:'existing',type:'transform.sorting',ref:sourceRef('source')},inputs:[]}),expected);
+    assert.deepEqual(await planned(behind,expected),[],'what the person has agreed to is not asked about again');
+    assert.deepEqual(await planned({...behind,finish:'done'}),[],'Done runs nothing');
+    assert.deepEqual(await planned({...behind,target:{kind:'existing',type:'exports.text',ref:sourceRef('csv')},mode:'delimited',parameters:{},inputs:[]}),[],'the export itself has its own question');
+    const unasked=JSON.parse((await apply('step-unasked',behind)).content[0].text);
+    assert.equal(unasked.status,'NOT_APPLIED');assert.equal(unasked.effect_possible,false);
+    assert.match(unasked.error.message,/^LOGINOM_EXPORT_PLAN_CHANGED/);
+    assert.match(unasked.next_step.instruction,/Nothing was run.*same request with a NEW operation_id/);
+    assert.doesNotMatch(JSON.stringify(unasked),/using its schema/);
+    assert.equal(stepFixture.admissions.length,1);
+    const agreed=await bridge.callWithApprovedExports('dock_node_apply',{...undescribed,operation_id:'step-agreed',...behind},expected,{signal:AbortSignal.timeout(8000)});
+    assert.equal(agreed.isError,undefined,JSON.stringify(agreed));assert.equal(stepFixture.admissions.length,2);
+    stepFixture.output=scheme([{source:'csv',target:'other'}]);
+    assert.deepEqual(await planned({...behind,operation_id:'step-quiet'}),[],'an export before another branch raises no question');
+    const looks=stepFixture.reads;
+    assert.equal((await apply('step-quiet',behind)).isError,undefined);assert.equal(stepFixture.admissions.length,3);
+    assert.equal(stepFixture.reads,looks+1,'a step sent right after an empty plan is not looked at twice');
+    assert.deepEqual(await planned({...behind,inputs:[{source:sourceRef('gone'),output:0,input:0}]}),[],'a source that is gone is told by the step itself');
+    // Consent belongs to the package it was given for; one more write makes the empty plan stale.
+    stepFixture.output=scheme([{source:'csv',target:'source'}]);
+    assert.deepEqual(await planned(behind,[{...expected[0],package:'/user/Другой.lgp'}]),expected);
+    stepFixture.output=scheme([]);
+    assert.deepEqual(await planned({...behind,operation_id:'step-late'}),[]);
+    await apply('step-between',{finish:'done'});
+    stepFixture.output=scheme([{source:'csv',target:'source'}]);
+    assert.match(JSON.parse((await apply('step-late',behind)).content[0].text).error.message,/^LOGINOM_EXPORT_PLAN_CHANGED/);
+    // The scheme names the ends of an order link even when it cannot type it; when no look says what runs, the node itself is asked about.
+    const ordered=scheme(undefined);Object.assign(ordered.graph,{foreign_links:['Выгрузка|Output_Order|Продажи|Input_Order'],foreign_link_ends:[{source:'csv',target:'source'}]});
+    stepFixture.output=ordered;assert.deepEqual(await planned(behind),expected);
+    delete ordered.graph.foreign_link_ends;
+    assert.deepEqual(await planned(behind),[{guid:'source',label:'Продажи',type:'exports.hidden',package:packageRef.path}]);
+    // The agent's own Execute of the export was asked about; its Done was not a run.
+    stepFixture.output=scheme([{source:'csv',target:'source'}]);
+    await client.callTool({name:'dock_action_describe',arguments:{node_types:['exports.text'],modes:['delimited']}});
+    const own={target:{kind:'existing',type:'exports.text',ref:sourceRef('csv')},mode:'delimited',parameters:{},inputs:[]};
+    assert.equal((await apply('own-done',{...own,finish:'done'})).isError,undefined);
+    assert.deepEqual(await planned(behind),expected);
+    const ran=await apply('own-run',{...own,finish:'execute'});assert.notEqual(ran.structuredContent?.status,'NOT_APPLIED',JSON.stringify(ran));
+    assert.deepEqual(await planned(behind),[]);
+    // Wrong arguments leave the plan empty, so the call itself answers in its own words.
+    const wrongRead={operation_id:'wrong-read',source_operation_id:'never-run',execution:'execute'};
+    assert.deepEqual(await bridge.planReadExports('dock_node_read',wrongRead,[],AbortSignal.timeout(8000)),[]);
+    const readRefusal=JSON.parse((await client.callTool({name:'dock_node_read',arguments:wrongRead})).content[0].text);
+    assert.equal(readRefusal.error.parameter_path,'source_operation_id');assert.match(readRefusal.error.message,/completed local table node operation/);
+    const wrongStep={...behind,parameters:{keys:[]}};
+    assert.deepEqual(await planned(wrongStep),[]);
+    assert.match(JSON.parse((await apply('wrong-step',wrongStep)).content[0].text).error.message,/Nonempty ordered sorting keys required/);
+    stepFixture.pending=true;
+    assert.deepEqual(await planned(behind),[],'unfinished work answers for itself');
+    stepFixture.pending=false;
+
+    // A pre-write graph conflict can occur without an open wizard.
+    const stopped={operation_id:'edited-step',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+      error:{code:'NODE_GRAPH_CONFLICT'}};
+    const signal=AbortSignal.timeout(8000);
+    const tracked=(name,dispatch)=>bridge.trackedStep(name,{operation_id:stopped.operation_id},dispatch,signal);
+    const conflict=await tracked('dock_node_apply',async()=>({structuredContent:stopped,content:[]}));
+    assert.equal(conflict._meta.loginomFields.step.outcome,'check_required');
+    const graphConflict=await client.callTool({name:'dock_prepare',arguments:{intent:'new_draft',operation_id:'different-draft'}});
+    assert.equal(graphConflict.isError,true);
+    const graphHelp=JSON.parse(graphConflict.content[0].text);
+    assert.deepEqual(graphHelp.next_step.arguments,{operation_id:stopped.operation_id});
+    assert.equal(graphHelp.next_step.tool,'dock_operation_inspect');
+    assert.doesNotMatch(graphHelp.next_step.instruction,/finish or cancel|wizard/i);
+    assert.equal(graphHelp.code,'OPERATION_STILL_PENDING');
+
+    // Step State separately detects a retained wizard edit.
+    stepFixture.output={status:'NOT_READY',reason:'RETAINED_DRAFT_CHANGED'};
+    await bridge.checkStepState(stopped.operation_id,signal);
+    const beforeBlockedPrepare=browserCalls.length;
+    for(const args of [
+      {intent:'open_package',package_path:'/user/Other.lgp',operation_id:'other-package'},
+      {intent:'open_package',package_path:'/user/Other.lgp',operation_id:priorPrepare.operation_id},
+      {intent:'new_draft',operation_id:'another-draft'},
+      {...priorPrepare,operation_id:'another-preparation',workflow_ref:{...refreshedRef,document_id:'fixture-document'}},
+    ]){
+      const refused=await client.callTool({name:'dock_prepare',arguments:args});
+      assert.equal(refused.isError,true,JSON.stringify(refused));
+      const result=JSON.parse(refused.content[0].text);
+      assert.equal(result.code,'RETAINED_DRAFT_CHANGED');
+      assert.equal(result.status,'NOT_APPLIED');
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.match(result.next_step.instruction,/finish or cancel.*manual edits/i);
+      assert.deepEqual(result.next_step.arguments,{operation_id:stopped.operation_id});
+    }
+    assert.equal(browserCalls.length,beforeBlockedPrepare,'refused preparation leaves the edited wizard untouched');
+    const repeatedPrepare=await client.callTool({name:'dock_prepare',arguments:priorPrepare});
+    assert.equal(repeatedPrepare.isError,undefined,JSON.stringify(repeatedPrepare));
+    assert.equal(JSON.parse(repeatedPrepare.content[0].text).prepared,true);
+    const resume=await tracked('dock_node_resume',()=>assert.fail('the original step still has manual edits'));
+    assert.equal(resume.isError,true);
+    assert.match(resume.content[0].text,/save or discard.*Loginom wizard/);
+    assert.equal(resume._meta.loginomFields.operationId,stopped.operation_id);
+    stepFixture.output={status:'READY',document_id:'fixture-document',workflow_ref:stepFixture.prepareRef,package_ref:packageRef,
+      graph:{complete:true,interaction_ready:true,nodes:[],links:[],foreign_links:[]},modified:true};
+    assert.equal((await bridge.checkStepState(stopped.operation_id,signal)).retryAvailable,true);
     stepFixture=null;
     // LAB-450: prepare -> local profile/scan/sample/admit (no browser calls)
     // -> first sample-delivery observation after native connection loss.
@@ -319,12 +496,16 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(restores,1);assert.equal(deliveryReads,1);
     connectionPage=null;
     reloadedPage=new Page();reloadedPage.app.Version=compatibility.loginom_build;
+    const pageEvents = new EventEmitter();
+    reloadedPage.on = pageEvents.on.bind(pageEvents);
+    reloadedPage.off = pageEvents.off.bind(pageEvents);
     Object.assign(reloadedPage.location,{origin:'https://loginom.invalid',pathname:'/'});
     Object.assign(reloadedPage.context,{innerWidth:1000,innerHeight:800,outerWidth:1000,outerHeight:900,screen:{availWidth:1000,availHeight:900}});
     class PackageTreeNode {constructor(path){this.PackageFileName=path;}}
     let openedPackage=null,openedPath=null,openDialog=null;
     reloadedPage.app.PackageTreeNode=PackageTreeNode;
-    reloadedPage.app.Application={FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{Node:{data:{node:openedPackage}}}})}},FMapTree:{FServerConnection:{UserName:'user'}}}}};
+    reloadedPage.app.Application={FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{Node:{data:{node:openedPackage}}}})}},
+      FMapTree:{FServerConnection:{UserName:'user',Connected:true},PackageNodes:{Count:0}}}}};
     reloadedPage.add('button','MF;TF-1;HomePage;btnCreateUnsavedPackage');
     reloadedPage.url=()=>config.loginomUrl;
     reloadedPage.evaluate=async(fn,args)=>{reloadedPage.context.args=args;return runInContext(`(${fn.toString()})(args)`,reloadedPage.context);};
@@ -347,6 +528,10 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const rebound=JSON.parse(reopened.content[0].text);
     assert.equal(rebound.prepared,true,JSON.stringify(rebound.workspace));assert.equal(rebound.workspace.status,'READY');
     assert.equal(rebound.workspace.package_ref.path,'/user/existing.lgp');
+    assert.deepEqual(reopened._meta?.loginom, {
+      v:1, operationId:'server-after-reload', state:'settled', status:'SUCCEEDED', kind:'read',
+    });
+    assert.equal(pageEvents.listenerCount('requestfailed'), 0);
     assert.notEqual(rebound.workspace.document_id,'fixture-document');
     assert.equal(session.metadata.storageBinding.document_id,rebound.workspace.document_id);
     const afterPrepare=await client.callTool({name:'dock_node_apply',arguments:{...undescribed,
@@ -427,6 +612,8 @@ test('managed user preparation returns local pins and dynamic knowledge without 
       const reply=JSON.parse((await client.callTool(request)).content[0].text);
       assert.equal(reply.error.code,'PACKAGE_READ_ONLY',JSON.stringify(reply));
       assert.equal(reply.effect_possible,false);
+      const advice=request.name==='dock_action_run'?reply.output.user_action:reply.next_step.instruction;
+      assert.equal(advice,packageReadOnlyAdvice);
     }
     assert.equal(browserCalls.length,beforeReadOnly);
     original.package_ref=originalPackage;
@@ -482,6 +669,8 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const local=await bridge.prepareLocalPackage({intent:'open_package',operation_id:expectedOperation},
       {artifactID:artifact.artifact_id,uploadGrantID:artifact.upload.grant_id},{signal:new AbortController().signal});
     assert.notEqual(local.isError,true,JSON.stringify(local));
+    assert.equal(Object.hasOwn(local._meta?.loginom ?? {}, 'packageVariables'),false);
+    assert.equal(Object.hasOwn(local._meta?.loginomFields ?? {}, 'packageVariables'),false);
     const opened=JSON.parse(local.content[0].text);
     assert.equal(packageDeliveries.length,1);assert.equal(packageDeliveries[0].artifact_id,artifact.artifact_id);
     assert.equal(packageDeliveries[0].upload_grant_id,artifact.upload.grant_id);
@@ -493,14 +682,25 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const failed=await bridge.prepareLocalPackage({intent:'open_package',operation_id:expectedOperation},
       {artifactID:artifact.artifact_id,uploadGrantID:artifact.upload.grant_id},{signal:new AbortController().signal});
     assert.equal(failed.isError,true,JSON.stringify(failed));
+    assert.equal(failed._meta?.loginom,undefined);
     const openRefusal=JSON.parse(failed.content[0].text);
     assert.deepEqual(openRefusal.next_step.arguments,{intent:'open_package',operation_id:expectedOperation,package_path:expectedPackage});
     assert.equal(session.metadata.workspaceReady,false);
     assert.equal(session.metadata.workspacePreparation.state.trace[0].blocking_windows.windows[0].message_box.text,'[redacted]');
     const deliveriesBefore=packageDeliveries.length;
+    expectedPackageReadOnly=true;
     const resumed=await client.callTool({name:openRefusal.next_step.tool,arguments:openRefusal.next_step.arguments});
+    expectedPackageReadOnly=false;
     assert.notEqual(resumed.isError,true,JSON.stringify(resumed));
-    assert.equal(JSON.parse(resumed.content[0].text).prepared,true);
+    const readOnlyOpen=JSON.parse(resumed.content[0].text);
+    assert.equal(readOnlyOpen.prepared,true);
+    assert.equal(readOnlyOpen.workspace.package_ref.read_only,true);
+    const advice=readOnlyOpen.next_step.instruction;
+    assert.equal(advice,packageReadOnlyAdvice);
+    assert.ok(advice.includes('copy_for_edit:true'));
+    assert.ok(advice.includes('workspace.package_ref.read_only'));
+    assert.equal(resumed._meta?.loginom?.packageVariables,undefined);
+    assert.equal(Object.hasOwn(resumed._meta?.loginomFields ?? {}, 'packageVariables'),false);
     assert.equal(packageDeliveries.length,deliveriesBefore,'server-path continuation must not upload again');
     const opening=browserCalls.filter(call=>call.arguments.code.includes('async function prepareWorkspace(')).at(-1);
     assert.match(opening.arguments.code,/"recoverOnly":false/);
@@ -554,5 +754,23 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         assert.equal(packageDeliveries.length,deliveriesBefore);
       }finally{await isolated.close();}
     }
+
+    const outageSession = {...session, metadata:{client:'unit-test', clientRevision:'d'.repeat(64), sessionId:'outage-read'}};
+    const outageBridge = await createBridge(config, outageSession, {browserTransport:new ExternalTransport()});
+    const outageClient = new Client({name:'outage-agent', version:'1'});
+    try {
+      const [agent, server] = InMemoryTransport.createLinkedPair();
+      await Promise.all([outageClient.connect(agent), outageBridge.server.connect(server)]);
+      expectedOperation = 'interrupted-saved-read';
+      openFailure = {reason:'LOGINOM_DISCONNECTED', effect_possible:true};
+      const interrupted = await outageClient.callTool({name:'dock_prepare', arguments:{
+        intent:'open_package', operation_id:expectedOperation, package_path:'/user/existing.lgp',
+      }});
+      assert.equal(interrupted.isError, true);
+      assert.deepEqual(interrupted._meta?.loginom, {
+        v:1, operationId:expectedOperation, state:'settled', status:'FAILED', phase:'open_interrupted', kind:'read',
+      });
+      assert.equal(outageBridge.hasReadCleanupPending(), true);
+    } finally { await outageClient.close(); await outageBridge.close(); }
   } finally { await client.close(); await bridge.close(); }
 });

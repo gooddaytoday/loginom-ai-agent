@@ -1,10 +1,11 @@
 # Подмодель
 
+Готовые узлы собирает `loginom_dock_node_group`, выносит обратно `loginom_dock_node_ungroup` ([блоки](../blocks.md)).
 Используй `control.supernode`; запроси `dock_action_describe` с этим node_types
 и нужным mode: `tabular_boundary` или `variable_boundary`. Один уровень.
 Новый узел: `inputs:[]`, `mappings:[]`, `finish:"done"`, без чтения,
 полная `parameters.boundary`. Имена портов — ASCII-идентификаторы, метки отдельно.
-Существующий `parameters:{}` сохраняет границу. Не создавай второй контейнер.
+Существующий `parameters:{}` сохраняет границу. Второй контейнер не создавай.
 Изменение, удаление и перестановка сохранённых портов/определений запрещены.
 
 Вход: `dock_prepare`, `intent:"existing_workflow"`, текущий `workflow_ref`,
@@ -26,15 +27,15 @@ OutputNode имеет табличный input 0. Каждая связь лок
 Связь выхода: запроси `control.supernode_output`, mode `tabular_boundary`;
 apply на ЕГО существующий ref, `inputs:[{source:<Calculator>,output:0,input:0}]`,
 `parameters:{}`, `mappings:[]`, `finish:"done"`, без чтения. Этот тип не создаётся,
-не выполняется и не принимает внешний источник. Снова наблюдай границы и связи.
+не выполняется и не принимает внешний источник.
 
 Выход: `dock_prepare` с текущим workflow_ref и
 `graph_navigation:{direction:"leave"}`. Наблюдай родительский граф: прежние refs
 больше не действуют. Выполни ТУ ЖЕ Подмодель с её mode, `parameters:{}`,
 `inputs:[]`, `mappings:[]`, `finish:"execute"`, `read.ports:[0]`.
-`dock_node_read` перечитывает по локальной квитанции.
-Не поддержаны вложенные/рекурсивные Подмодели, compose/expand, лишние порты,
-деревья, выходные переменные, смешанная граница, Условие/Цикл, service links, обучение.
+`dock_node_read` читает по локальной квитанции.
+Собранный блок: `tabular_boundary`, `parameters:{}`, до 8 портов, таблицы с переменными.
+В новой границе не поддержаны вложенные Подмодели, лишние порты, деревья, выходные переменные, смешанная граница, Условие/Цикл, service links, обучение.
 
 <!-- mode: tabular_boundary -->
 Один обязательный табличный input 0 и табличный output 0:
