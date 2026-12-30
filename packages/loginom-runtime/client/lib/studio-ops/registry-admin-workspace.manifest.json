@@ -16,5 +16,11 @@
     "symbol": "mainMenuOp",
     "tool": "dock_main_menu",
     "action_key": "main_menu"
+  },
+  {
+    "module": "./processes-panel.mjs",
+    "symbol": "processesPanelOp",
+    "tool": "dock_processes_panel",
+    "action_key": "processes.panel"
   }
 ]
