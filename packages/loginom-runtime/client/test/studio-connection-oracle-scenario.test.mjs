@@ -1,0 +1,346 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { createActionRuntime } from '../lib/executor.mjs';
+import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { createStudioFixture } from './support/studio-fixture.mjs';
+
+const id = suffix => '10000000-0000-4000-8000-' + String(suffix).padStart(12, '0');
+
+function scenarioFixture(kind = 'inherited', { missingBase = false } = {}) {
+  const ui = createStudioFixture();
+  const { globals, controller, components, document, workflow, workspaceContext } = ui;
+  const ref = workspaceContext.studioWorkspace.metadata.workflowRef;
+  const prefix = ref.prefix;
+  const model = controller.FController;
+  const handlers = new Map(), clicks = [];
+  const cmp = el => components.get(el.id);
+  const el = (parent, tid, caption = '', click, className = '') => {
+    const node = ui.addElement(parent, 'div', { tid, text: caption, ext: {}, className });
+    if (click) handlers.set(node, click);
+    return node;
+  };
+  const formTid = prefix + ';ModelForm';
+  const form = el(document.body, formTid);
+  model.FView.el.dom = form;
+  const canvas = el(form, formTid + ';cmpDiagram');
+  const toggle = el(form, formTid + ';btnWorkFlow');
+  toggle.rect = { x: 500, y: 40, width: 30, height: 20 };
+  cmp(toggle).pressed = true;
+  const cell = {}, portCells = new Map();
+  const node = { FGuid: id(1), FCell: cell, FIconCls: 'bg-vendor-icon-oracleunidacdbconnection' };
+  const nodeDrawings = new Map();
+  const drawing = el(canvas, formTid + ';Graph;synthetic-inherited');
+  drawing.rect = { x: 110, y: 120, width: 70, height: 40 };
+  nodeDrawings.set(cell, drawing);
+  canvas.scrollLeft = canvas.scrollTop = 0;
+  const connection = { FGuid: id(2), FIconCls: node.FIconCls, FCell: {} };
+  const graphNodes = kind === 'inherited' ? [node] : [node, connection];
+  const port = (owner, name) => {
+    const portCell = {};
+    const shape = el(canvas, formTid + ';Graph;synthetic-' + owner.FGuid + ';' + name);
+    const x = name.startsWith('Output') ? 30 : 240;
+    shape.rect = { x, y: 30, width: 10, height: 10 };
+    portCells.set(portCell, shape);
+    return { FCell: portCell, parent: owner };
+  };
+  const output = port(kind === 'inherited' ? node : connection, 'Output_Connection-0');
+  if (kind === 'inherited') node.FPorts = [{ FCollection: [output] }, { FCollection: [port(node, 'Input_Var-0')] }];
+  let importerInput;
+  if (kind !== 'inherited') {
+    connection.FPorts = [{ FCollection: [output] }];
+    importerInput = port(node, 'Input_Connection-0');
+    node.FPorts = [{ FCollection: [importerInput] }];
+  }
+  const graph = {
+    container: canvas, getSelectionCells: () => [cell], getCellAt: () => cell,
+    view: { getState: drawing => ({ shape: { node: portCells.get(drawing) ?? nodeDrawings.get(drawing) } }) },
+  };
+  const edges = importerInput && kind === 'import' ? [{
+    FGuid: id(3), FSourcePort: output, FTargetPort: importerInput,
+    FCell: { source: output.FCell, target: importerInput.FCell },
+  }] : [];
+  model.FDiagram = { FmxGraph: graph, FNodes: { FCollection: graphNodes }, FLinks: { FCollection: edges } };
+  const setup = el(form, formTid + ';btnSetup', 'Настроить', open);
+  setup.rect = { x: 440, y: 40, width: 30, height: 20 };
+  const values = {
+    DatabasePath: 'SYNTHETIC_TNS', Login: '', LoginPrompt: true, WithoutClient: false, SystemTables: false,
+    QuotedObjectNames: true, ClearPoolOnDeactivate: false, SingleConnectionMode: false,
+    ConnectionTimeout: 20, BusyTimeout: 0,
+  };
+
+  let directBound = false, boundName = '';
+  function open() {
+    if (missingBase) {
+      const dialog = el(document.body, 'msgbox-1', '', undefined, 'x-message-box');
+      const message = el(dialog, 'msgbox-1;cnt;cnt;cmp',
+        'При переходе на «synthetic.Настройка» возникла ошибка. У узла «synthetic» не задан компонент');
+      const box = Object.assign(cmp(dialog), { cfg: { title: 'Loginom 7.4.2' }, msg: { el: { dom: message } } });
+      globals.bg.ext = { errormessage: { ErrorMsg: { FInstance: { FMessageBox: box } } } };
+      el(dialog, 'msgbox-1;tlb;ok', 'OK', () => dialog.remove());
+      return;
+    }
+    const wTid = prefix + ';WizrdMCF';
+    const root = el(document.body, wTid);
+    form.style.display = 'none';
+    const app = globals.bg.app;
+    const owner = { FGuid: node.FGuid, ParentNode: workflow, FModelNode: {} };
+    controller.Node.data.node = Object.assign(new app.WizardTreeNode(), { ParentNode: owner });
+    controller.FController = { FModelNode: owner.FModelNode, FView: { el: { dom: root } } };
+    const close = () => {
+      root.remove();
+      controller.Node.data.node = workflow;
+      controller.FController = model;
+      form.style.display = '';
+    };
+    el(root, wTid + ';btnClose', 'Закрыть', close);
+    if (kind !== 'inherited') {
+      const pTid = wTid + ';DBImportWizard';
+      const panel = el(root, pTid);
+      const input = el(panel, pTid + ';edtConnection');
+      Object.assign(cmp(input), { getValue: () => 'SYNTHETIC_TNS', readOnly: true });
+      el(panel, pTid + ';btnConnect', 'Активировать', () => {
+        const prompt = el(document.body, 'DBLoginPromptForm', '', undefined, 'x-window');
+        cmp(prompt).$className = 'bg.app.view.DBLoginPromptForm';
+        const add = (name, value, readOnly) => {
+          const field = el(prompt, 'DBLoginPromptForm;' + name);
+          const input = ui.addElement(field, 'input');
+          input.type = name === 'edtPassword' ? 'password' : 'text';
+          Object.assign(cmp(field), { getValue: () => value, readOnly, inputEl: { dom: input } });
+        };
+        add('edtDatabaseTag', 'Oracle', true);
+        add('edtDatabasePath', 'SYNTHETIC_TNS', true);
+        add('edtLogin', '', false);
+        add('edtPassword', '', false);
+        el(prompt, 'DBLoginPromptForm;btnCancel', 'Отмена', () => prompt.remove());
+        el(prompt, 'DBLoginPromptForm;btnApply', 'Подключиться', () => assert.fail('Unexpected Oracle login'));
+      });
+      const sql = el(panel, pTid + ';rbSQL');
+      cmp(sql).getValue = () => false;
+      const tree = el(panel, pTid + ';viewTables');
+      cmp(tree).getStore = () => ({ getCount: () => 0 });
+      const preview = el(panel, pTid + ';btnPreview');
+      cmp(preview).disabled = true;
+      const timeout = el(panel, pTid + ';pedTimeout;ValueControl');
+      cmp(timeout).getValue = () => 0;
+      return;
+    }
+    const draft = { ...values };
+    const pTid = wTid + ';OracleUniDACDBConnectionWizard';
+    const panel = el(root, pTid);
+    const field = (parent, tid, value, options = {}) => {
+      const field = el(parent, tid);
+      const input = ui.addElement(field, 'input', { tid: tid + ';InputEl' });
+      input.value = value;
+      input.disabled = options.disabled ?? false;
+      input.type = options.password ? 'password' : 'text';
+      Object.assign(cmp(field), {
+        getValue: options.password ? () => assert.fail('Password read') : () => input.value,
+        inputEl: { dom: input },
+      });
+      handlers.set(input, nextValue => { input.value = nextValue; });
+      return input;
+    };
+    const inputs = {};
+    for (const [name, value] of Object.entries(draft)) {
+      inputs[name] = field(panel, pTid + ';ped' + name + ';ValueControl', value, { disabled: name === 'LoginPrompt' });
+    }
+    const directTid = pTid + ';pedWithoutClient';
+    const pickerTid = directTid + ';VariableControl';
+    let bound = directBound, variable = boundName, expanded;
+    const switcher = el(panel, directTid + ';SwitchButton', '', () => {
+      bound = !bound;
+      cmp(switcher).pressed = bound;
+      if (!bound) variable = '';
+    });
+    cmp(switcher).pressed = bound;
+    const combo = el(panel, pickerTid);
+    cmp(combo).getRawValue = () => variable ? variable + ' ( true )' : '';
+    cmp(combo).getPicker = () => expanded ? cmp(expanded) : null;
+    const optionRows = [{ data: { name: 'SYNTHETIC_MODE', display: 'SYNTHETIC_MODE ( true )' },
+      get(key) { return this.data[key]; } }];
+    Object.assign(cmp(combo), { valueField: 'name', displayField: 'display',
+      getValue: () => variable, getStore: () => ui.makeStore(optionRows) });
+    el(combo, pickerTid + ';trg_picker', '', () => {
+      expanded = el(root, pickerTid + ';boundlist');
+      cmp(expanded).getStore = cmp(combo).getStore;
+      cmp(combo).isExpanded = true;
+      el(expanded, pickerTid + ';item-0', 'SYNTHETIC_MODE ( true )', () => {
+        variable = 'SYNTHETIC_MODE';
+        inputs.WithoutClient.value = true;
+        expanded.remove();
+        expanded = null;
+        cmp(combo).isExpanded = false;
+      }, 'x-boundlist-item');
+    });
+    Object.defineProperty(inputs.ConnectionTimeout, 'disabled', { get: () => !inputs.WithoutClient.value });
+    field(panel, pTid + ';pedPassword;ValueControl', '', { password: true, disabled: true });
+    field(root, wTid + ';cbxConnectionTitleMode', true);
+    field(root, wTid + ';fldLabel', 'Oracle');
+    field(root, wTid + ';fldDescription', '');
+    el(root, wTid + ';btnDone', 'Готово', () => {
+      for (const [name, input] of Object.entries(inputs)) values[name] = input.value;
+      directBound = bound;
+      boundName = variable;
+      close();
+    });
+  }
+
+  let tick = Date.now(), index = 0, pointer, down;
+  globals.Date = { now: () => tick };
+  globals.CSS = { escape: value => value };
+  const page = {
+    async evaluateHandle(code) {
+      const dispatch = runInNewContext(code, globals);
+      return { evaluate: async (fn, arg) => structuredClone(await fn(dispatch, arg)), dispose: async () => {} };
+    },
+    async waitForTimeout(ms) { tick += ms; },
+    locator(value) {
+      const selector = value.replace(/:visible$/, '');
+      const query = selector.startsWith('#') ? '[id=' + JSON.stringify(selector.slice(1)) + ']' : selector;
+      const locate = () => {
+        const node = document.querySelectorAll(query).find(item => item.checkVisibility());
+        assert.ok(node, 'A visible Studio control must match ' + selector);
+        return node;
+      };
+      return { click: async options => {
+        if (options.trial) return;
+        const node = locate();
+        clicks.push(node.getAttribute('data-tid'));
+        await handlers.get(node)();
+      }, fill: async input => handlers.get(locate())(input), press: async () => {} };
+    },
+    mouse: {
+      async move(x, y) { pointer = { x, y }; },
+      async down() { down = pointer; },
+      async up() {
+        if (down.x === 35 && pointer.x === 245 && importerInput) {
+          const FCell = { source: output.FCell, target: importerInput.FCell };
+          const from = portCells.get(output.FCell).getAttribute('data-tid').split(';').at(-2);
+          const to = portCells.get(importerInput.FCell).getAttribute('data-tid').split(';').at(-2);
+          nodeDrawings.set(FCell, el(canvas, formTid + ';Graph;' + from + '|Output_Connection-0|' + to + '|Input_Connection-0'));
+          edges.push({ FGuid: id(3), FSourcePort: output, FTargetPort: importerInput, FCell });
+        }
+        down = null;
+      },
+      async click(_x, _y, options) {
+        if (options?.button === 'right') {
+          const menu = el(document.body, 'mn', '', undefined, 'x-menu');
+          model.FNodeContextMenu = cmp(menu);
+          el(menu, 'mn;mniResetConfiguration', 'Восстановить исходную конфигурацию узла', () => {
+            values.DatabasePath = 'SYNTHETIC_TNS';
+            menu.remove();
+          });
+          return;
+        }
+        clicks.push(setup.getAttribute('data-tid'));
+        await handlers.get(setup)();
+      },
+    },
+  };
+  const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
+    now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page) });
+  return { values, clicks, edges, async run(action, args = {}) {
+    const op = findStudioOp('dock_connection_oracle_scenario');
+    assert.ok(op, 'Oracle scenario operation must be registered');
+    const result = await runtime.runStudioOp(op, {
+      document_id: 'doc-1', workflow_id: 'wf-1', node_id: node.FGuid, action, operation_id: 'oracle-scenario-' + ++index,
+      ...args,
+    });
+    assert.equal(result.cleanup_complete, true, JSON.stringify(result));
+    assert.equal(controller.Node.data.node, workflow);
+    assert.ok(!clicks.some(tid => /;(btnSave|btnSaveAs)$/.test(tid)));
+    return result;
+  } };
+}
+
+test('reads an inherited Oracle node by GUID and discards the wizard without revealing its address', async () => {
+  const fixture = scenarioFixture();
+  const result = await fixture.run('read_inherited', { expect_address: 'SYNTHETIC_TNS' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.address_matched, true);
+  assert.equal(result.output.settings.without_client, false);
+  assert.equal(result.output.settings.password_editable, false);
+  assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_TNS/);
+  assert.ok(fixture.clicks.some(tid => tid.endsWith(';btnClose')));
+  assert.ok(!fixture.clicks.some(tid => tid.endsWith(';btnDone')));
+});
+
+test('applies a local inherited address override and verifies it by reopening the same node', async () => {
+  const fixture = scenarioFixture();
+  const result = await fixture.run('update_inherited', { address: '127.0.0.1:1:SYNTHETIC_SID' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.address_matched, true);
+  assert.equal(result.effect_possible, true);
+  assert.equal(fixture.values.DatabasePath, '127.0.0.1:1:SYNTHETIC_SID');
+  assert.equal(fixture.clicks.filter(tid => tid.endsWith(';btnSetup')).length, 2);
+  assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_SID/);
+});
+
+test('inspects an Oracle import consumer only after checking its connection-port edge', async () => {
+  const fixture = scenarioFixture('import');
+  const result = await fixture.run('inspect_consumer', { consumer_kind: 'import', source_node_id: id(2) });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.consumer, {
+    connected: true, connection_read_only: true, mode: 'table', timeout: 0,
+    tree_count: 0, can_activate: true, can_preview: false,
+  });
+  assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_TNS/);
+});
+
+test('links the native Oracle output to a consumer and checks the new graph edge', async () => {
+  const fixture = scenarioFixture('unlinked');
+  const result = await fixture.run('link_consumer', { source_node_id: id(2) });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.link_id, id(3));
+  assert.equal(result.output.source_node_id, id(2));
+  assert.equal(result.effect_possible, true);
+  assert.equal(fixture.edges.length, 1);
+  assert.equal(fixture.edges[0].FSourcePort.parent.FGuid, id(2));
+  assert.equal(fixture.edges[0].FTargetPort.parent.FGuid, id(1));
+});
+
+test('binds Direct to a variable and verifies the effective mode after reopening, then restores a literal', async () => {
+  const fixture = scenarioFixture();
+  const bound = await fixture.run('bind_direct', { variable_name: 'SYNTHETIC_MODE', expect_direct: true });
+  assert.equal(bound.status, 'SUCCEEDED', JSON.stringify(bound));
+  assert.equal(bound.output.direct.bound, true);
+  assert.equal(bound.output.direct.effective, true);
+  assert.equal(fixture.values.WithoutClient, true);
+  const literal = await fixture.run('bind_direct', { expect_direct: true });
+  assert.equal(literal.status, 'SUCCEEDED', JSON.stringify(literal));
+  assert.equal(literal.output.direct.bound, false);
+  assert.equal(literal.output.direct.effective, true);
+});
+
+test('resets inherited configuration and verifies the expected base address after opening', async () => {
+  const fixture = scenarioFixture();
+  await fixture.run('update_inherited', { address: 'SYNTHETIC_OVERRIDE' });
+  const result = await fixture.run('reset_inherited', { expect_address: 'SYNTHETIC_TNS' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.address_matched, true);
+  assert.equal(fixture.values.DatabasePath, 'SYNTHETIC_TNS');
+  assert.equal(result.effect_possible, true);
+});
+
+test('cancels the synthetic import activation and verifies that the field tree is still empty', async () => {
+  const fixture = scenarioFixture('import');
+  const result = await fixture.run('inspect_consumer', {
+    consumer_kind: 'import', source_node_id: id(2), import_view: 'activate_cancel',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.consumer.prompt_cancelled, true);
+  assert.equal(result.output.consumer.tree_count, 0);
+  assert.equal(result.output.consumer.can_activate, true);
+  assert.ok(fixture.clicks.includes('DBLoginPromptForm;btnCancel'));
+  assert.ok(!fixture.clicks.includes('DBLoginPromptForm;btnApply'));
+});
+
+test('returns to the canvas after the native error for a missing inherited base', async () => {
+  const fixture = scenarioFixture('inherited', { missingBase: true });
+  const result = await fixture.run('read_inherited');
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ORACLE_SCENARIO_BASE_MISSING');
+  assert.ok(fixture.clicks.includes('msgbox-1;tlb;ok'));
+  assert.doesNotMatch(JSON.stringify(result), /synthetic.Настройка/);
+});

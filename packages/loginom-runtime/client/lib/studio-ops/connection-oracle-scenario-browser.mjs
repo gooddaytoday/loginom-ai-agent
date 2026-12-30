@@ -1,0 +1,376 @@
+export async function runOracleScenario(page, task, runtime, poll, _evaluate, bind, receipt,
+  canvasSurface, canvasNodeBody, bindEditors, consumerSurface, variableSurface, bindTest, guid, spec) {
+  const request = task.parameters;
+  const { action, document_id, workflow_id } = request;
+  let handle, dragStart, clean = true, failure, output = {}, restoring = false, pending = false, changed = false;
+  const send = (name, value) => handle.evaluate((dispatch, args) => dispatch(...args), [name, value]);
+  const wait = step => poll(page, Math.min(Date.now() + 4500, task.deadline - (restoring ? 0 : 8000)), step);
+  const until = (name, value) => wait(() => send(name, value));
+  const click = async (name, value, effect = false, arm) => {
+    const selector = await until(name, value);
+    const locator = page.locator(selector);
+    const options = { timeout: Math.max(1, Math.min(3000, task.deadline - Date.now())) };
+    await locator.click({ ...options, trial: true });
+    if (await send(name, value) !== selector) throw Error('ORACLE_SCENARIO_CONTROL_CHANGED');
+    if (arm && !await send('oracleTestArm', arm)) throw Error('ORACLE_SCENARIO_CONTROL_CHANGED');
+    if (effect) pending = true;
+    await locator.click(options);
+  };
+  const open = async () => {
+    const point = await until('setup');
+    await page.mouse.click(point.x, point.y);
+    const next = await wait(async () => await send('missingBaseOK') ? 'base_missing'
+      : await send('wizard') ? 'wizard' : null);
+    if (next === 'base_missing') {
+      await click('missingBaseOK');
+      await until('graph');
+      throw Error('ORACLE_SCENARIO_BASE_MISSING');
+    }
+  };
+  const close = async () => {
+    await click('wizardButton', 'btnClose');
+    const next = await wait(async () => await send('graph') ? 'closed' : await send('closeYes') ? 'confirm' : null);
+    if (next === 'confirm') await click('closeYes');
+    await until('graph');
+  };
+  const inherited = async () => {
+    let snapshot = await until('oracleSnapshot');
+    if (action === 'update_inherited') {
+      if (!snapshot.editable.connection_string) throw Error('ORACLE_SCENARIO_ADDRESS_DISABLED');
+      const selector = await until('oracleInput', 'connection_string');
+      const editor = page.locator(selector);
+      await editor.fill(request.address);
+      await editor.press('Tab');
+      await wait(async () => (await send('oracleField', 'connection_string'))?.value === request.address);
+      await click('wizardButton', 'btnDone', true);
+      await until('graph');
+      await open();
+      snapshot = await until('oracleSnapshot');
+      if (snapshot.values.connection_string !== request.address) throw Error('ORACLE_SCENARIO_UNCONFIRMED');
+    }
+    const { values, ...state } = snapshot;
+    const settings = { ...state };
+    for (const [name, value] of Object.entries(values)) {
+      if (spec.privateFields.includes(name)) settings[name + '_present'] = Boolean(value);
+      else settings[name] = value;
+    }
+    const result = { settings };
+    const expectedAddress = request.address ?? request.expect_address;
+    if (expectedAddress !== undefined) result.address_matched = values.connection_string === expectedAddress;
+    if (action === 'reset_inherited' && !result.address_matched) throw Error('ORACLE_SCENARIO_UNCONFIRMED');
+    return result;
+  };
+  const inspectConsumer = async () => {
+    if (request.import_view === 'sql') {
+      const state = await until('consumerState');
+      if (state.mode !== 'sql') await click('consumerRadio', 'sql');
+      await wait(async () => (await send('consumerState'))?.mode === 'sql');
+    } else if (await send('consumerNext') || request.import_view === 'filter') await click('consumerNext');
+    if (request.import_view !== 'activate_cancel') return { consumer: await until('consumerState') };
+    const before = await until('consumerState');
+    if (before.tree_count !== 0 || !before.can_activate) throw Error('ORACLE_SCENARIO_IMPORT_NOT_READY');
+    const address = await until('consumerTestAddress');
+    await click('consumerActivate', undefined, true, { address });
+    await click('oracleTestCancel');
+    const state = await wait(async () => {
+      if (await send('oracleTestOK')) await click('oracleTestOK');
+      return send('consumerState');
+    });
+    if (state.tree_count !== 0 || !state.can_activate) throw Error('ORACLE_SCENARIO_UNCONFIRMED');
+    return { consumer: { ...state, prompt_cancelled: true } };
+  };
+
+  const openVariablePicker = async () => {
+    if (!(await until('variableState')).picker_open) await click('variablePicker');
+    await wait(async () => (await send('variableState'))?.picker_open);
+  };
+  const dismissVariablePicker = async () => {
+    if (!(await send('variableState'))?.picker_open) return;
+    const selector = await until('variableInput');
+    await page.locator(selector).press('Escape', { timeout: Math.max(1, task.deadline - Date.now()) });
+    await wait(async () => (await send('variableState'))?.picker_open === false);
+  };
+  const inspectVariables = async () => {
+    const { available, bound } = await until('variableState');
+    const variable = { field: request.variable_field, available, bound };
+    if (available) {
+      if (!bound) await click('variableToggle');
+      await openVariablePicker();
+      variable.choice_count = (await until('variableChoices')).count;
+      await dismissVariablePicker();
+    }
+    return { variable };
+  };
+  const bindDirect = async () => {
+    const requested = Boolean(request.variable_name);
+    const matches = state => state?.bound === requested && state.effective === request.expect_direct
+      && (!requested || state.matched === true);
+    const original = await until('variableDirect', request.variable_name);
+    if (matches(original)) return { direct: original };
+    if (original.bound !== requested) {
+      await click('variableToggle');
+      await wait(async () => (await send('variableState'))?.bound === requested);
+    }
+    if (requested) {
+      await openVariablePicker();
+      await click('variableOption', request.variable_name);
+      await dismissVariablePicker();
+    }
+    await wait(async () => matches(await send('variableDirect', request.variable_name)));
+    await click('wizardButton', 'btnDone', true);
+    await until('graph');
+    await open();
+    const direct = await until('variableDirect', request.variable_name);
+    if (!matches(direct)) throw Error('ORACLE_SCENARIO_UNCONFIRMED');
+    return { direct };
+  };
+
+  const linkConsumer = async before => {
+    const source = guid(request.source_node_id), target = guid(request.node_id);
+    const inputEdges = before.edges.filter(edge => edge[3] === target && edge[4] === 'Input_Connection-0');
+    if (inputEdges.length > 1) throw Error('ORACLE_SCENARIO_INPUT_AMBIGUOUS');
+    const [existing] = inputEdges;
+    const matches = edge => edge[1] === source && edge[2] === 'Output_Connection-0'
+      && edge[3] === target && edge[4] === 'Input_Connection-0';
+    if (existing && matches(existing)) {
+      if (!await send('linkVisible', existing[0])) throw Error('ORACLE_SCENARIO_EDGE_UNCONFIRMED');
+      return { source_node_id: source, link_id: existing[0] };
+    }
+    if (existing && !request.replace_existing) throw Error('ORACLE_SCENARIO_INPUT_OCCUPIED');
+    const downstream = new Set([target]);
+    for (const id of downstream) {
+      for (const edge of before.edges) if (edge[1] === id) downstream.add(edge[3]);
+    }
+    if (downstream.has(source)) throw Error('ORACLE_SCENARIO_LINK_CYCLE');
+    const points = await until('linkPoints', before);
+    await page.mouse.move(points.from.x, points.from.y);
+    dragStart = points.from;
+    await page.mouse.down();
+    await page.mouse.move(points.to.x, points.to.y, { steps: 12 });
+    if (!await send('dropReady', before)) throw Error('ORACLE_SCENARIO_DROP_UNCONFIRMED');
+    pending = true;
+    await page.mouse.up();
+    dragStart = null;
+    const unchanged = before.edges.filter(edge => edge !== existing);
+    const linkId = await wait(async () => {
+      const after = await send('graph');
+      if (!after || JSON.stringify(after.nodes) !== JSON.stringify(before.nodes)) return null;
+      const updated = after.edges.filter(matches);
+      if (updated.length !== 1 || after.edges.length !== unchanged.length + 1
+        || !unchanged.every(edge => after.edges.some(next => JSON.stringify(next) === JSON.stringify(edge)))) return null;
+      return await send('linkVisible', updated[0][0]) && updated[0][0];
+    });
+    changed = true;
+    pending = false;
+    return { source_node_id: source, link_id: linkId };
+  };
+
+  try {
+    handle = await page.evaluateHandle(`(${bind})(${JSON.stringify(task)},${runtime},${canvasSurface},${canvasNodeBody},${bindEditors},${consumerSurface},${variableSurface},${bindTest},${guid},${JSON.stringify(spec)})`);
+    const before = await until('graph');
+    if (action === 'link_consumer') output = await linkConsumer(before);
+    else {
+      if (action === 'reset_inherited') {
+        const point = await until('resetPoint');
+        await page.mouse.click(point.x, point.y, { button: 'right' });
+        await click('resetMenuItem', undefined, true);
+        await until('graph');
+      }
+      await open();
+      if (action === 'inspect_consumer') output = await inspectConsumer();
+      else if (action === 'inspect_variables') output = await inspectVariables();
+      else if (action === 'bind_direct') output = await bindDirect();
+      else output = await inherited();
+      await close();
+      if (JSON.stringify(await until('graph')) !== JSON.stringify(before)) throw Error('ORACLE_SCENARIO_UNCONFIRMED');
+      changed = pending;
+      pending = false;
+    }
+  } catch (error) {
+    failure = /^ORACLE_SCENARIO_[A-Z_]+$/.test(error.message) ? error.message : 'ORACLE_SCENARIO_UNAVAILABLE';
+  } finally {
+    restoring = true;
+    if (handle) {
+      try {
+        if (dragStart) {
+          await page.mouse.move(dragStart.x, dragStart.y);
+          await page.mouse.up();
+        }
+        if (await send('oracleTestCancel')) await click('oracleTestCancel');
+        if (await send('oracleTestOK')) await click('oracleTestOK');
+        if (await send('resetMenuOpen')) await page.keyboard.press('Escape');
+        await dismissVariablePicker();
+        if (await send('missingBaseOK')) await click('missingBaseOK');
+        if (await send('closeYes')) await click('closeYes');
+        else if (await send('wizard')) await close();
+        await until('graph');
+      } catch { clean = false; }
+      await handle.dispose().catch(() => {});
+    }
+  }
+  const ambiguous = pending || !clean || failure === 'ORACLE_SCENARIO_UNCONFIRMED';
+  return receipt(task, {
+    actionKey: 'connection.oracle.scenario',
+    status: ambiguous ? 'AMBIGUOUS' : failure ? 'NOT_APPLIED' : 'SUCCEEDED',
+    output: failure || ambiguous ? {} : { ...output, document_id, workflow_id, action, node_id: guid(request.node_id) },
+    effectPossible: changed || ambiguous, cleanupComplete: clean, code: ambiguous ? 'ORACLE_SCENARIO_UNCONFIRMED' : failure,
+  });
+}
+
+export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody, bindEditors, consumerSurface, variableSurface, bindTest, guid, spec) {
+  const ui = runtime(task);
+  const initial = ui.requireSession();
+  const { app, workflow, model, prefix } = initial;
+  const diagram = model.FDiagram, graph = diagram?.FmxGraph;
+  const wizardTid = prefix + ';WizrdMCF';
+  const nodeId = guid(task.parameters.node_id);
+  const inspect = task.parameters.action === 'inspect_consumer';
+  const icon = 'bg-vendor-icon-oracleunidacdbconnection';
+  const sourceId = guid(task.parameters.source_node_id);
+  const node = () => ui.one(diagram.FNodes.FCollection.filter(node => guid(node.FGuid) === nodeId));
+  const exact = (tid, root = document) => ui.inside(root, tid);
+  const locator = (el, cmp = ui.native(el)) => {
+    if (!ui.visible(el) || el.disabled || el.readOnly || cmp?.readOnly || cmp?.disabled
+      || el.closest('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]')) return null;
+    const tid = el.getAttribute('data-tid');
+    return el.id ? '[id=' + JSON.stringify(el.id) + ']:visible'
+      : tid && exact(tid) === el ? '[data-tid=' + JSON.stringify(tid) + ']:visible' : null;
+  };
+  const shape = cell => graph?.view.getState(cell)?.shape?.node;
+  const portName = port => shape(port?.FCell)?.getAttribute('data-tid')?.split(';').at(-1);
+  const portsOf = item => (item?.FPorts ?? []).flatMap(group => group.FCollection ?? []);
+  const nativeEdges = () => diagram.FLinks.FCollection;
+  const stamp = () => ({
+    nodes: diagram.FNodes.FCollection.map(item => guid(item.FGuid)).sort(),
+    edges: nativeEdges().map(link => [guid(link.FGuid), guid(link.FSourcePort?.parent?.FGuid),
+      portName(link.FSourcePort), guid(link.FTargetPort?.parent?.FGuid), portName(link.FTargetPort)]).sort(),
+  });
+  const matchesStamp = before => JSON.stringify(stamp()) === JSON.stringify(before);
+  const findSource = () => ui.one(diagram.FNodes.FCollection.filter(item => guid(item.FGuid) === sourceId));
+  const graphPort = (item, name) => ui.one(portsOf(item).filter(port => portName(port) === name));
+  const onCanvas = element => ui.visible(element) && graph.container.contains(element);
+  const linkPoints = before => {
+    if (!matchesStamp(before) || before.edges.length >= 400 && !task.parameters.replace_existing) return null;
+    const source = findSource(), target = node();
+    if (source?.FIconCls !== icon || source.FRunning || source.FLocked || !target || target.FLocked || target.FRunning) return null;
+    const output = graphPort(source, 'Output_Connection-0'), input = graphPort(target, 'Input_Connection-0');
+    const outputEl = shape(output?.FCell), inputEl = shape(input?.FCell);
+    if (!onCanvas(outputEl) || !onCanvas(inputEl)) return null;
+    const from = ui.hitPoint(outputEl), to = ui.hitPoint(inputEl);
+    return from && to && { from, to };
+  };
+  const renderedLink = id => {
+    const edge = ui.one(nativeEdges().filter(edge => guid(edge.FGuid) === id));
+    const { FSourcePort: from, FTargetPort: to, FCell: cell } = edge ?? {};
+    if (!cell || !from || !to || cell.source !== from.FCell || cell.target !== to.FCell) return false;
+    const source = findSource(), target = node();
+    if (source?.FIconCls !== icon || from !== graphPort(source, 'Output_Connection-0')
+      || to !== graphPort(target, 'Input_Connection-0')) return false;
+    const drawing = shape(cell);
+    const fromTid = shape(from.FCell)?.getAttribute('data-tid'), toTid = shape(to.FCell)?.getAttribute('data-tid');
+    const prefix = fromTid?.slice(0, fromTid.indexOf(';Graph;') + 7);
+    if (!prefix?.endsWith(';Graph;') || !toTid?.startsWith(prefix) || !onCanvas(drawing)) return false;
+    const endpoint = tid => tid.slice(prefix.length).replace(/;(Output|Input)_Connection-0$/, '');
+    return drawing.getAttribute('data-tid') === prefix
+      + [endpoint(fromTid), 'Output_Connection-0', endpoint(toTid), 'Input_Connection-0'].join('|');
+  };
+  const errorBox = () => globalThis.bg.ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
+  let armed, closing, resetNode, priorSetupError;
+  const modalOwner = () => [initial.card.el?.dom, model.FView?.el?.dom, initial.card.Controller.FController?.FView?.el?.dom];
+  const test = bindTest(ui, command => command === 'ownedWizard' ? dispatch('wizard') : null, locator, wizardTid, modalOwner);
+  function dispatch(command, value) {
+    if (command.startsWith('oracleTest')) return test(command, value);
+    const current = ui.requireSession({ allowNested: true });
+    if (command === 'missingBaseOK') {
+      if (!armed || inspect || node() !== armed || current.active !== workflow && current.active.FGuid !== nodeId) return null;
+      const modal = exact('msgbox-1');
+      const box = errorBox();
+      if (!modal || !box || ui.native(modal) !== box || box.cfg === priorSetupError
+        || box.cfg?.title !== 'Loginom ' + task.build) return null;
+      const overlays = ui.classifyOverlays({ prep: current.prep, expectedModal: modal });
+      if (overlays.foreignDialogs.length || overlays.menus.length || overlays.blockingMasks.some(mask =>
+        mask !== model.FView?.el?.dom || !mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))) return null;
+      const message = ui.text(box.msg?.el?.dom ?? modal);
+      const ok = exact('msgbox-1;tlb;ok', modal);
+      return message.includes('При переходе на') && message.includes('не задан компонент')
+        && ui.text(ok) === 'OK' && locator(ok);
+    }
+    if (current.active === workflow) {
+      if (command === 'dropReady') {
+        return current.model === model && !ui.classifyOverlays({ prep: current.prep }).hasBlockingOverlay
+          && Boolean(linkPoints(value));
+      }
+      const menuCommand = command === 'resetMenuItem' || command === 'resetMenuOpen';
+      const currentCanvas = canvasSurface(ui, task, { allowMenus: menuCommand });
+      if (currentCanvas?.view !== 'graph' || currentCanvas.graph !== graph) return null;
+      if (menuCommand) {
+        const menu = current.model.FNodeContextMenu?.el?.dom;
+        const { menus } = currentCanvas.overlays;
+        if (!resetNode || node() !== resetNode || menus.length !== 1 || menus[0] !== menu
+          || graph.getSelectionCells().length !== 1 || graph.getSelectionCells()[0] !== resetNode.FCell) return null;
+        if (command === 'resetMenuOpen') return true;
+        const menuTid = menu.getAttribute('data-tid');
+        if (!/^mn(?:-\d+)?$/.test(menuTid)) return null;
+        const item = exact(menuTid + ';mniResetConfiguration', menu);
+        return ui.text(item) === 'Восстановить исходную конфигурацию узла' && locator(item);
+      }
+      if (command === 'graph') return stamp();
+      if (command === 'linkPoints') return linkPoints(value);
+      if (command === 'linkVisible') return renderedLink(value);
+      if (command !== 'setup' && command !== 'resetPoint') return null;
+      const item = node(), selected = graph.getSelectionCells();
+      const names = portsOf(item).map(portName);
+      if (!item || item.FLocked || item.FRunning || selected.length !== 1 || selected[0] !== item.FCell) return null;
+      if (inspect) {
+        if (!names.includes('Input_Connection-0')) return null;
+        const edges = stamp().edges.filter(edge => edge[3] === nodeId && edge[4] === 'Input_Connection-0');
+        const source = findSource();
+        if (sourceId ? edges.length !== 1 || edges[0][1] !== sourceId || edges[0][2] !== 'Output_Connection-0'
+          || source?.FIconCls !== icon : edges.length) return null;
+      } else if (item.FIconCls !== icon || !names.includes('Output_Connection-0') || !names.includes('Input_Var-0')) return null;
+      if (command === 'resetPoint') {
+        const body = canvasNodeBody(ui, currentCanvas, item, shape(item.FCell));
+        const point = body?.points.find(body.hits);
+        if (point) resetNode = item;
+        return point;
+      }
+      const point = currentCanvas.point('btnSetup');
+      if (point) {
+        armed = item;
+        closing = null;
+        priorSetupError = errorBox()?.cfg;
+      }
+      return point;
+    }
+    if (current.active?.FGuid === nodeId && current.active.ParentNode === workflow) return null;
+    const owner = current.active?.ParentNode;
+    ui.need(armed && node() === armed && current.active instanceof app.WizardTreeNode && owner?.ParentNode === workflow
+      && guid(owner.FGuid) === nodeId && owner.FModelNode && owner.FModelNode === current.model?.FModelNode,
+    'Unowned Oracle scenario wizard');
+    const root = exact(wizardTid);
+    if (!root || root !== current.model.FView?.el?.dom) return null;
+    if (command === 'wizard') return true;
+    if (command === 'closeYes') {
+      return closing === root && locator(ui.findCloseConfirmDialog({ prep: current.prep, ownedWizard: root })?.yesButton);
+    }
+    if (command.startsWith('variable')) {
+      const panel = exact(wizardTid + ';OracleUniDACDBConnectionWizard', root);
+      return panel && variableSurface(ui, root, panel, locator, spec, task.parameters, command, value);
+    }
+    if (ui.classifyOverlays({ prep: current.prep, ownedWizard: root, expectedModal: root }).hasBlockingOverlay) return null;
+    if (command === 'wizardButton' && value === 'btnClose') {
+      const close = locator(exact(wizardTid + ';btnClose', root));
+      if (close) closing = root;
+      return close;
+    }
+    if (inspect) return consumerSurface(ui, root, wizardTid, locator, task.parameters)(command, value);
+    const panel = exact(wizardTid + ';OracleUniDACDBConnectionWizard', root);
+    if (!ui.native(panel)) return null;
+    if (command === 'wizardButton' && value === 'btnDone') {
+      const done = exact(wizardTid + ';btnDone', root);
+      return ui.text(done) === 'Готово' && locator(done);
+    }
+    return bindEditors(ui, root, panel, locator, spec)(command, value);
+  }
+  return dispatch;
+}
