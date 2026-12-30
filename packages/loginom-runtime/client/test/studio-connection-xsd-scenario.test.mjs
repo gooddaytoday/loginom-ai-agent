@@ -159,7 +159,7 @@ test('link_xsd connects only the named input on each of the four XML consumers',
     if (index) target.port('Input_Connection-0','Connection',0,6);
     const inputName = 'Input_Connection-'+index;
     const to = target.port(inputName,'XSDConnection',0,6,index);
-    target.port('Input_Data-0','Data',0,1);
+    target.port(icon==='datatoxml'?'Input_Data-1':'Input_Data-0','Data',0,1);
     const result = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:label});
     assert.partialDeepStrictEqual(result,{status:'SUCCEEDED',output:{
       linked:true,package_saved:false,link:{source_node_id:'schema',target_node_id:label,target_port:inputName},

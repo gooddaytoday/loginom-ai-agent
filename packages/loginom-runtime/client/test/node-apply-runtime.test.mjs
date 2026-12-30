@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createActionRuntime,parseCapabilityResult} from '../lib/executor.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {dispatchNodeApi} from '../lib/node-api.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {createUserVariablesNodeSupport} from '../lib/crosstable-variables.mjs';
 import vm from 'node:vm';
@@ -233,6 +234,22 @@ test('add_only creates any admitted palette type through the graph without a con
  assert.deepEqual(f.calls,['create']);
  await f.runtime.startNodeApply(args);
  assert.deepEqual(f.calls,['create']);
+});
+
+test('DataToXml can be added as a bare node for a separate XSD link',async()=>{
+ const f=fixture({pinnedActions:actions,wrapDrivers:()=>{throw Error('Bare creation must not configure the wizard');}});
+ const args={...request(),target:{...request().target,type:'integration.data_to_xml'},mode:'add_only'};
+
+ await dispatchNodeApi(f.runtime,'dock_node_apply',args);
+ const {outcome}=await dispatchNodeApi(f.runtime,'dock_node_wait',{operation_id:args.operation_id});
+
+ assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+ assert.deepEqual(outcome.output.node,{document_id:'doc',workflow_id:'wf',node_id:'new'});
+ assert.equal(outcome.output.configuration.status,'not_requested');
+ assert.equal(outcome.output.package_saved,false);
+ assert.deepEqual(f.calls,['create']);
+ assert.deepEqual(f.graph.links,[]);
+ assert.deepEqual(f.graph.foreign_links,[]);
 });
 
 function addOnlyWindowFixture(browserRecovery){

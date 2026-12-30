@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {nodeApiTools} from '../lib/node-api.mjs';
+import {describeNodeTypes} from '../lib/node-contracts.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {pinActionCatalog,BUNDLED_CATALOG_RELEASES} from '../lib/action-catalog.mjs';
@@ -30,6 +31,19 @@ test('user-v1 model receives dock_node_apply within 20000 bytes',t=>{
  t.diagnostic(JSON.stringify({full_input_schema_bytes:bytes(full.inputSchema),
   model_tool_bytes:size,headroom_bytes:20000-size}));
  assert.ok(size<=20000,`${name}: ${size} bytes; headroom ${20000-size} bytes`);
+});
+
+test('DataToXml card documents bare creation and the native XSD link within 12000 bytes',async t=>{
+ const source=await createBundledSkillFixture(t);
+ const loader=createSkillLoader({resources:source.resources});
+ const [card]=await loader.describeNodes(describeNodeTypes(['integration.data_to_xml']));
+
+ t.diagnostic(JSON.stringify({data_to_xml_card_bytes:bytes(card)}));
+ assert.ok(bytes(card)<=12000);
+ assert.match(card.guidance,/`add_only`/);
+ assert.match(card.guidance,/`link_xsd`/);
+ assert.match(card.guidance,/`Input_Connection-0`/);
+ assert.equal(card.candidate_node_apply_available,false);
 });
 
 test('every registered user-v1 node card fits its type budget',async t=>{
