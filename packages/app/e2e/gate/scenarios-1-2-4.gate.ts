@@ -19,9 +19,8 @@ test("Сценарий 1. Первый запуск", async ({ page, baseURL }, 
       await expect(page.locator('[data-action="composer-model"]:visible')).toContainText("Тестовая модель")
       await gateScreenshot(page, info, "1-new-conversation")
     })
-    await test.step("Стартовый экран показывает примеры задач", async () => {
-      const examples = page.getByRole("region", { name: "Примеры задач" })
-      await expect(examples.getByRole("button", { name: /Задокументировать пакет/ })).toBeVisible()
+    await test.step("Стартовый экран предлагает готовый пример", async () => {
+      await expect(page.getByRole("button", { name: "Показать на примере", exact: true })).toBeVisible()
     })
     await test.step("Подключить Loginom в настройках и увидеть адрес и статус", async () => {
       await page.goto(new URL("/settings?tab=loginom", url).href)
@@ -104,7 +103,6 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
 
     const label = page.getByText("Учёл ваши инструкции", { exact: true })
     const summary = page.getByRole("button", { name: /^Работал .+ · учёл ваши инструкции$/ })
-    const expanded = page.getByRole("button", { name: /^Работал/ })
     const skill = page.getByRole("button", { name: "Использовано 1 Навык", exact: true })
     const loginomStep = page.getByText("Выполнил шаг в Loginom", { exact: true })
     const answer = page.getByText(gateScenarios.instructions.answer, { exact: true })
@@ -160,41 +158,32 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
     await test.step("Модель получила сохранённые правила в новом разговоре", async () => {
       expect(gateMessageContents(readingRequest(), "system").join("\n")).toContain(rules)
     })
-    await test.step("Метка входит в сводку работы и в список шагов при раскрытии", async () => {
-      await expect(summary).toHaveAttribute("aria-expanded", "false")
-      await expect(label).toBeHidden()
-      await expect(skill).toBeHidden()
-      await expect(loginomStep).toBeHidden()
-      await expect(answer).toBeVisible()
-      await page.reload()
-      await expect(summary).toBeVisible()
-      await expect(skill).toBeHidden()
-      await expect(loginomStep).toBeHidden()
-      await expect(answer).toBeVisible()
-      await summary.scrollIntoViewIfNeeded()
+    await test.step("Метка остаётся на виду, а шаги открываются из строки «Готово за…»", async () => {
+      const done = page.getByRole("button", { name: /^Готово за/ })
+
+      for (const reloaded of [false, true]) {
+        if (reloaded) await page.reload()
+        await expect(done).toHaveAttribute("aria-expanded", "false")
+        await expect(label).toBeVisible()
+        await expect(skill).toBeHidden()
+        await expect(loginomStep).toBeHidden()
+        await expect(answer).toBeVisible()
+      }
+
+      await done.scrollIntoViewIfNeeded()
       await gateScreenshot(page, info, "4-sales-compact")
 
-      await summary.click()
-      await expect(expanded).toHaveAttribute("aria-expanded", "true")
-      const steps = page.getByRole("list").filter({ has: label })
-      await expect(steps.getByRole("listitem").first()).toHaveText("Учёл ваши инструкции")
-      await expect(steps.getByRole("button", { name: "Использовано 1 Навык", exact: true })).toBeVisible()
-      await expect(steps.getByText("Выполнил шаг в Loginom", { exact: true })).toBeVisible()
+      await done.click()
+      await expect(done).toHaveAttribute("aria-expanded", "true")
+      await expect(skill).toBeVisible()
+      await expect(loginomStep).toBeVisible()
       await expect(answer).toBeVisible()
-      await steps.getByRole("listitem").first().scrollIntoViewIfNeeded()
       await gateScreenshot(page, info, "4-sales-expanded")
 
-      await expanded.click()
-      await expect(label).toBeHidden()
+      await done.click()
+      await expect(label).toBeVisible()
       await expect(skill).toBeHidden()
       await expect(loginomStep).toBeHidden()
-      await expect(answer).toBeVisible()
-
-      await page.getByRole("button", { name: "Подробно", exact: true }).filter({ visible: true }).click()
-      await expect(summary).toHaveCount(0)
-      await expect(steps.getByRole("listitem").first()).toHaveText("Учёл ваши инструкции")
-      await expect(steps.getByRole("button", { name: "Использовано 1 Навык", exact: true })).toBeVisible()
-      await expect(steps.getByText("Выполнил шаг в Loginom", { exact: true })).toBeVisible()
       await expect(answer).toBeVisible()
     })
   })

@@ -488,12 +488,12 @@ await Effect.runPromise(
         )
         if (turn.stopAfterReadRetry) {
           outageModelRequests++
-          if (results.length) {
-            assert.equal(results.length, 1, "The second failure must end the turn before another model request")
-            const previous = results[0]?.result
-            assert.equal(previous?.type, "error")
-            assert(toolFailure(previous.value).error.message.includes("LOGINOM_UNAVAILABLE"))
+          assert(results.length < 3, "The third failure must end the turn before another model request")
+          for (const { result } of results) {
+            assert.equal(result.type, "error")
+            assert(toolFailure(result.value).error.message.includes("LOGINOM_UNAVAILABLE"))
           }
+          assert.equal(JSON.stringify(request.system).includes("Чтение отказало дважды"), results.length === 2)
         }
         const uploadedPath = /Attached file: `([^`]+)`/.exec(prompt ?? "")?.[1]
         if (turn.admitUpload) {
@@ -510,10 +510,6 @@ await Effect.runPromise(
               && message.content.some((part) => part.type === "text" && part.text.includes(gateSkill.answer))),
             "The draft request must receive the earlier answer from the same conversation",
           )
-          assert.deepEqual(request.tools.map((tool) => tool.name), ["own_skill_draft"])
-          const retry = history.some((message) => message.role === "user"
-            && message.content.some((part) => part.type === "text" && part.text.includes(turn.prompt)))
-          if (!retry) return TestLLM.text("Черновик пока не получился.", crypto.randomUUID())
           if (!step)
             assert(answer.some((message) => message.role === "tool"
               && message.content.some((part) => part.name === "own_skill_draft" && part.result.type === "text")))
@@ -525,7 +521,7 @@ await Effect.runPromise(
           )
           return TestLLM.toolCall(crypto.randomUUID(), step.tool, step.input)
         }
-        assert(!turn.stopAfterReadRetry, "The second failed read must end the turn without another model response")
+        assert(!turn.stopAfterReadRetry, "The third failed read must end the turn without another model response")
         assert(!turn.repeatStop, "Stopping the repeat must end the turn without another model response")
         assert.equal(results.length, turn.calls.length)
         for (const [index, call] of turn.calls.entries()) {

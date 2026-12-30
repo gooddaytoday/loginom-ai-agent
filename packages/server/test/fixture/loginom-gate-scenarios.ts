@@ -31,6 +31,7 @@ export const gatePrompts = {
   retryGraph: "Retry only the failed Loginom step (loginom_dock_node_apply, call ",
   save: "Сохрани учебный пакет продаж в Loginom, открой его заново, запусти узел «Результат» и прочитай строки выхода.",
   skillContext: "Как разделить записи по условию в Loginom?",
+  skillDraft: "Сделай из этого навык.",
 }
 
 export const gateSkill = {
@@ -250,7 +251,7 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
   "7b": [
     { prompt: gatePrompts.skillContext, calls: [], reply: gateSkill.answer },
     {
-      prompt: "Prepare a reusable Loginom skill",
+      prompt: gatePrompts.skillDraft,
       calls: [],
       skillDraft: gateSkill.draft,
       reply: "Черновик готов. Проверьте его в редакторе.",
@@ -327,7 +328,7 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
       prompt: gatePrompts.outage,
       automation: true,
       stopAfterReadRetry: true,
-      calls: [outage, outage],
+      calls: [outage, outage, outage],
       reply: "",
     },
     {

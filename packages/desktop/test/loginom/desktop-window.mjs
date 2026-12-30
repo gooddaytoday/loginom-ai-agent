@@ -20,7 +20,8 @@ const version = "2.3.0-test"
 const startupFailure = "Test service could not initialize storage"
 
 const timeout = 60_000
-const homeTitle = /^(Create a session to get started|Создайте (сессию|разговор), чтобы начать)$/
+// Without an open conversation the product starts a new one.
+const startScreen = '[data-component="new-session"]'
 const settingsLabel = /^(Settings|Настройки)$/
 const desktopSidebar = "#vertical-tabs-sidebar"
 
@@ -210,12 +211,7 @@ test("first launch offers Restart after the provider catalog keeps timing out", 
   await page.clock.install()
   await start()
 
-  const project = page.locator('[data-component="home-project-row"]').filter({
-    hasText: /Default Project|Проект по умолчанию/,
-  })
-
-  await expectWindow(project).toBeVisible()
-  await expect.poll(() => statuses.length).toBeGreaterThan(1)
+  await expect.poll(() => statuses.length, { timeout }).toBeGreaterThan(1)
   expect(statuses.every((status) => status === 503)).toBe(true)
   await page.clock.fastForward(30_000)
 
@@ -351,17 +347,15 @@ test("settings-ux: open Loginom from the sidebar, check and save settings", asyn
   ).toBeVisible()
   await page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
   await page.setViewportSize({ width: 640, height: 800 })
-  const tabsLabel = /^(Tabs|Вкладки)$/
-  await page.getByRole("button", { name: tabsLabel }).click()
-  await openSettings(page.getByRole("dialog", { name: tabsLabel }))
-  await page.getByTestId("settings-screen").getByRole("button", { name: /^(General|Общие)$/ }).click()
-  await page.getByRole("menuitemradio", { name: "Loginom", exact: true }).click()
+  // The smallest window hides the sidebar until the person asks for it.
+  await page.getByRole("button", { name: /^(Conversation navigation|Навигация по разговорам)$/ }).click()
+  await openSettings(page.locator(desktopSidebar))
   await expectWindow(user).toHaveValue("analyst")
 })
 
 test("recovery-ui: Desktop logs an unexpected transport loss and reconnects in the same window", async (t) => {
   const { page, profile, servicePids } = await launch(t)
-  const ready = page.getByText(homeTitle)
+  const ready = page.locator(startScreen)
   await expectWindow(ready).toBeVisible()
   expect(await transportErrors(profile)).toEqual([])
   const pid = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
@@ -387,7 +381,7 @@ test("recovery-ui: Desktop logs an unexpected transport loss and reconnects in t
   const sidebar = page.locator(desktopSidebar)
   await sidebar.getByRole("button", { name: settingsLabel }).click({ timeout })
   await expectWindow(page.getByTestId("settings-screen")).toBeVisible()
-  await sidebar.getByRole("button", { name: /^(Home|Главная)$/ }).click()
+  await page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
   await expectWindow(ready).toBeVisible()
 })
 
@@ -410,7 +404,7 @@ for (const copy of [
     anchor: "если-нужно-вернуться-на-04x",
     buttons: ["Выгрузить диагностику", "Открыть папку данных", "Закрыть"],
     exported: "Диагностика сохранена",
-    recent: "Недавние разговоры",
+    recent: "Продолжить",
   },
   {
     locale: "en",
@@ -420,7 +414,7 @@ for (const copy of [
     anchor: "how-to-return-to-version-04x",
     buttons: ["Export diagnostics", "Open data folder", "Close"],
     exported: "Diagnostics saved to",
-    recent: "Recent sessions",
+    recent: "Continue",
   },
 ]) {
   test(`legacy migration recovery opens the ${copy.locale} guide and allows a deliberate retry`, (t) =>
@@ -568,7 +562,8 @@ async function checkLegacyMigrationRecovery(t, copy) {
   await rename(attempt, join(failed, "archived-migration-attempt.json"))
   const { page: recovered } = await launch(t, { existingProfile: profile })
   const recent = recovered.getByRole("region", { name: copy.recent })
-  for (const { title } of conversations) {
+  // The start screen names the last three conversations; an ID sorts the later one first.
+  for (const { title } of conversations.slice(0, 3)) {
     await expectWindow(recent.getByText(title, { exact: true })).toBeVisible()
   }
 
@@ -642,7 +637,7 @@ async function checkQuit(t, exercise) {
   const { app, page, home, profile, servicePids } = await launch(t)
   const desktop = app.process()
   try {
-    await expectWindow(page.getByText(homeTitle)).toBeVisible()
+    await expectWindow(page.locator(startScreen)).toBeVisible()
     const service = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
     expect(Number.isSafeInteger(service) && service > 1 && alive(service)).toBe(true)
     const window = await app.browserWindow(page)
@@ -679,7 +674,7 @@ test("LIFE-01: closing Desktop without packages stops its service without transp
     const stream = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/event" && response.ok())
     await page.reload()
     await stream
-    await expectWindow(page.getByText(homeTitle)).toBeVisible()
+    await expectWindow(page.locator(startScreen)).toBeVisible()
     errorsBeforeClose = await transportErrors(profile)
     await close()
   })
@@ -762,7 +757,7 @@ test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice whe
       cancel,
     ])
     await choose(dirty, cancel)
-    await expectWindow(page.getByText(homeTitle)).toBeVisible()
+    await expectWindow(page.locator(startScreen)).toBeVisible()
     expect(alive(service)).toBe(true)
 
     await app.evaluate(() => { globalThis.failPackageInventory = true })

@@ -10,9 +10,7 @@ const source = "/user/Продажи.lgp"
 
 const copyQuestion = "Сделать копию «Продажи.lgp» рядом с оригиналом?"
 
-const copyFolder = "/user"
-
-const copyName = "Продажи — правка агента.lgp"
+const copyName = "Продажи — правка агента"
 
 const success = "Внёс правки в рабочую копию."
 
@@ -86,7 +84,7 @@ async function finishTurn(page: Page, promptID: string, allowSave: boolean) {
 
   const turn = await turnWithReply(page, promptID, success)
   const card = turn.getByRole("region", { name: "Изменения пакета" })
-  await expect(card).toContainText(`${copyFolder}/${copyName}`)
+  await expect(card.getByText(copyName, { exact: true })).toBeVisible()
   await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
   await expect(card).toContainText("Выручка по городам")
   await expect(copyDock(page)).toHaveCount(0)
