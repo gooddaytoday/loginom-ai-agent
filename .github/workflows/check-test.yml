@@ -114,6 +114,13 @@ jobs:
         working-directory: packages/dashboard/template
         run: '"$LOGINOM_AI_AGENT_TEST_NODE" "$(dirname "$LOGINOM_AI_AGENT_TEST_NODE")/../lib/node_modules/npm/bin/npm-cli.js" ci --ignore-scripts --no-audit --fund=false'
 
+      # The search tests of core and server may not reach the network, and the runner image has no ripgrep.
+      - name: Put the pinned ripgrep on PATH
+        run: |
+          bun -e 'import { ripgrepPinForTarget, stageRipgrep } from "./packages/loginom-host/script/ripgrep-resource.ts"
+          await stageRipgrep({ resources: `${process.env.RUNNER_TEMP}/loginom-ripgrep`, pin: ripgrepPinForTarget("linux-x64") })'
+          echo "$RUNNER_TEMP/loginom-ripgrep/ripgrep" >> "$GITHUB_PATH"
+
       - name: Test Effect simplification rules
         if: runner.os == 'Linux'
         run: bun run test:effect-simplification-rules

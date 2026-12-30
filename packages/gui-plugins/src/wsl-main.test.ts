@@ -265,7 +265,12 @@ test.skipIf(process.platform !== "linux")(
 
     while (state().servers[0]?.runtime.kind !== "stopped" && Date.now() < stopped) await Bun.sleep(20)
     expect(state().servers[0]?.runtime.kind).toBe("stopped")
-    await expect(fetch(runtime.url)).rejects.toThrow()
+
+    // The state turns when the stop begins; the process answers until it has exited.
+    const answers = () => fetch(runtime.url).then(() => true, () => false)
+
+    while ((await answers()) && Date.now() < stopped) await Bun.sleep(20)
+    expect(await answers()).toBe(false)
   },
   20_000,
 )
