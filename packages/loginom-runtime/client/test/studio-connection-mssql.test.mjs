@@ -35,7 +35,7 @@ test('reads the bound MS SQL wizard and returns to the prepared scenario without
 
 function wizardFixture({
   odbcWarning = false, testMessage, prompt = false, empty = false, encrypted = false,
-  title = 'Example MS SQL', connectionPath = 'db.example.test:1433:demo', rowAfterDone = {},
+  title = 'Example MS SQL', connectionPath = 'db.example.test:1433:demo', rowAfterDone = {}, closeDialog,
 } = {}) {
   const f = createStudioFixture(), { document, globals, pkg, workflow, controller } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -159,18 +159,24 @@ function wizardFixture({
     goto(wizardNode, { FView: { el: { dom: wizard } }, FModelNode: parent.FConnectionNode });
     const close = () => { wizard.remove(); goto(connections, view); };
     button(wizard, 'btnClose', () => {
-      if (!dirty()) return close();
-      const confirmation = f.showCloseConfirm(wizard);
-      confirmation.dialog.setAttribute('data-tid', 'msgbox');
+      if (!dirty() && !(empty && closeDialog)) return close();
+      const confirmation = f.showCloseConfirm(wizard, { message: closeDialog?.message });
+      const message = confirmation.dialog.children[0];
+      const prefix = closeDialog?.prefix ?? 'msgbox';
+      if (closeDialog) {
+        message.setAttribute('data-tid', prefix + ';cnt;cnt;cmp');
+        confirmation.yesButton.setAttribute('data-tid', prefix + ';tlb;yes');
+      } else confirmation.dialog.setAttribute('data-tid', prefix);
       globals.Ext.Msg = f.components.get(confirmation.dialog.id);
-      globals.Ext.Msg.cfg = {};
+      globals.Ext.Msg.cfg = { title: 'Подтвердить' };
+      globals.Ext.Msg.msg = { el: { dom: message } };
       const dismiss = () => {
         confirmation.mask.remove();
         confirmation.dialog.remove();
         wizard.classList.remove('bg-mask-message');
       };
       actions.set(confirmation.yesButton, () => { dismiss(); close(); });
-      button(confirmation.dialog, 'tlb;no', dismiss, 'Нет');
+      actions.set(el(confirmation.dialog, prefix + ';tlb;no', {}, 'Нет', 'button'), dismiss);
     }, 'Закрыть');
     const done = button(wizard, 'btnDone', () => {
       if (draft.DatabasePath === '') return;
@@ -426,11 +432,30 @@ test('creates exactly one blank MS SQL card through the provider leaf and inspec
   assert.equal(result.output.settings.connection_string, '');
   assert.equal(result.output.status, 'untested');
   assert.equal(ui.clicks.filter(tid => tid.endsWith('Базы_данных>MS_SQL;TreeText')).length, 1);
+  assert.ok(!ui.clicks.some(tid => /^msgbox.*;tlb;/.test(tid)));
   assert.ok(!ui.clicks.some(tid => tid.endsWith(';btnDone')));
 });
 
+test('discards the new wizard through a confirmation without a dialog data-tid and keeps the blank card', async t => {
+  for (const prefix of ['msgbox', 'msgbox-1']) {
+    await t.test(prefix, async () => {
+      const ui = wizardFixture({ empty: true, closeDialog: { prefix } });
+      const outcome = await ui.run('create', { create_via: 'double_click' });
+      assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+      assert.equal(outcome.cleanup_complete, true);
+      assert.equal(outcome.output.created, true);
+      assert.equal(outcome.output.connection_id, id);
+      assert.equal(outcome.output.settings.connection_string, '');
+      assert.equal(outcome.output.package_saved, false);
+      assert.equal(ui.clicks.filter(tid => tid.endsWith('Базы_данных>MS_SQL;TreeText')).length, 1);
+      assert.deepEqual(ui.clicks.filter(tid => tid.startsWith(prefix + ';tlb;')), [prefix + ';tlb;yes']);
+      assert.ok(!ui.clicks.some(tid => /;btn(?:Done|Save|SaveAs)$/.test(tid)));
+    });
+  }
+});
+
 test('keeps the staged changes after No, then discards and rereads the original values', async () => {
-  const ui = wizardFixture();
+  const ui = wizardFixture({ closeDialog: { prefix: 'msgbox-1' } });
   const outcome = await ui.run('cancel', {
     keep_then_discard: true, settings: { connection_timeout: 2073600, connection_string: '   ' },
   });
@@ -439,7 +464,19 @@ test('keeps the staged changes after No, then discards and rereads the original 
   assert.equal(outcome.output.draft.connection_string, '   ');
   assert.equal(outcome.output.settings.connection_timeout, 20);
   assert.equal(ui.saved.DatabasePath, 'db.example.test:1433:demo');
-  assert.equal(ui.clicks.filter(tid => tid === 'msgbox;tlb;no').length, 1);
+  assert.deepEqual(ui.clicks.filter(tid => tid.startsWith('msgbox-1;tlb;')), ['msgbox-1;tlb;no', 'msgbox-1;tlb;yes']);
+});
+
+test('does not answer an unrelated question after requesting wizard close', async () => {
+  const ui = wizardFixture({
+    empty: true, closeDialog: { prefix: 'msgbox-1', message: 'Вы действительно хотите удалить подключение?' },
+  });
+  const outcome = await ui.run('create', { create_via: 'double_click' });
+  assert.equal(outcome.status, 'AMBIGUOUS');
+  assert.equal(outcome.error.code, 'MSSQL_UNCONFIRMED');
+  assert.equal(outcome.cleanup_complete, false);
+  assert.equal(ui.clicks.filter(tid => tid.endsWith('Базы_данных>MS_SQL;TreeText')).length, 1);
+  assert.ok(!ui.clicks.some(tid => tid.startsWith('msgbox-1;tlb;')));
 });
 
 test('cancels the owned login prompt by default and submits only an explicitly empty password', async () => {

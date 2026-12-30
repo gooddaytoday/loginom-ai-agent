@@ -21,9 +21,9 @@ export function bindMsSqlWizard(ui, task, spec, W, F, exact, control, safeText, 
         value.Title === expected.title && value.GeneratedTitle === (expected.label_mode === 'auto'));
     }
     if (command === 'modalControl' || command === 'testResult') {
-      const dialog = ui.one(ui.classifyOverlays().dialogs, 'MS SQL dialog');
+      const dialog = ui.one(ui.classifyOverlays({ prep }).dialogs, 'MS SQL dialog');
       if (!dialog || !submission) return null;
-      const overlays = ui.classifyOverlays({ ownedWizard: root || backdrop, expectedModal: dialog });
+      const overlays = ui.classifyOverlays({ prep, ownedWizard: root || backdrop, expectedModal: dialog });
       if (overlays.hasBlockingOverlay) return null;
       const box = ui.native(dialog), tid = dialog.getAttribute('data-tid');
       const normal = box && box === globalThis.Ext?.Msg && box.cfg !== submission.normal;
@@ -33,8 +33,21 @@ export function bindMsSqlWizard(ui, task, spec, W, F, exact, control, safeText, 
         const el = /^msgbox(?:-\d+)?$/.test(tid) && exact(tid + ';tlb;' + suffix, dialog);
         return !label || ui.text(el) === label ? control(el) : null;
       };
-      if (root && normal && submission.type === 'close' && ui.findCloseConfirmDialog({ prep, ownedWizard: root })?.dialog === dialog)
-        return value === 'closeYes' ? button('yes', 'Да') : value === 'closeNo' ? button('no', 'Нет') : null;
+      if (root && normal && submission.type === 'close' && command === 'modalControl' &&
+        (value === 'closeYes' || value === 'closeNo')) {
+        if ((box.cfg?.title ?? box.title) !== 'Подтвердить') return null;
+        const yes = ui.one(ui.all('[data-tid]', dialog).filter(el =>
+          /^msgbox(?:-\d+)?;tlb;yes$/.test(el.getAttribute('data-tid'))), 'MS SQL close confirmation');
+        if (!yes || ui.text(yes) !== 'Да') return null;
+        const prefix = yes.getAttribute('data-tid').split(';')[0];
+        const question = exact(prefix + ';cnt;cnt;cmp', dialog) ?? exact(prefix + ';cnt;cnt', dialog);
+        if (ui.text(question) !== 'Вы действительно хотите закрыть мастер настройки?') return null;
+        const yesControl = control(yes);
+        if (!yesControl) return null;
+        if (value === 'closeYes') return yesControl;
+        const no = exact(prefix + ';tlb;no', dialog);
+        return ui.text(no) === 'Нет' ? control(no) : null;
+      }
       if (!root && normal && submission.type === 'config' && message.startsWith('Настройка узла приведет к его деактивации.')) {
         if (value === 'deactivateNo') return button('cancel', 'Нет');
         if (value === 'deactivateYes' && task.parameters.allow_deactivate) return button('yes', 'Да');
