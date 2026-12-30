@@ -155,7 +155,7 @@ test.each([
   expect(value?.kind === "summary" && value.label).toBe(label)
 })
 
-function describeCompleted(content: { name: string; metadata?: Record<string, JsonValue> }[]) {
+function describeCompleted(content: { name: string; metadata?: Record<string, JsonValue>; error?: string }[]) {
   let presentation: TurnPresentation | undefined
   setup(
     {
@@ -178,17 +178,19 @@ function describeCompleted(content: { name: string; metadata?: Record<string, Js
         agent: "build",
         model: { id: "fixture", providerID: "test" },
         time: { created: 1, completed: 2 },
-        content: content.map(({ name, metadata }) => ({
+        content: content.map(({ name, metadata, error }) => ({
           type: "tool" as const,
           id: name,
           name,
           time: { created: 1 },
-          state: {
-            status: "completed" as const,
-            input: {},
-            content: [{ type: "text" as const, text: "" }] as [{ type: "text"; text: string }],
-            metadata,
-          },
+          state: error
+            ? { status: "error" as const, input: {}, error: { type: "tool.error" as const, message: error }, metadata }
+            : {
+                status: "completed" as const,
+                input: {},
+                content: [{ type: "text" as const, text: "" }] as [{ type: "text"; text: string }],
+                metadata,
+              },
         })),
       },
     ],
@@ -214,6 +216,17 @@ test("the card that asks to connect Loginom stays in sight after the turn", () =
 
   expect(value.summarizedParts.map((part) => part.partID)).toEqual(["loginom_find"])
   expect(value.visibleToolIDs).toContain("loginom_connection_required")
+})
+
+test("the card with the way to Permissions stays in sight when the settings forbid saving packages", () => {
+  const refused = (permissionRefusal: string) =>
+    describeCompleted([
+      { name: "loginom_dock_prepare", error: "DENIED", metadata: { permissionDenied: true, permissionRefusal } },
+    ]).visibleToolIDs
+
+  expect(refused("denied")).toEqual(["loginom_dock_prepare"])
+  // The person's own «Decline» has no card to act on.
+  expect(refused("declined")).toEqual([])
 })
 
 test("after the answer only open problems, exports and notices stay outside the finished line", () => {

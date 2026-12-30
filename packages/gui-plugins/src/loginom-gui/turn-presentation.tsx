@@ -55,6 +55,9 @@ function staysOutside(call: SessionMessageAssistantTool, later: readonly { part:
   // The connection card holds the button the person needs next.
   if (metadata?.loginomHostError !== undefined || metadata?.connectionRequired === true) return true
 
+  // So does the card about saving forbidden in the settings: its button opens Permissions.
+  if (call.name === "loginom_dock_prepare" && metadata?.permissionRefusal === "denied") return true
+
   const facts = Option.getOrUndefined(decodeFacts(metadata?.loginom))
   const failed =
     call.state.status === "error" ||
