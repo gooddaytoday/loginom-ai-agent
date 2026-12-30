@@ -30,6 +30,18 @@ export function bindClickHouseConsumer(task, runtime) {
   const target = byId(p.target_node_id), kind = kindOf(target);
   let drag, setupArmed = false, closeArmed = false;
 
+  async function referenceAddress(node) {
+    const data = await node.GetData?.() ?? node.data;
+    const type = globalThis.bg?.IBGReferenceNodeComponent;
+    const component = await data?.Component;
+    const binding = component && type && await globalThis.safeCast?.(component, type);
+    const engine = await binding?.Engine;
+    const source = engine && 'ReferencedNode' in engine
+      ? await engine.ReferencedNode
+      : await (data?.SourceNode ?? node.data?.SourceNode ?? node.SourceNode);
+    return await source?.ConnectionPath;
+  }
+
   function reference(id) {
     const node = byId(id), port = endpoint(id, output);
     const drawing = shape(port?.FCell);
@@ -95,11 +107,14 @@ export function bindClickHouseConsumer(task, runtime) {
       address_verified: !orphaned && p.expected_address !== undefined };
   };
 
-  return (command, value) => {
+  const sameCanvas = current => current.active === workflow && current.model === model &&
+    model.FDiagram === diagram && diagram.FmxGraph === graph && exact(form + ';cmpDiagram') === canvas;
+  const canvasClear = overlay => !overlay.hasBlockingOverlay && !model.FCreateDraggedNodeStarted && !exact(wizardTid);
+
+  return async (command, value) => {
     const current = session();
     if (current.active === workflow) {
-      if (current.model !== model || model.FDiagram !== diagram || diagram.FmxGraph !== graph ||
-          exact(form + ';cmpDiagram') !== canvas) return null;
+      if (!sameCanvas(current)) return null;
       const overlay = ui.classifyOverlays();
       if (command === 'ownMenu' || command === 'control' && value === 'setup') {
         const menu = model.FNodeContextMenu?.el?.dom;
@@ -109,7 +124,15 @@ export function bindClickHouseConsumer(task, runtime) {
             cells[0] !== target?.FCell) return null;
         return command === 'ownMenu' ? true : selector(ui.one(ui.all('[data-tid]', menu).filter(el => tid(el).endsWith(';mniSetupNode'))));
       }
-      if (overlay.hasBlockingOverlay || model.FCreateDraggedNodeStarted || exact(wizardTid)) return null;
+      if (!canvasClear(overlay)) return null;
+      if (command === 'linkPoints' || command === 'dropReady') {
+        const node = byId(p.reference_node_id);
+        if (!replacing || !node || reference(p.reference_node_id) !== 'configured') return null;
+        const address = await referenceAddress(node);
+        if (!sameCanvas(session()) || !canvasClear(ui.classifyOverlays()) ||
+            byId(p.reference_node_id) !== node || typeof address !== 'string' || !address) return null;
+        if (address !== p.expected_address) throw Error('CLICKHOUSE_CONSUMER_LINK_MISMATCH');
+      }
       if (command === 'dropReady') {
         const handler = graph.connectionHandler;
         if (!drag || !graph.isMouseDown || !handler?.first || handler.previous?.cell !== drag.from) return null;

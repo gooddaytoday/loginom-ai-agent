@@ -9,16 +9,18 @@ const prefix = 'MF;TF-1';
 const graphTid = prefix + ';Graph;';
 const wizardTid = prefix + ';WizrdMCF';
 const address = 'replacement.example.test:9440:demo';
+const otherAddress = 'unexpected.example.test:9440:demo';
 const provider = 'bg-vendor-icon-clickhousedbconnection';
 
-function fixture({ configured = false, freeInput = false, importStatus, changeNeighbor = false, reportedAddress = address } = {}) {
+function fixture({ configured = false, freeInput, importStatus, changeNeighbor = false,
+  cardAddress = address, reportedAddress = cardAddress, useReferenceEngine = false } = {}) {
   const f = createStudioFixture();
   const { addElement, document, controller, workflow, globals, page } = f;
   const model = controller.FController;
   const root = addElement(document.body, 'div', { tid: prefix + ';ModelForm' });
   const canvas = addElement(root, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
   const nodes = [], links = [], drawings = new Map(), clicks = new Map(), journal = [];
-  let tick = Date.now(), chosen, from, to, opens = 0;
+  let tick = Date.now(), chosen, from, to, opens = 0, dragStarts = 0;
   Object.assign(globals, { innerWidth: 1280, innerHeight: 800, Date: { now: () => tick } });
   page.waitForTimeout = async ms => { tick += Math.max(100, ms); };
   const graph = {
@@ -48,6 +50,16 @@ function fixture({ configured = false, freeInput = false, importStatus, changeNe
   const port = (node, i = 0) => node.FPorts[0].FCollection[i];
   const old = node('old-ref', '↶A', provider, ['Output_Connection-0']);
   const replacement = node('new-ref', '↶B', provider, ['Output_Connection-0']);
+  const source = cardAddress === null ? null : { ConnectionPath: Promise.resolve(cardAddress) };
+  if (useReferenceEngine) {
+    const component = { Engine: { ReferencedNode: Promise.resolve(source) } };
+    const type = Symbol('IBGReferenceNodeComponent');
+    globals.bg.IBGReferenceNodeComponent = type;
+    globals.safeCast = (value, target) => value === component && target === type ? component : null;
+    replacement.GetData = async () => ({ Component: component });
+  } else {
+    replacement.GetData = async () => ({ SourceNode: Promise.resolve(source) });
+  }
   const importing = node('import', 'Import', 'bg-vendor-icon-dbimport', ['Input_Connection-0', 'Output_Data-0']);
   const exporting = node('export', 'Export', 'bg-vendor-icon-dbexport', ['Input_Connection-0', 'Input_Data-1']);
   addElement(drawings.get(port(old).FCell), 'image', { attrs: { href: 'output_model_error.svg' } });
@@ -65,8 +77,8 @@ function fixture({ configured = false, freeInput = false, importStatus, changeNe
     for (const p of [source, target]) p.FCell.edges.push(FCell);
     return edge;
   }
-  if (!freeInput) link('old-import', port(configured ? replacement : old), port(importing));
-  link('old-export', port(old), port(exporting));
+  if (freeInput !== 'import') link('old-import', port(configured ? replacement : old), port(importing));
+  if (freeInput !== 'export') link('old-export', port(old), port(exporting));
   link('data', port(importing, 1), port(exporting, 1));
   let sql = '', savedSql = '', savedMode = 'table', silent = false;
   const menu = addElement(document.body, 'div', { className: 'x-menu', ext: {} });
@@ -233,14 +245,14 @@ function fixture({ configured = false, freeInput = false, importStatus, changeNe
         graph.connectionHandler = { first: {}, previous: { cell: from }, marker: { validState: { cell: to } } };
       }
     },
-    async down() { graph.isMouseDown = true; },
+    async down() { graph.isMouseDown = true; dragStarts++; },
     async up() {
       graph.isMouseDown = false;
       graph.connectionHandler = null;
       if (from === to || !to) return;
       const target = nodes.flatMap(node => node.FPorts[0].FCollection).find(port => port.FCell === to);
       const incoming = links.find(edge => edge.FTargetPort === target);
-      assert.equal(Boolean(incoming), !freeInput);
+      assert.equal(Boolean(incoming), freeInput !== target.parent.FGuid);
       if (incoming) {
         const [removed] = links.splice(links.indexOf(incoming), 1);
         drawings.get(removed.FCell).remove();
@@ -269,11 +281,12 @@ function fixture({ configured = false, freeInput = false, importStatus, changeNe
     op.validateReceipt(prepared, result);
     return result;
   }
-  return { run, links, journal, opened: () => opens, persisted: () => ({ sql: savedSql, mode: savedMode, silent }) };
+  return { run, links, journal, opened: () => opens, dragStarts: () => dragStarts,
+    persisted: () => ({ sql: savedSql, mode: savedMode, silent }) };
 }
 
 test('replaces each occupied ClickHouse input separately and verifies the loaded address without activation', async () => {
-  const f = fixture();
+  const f = fixture({ useReferenceEngine: true });
   for (const [target, neighbor] of [['export', 'import'], ['import', 'export']]) {
     const intact = f.links.filter(edge => edge.FTargetPort.parent.FGuid === neighbor || edge.FGuid === 'data');
     const result = await f.run('replace_consumer_link', {
@@ -359,8 +372,31 @@ test('refuses a stale old source before opening or modifying the consumer', asyn
   assert.equal(f.opened(), 0);
 });
 
-test('withholds success if a drop changes another edge or the loaded consumer shows a different address', async () => {
-  for (const options of [{ changeNeighbor: true }, { reportedAddress: 'unexpected.example.test:9440:demo' }]) {
+test('refuses an occupied or free ClickHouse input before dragging if the replacement address is different or unavailable', async () => {
+  for (const target of ['import', 'export']) {
+    for (const free of [false, true]) {
+      for (const cardAddress of [otherAddress, null]) {
+        const f = fixture({ cardAddress, freeInput: free ? target : undefined });
+        const edges = [...f.links];
+        const result = await f.run('replace_consumer_link', {
+          target_node_id: target, reference_node_id: 'new-ref', expected_address: address,
+          ...(!free && { old_reference_node_id: 'old-ref' }),
+        });
+        assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+        assert.equal(result.effect_possible, false);
+        assert.equal(result.cleanup_complete, true);
+        assert.equal(f.dragStarts(), 0);
+        assert.deepEqual(f.journal, []);
+        assert.deepEqual(f.links, edges);
+        const receipt = JSON.stringify(result);
+        assert.ok(!receipt.includes(address) && !receipt.includes(otherAddress));
+      }
+    }
+  }
+});
+
+test('withholds success after the drop if another edge changes or the loaded address differs from the verified card', async () => {
+  for (const options of [{ changeNeighbor: true }, { reportedAddress: otherAddress }]) {
     const f = fixture(options);
     const result = await f.run('replace_consumer_link', {
       target_node_id: 'import', old_reference_node_id: 'old-ref', reference_node_id: 'new-ref', expected_address: address,
@@ -373,14 +409,20 @@ test('withholds success if a drop changes another edge or the loaded consumer sh
   }
 });
 
-test('links a free ClickHouse input and requires the old source on an occupied input', async () => {
+test('links free ClickHouse inputs and requires the old source on an occupied input', async () => {
+  for (const target of ['import', 'export']) {
+    const free = fixture({ freeInput: target });
+    const edges = [...free.links];
+    const result = await free.run('replace_consumer_link', {
+      target_node_id: target, reference_node_id: 'new-ref', expected_address: address,
+    });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(Object.hasOwn(result.output.consumer, 'old_reference_node_id'), false);
+    assert.equal(result.output.consumer.address_verified, true);
+    assert.deepEqual(free.journal, [target]);
+    assert.ok(edges.every(edge => free.links.includes(edge)));
+  }
   const request = { target_node_id: 'import', reference_node_id: 'new-ref', expected_address: address };
-  const free = fixture({ freeInput: true });
-  const result = await free.run('replace_consumer_link', request);
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.equal(Object.hasOwn(result.output.consumer, 'old_reference_node_id'), false);
-  assert.equal(result.output.consumer.address_verified, true);
-  assert.deepEqual(free.journal, ['import']);
   const occupied = fixture();
   const refused = await occupied.run('replace_consumer_link', request);
   assert.equal(refused.status, 'NOT_APPLIED', JSON.stringify(refused));

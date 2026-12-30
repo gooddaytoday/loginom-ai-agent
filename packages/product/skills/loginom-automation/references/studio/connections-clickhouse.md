@@ -27,7 +27,7 @@ Select existing cards by `connection_id` or exact `label`. Prefer the GUID when 
 | `local_timezone`, `system_tables`, `quote_names` | Booleans. `without_client` is read-only. |
 | `compression` | `none` or `lz4`. |
 | `send_timeout`, `recv_timeout`, `connection_timeout`, `busy_timeout` | Whole seconds from 0 to 2,073,600. Edit the busy timeout when enabled. `single_session` can change its availability. |
-| `lock_timeout` | `default`, `infinite`, or 0 to 2,147,483,647 seconds. Studio can reopen a saved 0 as `null`. |
+| `lock_timeout` | `default`, `infinite`, or 0 to 2,147,483,647 seconds. If 0 reopens empty, the write is `AMBIGUOUS`. Read returns `null`. Repair with 1. |
 | `ssl` | `use_ssl`, `cert_check_mode` (`disable` or `full`), `ca_cert_path`, `client_cert_path`, `client_key_path`. Test explicitly to check files or the server. `cancel_ssl: true` discards and verifies the child draft. |
 
 Use `connection_dialog` with `inspect`, `apply`, or `cancel`. Apply requires both `server` and `database` and excludes a simultaneous direct address. Pass an empty database to omit it. Studio can interpret `host:9440:db` as `host` and `9440` in this dialog. Reopening it in the same wizard may show cancelled values.
@@ -37,7 +37,7 @@ Use `connection_dialog` with `inspect`, `apply`, or `cancel`. Apply requires bot
 Use node IDs from a fresh graph observation. Supply `target_node_id` and `reference_node_id` for all consumer actions.
 
 - `inspect_consumer` reads the loaded wizard without activation. Pass `expected_address` to verify the current address, including after updating a linked card. An orphaned link reports `missing`. For import, optional `table_filters` with `tables` and `fields` probes the empty offline table view, then discards the draft. For export, `data_linked` confirms the edge. Verify row count separately on its upstream output.
-- `replace_consumer_link` takes the orphan's `old_reference_node_id`, a second existing ClickHouse reference as `reference_node_id`, and its `expected_address`. Call once per occupied input after source-card deletion, or omit the old ID for a free input. It verifies the native drop, neighboring edges and loaded address.
+- `replace_consumer_link` takes the orphan's `old_reference_node_id`, a ClickHouse `reference_node_id`, and its `expected_address`. For each occupied input, run it after deleting the original card. Omit the old ID for a free input. It checks the card address before the drag, then verifies the edges and loaded wizard address.
 - `configure_import` takes `expected_address`, `sql` and optional `ignore_errors`. It applies and reopens the SQL draft with no query or preview execution.
 - `read_import_status` reads the import's status output without activation. It reports an inactive output, or `error_code` and a category for a nonzero code. `ErrMsg` stays in Studio. Run the node separately via `dock_scenario_execution` only with explicit permission for external effects.
 

@@ -342,8 +342,6 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
           await close();
           const expected = write ? { ...trial } : before;
           if (write && expected.label_mode === 'custom' && expected.title === '') expected.title = 'ClickHouse';
-          // Studio 7.4.2 can reopen a saved zero as an empty lock timeout.
-          if (write && expected.lock_timeout === 0 && settings.lock_timeout === null) expected.lock_timeout = null;
           const applied = await current();
           if (!equal(expected, settings) || applied.path !== expected.connection_string ||
               (write && applied.label !== trial.title && applied.label !== expected.title)) fail('CLICKHOUSE_UNCONFIRMED');

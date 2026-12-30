@@ -42,7 +42,7 @@ const ped = name => 'ped' + name + ';ValueControl';
 
 function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false, stuck = false, busyDisabled = false,
   race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [], readOnlyInputs = [],
-  certModeStore } = {}) {
+  certModeStore, clearsZeroLockTimeout = true } = {}) {
   const f = createStudioFixture(), { document, globals, pkg, workflow, controller, components } = f;
   const { workflow_ref: ref } = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
@@ -298,7 +298,7 @@ function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false
     for (const name of ['btnDone', 'btnExecute']) button(wizard, name, () => {
       if (stuck && name === 'btnDone') return;
       const { password, ...state } = values;
-      if (state.lock_timeout === 0) state.lock_timeout = null;
+      if (clearsZeroLockTimeout && state.lock_timeout === 0) state.lock_timeout = null;
       if (password !== '\x1b'.repeat(8)) submitted.wizard = password;
       record.state = state;
       record.ssl = sslValues;
@@ -364,13 +364,15 @@ function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false
     },
   };
   const execute = code => runInNewContext(code, { Date: globals.Date })(page);
-  const runtime = createActionRuntime({
+  const newRuntime = () => createActionRuntime({
     ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() }, now: () => tick,
     execute, onRecord: record => journal.push(record),
     redactor: Object.assign(value => value, { prime: obj => primed.push(obj.secret) }),
   });
+  let runtime = newRuntime();
   return {
     records, base, clicks, journal, primed, submitted, workspaceContext: f.workspaceContext,
+    startFreshRuntime() { runtime = newRuntime(); },
     runBrowser(browserTask) {
       const task = { ...browserTask, operationId: request.operation_id, deadline: tick + 20_000 };
       return execute('async page => ' + op().browserCode(task));
@@ -879,13 +881,34 @@ test('only an explicit cluster probe opens the picker and reports its cancelled 
   assert.equal(JSON.stringify(result).includes('Ошибка получения списка'), false);
 });
 
-test('CH-78 verifies the native empty lock timeout after applying an explicit zero', async () => {
-  const f = fixture();
+for (const action of ['create', 'update']) {
+  test(`CH-78 reports unconfirmed ${action} when zero reopens as an empty lock timeout`, async () => {
+    const f = fixture({ empty: action === 'create' });
+    const selector = { connection_id: sampleId(1) };
+    const outcome = await f.run(action, {
+      ...(action === 'update' && selector), settings: { lock_timeout: 0 },
+    });
+    assert.equal(outcome.status, 'AMBIGUOUS', JSON.stringify(outcome));
+    assert.equal(outcome.error.code, 'CLICKHOUSE_UNCONFIRMED');
+    assert.equal(outcome.effect_possible, true);
+    assert.equal(outcome.cleanup_complete, true);
+    assert.equal(outcome.output.settings, undefined);
+    await assert.rejects(f.run('read', selector), /Resolve the pending Dock operation first/);
+    f.startFreshRuntime();
+    const read = await f.run('read', selector);
+    assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+    assert.equal(read.output.settings.lock_timeout, null);
+    const fixed = await f.run('update', { ...selector, settings: { lock_timeout: 1 } });
+    assert.equal(fixed.status, 'SUCCEEDED', JSON.stringify(fixed));
+    assert.equal(fixed.output.settings.lock_timeout, 1);
+  });
+}
+
+test('CH-78 confirms zero if the card reopens with a literal zero', async () => {
+  const f = fixture({ clearsZeroLockTimeout: false });
   const outcome = await f.run('update', { label: 'Example CH', settings: { lock_timeout: 0 } });
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
-  assert.equal(outcome.output.settings.lock_timeout, null);
-  const fixed = await f.run('update', { label: 'Example CH', settings: { lock_timeout: 1 } });
-  assert.equal(fixed.output.settings.lock_timeout, 1);
+  assert.equal(outcome.output.settings.lock_timeout, 0);
 });
 
 test('CH-51 cancels only the SSL dialog and applies independent fields after confirming SSL rollback', async () => {
