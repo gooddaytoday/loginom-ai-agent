@@ -42,6 +42,12 @@
     "action_key": "package.variable.list"
   },
   {
+    "module": "./variables-package-order.mjs",
+    "symbol": "packageVariableOrderOp",
+    "tool": "dock_package_variable_order",
+    "action_key": "package.variable.order"
+  },
+  {
     "module": "./variables-scenario-link.mjs",
     "symbol": "variablesScenarioLinkOp",
     "tool": "dock_variables_scenario_link",
