@@ -91,9 +91,25 @@ class NativeJournal:
         self.phase(token, 'read', execution_id=execution['execution_id'], **output)
         self.checkpoint(token, self.node, readback, execution=execution)
 
-    def save(self, path):
-        self.add('save', 'completed', outcome=dict(status='SUCCEEDED', action_key='package.save_checkpoint',
-                 output=dict(save_completed=True, path=path)))
+    def save(self, path, token='save', phase='completed', action='package.save_checkpoint'):
+        identity = dict(operation_id=token, action_key=action, action_revision='2')
+        journal_fields = dict(identity, session_id='warm-session',
+                              parameters=dict(path=path, conflict_policy='fail'), checkpoint={'path': path})
+        output = dict(reopened=action == 'package.save_as' and phase != 'reconciled',
+                      package_ref=dict(kind='package', path=path, active_identity=path))
+        if action == 'package.save_checkpoint':
+            output.update(save_completed=True, workflow_preserved=True)
+        trace = []
+        if phase == 'reconciled':
+            trace.append(dict(event='postcondition_verified', proof='save_receipt_and_unmodified_native_package',
+                              package_path=path, reopened=output['reopened']))
+        self.events.append(dict(journal_fields, phase='prepared'))
+        if phase != 'completed':
+            self.events.append(dict(journal_fields, phase='completed', outcome=dict(identity,
+                status='AMBIGUOUS', phase='unverified', effect_possible=True, output={})))
+        self.events.append(dict(journal_fields, phase=phase, outcome=dict(identity,
+            status='SUCCEEDED', phase='verified', effect_possible=True, cleanup_complete=True,
+            output=output, trace=trace)))
 
 
 class DataminingTests(unittest.TestCase):
@@ -335,21 +351,56 @@ class DataminingTests(unittest.TestCase):
                 with self.subTest(files=len(files)), self.assertRaisesRegex(ValueError, 'DATAMINING_FIXTURE_MANIFEST'):
                     runner.datamining_warm(dict(case, source=root / 'acceptance'), [], '/test/model.lgp')
 
+    def test_sonn_accepts_the_original_save_after_reads_when_its_receipt_is_recovered(self):
+        case = runner.scenario('datamining-sonn')
+        path = '/test/model.lgp'
+        journal = NativeJournal()
+        journal.add('final-read', 'node_checkpoint')
+        journal.save(path, phase='receipt_recovered')
+        runner.datamining_save(case, journal.events, path, 0)
+        journal.events.append(dict(journal.events[-1], phase='reconciled'))
+        runner.datamining_save(case, journal.events, path, 0)
+
+    def test_sonn_accepts_reconciled_save_as_with_observed_saved_package_still_open(self):
+        case = runner.scenario('datamining-sonn')
+        path = '/test/model.lgp'
+        journal = NativeJournal()
+        journal.add('final-read', 'node_checkpoint')
+        journal.save(path, phase='reconciled', action='package.save_as')
+        runner.datamining_save(case, journal.events, path, 0)
+
     def test_sonn_rejects_saving_before_readback_or_saving_twice(self):
         case = runner.scenario('datamining-sonn')
         path = '/test/model.lgp'
-        saved = dict(phase='completed', outcome=dict(status='SUCCEEDED', action_key='package.save_checkpoint',
-                      output=dict(save_completed=True, path=path)))
-        runner.datamining_save(case, [{}, saved], path, 0)
-        other = dict(phase='completed', outcome=dict(status='SUCCEEDED', action_key='package.save_as',
-                     action_revision='2', phase='verified', cleanup_complete=True, output=dict(
-                         reopened=True, package_ref=dict(kind='package', path='/test/other.lgp',
-                                                         active_identity='/test/other.lgp'))))
-        for evidence in ([saved, {}], [saved, saved], [other, saved], [saved, other], []):
-            with self.subTest(evidence=evidence), self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER'):
+        journal = NativeJournal()
+        journal.save('/test/other.lgp', token='early', phase='receipt_recovered', action='package.save_as')
+        recovered = journal.events.pop()
+        journal.add('final-read', 'node_checkpoint')
+        journal.events.append(recovered)
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER'):
+            runner.datamining_save(case, journal.events, '/test/other.lgp', 2)
+        journal.save(path)
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER'):
+            runner.datamining_save(case, journal.events, path, 2)
+
+    def test_sonn_rejects_an_unconfirmed_or_foreign_save_receipt(self):
+        case = runner.scenario('datamining-sonn')
+        path = '/test/model.lgp'
+        journal = NativeJournal()
+        journal.add('final-read', 'node_checkpoint')
+        journal.save(path, phase='receipt_recovered')
+        receipt = journal.events[-1]
+        for changes in (dict(operation_id='foreign'), dict(action_key='package.save_as'),
+                        dict(action_revision='1'), dict(cleanup_complete=False), dict(output={})):
+            foreign = dict(receipt, outcome=dict(receipt['outcome'], **changes))
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER'):
+                runner.datamining_save(case, [*journal.events[:-1], foreign], path, 0)
+        for evidence in (journal.events[:-1], [journal.events[0], receipt],
+                         [*journal.events[:-1], dict(receipt, session_id='other-session')]):
+            with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER'):
                 runner.datamining_save(case, evidence, path, 0)
 
-    def test_clope_warm_and_reopen_require_verified_source_and_native_launches(self):
+    def clope_journal(self):
         case = runner.scenario('datamining-clope')
         journal = NativeJournal()
         node = journal.node
@@ -379,6 +430,85 @@ class DataminingTests(unittest.TestCase):
         journal.execute('target', 'datamining.clope', execution, source,
                         dict(transaction_field='Transaction', item_field='Item', repulsion=2.6),
                         dict(ports=ports(execution['execution_id'])), train='warm:process-root:1')
+        cold_execution = execution_proof('cold', '2')
+        cold_owner = dict(document_id='cold', workflow_id='cold-flow')
+        actual = dict(node=dict(node, **cold_owner), package_ref=dict(path=package, persisted=True),
+                      execute_count=1, execution=cold_execution,
+                      source=dict(node=dict(source, **cold_owner), path=path, sha256=manifest['sha256'],
+                                  bytes=manifest['bytes']),
+                      output={'ports': ports(cold_execution['execution_id'])})
+        return case, journal, package, actual
+
+    def clope_edit(self, journal, repulsion, finish='done'):
+        node = journal.node
+        token = 'edit-settings'
+        settings = dict(transaction_field='Transaction', item_field='Item', repulsion=repulsion)
+        journal.add(token, 'node_apply_prepared', request=dict(target=dict(type='datamining.clope', kind='existing',
+                    ref=node), finish=finish, parameters={'settings': settings}))
+        journal.phase(token, 'target', node=node)
+        applied = finish == 'done'
+        journal.phase(token, 'finish', mode=finish, settings_applied=applied, execution_started=False,
+                      execution_id=None, **({} if applied else {'draft_discarded': True}))
+        journal.add(token, 'node_checkpoint', result=dict(operation_id=token, status='SUCCEEDED',
+                    cleanup_complete=True, node=node, execution=dict(status='not_requested', execution_id=None),
+                    configuration=(dict(status='applied', readback=dict(settings, node=node,
+                                   values_are='observed_ui_values')) if applied else dict(status='discarded'))))
+
+    def test_clope_refuses_a_later_done_with_changed_repulsion_even_when_reopened_outputs_match(self):
+        case, journal, package, actual = self.clope_journal()
+        self.clope_edit(journal, 2.7)
+        journal.save(package)
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SETTINGS_READBACK'):
+            rounds = runner.datamining_warm(case, journal.events, package)
+            runner.datamining_cold('clope', rounds, actual, package)
+
+    def test_clope_accepts_discarded_settings_and_native_confirmation_of_unchanged_settings(self):
+        for finish, repulsion in [('close', 2.7), ('close', 2.6), ('done', 2.6)]:
+            with self.subTest(finish=finish, repulsion=repulsion):
+                case, journal, package, actual = self.clope_journal()
+                self.clope_edit(journal, repulsion, finish)
+                journal.save(package)
+                rounds = runner.datamining_warm(case, journal.events, package)
+                runner.datamining_cold('clope', rounds, actual, package)
+
+    def test_clope_requires_owned_observed_readback_after_committing_settings(self):
+        case, journal, package, _ = self.clope_journal()
+        self.clope_edit(journal, 2.6)
+        config = journal.events[-1]['result']['configuration']
+        journal.save(package)
+        native = config['readback']
+        for readback in ({}, dict(native, values_are='requested_values'),
+                         dict(native, node=dict(journal.node, workflow_id='foreign')),
+                         dict(native, item_field='Transaction')):
+            with self.subTest(readback=readback), self.assertRaisesRegex(ValueError, 'DATAMINING_SETTINGS_READBACK'):
+                config['readback'] = readback
+                runner.datamining_warm(case, journal.events, package)
+
+    def test_clope_can_read_both_ports_again_from_the_existing_execution(self):
+        case, journal, package, actual = self.clope_journal()
+        token = 'inspect-outputs'
+        original = [e for e in journal.events if e['operation_id'] == 'target']
+        execution = execution_proof('warm', '2')
+        journal.add(token, 'node_apply_prepared', request=dict(target=dict(type='datamining.clope', kind='existing',
+                    ref=journal.node), mode='read_existing_output', finish='execute',
+                    parameters={'execution_policy': 'existing'}))
+        journal.phase(token, 'target', node=journal.node)
+        graph = next(e['target_state'] for e in original if e['phase'] == 'node_target_checkpoint')
+        journal.add(token, 'node_target_checkpoint', target_state=graph)
+        journal.phase(token, 'finish', mode='execute', settings_applied=False, execution_started=False,
+                      execution_id=execution['execution_id'])
+        journal.phase(token, 'execute', **execution)
+        read = next(e['receipt']['value'] for e in original if e.get('receipt', {}).get('phase') == 'read')
+        journal.phase(token, 'read', **read)
+        journal.add(token, 'node_checkpoint', result=dict(operation_id=token, status='SUCCEEDED',
+                    cleanup_complete=True, node=journal.node, execution=execution,
+                    configuration={'status': 'not_requested'}))
+        journal.save(package)
+        rounds = runner.datamining_warm(case, journal.events, package)
+        runner.datamining_cold('clope', rounds, actual, package)
+
+    def test_clope_warm_and_reopen_require_verified_source_and_native_launches(self):
+        case, journal, package, actual = self.clope_journal()
         journal.save(package)
 
         rounds = runner.datamining_warm(case, journal.events, package)
@@ -388,13 +518,8 @@ class DataminingTests(unittest.TestCase):
                 e['receipt']['value']['settings_applied'] = True
         with self.assertRaisesRegex(ValueError, 'DATAMINING_IMPORT'):
             runner.datamining_warm(case, substituted, package)
-        cold_execution = execution_proof('cold', '2')
-        actual = dict(node=dict(node, document_id='cold', workflow_id='cold-flow'),
-                      package_ref=dict(path=package, persisted=True), execute_count=1, execution=cold_execution,
-                      source=dict(rounds['initial']['source'], node=dict(source, document_id='cold', workflow_id='cold-flow')),
-                      output={'ports': ports(cold_execution['execution_id'])})
         runner.datamining_cold('clope', rounds, actual, package)
-        for changes in (dict(execute_count=2), dict(execution=execution),
+        for changes in (dict(execute_count=2), dict(execution=execution_proof('warm', '2')),
                         dict(package_ref=dict(path='/test/other.lgp', persisted=True)),
                         dict(package_ref=dict(path=package, persisted=False)),
                         dict(node=dict(actual['node'], node_id='substitute')),
@@ -405,7 +530,7 @@ class DataminingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'DATAMINING_NATIVE_PHASE_ORDER'):
             runner.datamining_warm(case, [e for e in journal.events if e.get('internal_operation_id') != 'target:n0'],
                                    package)
-        journal.events[-1]['outcome']['output'].pop('path')
+        journal.events[-1]['outcome']['output'].pop('package_ref')
         with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER'):
             runner.datamining_warm(case, journal.events, package)
 
