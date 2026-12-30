@@ -71,6 +71,7 @@ IDENTIFIER = r"[A-Za-z_$][\w$]*"
 ACTIONS_APP_ID = 15368
 SECRET_SCAN = "Secret scan"
 PENDING = {"QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING"}
+TEST_WORKFLOW_NAMES = frozenset({"test", "loginom-checks"})
 TEST_JOBS = (
     "evals-unit", "probe-cleanup (ubuntu-24.04)",
     "chromium-direct (ubuntu-24.04)", "chromium-direct (windows-2022)",
@@ -274,7 +275,10 @@ def verify_pr_checks(pr, reviewed_sha):
     rows = json.loads(run("gh", "pr", "checks", str(pr), "--json", "workflow,event,name,state,link"))
     checks = defaultdict(list)
     for row in rows:
-        checks[row["workflow"], row["event"], row["name"]].append(row)
+        workflow = row["workflow"]
+        if workflow in TEST_WORKFLOW_NAMES:
+            workflow = "test"
+        checks[workflow, row["event"], row["name"]].append(row)
     failed, pending, passed, skipped = [], [], [], []
     for (workflow, event), names in PR_CHECKS.items():
         for name in names:
