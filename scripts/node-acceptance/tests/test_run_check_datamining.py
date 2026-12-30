@@ -443,16 +443,68 @@ class DataminingTests(unittest.TestCase):
         node = journal.node
         token = 'edit-settings'
         settings = dict(transaction_field='Transaction', item_field='Item', repulsion=repulsion)
+        start = len(journal.events)
         journal.add(token, 'node_apply_prepared', request=dict(target=dict(type='datamining.clope', kind='existing',
-                    ref=node), finish=finish, parameters={'settings': settings}))
-        journal.phase(token, 'target', node=node)
+                    ref=node), operation_id=token, finish=finish, mappings=[], parameters={'settings': settings}))
+        journal.phase(token, 'target', node=node, target=dict(created=False, effects=[]))
         applied = finish == 'done'
         journal.phase(token, 'finish', mode=finish, settings_applied=applied, execution_started=False,
                       execution_id=None, **({} if applied else {'draft_discarded': True}))
         journal.add(token, 'node_checkpoint', result=dict(operation_id=token, status='SUCCEEDED',
                     cleanup_complete=True, node=node, execution=dict(status='not_requested', execution_id=None),
+                    checkpoint_kind='local_node_checkpoint' if applied else 'local_node_cancellation',
                     configuration=(dict(status='applied', readback=dict(settings, node=node,
                                    values_are='observed_ui_values')) if applied else dict(status='discarded'))))
+        for event in journal.events[start:]:
+            event.update(session_id='warm-session', action_key='node.apply', action_revision='1.0.0',
+                         signature='edit-settings-signature')
+
+    def test_clope_can_discard_a_draft_after_the_only_save(self):
+        case, journal, package, actual = self.clope_journal()
+        journal.save(package)
+        self.clope_edit(journal, 2.7, finish='close')
+        rounds = runner.datamining_warm(case, journal.events, package)
+        runner.datamining_cold('clope', rounds, actual, package)
+
+    def test_clope_rejects_a_second_save_after_discarding_the_draft(self):
+        for phase in ('completed', 'receipt_recovered'):
+            with self.subTest(phase=phase):
+                case, journal, package, _ = self.clope_journal()
+                journal.save(package, phase=phase)
+                self.clope_edit(journal, 2.7, finish='close')
+                journal.save(package, token='extra-save')
+                with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER_OR_REPEAT'):
+                    runner.datamining_warm(case, journal.events, package)
+
+    def test_clope_requires_a_verified_close_from_the_same_operation(self):
+        case, journal, package, _ = self.clope_journal()
+        journal.save(package)
+        self.clope_edit(journal, 2.7, finish='close')
+        prepared, target, finish, checkpoint = journal.events[-4:]
+        for changes in (dict(session_id='foreign'), dict(signature='foreign'), dict(operation_id='foreign')):
+            evidence = [*journal.events[:-2], dict(finish, **changes), checkpoint]
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'DATAMINING_CANCEL_RECEIPT'):
+                runner.datamining_warm(case, evidence, package)
+
+        for changes in (dict(draft_discarded=False), dict(settings_applied=True),
+                        dict(execution_started=True), dict(mode='done')):
+            changed = copy.deepcopy(journal.events)
+            changed[-2]['receipt']['value'].update(changes)
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'DATAMINING_CANCEL_RECEIPT'):
+                runner.datamining_warm(case, changed, package)
+
+        for events in ([prepared, target, checkpoint], [prepared, target, checkpoint, finish]):
+            with self.assertRaisesRegex(ValueError, 'DATAMINING_CANCEL_RECEIPT'):
+                runner.datamining_warm(case, [*journal.events[:-4], *events], package)
+
+    def test_clope_does_not_treat_done_after_save_as_a_cancellation(self):
+        for repulsion, reason in [(2.6, 'SAVE_ORDER_OR_REPEAT'), (2.7, 'SETTINGS_READBACK')]:
+            with self.subTest(repulsion=repulsion):
+                case, journal, package, _ = self.clope_journal()
+                journal.save(package)
+                self.clope_edit(journal, repulsion)
+                with self.assertRaisesRegex(ValueError, 'DATAMINING_' + reason):
+                    runner.datamining_warm(case, journal.events, package)
 
     def test_clope_refuses_a_later_done_with_changed_repulsion_even_when_reopened_outputs_match(self):
         case, journal, package, actual = self.clope_journal()

@@ -3391,6 +3391,7 @@ def datamining_execution_owner(execution, node):
 def datamining_history(case, evidence):
     kind = case['datamining']
     types = {'imports.text', DATAMINING_TYPES[kind]}
+    owner_fields = ('session_id', 'action_key', 'action_revision', 'signature')
     operations = {}
     for position, event in enumerate(evidence):
         token = event.get('operation_id')
@@ -3399,10 +3400,18 @@ def datamining_history(case, evidence):
             if request.get('target', {}).get('type') in types:
                 datamining_need(token not in operations and datamining_id(token), 'OPERATION_REPEATED')
                 operations[token] = dict(id=token, request=request, phases={}, launches={}, train_refs=set())
+                if request['target']['type'] == DATAMINING_TYPES['clope'] and request.get('finish') == 'close':
+                    owner = tuple(event.get(k) for k in owner_fields)
+                    datamining_need(all(map(datamining_id, owner)) and event.get('action_key') == 'node.apply'
+                                    and request.get('operation_id') == token, 'CANCEL_RECEIPT')
+                    operations[token]['cancel_owner'] = owner
         if token not in operations:
             continue
         op = operations[token]
         phase = event.get('phase')
+        if 'cancel_owner' in op and phase in ('node_phase_completed', 'node_checkpoint'):
+            datamining_need(tuple(event.get(k) for k in owner_fields) == op['cancel_owner']
+                            and 'result' not in op, 'CANCEL_RECEIPT')
         if phase == 'node_phase_completed':
             receipt = event['receipt']
             name, value = receipt['phase'], receipt['value']
@@ -3449,8 +3458,8 @@ def datamining_launches(op):
 
 
 def datamining_save(case, evidence, package, final_position):
-    if case['datamining'] == 'sonn':
-        datamining_sonn_save(case, evidence, package, final_position)
+    if case['datamining'] in ('sonn', 'clope'):
+        datamining_single_save(case, evidence, package, final_position)
         return
     saves = [(i, o) for i, event in enumerate(evidence) if event.get('phase') == 'completed'
              and (o := event.get('outcome', {})).get('status') == 'SUCCEEDED'
@@ -3463,7 +3472,7 @@ def datamining_save(case, evidence, package, final_position):
     datamining_need(False, 'SAVE_ORDER_OR_REPEAT')
 
 
-def datamining_sonn_save(case, evidence, package, final_position):
+def datamining_single_save(case, evidence, package, final_position):
     prepared, confirmed = {}, {}
     for position, event in enumerate(evidence):
         action = event.get('action_key')
@@ -3538,7 +3547,8 @@ def datamining_warm(case, evidence, package):
         native_node = phases.get('target', {}).get('node')
         staged_clope_commit = (target_type == DATAMINING_TYPES['clope']
                                and phases.get('node_finish', {}).get('settings_applied') is True)
-        if not result and not op['launches'] and not staged_clope_commit and not any(k in phases for k in ('finish', 'execute')):
+        if (not result and 'cancel_owner' not in op and not op['launches'] and not staged_clope_commit
+                and not any(k in phases for k in ('finish', 'execute'))):
             continue  # Refusal before execution.
         datamining_need(result.get('operation_id') == op['id']
                         and result.get('node') == native_node and datamining_id((native_node or {}).get('node_id'))
@@ -3571,11 +3581,29 @@ def datamining_warm(case, evidence, package):
         datamining_need(node is None or node == native_node, 'NODE_REPLACED')
         node = native_node
         launches = datamining_launches(op)
-        final_position = op['completed_at']
         execution = phases.get('execute', {})
         execution_id = execution.get('execution_id')
         configuration = result.get('configuration', {})
         config = configuration.get('readback', {})
+        if kind == 'clope' and rounds and ('cancel_owner' in op or finish.get('mode') == 'close'
+                                         or configuration.get('status') == 'discarded'):
+            request = op['request']
+            target = phases.get('target', {}).get('target', {})
+            # Closing the wizard discards its draft, but does not undo earlier graph or port changes.
+            datamining_need('cancel_owner' in op and request['target'].get('kind') == 'existing'
+                            and request['target'].get('ref') == node and request.get('mappings') == []
+                            and target.get('created') is False and target.get('effects') == []
+                            and not result.get('replaced_links') and not staged_clope_commit
+                            and result.get('checkpoint_kind') == 'local_node_cancellation'
+                            and configuration.get('status') == 'discarded' and finish.get('mode') == 'close'
+                            and finish.get('settings_applied') is False and finish.get('draft_discarded') is True
+                            and finish.get('execution_started') is False and finish.get('execution_id') is None
+                            and result.get('execution') == dict(status='not_requested', execution_id=None)
+                            and not launches and not finish.get('training')
+                            and not any(k in phases for k in ('materialization_start', 'materialization_execute', 'execute', 'read')),
+                            'CANCEL_RECEIPT')
+            continue
+        final_position = op['completed_at']
         if kind == 'clope' and rounds and (not execution or finish.get('execution_started') is False):
             # Done can change the stored coefficient while leaving both tables intact.
             status = configuration.get('status')
@@ -3584,9 +3612,7 @@ def datamining_warm(case, evidence, package):
                 datamining_need(committed and status == 'applied', 'SETTINGS_READBACK')
                 datamining_verify_settings(config, node, settings)
             else:
-                datamining_need(finish.get('settings_applied') is False and
-                                (status == 'not_requested' or (status == 'discarded'
-                                 and finish.get('mode') == 'close' and finish.get('draft_discarded') is True)),
+                datamining_need(finish.get('settings_applied') is False and status == 'not_requested',
                                 'SETTINGS_READBACK')
         if not execution:
             datamining_need(not launches and not finish.get('training'), 'UNTRACKED_LAUNCH')
