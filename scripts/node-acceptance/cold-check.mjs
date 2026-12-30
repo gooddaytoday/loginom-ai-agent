@@ -1106,12 +1106,20 @@ async function verifyColdXmlFiles({contract,load,prepared,execute,origin,session
   const wanted=[file,contract.input??contract.stages?.at(-1)?.input];
   if(contract.effects?.kind==='create_xml'){
    const directory=contract.destination.slice(0,contract.destination.lastIndexOf('/'));
-   const listed=await runtime.serverDownload({operation_id:'cold-xml-inventory',path:directory},'dock_storage_list');
-   const inventory=listed.output;
-   const entry=inventory?.entries?.[0];
-   if(listed.status!=='SUCCEEDED'||listed.cleanup_complete!==true||inventory?.complete!==true
-      ||inventory.truncated!==false||inventory.directory!==directory||inventory.entries?.length!==1
-      ||entry?.kind!=='file'||entry.path!==contract.destination||entry.bytes!==contract.actual_bytes?.bytes)
+   const listOnlyEntry=async (path,operation_id)=>{
+    const listed=await runtime.serverDownload({operation_id,path},'dock_storage_list');
+    const inventory=listed.output;
+    if(listed.status!=='SUCCEEDED'||listed.cleanup_complete!==true||inventory?.complete!==true
+       ||inventory.truncated!==false||inventory.directory!==path||inventory.entries?.length!==1)
+     throw Error('COLD_XML_EXPORT_DIRECTORY_DIFF');
+    return inventory.entries[0];
+   };
+   const separator=directory.lastIndexOf('/');
+   const parentEntry=await listOnlyEntry(directory.slice(0,separator),'cold-xml-parent-inventory');
+   if(parentEntry?.kind!=='folder'||parentEntry.name!==directory.slice(separator+1))
+    throw Error('COLD_XML_EXPORT_DIRECTORY_DIFF');
+   const entry=await listOnlyEntry(directory,'cold-xml-inventory');
+   if(entry?.kind!=='file'||entry.path!==contract.destination||entry.bytes!==contract.actual_bytes?.bytes)
     throw Error('COLD_XML_EXPORT_DIRECTORY_DIFF');
    wanted.push({destination:contract.destination,...contract.actual_bytes});
   }

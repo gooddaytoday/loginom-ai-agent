@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createActionRuntime } from '../../../packages/loginom-runtime/client/lib/executor.mjs'
@@ -127,4 +128,29 @@ test('ExtractXml requires two distinct native ports belonging to the same cold e
   ]) {
     assert.throws(() => matchColdXmlTableOutputs(bad, outputs, node), /COLD_XML_TABLE_OWNER/)
   }
+})
+
+test('cold XML export rejects a sidecar in the parent directory even when output still matches', async () => {
+  const script = readFileSync(new URL('../cold-check.mjs', import.meta.url), 'utf8')
+  const inventory = script.slice(script.indexOf("  if(contract.effects?.kind==='create_xml'){"),
+    script.indexOf('  for(const [i,want] of wanted.entries())'))
+  const check = new Function('contract', 'runtime', `return (async () => {
+    const wanted=[]
+    ${inventory}
+    return wanted
+  })()`)
+  const destination = directory + '/output/result.xml'
+  const contract = {destination, effects: {kind: 'create_xml'}, actual_bytes: {bytes: 42, sha256: 'a'.repeat(64)}}
+  const parentEntries = [{kind: 'folder', name: 'output'}, {kind: 'file', path: directory + '/sidecar.xml'}]
+  const runtime = {
+    async serverDownload(request, tool) {
+      assert.equal(tool, 'dock_storage_list')
+      return {status: 'SUCCEEDED', cleanup_complete: true, output: {directory: request.path,
+        complete: true, truncated: false, entries: request.path === directory ? parentEntries :
+          [{kind: 'file', path: destination, bytes: 42}]}}
+    },
+  }
+  await assert.rejects(check(contract, runtime), /COLD_XML_EXPORT_DIRECTORY_DIFF/)
+  parentEntries.pop()
+  assert.deepEqual(await check(contract, runtime), [{destination, ...contract.actual_bytes}])
 })

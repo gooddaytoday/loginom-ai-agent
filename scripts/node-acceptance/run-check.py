@@ -343,7 +343,7 @@ def verify_xml_reference_did_not_save(reply, history):
                    for event in history[start + 1:end]), 'XML_XSD_REFERENCE_SAVE'
 
 
-def verify_xml_xsd(replies, history, node, fixture):
+def verify_xml_xsd(replies, history, node, fixture, *, target_type):
     def scoped(action):
         return [r for r in replies if r.get('action_key') == action and r.get('status') == 'SUCCEEDED'
                 and r.get('cleanup_complete') is True
@@ -356,8 +356,14 @@ def verify_xml_xsd(replies, history, node, fixture):
              and o.get('link', {}).get('target_node_id') == node['node_id']]
     assert links and all(link == links[0] for link in links), 'XML_XSD_LINK'
     link = links[-1]
+    target_port = {
+        'imports.xml': 'Input_Connection-2',
+        'exports.xml': 'Input_Connection-3',
+        'integration.data_to_xml': 'Input_Connection-0',
+        'integration.extract_xml': 'Input_Connection-0',
+    }[target_type]
     assert (link.get('link_id') and link.get('source_port') == 'Output_Connection-0'
-            and re.fullmatch(r'Input_Connection-[0-9]+', link.get('target_port', ''))), 'XML_XSD_LINK_PORT'
+            and link.get('target_port') == target_port), 'XML_XSD_LINK_PORT'
     reference_fields = dict(action='add_reference', provider='xsd', node_id=link.get('source_node_id'),
                             port=link['source_port'])
     references = [r for r in scoped('connection.card')
@@ -429,12 +435,15 @@ def xml_execution_receipt(events, operation_id, execution_id):
     return proofs[0]
 
 
-def verify_xml_export_execution(replies, history, destination, facts):
+def verify_xml_export_execution(replies, history, destination, facts, *, later_replies=()):
     matching = {}
-    for receipt in replies:
+    run_prefix = destination.rsplit('/', 2)[0] + '/'
+    for index, receipt in enumerate([*replies, *later_replies]):
         execution = receipt.get('execution', {})
         output = receipt.get('output', {})
         files = output.get('file_artifacts', [])
+        assert not any(isinstance(path, str) and path.startswith(run_prefix) and path != destination
+                       for path in (f.get('destination') for f in files)), 'XML_EXPORT_UNEXPECTED_WRITE'
         if not any(f.get('destination') == destination for f in files):
             continue
         node = {key: receipt.get('node', {}).get(key) for key in ('document_id', 'workflow_id', 'node_id')}
@@ -446,7 +455,10 @@ def verify_xml_export_execution(replies, history, destination, facts):
         assert (file.get('execution_id') == execution_id and file.get('artifact_id') and file.get('verification_id')
                 and file.get('freshness_basis') == 'native_absence_check_and_completed_execution'
                 and all(file.get(key) == value for key, value in facts.items())), 'XML_EXPORT_FILE_RECEIPT'
-        matching[(tuple(node.values()), execution_id)] = (node, execution_id, receipt['operation_id'])
+        identity = (tuple(node.values()), execution_id, receipt['operation_id'],
+                    file['artifact_id'], file['verification_id'])
+        assert index < len(replies) or identity in matching, 'XML_EXPORT_WRITE_AFTER_SAVE'
+        matching[identity] = (node, execution_id, receipt['operation_id'])
     assert len(matching) == 1, 'XML_EXPORT_EXECUTION_RECEIPT'
     node, execution_id, operation_id = next(iter(matching.values()))
     execution = xml_execution_receipt(history, operation_id, execution_id)
@@ -533,12 +545,14 @@ def verify_xml_table_stages(expected, replies, history, fixture_dir):
 def xml_export_snapshot(archive, directory, contract):
     from stat import S_IFLNK, S_IFMT
 
-    prefix = Path(directory).name + '/'
-    target = prefix + contract['file']['destination']
+    output = Path(directory)
+    parent_prefix = output.parent.name + '/'
+    output_prefix = parent_prefix + output.name + '/'
+    target = output_prefix + contract['file']['destination']
     with ZipFile(archive) as zipped:
         entries = zipped.infolist()
-        assert {e.filename for e in entries} == {prefix, target} and len(entries) == 2, 'XML_EXPORT_DIRECTORY_DIFF'
-        assert (zipped.getinfo(prefix).is_dir() and
+        assert {e.filename for e in entries} == {parent_prefix, output_prefix, target} and len(entries) == 3, 'XML_EXPORT_DIRECTORY_DIFF'
+        assert (zipped.getinfo(parent_prefix).is_dir() and zipped.getinfo(output_prefix).is_dir() and
                 all(S_IFMT(e.external_attr >> 16) != S_IFLNK for e in entries)), 'XML_EXPORT_DIRECTORY_TYPE'
         entry = zipped.getinfo(target)
         assert 0 < entry.file_size <= 16 * 1024 * 1024, 'XML_EXPORT_FILE_SIZE'
@@ -4249,13 +4263,14 @@ class Runner:
 
     def xml_export_storage(self, folder, login, build, phase):
         parent = self.out.name + '-' + folder.parent.name + '-xml'
-        directory = login['package_directory'].rstrip('/') + '/' + parent + '/output'
+        run_directory = login['package_directory'].rstrip('/') + '/' + parent
+        directory = run_directory + '/output'
         config = dict(login=login, books=[], overwrite='reject')
         if phase == 'xml-export-before':
             # The seeder refuses a pre-existing parent and creates its only child empty.
             config['text_folders'] = dict(parent=parent, children=['output'])
         else:
-            config['fs_audit'] = directory
+            config['fs_audit'] = run_directory
         write(folder / (phase + '.json'), config)
         self.phase(phase, [build / 'resources/loginom/bin/node',
                           REPO / 'scripts/node-acceptance/exports-excel-modes.mjs',
@@ -5055,7 +5070,8 @@ class Runner:
             if xml_table := expected.get('xml_table'):
                 read_ports = verify_xml_table_stages(expected, completed, history, spec['data'])
                 schema = spec['data'] / spec['input_files'][-1]
-                xml_table['xsd'] = verify_xml_xsd(completed, history, xml_table['owner'], xml_fixture(schema))
+                xml_table['xsd'] = verify_xml_xsd(completed, history, xml_table['owner'], xml_fixture(schema),
+                                                 target_type=xml_table['target'])
                 if spec['xml_case'] == 'imports-xml':
                     write(folder / 'xml-main-port.json', read_ports[0])
                     self.phase('xml-main-oracle', [build / 'resources/loginom/bin/node',
@@ -5065,8 +5081,11 @@ class Runner:
         if xml_export:
             directory, snapshot = self.xml_export_storage(folder, login, build, 'xml-export-after')
             facts = xml_export_snapshot(snapshot, directory, xml_export)
-            xml_export['owner'] = verify_xml_export_execution(completed, history, xml_export['destination'], facts)
-            xml_export['xsd'] = verify_xml_xsd(completed, history, xml_export['owner'], xml_fixture(Path(xml_export['schema'])))
+            xml_export['owner'] = verify_xml_export_execution(
+                completed, history, xml_export['destination'], facts,
+                later_replies=[reply for line, reply in replies if line > saves[-1]])
+            xml_export['xsd'] = verify_xml_xsd(completed, history, xml_export['owner'],
+                                              xml_fixture(Path(xml_export['schema'])), target_type='exports.xml')
             export = next(reply for reply in completed if reply.get('node') == xml_export['owner']
                           and any(f.get('destination') == xml_export['destination'] for f in reply.get('output', {}).get('file_artifacts', [])))
             source, xml_export['input'] = verify_xml_stage_source(

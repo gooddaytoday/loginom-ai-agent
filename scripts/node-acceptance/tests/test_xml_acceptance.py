@@ -55,6 +55,20 @@ class XmlAcceptanceTests(unittest.TestCase):
                  'receipt': {'phase': 'execute', 'status': 'verified', 'receipt_id': 'apply:execute',
                              'value': execution}}
         self.assertEqual(runner.verify_xml_export_execution([receipt, receipt], [phase, history, history], path, facts), node)
+        extra_file = dict(receipt['output']['file_artifacts'][0], destination='/test/run/copy.xml',
+                          artifact_id='second-file', verification_id='second-proof')
+        extra = dict(receipt, operation_id='second-write', output={'file_artifacts': [extra_file]})
+        with self.assertRaisesRegex(AssertionError, 'XML_EXPORT_UNEXPECTED_WRITE'):
+            runner.verify_xml_export_execution([receipt, extra], [phase, history], path, facts)
+        with self.assertRaisesRegex(AssertionError, 'XML_EXPORT_UNEXPECTED_WRITE'):
+            runner.verify_xml_export_execution([receipt], [phase, history], path, facts, later_replies=[extra])
+        repeat = dict(extra, output={'file_artifacts': [dict(extra_file, destination=path)]})
+        with self.assertRaisesRegex(AssertionError, 'XML_EXPORT_EXECUTION_RECEIPT'):
+            runner.verify_xml_export_execution([receipt, repeat], [phase, history], path, facts)
+        with self.assertRaisesRegex(AssertionError, 'XML_EXPORT_WRITE_AFTER_SAVE'):
+            runner.verify_xml_export_execution([receipt], [phase, history], path, facts, later_replies=[repeat])
+        self.assertEqual(runner.verify_xml_export_execution(
+            [receipt], [phase, history], path, facts, later_replies=[receipt]), node)
         with self.assertRaisesRegex(AssertionError, 'XML_EXPORT_NATIVE_EXECUTION'):
             runner.verify_xml_export_execution([receipt], [phase], path, facts)
         with self.assertRaisesRegex(AssertionError, 'XML_EXPORT_FILE_RECEIPT'):
@@ -140,12 +154,24 @@ class XmlAcceptanceTests(unittest.TestCase):
             reference,
             receipt('connection.xsd.scenario', action='link_xsd', link=edge, package_saved=False),
         ]
-        proof = runner.verify_xml_xsd(observations, history, node, fixture)
+        def verify(events=history, *, target_type='imports.xml'):
+            return runner.verify_xml_xsd(observations, events, node, fixture, target_type=target_type)
+
+        proof = verify()
         self.assertEqual(proof['link'], edge)
+        for target_type, index in (('imports.xml', 2), ('exports.xml', 3), ('integration.data_to_xml', 0),
+                                   ('integration.extract_xml', 0)):
+            with self.subTest(target_type=target_type):
+                edge['target_port'] = 'Input_Connection-' + str(index)
+                self.assertEqual(verify(target_type=target_type)['link'], edge)
+                edge['target_port'] = 'Input_Connection-' + str((index + 2) % 4)
+                with self.assertRaisesRegex(AssertionError, 'XML_XSD_LINK_PORT'):
+                    verify(target_type=target_type)
+        edge['target_port'] = 'Input_Connection-2'
         save = {'session_id': 'session', 'phase': 'prepared', 'action_key': 'package.save_checkpoint'}
-        self.assertEqual(runner.verify_xml_xsd(observations, [*history, save], node, fixture), proof)
+        self.assertEqual(verify([*history, save]), proof)
         with self.assertRaisesRegex(AssertionError, 'XML_XSD_REFERENCE_SAVE'):
-            runner.verify_xml_xsd(observations, [*history[:-1], save, completion], node, fixture)
+            verify([*history[:-1], save, completion])
         for bad_history in (
                 [prepared, delivered, completion],
                 [*history[:-1], dict(completion, session_id='foreign')],
@@ -154,19 +180,19 @@ class XmlAcceptanceTests(unittest.TestCase):
         ):
             with self.subTest(bad_history=bad_history), self.assertRaisesRegex(
                     AssertionError, 'XML_XSD_REFERENCE_RECEIPT'):
-                runner.verify_xml_xsd(observations, bad_history, node, fixture)
+                verify(bad_history)
         for observation, code in ((observations[0], 'XML_XSD_CARD_FILES'), (observations[2], 'XML_XSD_LINK')):
             observation['output']['package_saved'] = True
             with self.assertRaisesRegex(AssertionError, code):
-                runner.verify_xml_xsd(observations, history, node, fixture)
+                verify()
             observation['output']['package_saved'] = False
         delivered['result']['sha256'] = 'c' * 64
         with self.assertRaisesRegex(AssertionError, 'XML_UPLOAD_LINEAGE'):
-            runner.verify_xml_xsd(observations, history, node, fixture)
+            verify()
         delivered['result']['sha256'] = fixture['sha256']
         edge['source_node_id'] = 'foreign'
         with self.assertRaisesRegex(AssertionError, 'XML_XSD_REFERENCE'):
-            runner.verify_xml_xsd(observations, history, node, fixture)
+            verify()
 
     def test_extract_registration_keeps_two_independent_ports_and_fails_closed_without_native_mapping(self):
         case = runner.scenario('integration-extractxml')
@@ -185,11 +211,12 @@ class XmlAcceptanceTests(unittest.TestCase):
         case = runner.scenario('exports-xml')
         contract = runner.expected_for(case, '/test/saved.lgp')['xml_export']
         result = subprocess.check_output(['python3', '-B', case['oracle'], '--reference', 'xml-source'])
-        for extra in (None, 'output/sidecar.txt', 'output/nested/', 'elsewhere/result.xml'):
+        for extra in (None, 'run/sidecar.txt', 'run/output/sidecar.txt', 'run/output/nested/', 'elsewhere/result.xml'):
             archive = BytesIO()
             with ZipFile(archive, 'w') as bundle:
-                bundle.writestr('output/', '')
-                bundle.writestr('output/' + contract['file']['destination'], result)
+                bundle.writestr('run/', '')
+                bundle.writestr('run/output/', '')
+                bundle.writestr('run/output/' + contract['file']['destination'], result)
                 if extra:
                     bundle.writestr(extra, '')
             with self.subTest(extra=extra):
