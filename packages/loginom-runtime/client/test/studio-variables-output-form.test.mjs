@@ -10,6 +10,7 @@ const request = {
 };
 const base = 'MF;TF-1;WizrdMCF';
 const formTid = base + ';DerivedVariablesOutputSocketWizard';
+const gridTid = formTid + ';grdTargetColumns';
 const inspectGestures = ['port menu', 'configure', 'add', 'cancel', 'close', 'confirm close'];
 
 test('Dock reads the selected output row commands and Add form, then cancels and returns to the graph', async () => {
@@ -50,23 +51,34 @@ for (const [reloads, scenario] of [[0, 'without a reload'], [1, 'after one reloa
   });
 }
 
-test('Dock waits for the output store to finish reloading after Cancel before closing the wizard', async () => {
+test('Dock verifies all rows when the output table mask clears before the form deadline', async t => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
   let loading = false;
+  let mask, closedAt;
   const ui = outputFixture({
     staleAddTotal: true,
-    afterCancel: (_, store) => {
+    afterCancel: (_, store, grid) => {
       loading = true;
       store.isLoading = () => loading;
+      mask = addTableLoadMask(ui, grid);
     },
+    afterClose() { closedAt = Date.now(); },
   });
-  ui.page.waitForTimeout = async () => {
-    if (ui.gestures.at(-1) !== 'cancel') return;
-    loading = false;
-    ui.store.loadCount++;
+  ui.page.waitForTimeout = async ms => {
+    t.mock.timers.tick(ms);
+    if (Date.now() === start + 80) {
+      loading = false;
+      ui.store.loadCount++;
+    }
+    if (Date.now() === start + 160) mask.remove();
   };
   const result = await runOperation(ui);
+  assert.equal(closedAt, start + 160);
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.definitions_unchanged, true);
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(ui.records.map(row => row.data.Name), ['Result', 'Other', 'Last']);
   assert.deepEqual(ui.gestures, inspectGestures);
 });
 
@@ -203,6 +215,106 @@ test('Dock closes and withholds success if the store keeps loading after Cancel'
   assert.deepEqual(ui.gestures, inspectGestures);
 });
 
+test('Dock reserves time for Close and server rollback when the output table stays masked', async t => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const end = Promise.withResolvers();
+  let mask, closedAt, returnedAt;
+  const ui = outputFixture({
+    endOperation: end.promise,
+    staleAddTotal: true,
+    afterCancel(_, store, grid) {
+      store.isLoading = () => true;
+      mask = addTableLoadMask(ui, grid);
+    },
+    afterClose() {
+      closedAt = Date.now();
+      mask.remove();
+    },
+  });
+  ui.page.waitForTimeout = async ms => {
+    t.mock.timers.tick(ms);
+    if (ui.controller.Node.data.node === ui.workflow) {
+      returnedAt = Date.now();
+      end.resolve();
+    }
+  };
+  const result = await runOperation(ui);
+  assert.ok(closedAt >= start + 1000 && closedAt < start + 2000, JSON.stringify(result));
+  assert.ok(returnedAt > closedAt && returnedAt < start + 2000);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.match(result.error.message, /definitions could not be verified/);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(ui.gestures, inspectGestures);
+  assert.equal(ui.controller.Node.data.node, ui.workflow);
+  assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+});
+
+test('Dock confirms the stock Close dialog with the same local table mask still visible', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const ui = outputFixture({
+    afterCancel(_, store, grid) {
+      store.isLoading = () => true;
+      addTableLoadMask(ui, grid);
+    },
+  });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const result = await runOperation(ui);
+  assert.deepEqual(ui.gestures, inspectGestures, JSON.stringify(result));
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(ui.controller.Node.data.node, ui.workflow);
+});
+
+test('Dock leaves the wizard alone when a mask with the same table tid belongs to a different grid', async t => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const ui = outputFixture({
+    afterCancel(_, store) {
+      store.isLoading = () => true;
+      const otherGrid = ui.addElement(ui.document.body, 'div', { tid: 'other-grid' });
+      addTableLoadMask(ui, otherGrid);
+    },
+  });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const result = await runOperation(ui);
+  assert.equal(Date.now(), start + 2000);
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(ui.gestures, inspectGestures.slice(0, 4));
+  assert.notEqual(ui.controller.Node.data.node, ui.workflow);
+});
+
+test('Dock refuses confirmation if a global mask appears after Close', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const ui = outputFixture({
+    afterCancel(_, store, grid) {
+      store.isLoading = () => true;
+      addTableLoadMask(ui, grid);
+    },
+    afterClose() {
+      ui.addElement(ui.document.body, 'div', { className: 'x-mask' });
+    },
+  });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const result = await runOperation(ui);
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(ui.gestures, inspectGestures.slice(0, 5));
+  assert.notEqual(ui.controller.Node.data.node, ui.workflow);
+  assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+});
+
+function addTableLoadMask(ui, grid) {
+  const mask = ui.addElement(grid, 'div', {
+    tid: gridTid + ';tbl;loadmask',
+    className: 'x-component x-border-box x-mask x-component-default',
+    ext: { $className: 'Ext.LoadMask' },
+  });
+  mask.rect = { ...grid.rect };
+  return mask;
+}
+
 test('Dock refuses Add if the initial store total indicates missing definitions', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const ui = outputFixture({ staleAddTotal: true });
@@ -236,9 +348,10 @@ async function runOperation(ui) {
 
 function outputFixture({
   afterCancel = () => {}, wizardTid = formTid, endOperation = Promise.resolve(), invokeEndOperation = true,
-  staleAddTotal = false,
+  staleAddTotal = false, afterClose = () => {},
 } = {}) {
   const ui = createStudioFixture();
+  ui.globals.Date = Date;
   ui.page.evaluate = async code => structuredClone(await runInNewContext(code, ui.globals));
   const { document, controller, workflow } = ui;
   const bg = ui.globals.bg;
@@ -311,6 +424,7 @@ function outputFixture({
   };
   const closeWizard = () => {
     const confirm = ui.showCloseConfirm(root);
+    afterClose(confirm);
     const yes = confirm.yesButton;
     yes.rect = { x: 780, y: 320, width: 60, height: 26 };
     gadgets.set(yes, () => {
@@ -342,7 +456,7 @@ function outputFixture({
       FView: { el: { dom: root } }, FModelSocket: {},
     });
     grid = ui.addElement(form, 'div', {
-      tid: formTid + ';grdTargetColumns',
+      tid: gridTid,
       ext: { getStore: () => store, getSelectionModel: () => selection },
     });
     button(form, formTid + ';btnAddMappingColumn', 'add', openEditor);

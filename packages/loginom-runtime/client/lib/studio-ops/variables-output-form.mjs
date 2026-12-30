@@ -254,17 +254,26 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
     }
     return result;
   }
+  if (stage !== 'cleanup' && ui.hasBlockingOverlay) return null;
+  const gridTid = formTid + ';grdTargetColumns';
+  const gridElement = inside(form, gridTid);
+  const grid = native(gridElement);
+  const store = grid?.getStore?.();
   if (stage === 'cleanup' && owner.closing && dialog) {
-    const confirm = studio.findCloseConfirmDialog({ prep, ownedWizard: wrapper });
-    if (!confirm || owner.confirmed) return null;
-    const point = hitPoint(confirm.yesButton);
+    if (owner.confirmed) return null;
+    const yesButton = owner.closingWithTableMask ? maskedCloseConfirmButton()
+      : studio.findCloseConfirmDialog({ prep, ownedWizard: wrapper })?.yesButton;
+    const point = hitPoint(yesButton);
     if (point) owner.confirmed = true;
     return point && { point };
   }
-  if (ui.hasBlockingOverlay) return null;
 
-  const grid = native(inside(form, formTid + ';grdTargetColumns'));
-  const store = grid?.getStore?.();
+  const tableMasked = ui.blockingMasks.length > 0;
+  // Give the table until formDeadline, then use the reserve only to discard the wizard.
+  if (ui.hasBlockingOverlay && (!owner.cancelled || waitForStore
+    || ui.dialogs.length || ui.menus.length || ui.blockingMasks.length !== 1
+    || !isTargetTableMask(ui.blockingMasks[0]))) return null;
+
   const readRows = source => studio.readCompleteStoreRows(source, { maxItems: 128 });
   const definitions = items => JSON.stringify(items.map(({ data }) => [
     data.ID, data.Name, data.DisplayName, data.DataType, data.UsageType, data.DefaultUsageType, data.Description,
@@ -281,7 +290,7 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
         const loading = store.isLoading?.();
         // Keep the reserved time available for Close and the server rollback.
         if (loading && waitForStore) return null;
-        let rows = loading ? null : readRows(store);
+        let rows = loading || tableMasked ? null : readRows(store);
         if (rows?.reason === 'store_count_or_limit' && store === before.store
           && (store.loadCount === before.loadCount || store.loadCount === before.loadCount + 1)
           && before.total === before.count
@@ -299,6 +308,7 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
         owner.definitionsUnchanged = rows?.complete === true && definitions(rows.items) === before.signature;
       }
       owner.cancellation = observeWizardCancellation(globalThis.bg);
+      owner.closingWithTableMask = tableMasked;
       owner.closing = true;
     }
     return point && { point };
@@ -336,6 +346,37 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
   };
   owner.add = true;
   return { point, commands };
+
+  function isTargetTableMask(mask) {
+    const component = native(mask);
+    const tid = mask.getAttribute('data-tid');
+    return grid && !grid.destroying && !grid.destroyed
+      && store && store === owner.before?.store && !store.destroying && !store.destroyed
+      && component?.$className === 'Ext.LoadMask' && mask.classList.contains('x-mask')
+      && (tid === gridTid + ';tbl;loadmask' || tid === 'grdTargetColumns;tbl;loadmask')
+      && gridElement.contains(mask);
+  }
+
+  function maskedCloseConfirmButton() {
+    const message = inside(dialog, 'msgbox;cnt;cnt') ?? inside(dialog, 'msgbox;cnt;cnt;cmp');
+    const component = native(dialog);
+    const layers = overlays(dialog);
+    if (component?.$className !== 'Ext.window.MessageBox' || component.modal !== true
+      || text(message) !== 'Вы действительно хотите закрыть мастер настройки?'
+      || layers.errorDialogs.length || layers.foreignDialogs.length || layers.menus.length
+      || layers.blockingMasks.length > 1) return null;
+    const manager = component.zIndexManager ?? globalThis.Ext?.WindowManager;
+    const active = typeof manager?.getActive === 'function' ? manager.getActive() : manager?.front;
+    if (active && active !== component) return null;
+    const backdrop = active === component ? manager.mask?.dom : null;
+    // The usual classifier also recognizes backdrops by parent. Require the active dialog's own backdrop here.
+    const foreignMask = layers.masks.some(mask => {
+      if (layers.blockingMasks.includes(mask)) return !isTargetTableMask(mask);
+      return mask !== wrapper && mask !== backdrop;
+    });
+    if (foreignMask) return null;
+    return control(dialog, 'msgbox;tlb;yes', 'Да');
+  }
 
   function observeWizardCancellation(bg) {
     const original = bg.EndOperationExNotify;
