@@ -100,7 +100,7 @@ const fieldsOnInput=[
  {name:'Item',label:'Code',type:'integer',tid:'source-item'},
  {name:'Group',label:'Group',type:'string',tid:'source-group'},
 ];
-function wizardFixture({links=[],mode='all',duplicate=false}={}){
+function wizardFixture({links=[],mode='all',duplicate=false,afterDrag,replaceSource=false}={}){
  const changes=[];
  const leaves=[
   {path:['Order','Item','Code'],label:'Code',type:'integer',tid:'element-code',field:null},
@@ -112,7 +112,9 @@ function wizardFixture({links=[],mode='all',duplicate=false}={}){
  const clone=value=>structuredClone(value);
  const observe=()=>({wizard:{stage,root_ref:'owner',root_tid:'wizard'},prepared_node_context:{...node,verified:true,surface:'wizard'},
   ui:{elements:[{tid:'wizard;btnNext',ref:'wizard;btnNext',allowed_actions:['wizard_step']},
-   ...[...fieldsOnInput,...leaves].map(({tid})=>({tid,ref:tid,allowed_actions:['drag']})),
+   ...[...fieldsOnInput.map(f=>({...f,kind:'source'})),...leaves.map(l=>({...l,kind:'leaf'}))]
+    .map(({tid,kind})=>({tid,ref:replaceSource&&kind==='source'?'different-'+tid:tid,allowed_actions:['drag'],
+     signature:{data_to_xml_mapping:{kind,root_ref:'owner',record_ref:tid}}})),
    ...['wizard;DataToXmlRequestWizard;btnLinksDel','wizard;DataToXmlRequestWizard;btnAutoLink',
     'all-radio','row-radio','field-radio','id-picker;trg_picker','group-option'].map(tid=>({tid,ref:tid,allowed_actions:['click']}))]}});
  const channel={async observe({ready}){const snapshot=observe();assert.ok(ready(snapshot));return snapshot;},
@@ -121,7 +123,9 @@ function wizardFixture({links=[],mode='all',duplicate=false}={}){
    const action=resolve(snapshot);changes.push(action);
    if(action.verb==='wizard_step'){stage=action.expected_stage;return;}
    if(action.verb==='drag'){
-    leaves.find(l=>l.tid===action.target_ref).field=fieldsOnInput.find(f=>f.tid===action.source_ref).name;
+    const source=snapshot.ui.elements.find(e=>e.ref===action.source_ref);
+    leaves.find(l=>l.tid===action.target_ref).field=fieldsOnInput.find(f=>f.tid===source.tid).name;
+    afterDrag?.(leaves);
     return;
    }
    if(action.ref.endsWith('btnLinksDel'))for(const leaf of leaves)leaf.field=null;
@@ -130,18 +134,43 @@ function wizardFixture({links=[],mode='all',duplicate=false}={}){
    if(action.ref==='group-option')idField={field:'Group'};
   }};
  const readNative=async()=>clone(stage===mapping?{connection_present:true,controls:{root:{selected:root}},collapsed:[],complete:true,
-  fields:fieldsOnInput,leaves}:{mode,radios:['all','row','field'].map(mode=>({mode,tid:mode+'-radio'})),
+  fields:fieldsOnInput.map(f=>({...f,ref:f.tid,record_ref:f.tid})),
+  leaves:leaves.map(l=>({...l,ref:l.tid,record_ref:l.tid}))}:{mode,radios:['all','row','field'].map(mode=>({mode,tid:mode+'-radio'})),
   controls:{field:{tid:'id-picker',selected:idField,options:[{field:'Group',tid:'group-option'}]}}});
  return {channel,readNative,changes};
 }
 
 test('XML mappings distinguish same-named leaves and group on the exact input field',async()=>{
  const {channel,readNative,changes}=wizardFixture();
- const xml_links=[{path:['Order','Item','Code'],field:'Item'},{path:['Order','Item','Details','@Code'],field:'Group'}];
+ const xml_links=[{field:'Item',path:['Order','Item','Code']},{path:['Order','Item','Details','@Code'],field:'Group'}];
  const result=await configureDataToXml(channel,readNative,{root,xml_links:{mode:'manual',fields:xml_links},grouping:{mode:'field',field:'Group'}});
  assert.deepEqual(result,{root,xml_links,grouping:{mode:'field',field:'Group'}});
  assert.deepEqual(changes.filter(a=>a.verb==='drag').map(a=>a.target_ref),['element-code','attribute-code']);
  assert.deepEqual(changes.filter(a=>a.verb==='wizard_step').map(a=>a.expected_stage),[mapping,grouping,'done']);
+});
+
+test('XML manual mapping refuses a replacement control with the same test ID',async()=>{
+ const {channel,readNative,changes}=wizardFixture({replaceSource:true});
+ await assert.rejects(configureDataToXml(channel,readNative,{xml_links:{mode:'manual',
+  fields:[{field:'Item',path:['Order','Item','Code']}]}}),/unique rendered source and XSD target/);
+ assert.equal(changes.some(a=>a.verb==='drag'),false);
+});
+
+test('XML manual mapping rejects different fields, paths, count and inventory order',async()=>{
+ for(const [afterDrag,message] of [
+  [leaves=>{leaves[0].field='ITEM';},/changed an unexpected XML link/],
+  [leaves=>{leaves[0].field='Group';},/changed an unexpected XML link/],
+  [leaves=>{leaves[1].field=leaves[0].field;leaves[0].field=null;},/changed an unexpected XML link/],
+  [leaves=>{leaves[1].field='Item';},/changed an unexpected XML link/],
+  [leaves=>{leaves[0].field=null;},/changed an unexpected XML link/],
+  [leaves=>{leaves[0].path=['Order','Item','code'];},/inventory changed/],
+  [leaves=>{leaves.reverse();},/inventory changed/],
+ ]){
+  const {channel,readNative,changes}=wizardFixture({afterDrag});
+  await assert.rejects(configureDataToXml(channel,readNative,{xml_links:{mode:'manual',
+   fields:[{field:'Item',path:['Order','Item','Code']}]}}),message);
+  assert.deepEqual(changes.filter(a=>a.verb==='wizard_step').map(a=>a.expected_stage),[mapping]);
+ }
 });
 
 test('XML automatic matching refuses an ambiguous typed label before invoking AutoLink',async()=>{

@@ -109,8 +109,12 @@ function readDataToXmlContext({rootTid,rootRef,stage,origin,build,modes}){
   const view=grid.getView(),row=view?.getNode(record);
   return visible(row)&&grid.el.dom.contains(row)&&view.getRecord?.(row)===record?row:null;
  };
- const rowTid=(row,pattern)=>tid(one([...row?.querySelectorAll('[data-tid]')??[]].filter(e=>visible(e)&&pattern.test(tid(e)))));
- const fields=listed(source.getStore()).map(r=>({name:fieldName(r),label:fieldLabel(r),type:typeOf(r),tid:rowTid(rowFor(source,r),/;colDisplay(?:Name|Text)_/)}));
+ const rowControl=(row,record,pattern)=>{
+  const element=one([...row?.querySelectorAll('[data-tid]')??[]].filter(e=>visible(e)&&pattern.test(tid(e))));
+  return {tid:tid(element),ref:identity.ids.get(element),record_ref:identity.ids.get(record)};
+ };
+ const fields=listed(source.getStore()).map(r=>({name:fieldName(r),label:fieldLabel(r),type:typeOf(r),
+  ...rowControl(rowFor(source,r),r,/;colDisplay(?:Name|Text)_[^;]+$/)}));
  need(new Set(fields.map(f=>f.name)).size===fields.length,'duplicate technical input fields');
  const columns=tree.getVisibleColumnManager?.()?.getColumns?.()??[];
  const linked=one(columns.filter(c=>c.text==='Связанные поля'));
@@ -133,11 +137,11 @@ function readDataToXmlContext({rootTid,rootRef,stage,origin,build,modes}){
    const observed=label(cell);
    const fieldsForCell=fields.filter(f=>f.label===observed||f.name===observed);
    allObserved&&=!!cell&&(!observed||fieldsForCell.length===1);
-   leaves.push({path:own,label:own.at(-1),type:typeOf(r),field:fieldsForCell[0]?.name??null,tid:rowTid(row,/;TreeText$/)});
+   leaves.push({path:own,label:own.at(-1),type:typeOf(r),field:fieldsForCell[0]?.name??null,...rowControl(row,r,/;TreeText$/)});
    continue;
   }
   if(!(r===treeRoot&&invisibleRoot)&&r.isExpanded?.()!==true){
-   collapsed.push({path:own,tid:rowTid(row,/;TreeExpander$/)});
+   collapsed.push({path:own,...rowControl(row,r,/;TreeExpander$/)});
    continue;
   }
   need(Array.isArray(r.childNodes)&&r.childNodes.length<=256&&pending.length+r.childNodes.length<=256,'invalid XSD tree children');

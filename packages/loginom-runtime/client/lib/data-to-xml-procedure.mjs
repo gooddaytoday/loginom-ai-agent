@@ -6,13 +6,24 @@ const stage=(channel,stages)=>channel.observe({condition:'owned DataToXml wizard
  ready:s=>stages.includes(s.wizard?.stage)&&s.prepared_node_context?.verified===true
   &&s.prepared_node_context.surface==='wizard'&&!s.prepared_node_context.input_port&&!s.prepared_node_context.output_port});
 
-async function gesture(channel,s,condition,verb,tid,extra={}){
+function mappingRef(page,control,kind,verb){
+ if(!control?.ref||!control.record_ref)return null;
+ const matches=page.ui.elements.filter(e=>{
+  const binding=e.signature?.data_to_xml_mapping;
+  return e.ref===control.ref&&e.tid===control.tid&&e.allowed_actions.includes(verb)
+   &&binding?.kind===kind&&binding.root_ref===page.wizard.root_ref&&binding.record_ref===control.record_ref;
+ });
+ return matches.length===1?matches[0].ref:null;
+}
+
+async function gesture(channel,s,condition,verb,target,extra={}){
  const root=s.wizard.root_ref,page=s.wizard.stage;
  await channel.perform({condition,initialObservation:s,ready:f=>f.wizard?.root_ref===root&&f.wizard.stage===page,
   identity:f=>({node:f.prepared_node_context,root,page}),resolve:f=>{
-   const matches=f.ui.elements.filter(e=>e.tid===tid&&e.allowed_actions.includes(verb));
-   need(matches.length===1,'unique observed control required for '+condition);
-   return {verb,ref:matches[0].ref,...extra};
+   const matches=typeof target==='string'?f.ui.elements.filter(e=>e.tid===target&&e.allowed_actions.includes(verb)):[];
+   const ref=typeof target==='string'?(matches.length===1?matches[0].ref:null):mappingRef(f,target,'expander',verb);
+   need(ref,'unique observed control required for '+condition);
+   return {verb,ref,...extra};
   }});
 }
 
@@ -57,7 +68,7 @@ export async function configureDataToXml(channel,readNative,parameters,{inspect=
  for(let count=0;snapshot.collapsed.length;count++){
   const [collapsed]=snapshot.collapsed;
   need(count<128&&collapsed.tid,'XSD tree cannot be fully revealed');
-  await gesture(channel,page,'expand exact XSD element','click',collapsed.tid);
+  await gesture(channel,page,'expand exact XSD element','click',collapsed);
   page=await stage(channel,[mapping]);
   snapshot=await readNative(page);
   need(!snapshot.collapsed.some(item=>same(item.path,collapsed.path)),'XSD expansion not verified');
@@ -102,21 +113,22 @@ export async function configureDataToXml(channel,readNative,parameters,{inspect=
   }
  }
  if(changes?.mode==='manual'){
-  const plan=changes.fields.map(link=>{
-   const sources=fields.filter(f=>f.name===link.field),targets=leaves.filter(l=>same(l.path,link.path));
+  const plan=changes.fields.map(({path,field})=>{
+   const sources=fields.filter(f=>f.name===field),targets=leaves.filter(l=>same(l.path,path));
    need(sources.length===1&&targets.length===1&&eligible(sources[0],targets[0]),'missing, ambiguous or type-incompatible XML correspondence');
-   return link;
+   return {path,field};
   });
   for(const link of plan){
    const from=snapshot.fields.find(f=>f.name===link.field),to=snapshot.leaves.find(l=>same(l.path,link.path));
    if(to.field===link.field)continue;
-   const source=page.ui.elements.filter(e=>e.tid===from.tid&&e.allowed_actions.includes('drag'));
-   const target=page.ui.elements.filter(e=>e.tid===to.tid&&e.allowed_actions.includes('drag'));
-   need(source.length===1&&target.length===1,'unique rendered source and XSD target required for drag');
    await channel.perform({condition:'link exact input field to XSD path',initialObservation:page,
     ready:f=>f.wizard?.root_ref===page.wizard.root_ref&&f.wizard.stage===mapping,
     identity:f=>({owner:f.prepared_node_context,source:link.field,path:link.path}),
-    resolve:()=>({verb:'drag',source_ref:source[0].ref,target_ref:target[0].ref})});
+    resolve:f=>{
+     const source_ref=mappingRef(f,from,'source','drag'),target_ref=mappingRef(f,to,'leaf','drag');
+     need(source_ref&&target_ref,'unique rendered source and XSD target required for drag');
+     return {verb:'drag',source_ref,target_ref};
+    }});
    await reread();
    expected=[...expected.filter(l=>!same(l.path,link.path)),link];
    need(same(sorted(matches(snapshot.leaves)),sorted(expected)),'manual correspondence changed an unexpected XML link');
