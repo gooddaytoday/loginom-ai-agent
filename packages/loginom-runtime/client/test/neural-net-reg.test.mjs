@@ -65,6 +65,97 @@ test('public manual training admits input_field in both tool profiles',async t=>
   });
 });
 
+function manualNormalizationFixture({foreign=false}={}){
+  const node={...ref('network'),verified:true};
+  const fields=['X','Y'].map((name,index)=>({
+    name,label:name,index,type:'real',data_kind:'Непрерывный',field_id:String(index),
+    record_id:'role-'+index,usage_type:3+index,
+  }));
+  const source_fields=fields.map(field=>({...field,record_id:'source-'+field.index}));
+  const inputMapping={
+    verified:true,inventory_complete:true,source_identity_verified:true,mapping_wizard:'TuneDataSourceMappingWizard',
+    node_context:{...node,input_port:{port:0}},source_fields,
+    target_fields:fields.map((field,index)=>({...field,source:source_fields[index]})),
+  };
+  const editorRoot=(foreign?'OtherWizard':'W')+';ColumnsEditForm';
+  const selectedField='W;NormTuneWizard;colDisplayName_X',edit='W;NormTuneWizard;btnEdit';
+  const picker=editorRoot+';cbxNormType;trg_picker',option=editorRoot+';cbxNormType;boundlist;Нет';
+  const apply=editorRoot+';btnApply';
+  const valuesByStage={
+    learn_partition:{seed:1729},
+    neuralnetreg_parameters:{layers:'Без скрытых слоев',restriction:'Нет',regularization:0,resume:false,
+      restarts:10,weight_step:0.005,epochs:0},
+    neuralnetreg_autofit:{structure:false,regularization:false},
+  };
+  const record=fields[0].record_id;
+  const actions=[];
+  let stage='input_mapping',selected=[],editor=null,opening=false,pickerOpen=false,normType=5;
+  const openEditor=()=>({root_tid:editorRoot,record_ids:[record],norm_type:normType});
+  const element=(tid,verb='click',label)=>({tid,ref:tid,allowed_actions:[verb],label});
+  const state=()=>({
+    prepared_node_context:node,wizard:{stage,root_tid:'W'},
+    node_linregression:{verified:true,node_context:node,inventory_complete:true,
+      ...(stage==='normalization'?{kind:stage,selected,editor,fields:fields.map((field,index)=>({
+        ...field,norm_type:index===0?normType:0,
+      }))}:stage==='learn_partition'?{kind:'partition',values:{train:100,test:0,validation:0},
+        sizes:[{unit:'percent'},{unit:'percent'}]}:{fields}),
+    },
+    node_neural_net_reg:{verified:true,controls:Object.fromEntries(
+      Object.entries(valuesByStage[stage]??{}).map(([key,value])=>[key,{value}]),
+    )},
+    ui:{elements:[element('W;btnNext','wizard_step'),element(selectedField),element(edit),
+      ...(editor?[element(picker),element(apply)]:[]),...(pickerOpen?[element(option,'click','Нет')]:[])]},
+  });
+  const channel={
+    async observe({condition,ready}){
+      let snapshot=state();
+      if(ready(snapshot))return snapshot;
+      if(opening){
+        // The normalization page is already ready in the first snapshot.
+        opening=false;
+        editor=openEditor();
+        snapshot=state();
+        if(ready(snapshot))return snapshot;
+      }
+      throw Error('Observation expired: '+condition);
+    },
+    async perform({ready,resolve}){
+      const observed=state();
+      assert.equal(ready(observed),true);
+      const action=resolve(observed);
+      if(action.verb==='wizard_step'){
+        stage=[action.expected_stage].flat().at(-1);
+        return;
+      }
+      actions.push(action.ref);
+      if(action.ref===selectedField)selected=[record];
+      else if(action.ref===edit){
+        if(foreign)editor=openEditor();
+        else opening=true;
+      }else if(action.ref===picker)pickerOpen=true;
+      else if(action.ref===option){editor={...editor,norm_type:0};pickerOpen=false;}
+      else if(action.ref===apply){normType=editor.norm_type;editor=null;}
+      else assert.fail('Unexpected normalization action: '+action.ref);
+    },
+  };
+  const args=request();
+  return {run:()=>configureNeuralNetReg(channel,args.parameters,{request:args,inputMapping}),
+    actions,selectionAndEdit:[selectedField,edit],normalizerEdits:[picker,option,apply]};
+}
+
+test('manual training waits for its delayed normalization editor',async()=>{
+  const fixture=manualNormalizationFixture();
+  const result=await fixture.run();
+  assert.equal(result.validation.status,'accepted_by_loginom_next');
+  assert.deepEqual(fixture.actions,[...fixture.selectionAndEdit,...fixture.normalizerEdits]);
+});
+
+test('manual training refuses another wizard normalization editor even with the same record ID',async()=>{
+  const fixture=manualNormalizationFixture({foreign:true});
+  await assert.rejects(fixture.run(),/normalizer editor/);
+  assert.deepEqual(fixture.actions,fixture.selectionAndEdit);
+});
+
 test('prediction read uses the completed execution and keeps the observed name, label and row order',async()=>{
   const {readNeuralNetRegPredictions}=await import('../lib/neural-net-reg-output.mjs');
   const execution={execution_id:'execute-holdout'};

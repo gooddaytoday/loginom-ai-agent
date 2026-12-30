@@ -80,26 +80,27 @@ async function normalize(channel, used, applying) {
   requireNeuralNetReg(before.length === used.length && before.every(field =>
     used.some(role => ['name','label','type','index'].every(key => role[key] === field[key]))),
   'the normalization inventory must match the predictor and target');
-  const click = async (tid, predicate = ready) => {
-    await channel.perform({
-      condition:'edit owned neural regression normalizer', initialObservation:state, ready:predicate,
-      identity:s => ({node:s.prepared_node_context, normalization:s.node_linregression}),
-      resolve:s => ({verb:'click', ref:control(s, tid, 'click')}),
-    });
-    state = await observe('observed neural regression normalizer');
-  };
+  const click = (tid, predicate = ready) => channel.perform({
+    condition:'edit owned neural regression normalizer', initialObservation:state, ready:predicate,
+    identity:s => ({node:s.prepared_node_context, normalization:s.node_linregression}),
+    resolve:s => ({verb:'click', ref:control(s, tid, 'click')}),
+  });
   for (const original of before) {
     const field = state.node_linregression.fields.find(entry => entry.record_id === original.record_id);
     requireNeuralNetReg(field, 'normalizer identity changed');
     if (field.norm_type === 0) continue;
     requireNeuralNetReg(!applying, 'saved model must use no normalization');
-    const base = state.wizard.root_tid + ';NormTuneWizard;';
+    const wizardTid = state.wizard.root_tid;
+    const base = wizardTid + ';NormTuneWizard;';
     await click(base + 'colDisplayName_' + field.name.replace(/\s/g, '_').replace(/,/g, ''));
+    state = await observe('neural regression normalizer row selected');
     requireNeuralNetReg(same(state.node_linregression.selected, [field.record_id]), 'normalizer row selection changed');
     await click(base + 'btnEdit');
-    const editor = s => ready(s) && same(s.node_linregression.editor?.record_ids, [field.record_id]);
-    requireNeuralNetReg(editor(state), 'own normalizer editor required');
-    const editorTid = state.node_linregression.editor.root_tid;
+    const editorTid = wizardTid + ';ColumnsEditForm';
+    const editor = s => ready(s) && s.wizard.root_tid === wizardTid
+      && s.node_linregression.editor?.root_tid === editorTid
+      && same(s.node_linregression.editor.record_ids, [field.record_id]);
+    state = await channel.observe({condition:'bound neural regression normalizer editor', readLinRegression:true, ready:editor});
     await click(editorTid + ';cbxNormType;trg_picker', editor);
     const option = editorTid + ';cbxNormType;boundlist;Нет';
     state = await channel.observe({
@@ -107,8 +108,10 @@ async function normalize(channel, used, applying) {
       ready:s => editor(s) && s.ui.elements.some(e => e.tid === option && e.label === 'Нет'),
     });
     await click(option, editor);
+    state = await observe('observed neural regression normalizer choice');
     requireNeuralNetReg(state.node_linregression.editor?.norm_type === 0, 'no-normalization editor setting unconfirmed');
     await click(editorTid + ';btnApply', editor);
+    state = await observe('observed neural regression normalizer commit');
     requireNeuralNetReg(!state.node_linregression.editor, 'normalization editor remains open');
   }
   const after = state.node_linregression.fields;
