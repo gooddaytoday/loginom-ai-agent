@@ -1,3 +1,81 @@
+// Internal XML/XSD acceptance observer. Unverifiable reads return null without a native diagnostic.
+export async function readActiveXsdConnection(task, runtime, connectionId) {
+  try {
+    const ui = runtime(task);
+    const { bg } = globalThis;
+    const guidKey = value => {
+      if (typeof value !== 'string') return null;
+      const bare = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
+      return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(bare) ? bare.toLowerCase() : null;
+    };
+    const key = guidKey(connectionId);
+    if (!key) return null;
+    const cast = (value, type) => value && type ? globalThis.safeCast(value, type) : null;
+
+    function sessionScope() {
+      const session = ui.requireSession();
+      const { conn, pkg } = session;
+      return { ...session, nativeSession: conn.Session, remoteSession: conn.FRemoteSession,
+        localSession: conn.FSession, packageFile: pkg.PackageFileName };
+    }
+
+    async function resolve({ workflow, pkg, model }) {
+      const module = workflow.ParentNode, list = module?.FConnectionsNode;
+      const rootBound = () => workflow.ParentNode === module && module.FWorkflowNode === workflow &&
+        module.ParentNode === pkg && module.FConnectionsNode === list && model?.FDiagram?.FIsSubmodel !== true;
+      if (!list || !rootBound()) return null;
+      const cards = list.FSubNodes?.FItems;
+      if (!Array.isArray(cards)) return null;
+      const entries = await Promise.all([...cards].map(async card => {
+        const node = card.FConnectionNode;
+        const guid = await node.Guid;
+        return { card, node, guid, key: guidKey(guid) };
+      }));
+      if (entries.some(entry => !entry.key)) return null;
+      const stillBound = () => {
+        const current = list.FSubNodes?.FItems;
+        return rootBound() && Array.isArray(current) && current.length === entries.length &&
+          entries.every(({ card, node }, i) => current[i] === card && card.ParentNode === list &&
+            card.FConnectionNode === node);
+      };
+      // Check for aliases when counting matches, then require the exact native GUID.
+      const [match, duplicate] = entries.filter(entry => entry.key === key);
+      if (match?.guid !== connectionId || duplicate || !stillBound()) return null;
+      const { card, node, guid } = match;
+      const component = await node.Component;
+      const engine = await component?.Engine;
+      const nativeEngine = await cast(engine, bg.IBGModelConnectionComponentEngine);
+      const connection = await nativeEngine?.Connection;
+      const xsd = await cast(connection, bg.IBGXSDFilesConnection);
+      const config = await cast(connection, bg.IBGXSDFilesConnectionConfigurator);
+      const storage = await config?.RootFileStorage;
+      const derived = await cast(storage, bg.IBGDerivedFileStorage);
+      // Studio 7.4.2 reports native node status 4 for an active connection.
+      if (!derived || await node.Status !== 4 || await xsd?.Connected !== true) return null;
+      return { guid, config, derived, stillBound, identity: [
+        module, list, card, node, component, engine, nativeEngine, connection, xsd, config, storage, derived,
+      ] };
+    }
+
+    const session = sessionScope();
+    const before = await resolve(session);
+    if (!before?.stillBound()) return null;
+    const nativeFiles = await before.config.XSDFiles;
+    if (!Array.isArray(nativeFiles)) return null;
+    const files = [...nativeFiles];
+    if (!files.every(file => typeof file === 'string')) return null;
+    const use_base_file_storage_icon = await before.derived.UseBaseFileStorage;
+    if (typeof use_base_file_storage_icon !== 'boolean') return null;
+    const after = await resolve(session);
+    const current = sessionScope();
+    if (!after?.stillBound() || !before.identity.every((value, i) => value === after.identity[i]) ||
+        !Object.keys(session).every(key => session[key] === current[key])) return null;
+    return { connection_id: before.guid, files, active: true, use_base_file_storage_icon, identity_confirmed: true };
+  } catch {
+    return null;
+  }
+}
+
 export function xsdSurface(task, runtime, guid, statuses) {
   const ui = runtime(task);
   const { workflow, pkg, prep, prepare, main, conn, card, prefix, app, owner, tab } = ui.requireSession();
