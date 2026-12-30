@@ -1,3 +1,4 @@
+import {observeSavedExecNode,observeExecNodeProcesses} from './execnode-audit.mjs';
 import {observeSupernodeSaved,observeLoopForSaved} from './supernode-audit.mjs';
 import {verifyN18JavascriptStep} from './n18-cold.mjs';
 import {observeSortingSaved} from './sorting-modes.mjs';
@@ -348,6 +349,10 @@ page = context.pages()[0]
    if(!Array.isArray(graph.links)||!graph.links.some(link=>link.target===targetNodes[0].ref.node_id))throw Error('COLD_EXTERNAL_EXPORT_LINK_MISSING');
   }
 
+  const execNodeAudit=expected.execnode_stage1
+   ?await observeSavedExecNode({graph,want:expected.execnode_stage1,execute,channelFor,origin,load,
+    onDispatch:()=>{state.executionDispatched=true;}}):null;
+  if(execNodeAudit)await record({phase:'cold_execnode_graph_verified',...execNodeAudit,settings_applied:false});
   let conditionGraph=null;
   if(expected.condition_audit||expectedOutputs.some(o=>o.output_node_type==='control.condition')){
    conditionGraph=verifyColdConditionGraph(graph,expected.condition_audit??{});
@@ -506,6 +511,10 @@ page = context.pages()[0]
    :await run();
   if (execution.status !== "completed" || !execution.verified || !execution.owner_verified)
     throw Error("COLD_EXECUTION_NOT_VERIFIED")
+  if(execNodeAudit?.node.node_id===node.node_id){
+   const proof=await observeExecNodeProcesses(channel,execute,execNodeAudit,execution);
+   await record({phase:'cold_execnode_processes_verified',node,...proof});
+  }
   ownedExecutions.push(execution);
   let conditionBranchActivity=null;
   if(target.type==='control.condition'){
@@ -625,6 +634,8 @@ page = context.pages()[0]
     continue;
    }
   }
+  if(execNodeAudit?.node.node_id===node.node_id&&(outputPort!==execNodeAudit.output.port
+   ||(openedPortGuid??data?.port_guid)!==execNodeAudit.output.port_guid))throw Error('COLD_EXECNODE_OUTPUT_IDENTITY');
   let conditionActivityProof=null;
   if(target.type==='control.condition'){
    conditionActivityProof=verifyColdConditionReadBinding({
@@ -725,6 +736,12 @@ page = context.pages()[0]
     ...(multiple||matched.length===0?{outputs:matched.map(a=>({node:a.node,execution:a.execution,output:{ports:[{...a.data,port:a.output_port,...(a.port_guid?{port_guid:a.port_guid}:{})}]}})),correspondence}
       :{node:matched[0].node,execution:matched[0].execution,output:{ports:[{...matched[0].data,port:matched[0].output_port,...(matched[0].port_guid?{port_guid:matched[0].port_guid}:{})}]}}),
     settingsReapplied: false,
+    ...(execNodeAudit?{execnode_identity:{
+      node_id:execNodeAudit.node.node_id,
+      import_node_id:execNodeAudit.input.node_id,
+      base_node_ids:execNodeAudit.bases.map(n=>n.node_id).sort(),
+      port_guid:execNodeAudit.output.port_guid,
+    }}:{}),
     ...(state.externalWriteAudit?{external_write_audit:state.externalWriteAudit}:{}),
     ...(graph.loop_for?{loop_for:graph.loop_for}:{}),
     ...(graph.supernode_variable_boundary?{supernode_variable_boundary:graph.supernode_variable_boundary}:{}),
