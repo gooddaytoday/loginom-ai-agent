@@ -23,6 +23,7 @@ import {canvasNodesQuickAccessOp} from './canvas-nodes-quick-access.mjs';
 import {canvasNodesLinkLabelOp} from './canvas-nodes-link-label.mjs';
 import {canvasNodesDeleteOp} from './canvas-nodes-delete.mjs';
 import {canvasNodesInspectorOp} from './canvas-nodes-inspector.mjs';
+import {propertyInspectorUiOp} from './property-inspector-ui.mjs';
 
 export const SCENARIO_STUDIO_OPS = Object.freeze([
   scenarioLinkOp,
@@ -50,4 +51,5 @@ export const SCENARIO_STUDIO_OPS = Object.freeze([
   canvasNodesLinkLabelOp,
   canvasNodesDeleteOp,
   canvasNodesInspectorOp,
+  propertyInspectorUiOp,
 ]);

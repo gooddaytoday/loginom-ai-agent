@@ -90,6 +90,12 @@
     "action_key": "studio.canvas.ports.read"
   },
   {
+    "module": "./property-inspector-ui.mjs",
+    "symbol": "propertyInspectorUiOp",
+    "tool": "dock_canvas_nodes_inspector_ui",
+    "action_key": "canvas.nodes.inspector_ui"
+  },
+  {
     "module": "./scenario-clipboard.mjs",
     "symbol": "scenarioClipboardOp",
     "tool": "dock_scenario_clipboard",
