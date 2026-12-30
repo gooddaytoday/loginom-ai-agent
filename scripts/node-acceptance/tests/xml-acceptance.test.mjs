@@ -1,8 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
+import { readFile } from 'node:fs/promises'
 import { createActionRuntime } from '../../../packages/loginom-runtime/client/lib/executor.mjs'
 import { createStorageBinding } from '../../../packages/loginom-runtime/client/lib/storage-policy.mjs'
 import { matchColdXmlTableOutputs, parseExpectedOutputs } from '../expected-outputs.mjs'
@@ -130,27 +133,150 @@ test('ExtractXml requires two distinct native ports belonging to the same cold e
   }
 })
 
-test('cold XML export rejects a sidecar in the parent directory even when output still matches', async () => {
-  const script = readFileSync(new URL('../cold-check.mjs', import.meta.url), 'utf8')
-  const inventory = script.slice(script.indexOf("  if(contract.effects?.kind==='create_xml'){"),
-    script.indexOf('  for(const [i,want] of wanted.entries())'))
-  const check = new Function('contract', 'runtime', `return (async () => {
-    const wanted=[]
-    ${inventory}
-    return wanted
-  })()`)
+async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal = [] }) {
+  const tmp = mkdtempSync(join(tmpdir(), 'cold-xml-audit-'))
+  t.after(() => rmSync(tmp, {recursive: true, force: true}))
+  const source = readFileSync(new URL('../cold-check.mjs', import.meta.url), 'utf8')
+  const branch = source.slice(source.indexOf('  if(expected.xml_export||expected.xml_table){'),
+    source.indexOf('  if(expected.condition_audit||'))
+  const functions = source.slice(source.indexOf('async function verifyColdXmlSourceSetting('),
+    source.indexOf('async function recordColdPackageModified('))
+  const audit = new Function('fixture', 'join', 'readFile', 'createHash', `
+    ${functions}
+    return (async () => {
+      const {expected, graph, load, prepared, execute, origin, session,
+        config, record, args, adapter, channelFor} = fixture
+      const state = {}, coldExportsExecuted = 0
+      ${branch}
+      return state.xmlExport
+    })()
+  `)
   const destination = directory + '/output/result.xml'
-  const contract = {destination, effects: {kind: 'create_xml'}, actual_bytes: {bytes: 42, sha256: 'a'.repeat(64)}}
-  const parentEntries = [{kind: 'folder', name: 'output'}, {kind: 'file', path: directory + '/sidecar.xml'}]
+  const inputPath = directory + '/source.csv'
+  const xsdPath = directory + '/schema.xsd'
+  const workflow = {workflow_id: 'workflow', prefix: 'cold'}
+  const owner = {document_id: 'cold-document', workflow_id: workflow.workflow_id, node_id: 'export'}
+  const input = {...owner, node_id: 'csv'}
+  const link = {link_id: 'schema-link', target_node_id: owner.node_id, target_port: 3}
+  const files = new Map([
+    [destination, '<rows><row/></rows>'],
+    [inputPath, 'id\n1\n'],
+    [xsdPath, '<schema/>'],
+  ].map(([path, body]) => {
+    const localPath = join(tmp, path.split('/').at(-1))
+    writeFileSync(localPath, body)
+    return [path, {localPath, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex')}]
+  }))
+  const {bytes, sha256} = files.get(destination)
+  const receipt = output => ({status: 'SUCCEEDED', state: 'settled', cleanup_complete: true, output})
   const runtime = {
+    async runStudioOp(op, request) {
+      if (request.action === 'inspect_nodes') return receipt({nodes: [{outgoing_xsd: [link]}]})
+      assert.equal(request.action, 'read')
+      return receipt({settings: {files: [xsdPath]}})
+    },
     async serverDownload(request, tool) {
-      assert.equal(tool, 'dock_storage_list')
-      return {status: 'SUCCEEDED', cleanup_complete: true, output: {directory: request.path,
-        complete: true, truncated: false, entries: request.path === directory ? parentEntries :
-          [{kind: 'file', path: destination, bytes: 42}]}}
+      if (tool === 'dock_storage_list') {
+        const entries = request.path === directory ? [{kind: 'folder', name: 'output'}] :
+          [{kind: 'file', path: destination, bytes}]
+        if (sidecar && request.path === directory) entries.push({kind: 'file', path: directory + '/sidecar.xml'})
+        return receipt({directory: request.path, complete: true, truncated: false, entries})
+      }
+      if (tool === 'dock_storage_source') {
+        return receipt({source: {path: request.path, bytes: files.get(request.path).bytes, server_source_ref: request.path}})
+      }
+      assert.equal(tool, 'dock_storage_download_start')
+      return receipt({coverage: 'downloaded_copy', path: files.get(request.server_source_ref).localPath})
+    },
+    async cleanupServerCache() { return {cleanup_complete: true} },
+  }
+  const modules = {
+    'executor': {createActionRuntime: () => runtime},
+    'storage-policy': {createStorageBinding: () => ({})},
+    'connection-xsd-scenario': {connectionXsdScenarioOp: 'scenario'},
+    'connection-xsd-wizard': {connectionXsdWizardOp: 'wizard'},
+    'node-wizard-open': {async openPreparedWizard(channel) { return channel.open() }},
+    'node-wizard-close': {async closePreparedWizard(channel) { return channel.close() }},
+    'text-import-procedure': {isTextImportSourceReady: () => true},
+    'node-context': {readPreparedNodeContext: async function (page) { return page.owner() }},
+  }
+  let activeWizard
+  const rootTid = workflow.prefix + ';WizrdMCF'
+  const formTid = rootTid + ';ExportXmlParamsWizard'
+  const fieldTid = formTid + ';edtFileName;ValueControl'
+  const field = {id: 'filename', checkVisibility: () => true}
+  const form = {checkVisibility: () => true, contains: element => element === field}
+  const root = {contains: element => element === form || element === field}
+  const elements = savedName === undefined ? {[rootTid]: [root]} :
+    {[rootTid]: [root], [formTid]: [form], [fieldTid]: [field]}
+  const browser = {
+    document: {querySelectorAll: selector => elements[JSON.parse(selector.slice(10, -1))] ?? []},
+    Ext: {getCmp: id => id === field.id ? {el: {dom: field}, getValue: () => savedName} : undefined},
+    page: {
+      owner: () => ({...activeWizard, ...(foreignOwner ? {node_id: 'other-export'} : {}),
+        verified: true, surface: 'wizard', tid: rootTid}),
+      evaluate: (fn, arg) => fn(arg),
     },
   }
-  await assert.rejects(check(contract, runtime), /COLD_XML_EXPORT_DIRECTORY_DIFF/)
-  parentEntries.pop()
-  assert.deepEqual(await check(contract, runtime), [{destination, ...contract.actual_bytes}])
+  try {
+    return await audit({
+      expected: {xml_export: {owner, source_node_id: input.node_id, destination,
+        effects: {kind: 'create_xml'}, actual_bytes: {bytes, sha256},
+        input: {destination: inputPath, ...files.get(inputPath)},
+        xsd: {link, connection_id: 'connection', file: {destination: xsdPath, ...files.get(xsdPath)}}}},
+      graph: {nodes: [{type: 'exports.xml', ref: owner}, {type: 'imports.text', ref: input}],
+        links: [{source: input.node_id, target: owner.node_id, input: 0, output: 0}]},
+      load: async file => modules[file.split('/').at(-1).replace('.mjs', '')] ?? assert.fail(file),
+      prepared: {document_id: owner.document_id, workflow_ref: workflow},
+      execute: code => runInNewContext('(' + code + ')(page)', browser),
+      origin: 'https://loginom.test', session: 'cold',
+      config: {workflow_profile: {package_directory: directory}}, args: {output: tmp},
+      record: async entry => journal.push(entry),
+      adapter: {async activateWorkflow() { return {...receipt({}), verified: true} }},
+      channelFor: node => ({
+        async revealGraphNode() {},
+        async open() { activeWizard = node },
+        async close() {
+          activeWizard = undefined
+          return {verified: true, settings_applied: false}
+        },
+        async observe() { return {wizard: {import_source: {fields: {source_path: {status: 'observed', value: inputPath}}}}} },
+      }),
+    }, join, readFile, createHash)
+  } finally {
+    assert.equal(activeWizard, undefined, 'every opened settings draft must be cancelled')
+  }
+}
+
+test('cold XML export rejects a changed saved destination while the original XML bytes still match', async t => {
+  await assert.rejects(auditColdXmlExport(t, {savedName: directory + '/output/other.xml'}),
+    /COLD_XML_EXPORT_DESTINATION_CHANGED/)
+})
+
+test('cold XML export rejects missing native destination readback after matching the file', async t => {
+  const journal = []
+  await assert.rejects(auditColdXmlExport(t, {journal}), /COLD_XML_EXPORT_DESTINATION_UNOBSERVED/)
+  assert.ok(journal.some(entry => entry.phase === 'cold_xml_export_verified'))
+  assert.ok(journal.every(entry => entry.phase !== 'cold_xml_export_destination_verified'))
+})
+
+test('cold XML export rejects the correct path read from a different saved node', async t => {
+  await assert.rejects(auditColdXmlExport(t, {savedName: directory + '/output/result.xml', foreignOwner: true}),
+    /COLD_XML_EXPORT_DESTINATION_OWNER/)
+})
+
+test('cold XML export accepts the exact native destination on the reopened export node', async t => {
+  const destination = directory + '/output/result.xml'
+  const journal = []
+  assert.equal((await auditColdXmlExport(t, {savedName: destination, journal})).destination, destination)
+  assert.deepEqual(journal.at(-1), {
+    phase: 'cold_xml_export_destination_verified',
+    node: {document_id: 'cold-document', workflow_id: 'workflow', node_id: 'export'},
+    destination, settings_applied: false,
+  })
+})
+
+test('cold XML export rejects a sidecar in the parent directory even when output still matches', async t => {
+  await assert.rejects(auditColdXmlExport(t, {savedName: directory + '/output/result.xml', sidecar: true}),
+    /COLD_XML_EXPORT_DIRECTORY_DIFF/)
 })
