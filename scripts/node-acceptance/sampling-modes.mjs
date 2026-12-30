@@ -6,7 +6,8 @@ const need=(v,m)=>{if(!v)throw Error('SAMPLING_'+m);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const orderedFields=(a,b)=>same(a.map(({name,type})=>({name,type})),b.map(({name,type})=>({name,type})));
 const sameFields=(a,b)=>Array.isArray(a)&&a.length===b.length&&new Set(a.map(c=>c.name)).size===a.length&&b.every(c=>a.some(f=>f.name===c.name&&f.type===c.type));
-const allowsNativeFieldOrder=(mode,autosync)=>mode==='random'||mode==='stratified'&&autosync===true;
+const allowsLiteralAutosync=(mode,autosync)=>autosync===true&&['stratified','biased'].includes(mode);
+const allowsNativeFieldOrder=(mode,autosync)=>mode==='random'||allowsLiteralAutosync(mode,autosync);
 export function makeSamplingExpected(proposal,mode,package_path){
  need(['random','stratified','biased','uniform'].includes(mode),'MODE_UNSUPPORTED');
  need(['preprocessing.sampling','preprocessing.data_partition'].includes(proposal?.node_type),'TYPE_UNSUPPORTED');
@@ -69,8 +70,7 @@ export async function observeSamplingColdMapping({load,channel,node,port,expecte
   const m=s.node_mapping,n=m.node_context;
   const mode=expected.sampling_modes.mode;
   const frozen=mode!=='random'&&m.autosync===false;
-  const stratifiedAutosync=mode==='stratified'&&m.autosync===true&&port===0;
-  const literalDefinition=(frozen||stratifiedAutosync)&&Array.isArray(m.source_fields)&&m.source_fields.length===0
+  const literalDefinition=(frozen||allowsLiteralAutosync(mode,m.autosync))&&Array.isArray(m.source_fields)&&m.source_fields.length===0
    &&m.target_fields.every(f=>f.source===null&&f.inherited===false&&!f.excluded);
   need((m.source_identity_verified===true||literalDefinition)&&['document_id','workflow_id','node_id'].every(k=>n?.[k]===node[k])
    &&n.output_port?.direction==='output'&&n.output_port.port===port,'MAPPING_OWNER');

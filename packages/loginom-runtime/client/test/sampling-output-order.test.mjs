@@ -9,6 +9,7 @@ test(`${kind} ${mode} new=${new_node}: preserve native output autosync through c
  const node={document_id:'d',workflow_id:'w',node_id:'n'},owner={verified:true,...node};
  const c={kind,mode,new_node,verified:true,inventory_complete:true,node_context:owner,
   input_fields:[{name:'RowID',type:'integer'},{name:'Class',type:'string'},{name:'Value',type:'integer'}].map(f=>({...f,label:f.name,data_kind:f.type==='string'?'Дискретный':'Непрерывный'}))};
+ const literalAutosync=new_node&&['stratified','biased'].includes(mode);
  let port=0;
  const values=Array(kind==='data_partition'?3:1).fill(true),saved=[];
  const nativeFields=port=>[
@@ -17,7 +18,7 @@ test(`${kind} ${mode} new=${new_node}: preserve native output autosync through c
  ];
  const snapshot=()=>{
   const fields=nativeFields(port),root='port'+port;
-  const hasSource=!(mode==='stratified'&&new_node&&port===0);
+  const hasSource=!literalAutosync;
   return {wizard:{status:'observed',stage:'output_mapping',root_ref:root,root_tid:root,
    output_columns:{auto_sync:{status:'observed',value:values[port],ref:'auto'+port},
     page:{status:'complete_definition_page',schema_id:root+values[port],offset:0,limit:8,total_columns:fields.length,returned:fields.length,next_offset:null},
@@ -42,11 +43,12 @@ test(`${kind} ${mode} new=${new_node}: preserve native output autosync through c
  const readback=()=>samplingConfigurationReadback({node,phases,operation_id:'op'});
  assert.deepEqual(readback().output_mappings.map(({fields})=>fields.map(({index,name})=>[index,name])),
   values.map((_,port)=>nativeFields(port).map(({name},index)=>[index,name])));
- if(mode==='stratified'&&new_node){
-  const {native_mapping}=result.ports[0];
-  assert.equal(native_mapping.autosync,true);
-  assert.equal(native_mapping.source_identity_verified,false);
-  assert.deepEqual(native_mapping.source_fields,[]);
+ if(literalAutosync){
+  for(const {native_mapping} of result.ports){
+   assert.equal(native_mapping.autosync,true);
+   assert.equal(native_mapping.source_identity_verified,false);
+   assert.deepEqual(native_mapping.source_fields,[]);
+  }
   // Even a receipt whose mapping and schema agree must match the verified input and service field.
   const typeMismatch=structuredClone(phases);
   const output=typeMismatch.find(phase=>phase.phase==='output_mapping').value.ports[0];
@@ -73,20 +75,21 @@ test('frozen categorical output requires a complete exact input field set and th
  }
 });
 
-test('stratified autosync without source fields requires a complete literal definition on port 0',()=>{
+test('autosync without source fields requires a complete literal definition on an owned port',()=>{
  const field={name:'Id',label:'Id',type:'integer',data_kind:'Непрерывный'};
  const c={kind:'data_partition',mode:'stratified',input_fields:[field]};
  const m={verified:true,inventory_complete:true,source_identity_verified:false,autosync:true,source_fields:[],
   node_context:{output_port:{port:0}},target_fields:[field,{name:'IsTestSet',label:'Тестовое множество',type:'boolean',data_kind:'Дискретный'}]
    .map(f=>({...f,source:null,excluded:false,inherited:false}))};
- for(const mode of ['biased','uniform','random','sequential'])assert.throws(()=>validateSamplingOutputMapping({...c,mode},m,0));
+ for(const mode of ['uniform','random','sequential'])assert.throws(()=>validateSamplingOutputMapping({...c,mode},m,0));
  for(const mutate of [m=>m.verified=false,m=>m.inventory_complete=false,m=>m.source_fields.push(field),
+  m=>m.node_context.output_port.port=1,m=>m.target_fields[1].name=m.target_fields[0].name,
   m=>m.target_fields.pop(),m=>m.target_fields[1].data_kind='Непрерывный',m=>m.target_fields[0].inherited=true,
   m=>m.target_fields[0].excluded=true,m=>m.target_fields[0].source=field]){
   const bad=structuredClone(m);mutate(bad);assert.throws(()=>validateSamplingOutputMapping(c,bad,0));
  }
- const splitPort=structuredClone(m);
- splitPort.node_context.output_port.port=1;
- splitPort.target_fields.pop();
- assert.throws(()=>validateSamplingOutputMapping(c,splitPort,1));
+ for(const [kind,port] of [['sampling',1],['data_partition',3]]){
+  const unknownPort={...m,node_context:{output_port:{port}},target_fields:m.target_fields.slice(0,1)};
+  assert.throws(()=>validateSamplingOutputMapping({...c,kind},unknownPort,port),/unknown port/);
+ }
 });

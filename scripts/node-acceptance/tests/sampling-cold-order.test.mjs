@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {makeSamplingExpected,observeSamplingColdMapping} from '../sampling-modes.mjs';
 
-test('stratified cold observes the native autosync definition and cancels without applying settings',async()=>{
- const proposal=JSON.parse(await readFile(new URL('../../../docs/node-development/nodes/preprocessing-sampling/acceptance/modes/expected.json',import.meta.url),'utf8'));
- const expected=makeSamplingExpected(proposal,'stratified','/test/sample.lgp');
- const node={document_id:'doc',workflow_id:'flow',node_id:'sample'},port=0;
- const columns=[{name:'Class',type:'string'},{name:'RowID',type:'integer'},{name:'Value',type:'integer'}];
+for(const partition of [false,true])for(const mode of ['stratified','biased'])for(const port of partition?[0,1,2]:[0])
+test(`${partition?'data_partition':'sampling'} ${mode} port ${port}: cold observes native autosync order and cancels without applying settings`,async()=>{
+ const slug=partition?'preprocessing-datapartition':'preprocessing-sampling';
+ const proposal=JSON.parse(await readFile(new URL(`../../../docs/node-development/nodes/${slug}/acceptance/modes/expected.json`,import.meta.url),'utf8'));
+ const expected=makeSamplingExpected(proposal,mode,'/test/sample.lgp');
+ const node={document_id:'doc',workflow_id:'flow',node_id:'sample'};
+ const columns=expected.outputs[port].columns.toReversed().map(({name,type})=>({name,type}));
  const mapping={verified:true,inventory_complete:true,source_identity_verified:false,autosync:true,source_fields:[],
   node_context:{...node,output_port:{direction:'output',port}},
   target_fields:columns.map(c=>({...c,source:null,inherited:false,excluded:false}))};
@@ -26,10 +28,12 @@ test('stratified cold observes the native autosync definition and cancels withou
  assert.equal(proof.settings_applied,false);
  for(const [mutate,error] of [
   [m=>m.target_fields.pop(),/SAMPLING_NATIVE_FIELDS/],
-  [m=>m.target_fields[0].type='integer',/SAMPLING_NATIVE_FIELDS/],
+  [m=>m.target_fields.find(f=>f.name==='Value').type='string',/SAMPLING_NATIVE_FIELDS/],
   [m=>m.source_fields.push({name:'Class'}),/SAMPLING_MAPPING_OWNER/],
   [m=>m.target_fields[0].source='Class',/SAMPLING_MAPPING_OWNER/],
   [m=>m.target_fields[0].excluded=true,/SAMPLING_MAPPING_OWNER/],
+  [m=>m.target_fields[0].inherited=true,/SAMPLING_MAPPING_OWNER/],
+  [m=>m.node_context.output_port.port=99,/SAMPLING_MAPPING_OWNER/],
  ]){
   const bad=structuredClone(mapping);mutate(bad);
   await assert.rejects(observe(bad),error);
