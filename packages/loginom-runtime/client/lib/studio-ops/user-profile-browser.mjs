@@ -24,6 +24,10 @@ export async function runUserProfile(page, task, runtime, poll, evaluate, receip
       'FOCUS_REQUIRED',
       'Focus is outside the profile menu and its avatar. Focus the open menu before requesting an Escape probe.',
     ],
+    MAIN_MENU_PROFILE_FOCUS_TRANSFER_UNVERIFIED: [
+      'FOCUS_TRANSFER_UNVERIFIED',
+      'Focus on Home in the open profile menu could not be verified. Check the active tab and focus the menu before requesting an Escape probe.',
+    ],
     MAIN_MENU_KEY_UNCONFIRMED: [
       'ESCAPE_UNCONFIRMED',
       'Escape dispatch or focus could not be confirmed. Observe the current menu before another gesture.',
@@ -59,7 +63,8 @@ export async function runUserProfile(page, task, runtime, poll, evaluate, receip
 }
 
 export async function userProfileDriver(ctx) {
-  const {ui, input, task, before, sameView, unchanged, expanded, active, tid, disabled, pressKey, pick} = ctx;
+  const {ui, input, task, before, sameView, unchanged, expanded, active, tid, disabled, pressKey, pick,
+    state, prepared, app} = ctx;
   const {all, one, native, inside, need, text} = ui;
   const menuTid = 'MF;AppMenuForm';
   function menuState(panel) {
@@ -136,10 +141,31 @@ export async function userProfileDriver(ctx) {
   if (probeEscape) {
     need(panel && ownPanel(panel), 'MAIN_MENU_PROFILE_REQUIRED');
     const focused = document.activeElement;
-    const ownsFocus = current => profileClear(current) && panelFor(current) === panel && active(focused)
+    const sameMenu = current => current && profileClear(current) && panelFor(current) === panel && ownPanel(panel);
+    const ownsFocus = current => sameMenu(current) && active(focused)
       && (panel.contains(focused) || current.toolbarButton('btnAvatar')?.contains(focused));
-    need(ownsFocus(before), 'MAIN_MENU_PROFILE_FOCUS_REQUIRED');
-    await pressKey(focused, 'Escape', ownsFocus);
+    if (ownsFocus(before)) {
+      await pressKey(focused, 'Escape', ownsFocus);
+    } else {
+      const workflow = prepared.nodeTargetWorkflowNode ?? prepared.stepWorkflowNode;
+      const model = before.card.Controller?.FController;
+      const inPreparedMenu = current => sameMenu(current) && current.tab === prepared.tab
+        && current.tabTid === task.workflowRef.tab_tid && workflow && current.node === workflow
+        && current.card.Controller?.FController === model;
+      const ownsCanvas = inPreparedMenu(before) && model instanceof app.ModelForm && focused?.tagName === 'DIV'
+        && !focused.isContentEditable && active(focused)
+        && focused === inside(model.FView?.el?.dom, before.prefix + ';ModelForm;cmpDiagram');
+      need(ownsCanvas, 'MAIN_MENU_PROFILE_FOCUS_REQUIRED');
+
+      const home = before.panelButton('btnHomePage');
+      const homeAvailable = current => inPreparedMenu(current) && current.panelButton('btnHomePage') === home
+        && active(home) && native(home) && !disabled(home);
+      const transferError = 'MAIN_MENU_PROFILE_FOCUS_TRANSFER_UNVERIFIED';
+      need(homeAvailable(before) && typeof home.focus === 'function' && ui.hitPoint(home), transferError);
+      home.focus({preventScroll: true});
+      need(homeAvailable(state()) && document.activeElement === home, transferError);
+      await pressKey(home, 'Escape', homeAvailable);
+    }
   }
 
   const escapeSettlesAt = probeEscape ? Date.now() + 250 : 0;

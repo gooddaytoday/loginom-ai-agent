@@ -75,7 +75,9 @@ function showMenu(f, title = 'test-user') {
   const label = f.add(header, menuTid + ';p.h;p.t', {text: title});
   header.rect = label.rect = {x: 150, y: 0, width: 220, height: 28};
   const commands = Object.fromEntries([...shown, ...hidden].map(name => {
-    const button = f.button(panel, menuTid + ';' + name, {text: name});
+    const button = name === 'btnHomePage'
+      ? f.addElement(panel, 'a', {tid: menuTid + ';' + name, text: name, ext: {getXType: () => 'button'}})
+      : f.button(panel, menuTid + ';' + name, {text: name});
     button.rect = {x: 150, y: 32 + 28 * shown.indexOf(name), width: 220, height: 28};
     if (hidden.includes(name)) button.style.display = 'none';
     return [name, button];
@@ -141,6 +143,111 @@ test('presses Esc once with profile focus and verifies the same menu remains ope
   assert.equal(result.output.menu_open, true);
   assert.equal((await f.run('probe_escape', {}, {verify: true})).status, 'SUCCEEDED');
   assert.equal(keys, 1);
+});
+
+function showDiagram(f) {
+  const form = f.add(f.card.el.dom, prefix + ';ModelForm');
+  f.controller.FController.FView.el.dom = form;
+  const diagram = f.add(form, prefix + ';ModelForm;cmpDiagram', {className: 'x-component x-focus'});
+  form.rect = diagram.rect = {...f.card.el.dom.rect};
+  return diagram;
+}
+
+test('opens the profile menu from the canvas and sends one Escape to Home without navigation', async () => {
+  for (const width of [48, 150]) {
+    const f = setup(width);
+    const diagram = showDiagram(f);
+    f.document.title = 'Scenario 1';
+    f.document.activeElement = diagram;
+    diagram.click = () => assert.fail('must not click the canvas');
+    let menu;
+    let avatarClicks = 0;
+    let transfers = 0;
+    f.avatar.click = () => {
+      avatarClicks++;
+      menu = showMenu(f);
+      const {btnHomePage} = menu.commands;
+      btnHomePage.click = () => assert.fail('must not navigate to Home');
+      btnHomePage.focus = () => {
+        assert.equal(f.document.activeElement, diagram);
+        transfers++;
+        f.document.activeElement = btnHomePage;
+      };
+    };
+    const keys = [];
+    f.page.keyboard = {press: async key => {
+      assert.equal(f.document.activeElement, menu.commands.btnHomePage);
+      keys.push(key);
+    }};
+
+    const opened = await f.run('panel', {panel: 'app', open: true}, {tool: 'dock_main_menu'});
+    assert.equal(opened.status, 'SUCCEEDED', opened.error?.message);
+    assert.equal(opened.output.panel, 'app');
+    assert.equal(f.document.activeElement, diagram);
+    assert.equal(f.document.elementFromPoint(800, 400), menu.mask);
+    const observed = await f.run('menu_state');
+    assert.equal(observed.status, 'SUCCEEDED', observed.error?.message);
+    assert.equal(observed.output.menu_open, true);
+    assert.equal(f.document.activeElement, diagram);
+
+    const result = await f.run('probe_escape');
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.equal(result.output.escape_kept_menu_open, true);
+    assert.equal(result.output.tab_tid, tabTid);
+    assert.equal(result.output.package_saved, false);
+    assert.equal(f.document.title, 'Scenario 1');
+    assert.equal((await f.run('probe_escape', {}, {verify: true})).status, 'SUCCEEDED');
+    assert.deepEqual(keys, ['Escape']);
+    assert.equal(transfers, 1);
+    assert.equal(avatarClicks, 1);
+  }
+});
+
+test('withholds Escape if the Home focus transfer fails or a dialog appears during it', async () => {
+  for (const outcome of ['focus-unchanged', 'dialog-opened']) {
+    const f = setup();
+    f.document.activeElement = showDiagram(f);
+    const {btnHomePage} = showMenu(f).commands;
+    let transfers = 0;
+    btnHomePage.focus = () => {
+      transfers++;
+      if (outcome === 'dialog-opened') {
+        f.document.activeElement = btnHomePage;
+        f.showErrorDialog();
+      }
+    };
+    f.page.keyboard = {press: () => assert.fail('must not dispatch Escape')};
+
+    const result = await f.run('probe_escape');
+    assert.equal(result.status, 'NOT_APPLIED', outcome);
+    assert.equal(result.error.code, 'USER_PROFILE_FOCUS_TRANSFER_UNVERIFIED', outcome);
+    assert.equal(result.effect_possible, false);
+    assert.equal(transfers, 1);
+  }
+});
+
+test('refuses to transfer focus from body, another canvas, a canvas child or an editable canvas', async () => {
+  for (const source of ['body', 'foreign-canvas', 'canvas-child', 'editable-canvas']) {
+    const f = setup();
+    const diagram = showDiagram(f);
+    const {btnHomePage} = showMenu(f).commands;
+    if (source === 'body') f.document.activeElement = f.document.body;
+    if (source === 'foreign-canvas') {
+      f.document.activeElement = f.add(f.document.body, 'MF;TF-2;ModelForm;cmpDiagram', {className: diagram.className});
+    }
+    if (source === 'canvas-child') f.document.activeElement = f.add(diagram, 'canvas-child');
+    if (source === 'editable-canvas') {
+      diagram.isContentEditable = true;
+      f.document.activeElement = diagram;
+    }
+    btnHomePage.focus = () => assert.fail('must not transfer focus');
+    f.page.keyboard = {press: () => assert.fail('must not dispatch Escape')};
+
+    const result = await f.run('probe_escape');
+    assert.equal(result.status, 'NOT_APPLIED', source);
+    assert.equal(result.error.code, 'USER_PROFILE_FOCUS_REQUIRED', source);
+    assert.equal(result.effect_possible, false);
+  }
 });
 
 function showAbout(f) {
