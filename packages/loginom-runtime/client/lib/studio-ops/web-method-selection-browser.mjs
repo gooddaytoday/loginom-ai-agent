@@ -187,8 +187,10 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
         else await registryTab.close();
         await wait(() => !workspace.items.items.includes(registryTab), 'registry tab closure', 0);
       }
-      need(clear(), 'Studio is blocked after return');
-      session();
+      await wait(() => {
+        need(activeTab() === card, 'An unexpected Studio tab is active');
+        return clear() && session();
+      }, 'unblocked original Studio tab', 0);
     } catch {
       return unknown('WEB_METHOD_SCENARIO_RETURN_UNCONFIRMED');
     }

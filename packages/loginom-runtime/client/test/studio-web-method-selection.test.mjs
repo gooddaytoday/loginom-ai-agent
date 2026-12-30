@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
@@ -10,11 +11,14 @@ const globalId = '874f0000-0000-4000-8000-000000000001';
 const form = 'MF;TF-7;PublishedPackagesListForm';
 const commands = ['btnAdd', 'btnRefresh', 'btnEdit', 'btnUpdatePublication', 'btnFinish'];
 const selectionOfRoot = [{file_name: file, leaf: false, global_node_id: null}];
+const identity = {document_id: 'doc-1', workflow_id: 'wf-1'};
+const clearAfterClose = mask => setImmediate(() => mask.remove());
 
 function registryFixture({selectMethod = false, expanded = true, existingTab = false,
-  changeRegistry = false, selectWrongRoot = false} = {}) {
+  changeRegistry = false, selectWrongRoot = false, onMaskedReturn} = {}) {
   const f = createStudioFixture({readOnly: true});
   f.globals.setTimeout = setTimeout;
+  f.page.evaluate = async expression => structuredClone(await runInNewContext(expression, f.globals));
   const events = [];
   const method = {data: {leaf: true, GlobalNodeID: globalId, Name: 'Method'}};
   const sibling = {data: {leaf: true, GlobalNodeID: 'other-method', Name: 'Method'}};
@@ -36,11 +40,15 @@ function registryFixture({selectMethod = false, expanded = true, existingTab = f
   const registry = {Controller: {FController: {FView: {el: {dom: view}}}}};
   let active = f.card;
   let selected = [root];
+  let returnMask;
   view.style.display = 'none';
   const workspace = {
     items: {items: existingTab ? [f.card, registry] : [f.card]},
     getActiveTab: () => active,
     setActiveTab(tab) {
+      if (onMaskedReturn && !returnMask && active === registry && tab === f.card) {
+        returnMask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
+      }
       active = tab;
       view.style.display = tab === registry ? '' : 'none';
       f.tab.classList[tab === f.card ? 'add' : 'remove']('x-tab-active');
@@ -51,11 +59,13 @@ function registryFixture({selectMethod = false, expanded = true, existingTab = f
     events.push('close_registry');
     workspace.items.items.splice(workspace.items.items.indexOf(registry), 1);
     view.remove();
+    if (returnMask?.isConnected) onMaskedReturn(returnMask);
   };
   const toolbar = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnWebService'});
   toolbar.rect = {x: 400, y: 20, width: 100, height: 24};
   toolbar.click = () => {
     if (!workspace.items.items.includes(registry)) workspace.items.items.push(registry);
+    if (!view.isConnected) f.document.body.appendChild(view);
     workspace.setActiveTab(registry);
   };
 
@@ -103,23 +113,21 @@ function registryFixture({selectMethod = false, expanded = true, existingTab = f
 async function run(fixture, verifyOnly = false) {
   const op = findStudioOp('dock_web_method_selection');
   assert.ok(op, 'WS-88 requires a registered method-selection operation');
-  const request = {operation_id: 'ws-88', document_id: 'doc-1', workflow_id: 'wf-1',
+  const request = {operation_id: 'ws-88', ...identity,
     file_name: file, global_node_id: globalId};
   validateActionParameters(op.tool.inputSchema, request);
   const prepared = op.prepare(request, fixture.workspaceContext);
-  const task = {...prepared.browserTask, operationId: request.operation_id, deadline: Date.now() + 5000};
-  const page = {async evaluate(expression) {
-    return structuredClone(await runInNewContext(expression, fixture.globals));
-  }};
+  const task = {...prepared.browserTask, operationId: request.operation_id,
+    deadline: (fixture.globals.Date ?? Date).now() + 5000};
   const code = verifyOnly ? op.verifyCode(task) : 'async page => ' + op.browserCode(task);
-  const result = structuredClone(await runInNewContext(code)(page));
+  const result = structuredClone(await runInNewContext(code)(fixture.page));
   if (result.status === 'SUCCEEDED') validateActionParameters(op.action.output_schema, result.output, 'output');
   op.validateReceipt(prepared, result);
   return result;
 }
 
 test('reads actual selection and five command states after each click, then restores the workflow', async () => {
-  const f = registryFixture();
+  const f = registryFixture({onMaskedReturn: clearAfterClose});
   f.buttons.btnFinish.style.display = 'none';
   const result = await run(f);
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
@@ -156,6 +164,60 @@ test('reports the leaf when Studio selects it and restores a temporarily expande
   assert.equal(f.workspace.getActiveTab(), f.card);
   assert.deepEqual(f.workspace.items.items, [f.card, f.registry]);
   assert.deepEqual(f.events, ['method', 'root']);
+});
+
+test('preserves the missing-publication refusal after the return mask clears and admits the next list', async () => {
+  const f = registryFixture({onMaskedReturn: clearAfterClose});
+  const runtime = createActionRuntime({
+    pinned: {actions: new Map(), selectors: new Map()},
+    studioWorkspace: f.workspaceContext.studioWorkspace,
+    execute: code => runInNewContext(code)(f.page),
+  });
+  const result = await runtime.runStudioOp(findStudioOp('dock_web_method_selection'), {
+    ...identity, operation_id: 'ws-88', file_name: '/Samples/missing.lgp', global_node_id: globalId,
+  });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'WEB_PUBLICATION_TARGET_NOT_UNIQUE');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+  assert.deepEqual(f.workspace.items.items, [f.card]);
+  assert.deepEqual(f.events, ['close_registry']);
+
+  const next = await runtime.runStudioOp(findStudioOp('dock_web_services'), {
+    ...identity, operation_id: 'next-list', command: 'list',
+  });
+  assert.equal(next.status, 'SUCCEEDED', JSON.stringify(next));
+  assert.equal(next.output.publication_count, 2);
+  assert.deepEqual(f.events, ['close_registry', 'close_registry']);
+});
+
+test('leaves return unconfirmed if the mask outlasts the deadline', async () => {
+  const f = registryFixture({onMaskedReturn: () => {}});
+  let now = Date.now();
+  const deadline = now + 5000;
+  f.globals.Date = {now: () => now};
+  f.globals.setTimeout = (callback, ms) => {
+    now += ms;
+    queueMicrotask(callback);
+  };
+  const result = await run(f);
+  assert.equal(now, deadline);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'WEB_METHOD_SCENARIO_RETURN_UNCONFIRMED');
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(f.events, ['method', 'root', 'close_registry']);
+});
+
+test('leaves return unconfirmed if the workflow changes while the mask clears', async () => {
+  const f = registryFixture({onMaskedReturn: mask => setImmediate(() => {
+    f.controller.Node.data.node = {...f.workflow};
+    mask.remove();
+  })});
+  const result = await run(f);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'WEB_METHOD_SCENARIO_RETURN_UNCONFIRMED');
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(f.events, ['method', 'root', 'close_registry']);
 });
 
 test('refuses duplicate publication paths and duplicate method IDs before either row click', async t => {
