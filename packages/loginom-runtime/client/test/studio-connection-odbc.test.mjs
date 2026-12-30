@@ -74,6 +74,11 @@ function fixture(options = {}) {
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   const invoke = runInNewContext('(fn, value, arg) => eval("(" + fn + ")")(value, arg)', globals);
+  const dispatch = id => {
+    const element = document.querySelector('#' + id);
+    dispatched.push(element.getAttribute('data-tid'));
+    gestures.get(id)();
+  };
   const page = {
     async evaluate(code) { return runInNewContext(code, globals); },
     async evaluateHandle(code) {
@@ -81,19 +86,26 @@ function fixture(options = {}) {
       return { evaluate: (fn, arg) => invoke(fn.toString(), value, arg), dispose: async () => {} };
     },
     async waitForTimeout(ms) { tick += ms; },
+    mouse: { async click(x, y, { button }) {
+      assert.equal(button, 'right');
+      dispatch(document.elementFromPoint(x, y).id);
+    } },
     locator(selector) {
-      const id = selector.slice(1).replace(/:visible$/, '');
+      const [parent, child] = selector.replace(/:visible$/, '').split(' ');
+      const id = child ? makeChildId(parent, child) : parent.slice(1);
       const click = async ({ trial }) => {
         assert.ok(gestures.has(id), 'unexpected gesture selector');
         if (obscured.has(id)) throw Error('checkbox display intercepts the pointer');
-        if (!trial) {
-          dispatched.push(id);
-          gestures.get(id)();
-        }
+        if (!trial) dispatch(id);
       };
       return { click, dblclick: click, fill: async value => inputs.get(id)(value), press: async key => presses.get(id)?.(key) };
     },
   };
+  function makeChildId(parent, child) {
+    assert.equal(child, '[data-tid$=";TreeCheckbox"]');
+    return document.querySelector(parent).querySelectorAll('[data-tid]')
+      .find(element => element.getAttribute('data-tid').endsWith(';TreeCheckbox'))?.id;
+  }
   const runtime = createActionRuntime({
     ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() }, now: () => tick,
     execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: entry => journal.push(entry),
@@ -624,38 +636,179 @@ test('counts an empty DSN picker and closes it without changing the address', as
   assert.equal(counts.closed, 1);
 });
 
-test('inspects only ODBC references and omits labels copied from a protected source', async () => {
-  const f = fixture();
-  const odbcNode = '30303030-3030-3030-3030-303030303030';
-  const foreignNode = '40404040-4040-4040-4040-404040404040';
-  const engine = { ReferencedNode: f.record.data.Data };
-  const makeNode = (FGuid, FIconCls) => ({
-    FGuid, FIconCls, data: { Component: { Engine: engine }, Title: address },
-  });
-  f.scenario.FDiagram = {
-    FNodes: { FCollection: [makeNode(odbcNode, icon), makeNode(foreignNode, 'bg-vendor-icon-other')] },
-    FLinks: { FCollection: [] },
+function mountReferenceScenario(f, { reopened = false } = {}) {
+  const { scenario, document, globals, record, components, control, list, setView, workflow } = f;
+  const canvas = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
+  canvas.rect = { x: 200, y: 200, width: 400, height: 300 };
+  const shapes = new Map();
+  const engine = { ReferencedNode: record.data.Data };
+  const makeNode = (FGuid, FIconCls, Component) => {
+    const node = {
+      FGuid, FIconCls, FCell: {}, FPorts: [{ FCollection: [] }, { FCollection: [] }],
+      data: { Component, Title: address },
+      GetData() { return this.data; },
+    };
+    return node;
   };
-  f.globals.bg.IBGModelConnectionReferenceComponent = {};
-  f.globals.safeCast = component => component;
-  const leaf = { data: { modelNode: f.record.data.Data, Title: address }, isLeaf: () => true };
-  const moduleGroup = {
-    data: { Title: 'Текущий модуль' }, isLeaf: () => false,
-    cascadeBy: callback => { callback(moduleGroup); callback(leaf); },
+  const reference = makeNode('30303030-3030-3030-3030-303030303030', icon, { Engine: engine });
+  const foreign = makeNode('40404040-4040-4040-4040-404040404040', 'bg-vendor-icon-other', { Engine: engine });
+  const nodes = [reference, foreign], links = [];
+  const addPort = (node, FType, name) => {
+    const port = { parent: node, FType, FSubType: 6, FCell: { parent: node.FCell } };
+    node.FPorts[FType].FCollection.push(port);
+    shapes.set(port.FCell, f.addElement(canvas, 'div', { tid: prefix + ';Graph;' + node.FGuid + ';' + name }));
+    return port;
   };
-  const root = { childNodes: [moduleGroup], cascadeBy: moduleGroup.cascadeBy };
-  const tree = f.addElement(f.document.body, 'div', { tid: prefix + ';ModelForm;pnlConnections' });
-  f.scenario.Items = {
-    pnlConnections: { el: { dom: tree }, getStore: () => ({ getRoot: () => root }) },
+  if (reopened) {
+    const consumer = makeNode('50505050-5050-5050-5050-505050505050', 'bg-vendor-icon-dbimport', {});
+    nodes.push(consumer);
+    const source = addPort(reference, 1, 'Output_Connection-0');
+    const target = addPort(consumer, 0, 'Input_Connection-0');
+    links.push({
+      FGuid: '60606060-6060-6060-6060-606060606060', FSourcePort: source, FTargetPort: target,
+      FCell: { source: source.FCell, target: target.FCell },
+    });
+  }
+  scenario.FDiagram = {
+    FNodes: { FCollection: nodes }, FLinks: { FCollection: links },
+    FmxGraph: { container: canvas, view: { getState: cell => ({ shape: { node: shapes.get(cell) } }) } },
+  };
+  globals.bg.IBGModelConnectionReferenceComponent = {};
+  globals.safeCast = component => component.Engine ? component : null;
+  const replacement = { ...record.data.Data, Guid: '20202020-2020-2020-2020-202020202020' };
+  list.Store = f.makeStore([record, { data: { ...record.data, Data: replacement } }]);
+  function referenceTree(parent, tid) {
+    const group = { data: { Title: 'Текущий модуль' }, isLeaf: () => false };
+    const leaves = [record.data.Data, replacement].map(modelNode => ({
+      data: { modelNode, Title: address, checked: false }, isLeaf: () => true, parentNode: group,
+    }));
+    group.cascadeBy = callback => [group, ...leaves].forEach(callback);
+    const root = { childNodes: [group], cascadeBy: group.cascadeBy };
+    const element = f.addElement(parent, 'div', { tid, ext: { getStore: () => ({ getRoot: () => root }) } });
+    return { leaves, element, tree: components.get(element.id) };
+  }
+  scenario.Items = {
+    pnlConnections: referenceTree(document.body, prefix + ';ModelForm;pnlConnections').tree,
     pnlVendorsAccordeon: { collapsed: false }, pnlConnectionsContainer: { collapsed: false },
   };
+
+  class WizardModelComponentForm {}
+  class ConnectionReferenceComponentWizard {}
+  function openWizard() {
+    const tid = prefix + ';WizrdMCF';
+    const root = f.addWizard(tid);
+    const form = Object.assign(new WizardModelComponentForm(), {
+      FView: components.get(root.id), FModelNode: reference.data,
+      FWizardItems: { FItems: [{ FWizard: new ConnectionReferenceComponentWizard() }] },
+    });
+    const { tree, element, leaves } = referenceTree(root, tid + ';ConnectionReferenceComponentWizard;pnlNodesTree');
+    const rows = new Map(leaves.map((leaf, i) => {
+      const row = f.addElement(element, 'div', { ext: {} });
+      control(row, tid + ';row-' + i + ';TreeCheckbox', '', () => {
+        for (const candidate of leaves) candidate.data.checked = candidate === leaf;
+      });
+      return [leaf, row];
+    }));
+    tree.getView = () => ({
+      getNode: leaf => rows.get(leaf),
+      getRecord: row => leaves.find(leaf => rows.get(leaf) === row),
+    });
+    tree.getChecked = () => leaves.filter(leaf => leaf.data.checked);
+    const close = () => { root.remove(); setView(workflow, scenario); };
+    control(root, tid + ';btnClose', 'Закрыть', close);
+    control(root, tid + ';btnDone', 'Готово', () => {
+      const [checked] = tree.getChecked();
+      assert.ok(checked);
+      engine.ReferencedNode = checked.data.modelNode;
+      close();
+    });
+    const active = Object.assign(new globals.bg.app.WizardTreeNode(), {
+      ParentNode: { FGuid: reference.FGuid, ParentNode: workflow },
+    });
+    setView(active, form);
+  }
+  let selectedNode;
+  scenario.GetOneSelectedNode = () => selectedNode;
+  const referenceShape = control(canvas, prefix + ';Graph;reference', '', () => {
+    selectedNode = reference;
+    const menu = f.addElement(document.body, 'div', { tid: 'mn', className: 'x-menu', ext: {} });
+    scenario.FNodeContextMenu = components.get(menu.id);
+    f.presses.set(menu.id, () => menu.remove());
+    control(menu, 'mn;mniSetupNode', 'Настроить', () => { menu.remove(); openWizard(); });
+  });
+  referenceShape.rect = { x: 210, y: 210, width: 40, height: 20 };
+  shapes.set(reference.FCell, referenceShape);
+  return { reference, engine, links, replacement };
+}
+
+test('inspects only ODBC references and omits labels copied from a protected source', async () => {
+  const f = fixture();
+  const { reference } = mountReferenceScenario(f);
   const result = await f.run('inspect_references');
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.references, [{
-    node_id: odbcNode, connection_id: connectionId, broken: false, consumer_count: 0,
+    node_id: reference.FGuid, connection_id: connectionId, broken: false, consumer_count: 0,
   }]);
   assert.equal(f.controller.Node.data.node, f.workflow);
   assert.doesNotMatch(JSON.stringify([result, f.journal]), /synthetic-(address|config)-marker/);
+});
+
+test('inspects the exact ODBC source and consumer after reopening without port indexes', async () => {
+  const f = fixture({ readOnly: true, packagePath: '/fixture/Scenario.lgp' });
+  const { reference, links } = mountReferenceScenario(f, { reopened: true });
+  const result = await f.run('inspect_references');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.references, [{
+    node_id: reference.FGuid, connection_id: connectionId, broken: false, consumer_count: 1,
+  }]);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(links.length, 1);
+  const [{ FSourcePort: source, FTargetPort: target }] = links;
+  assert.ok([source, target].every(port => !Object.hasOwn(port, 'FPortIndex')));
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.ok(f.dispatched.every(tid => /;cnrNaviMode;|;ListView;headercontainer;title_/.test(tid)));
+  assert.doesNotMatch(JSON.stringify([result, f.journal]), /synthetic-(address|config)-marker/);
+});
+
+test('replaces the ODBC source after reopening and preserves the reference and exact line', async () => {
+  const f = fixture({ packagePath: '/fixture/Scenario.lgp' });
+  const { reference, engine, links, replacement } = mountReferenceScenario(f, { reopened: true });
+  const [edge] = links;
+  const { FSourcePort: source, FTargetPort: target, FCell: line } = edge;
+  const node_id = reference.FGuid;
+  const before = await f.run('inspect_references');
+  const dispatchStart = f.dispatched.length;
+  const result = await f.run('replace_reference', { node_id, connection_id: replacement.Guid }, 'dock_connection_odbc');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify([result, f.dispatched.slice(dispatchStart)]));
+  assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before));
+  assert.deepEqual(before.output.references, [{ node_id, connection_id: connectionId, broken: false, consumer_count: 1 }]);
+  assert.partialDeepStrictEqual(result.output, {
+    node_id, connection_id: replacement.Guid, consumers_preserved: true, package_saved: false,
+  });
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(engine.ReferencedNode, replacement);
+  const after = await f.run('inspect_references');
+  assert.equal(after.status, 'SUCCEEDED', JSON.stringify(after));
+  assert.deepEqual(after.output.references, [{ node_id, connection_id: replacement.Guid, broken: false, consumer_count: 1 }]);
+  assert.equal(links.length, 1);
+  assert.equal(links[0], edge);
+  assert.equal(edge.FSourcePort, source);
+  assert.equal(edge.FTargetPort, target);
+  assert.equal(edge.FCell, line);
+  assert.equal(line.source, source.FCell);
+  assert.equal(line.target, target.FCell);
+  assert.ok([source, target].every(port => !Object.hasOwn(port, 'FPortIndex')));
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  const scenarioGestures = f.dispatched.slice(dispatchStart)
+    .filter(tid => !/;cnrNaviMode;|;ListView;headercontainer;title_/.test(tid));
+  assert.deepEqual(scenarioGestures, [
+    prefix + ';Graph;reference', 'mn;mniSetupNode',
+    prefix + ';WizrdMCF;row-1;TreeCheckbox', prefix + ';WizrdMCF;btnDone',
+  ]);
+  assert.doesNotMatch(JSON.stringify([before, result, after, f.journal]), /synthetic-(address|config)-marker/);
 });
 
 test('adds one ODBC reference through the shared connection handler and confirms its node', async () => {
