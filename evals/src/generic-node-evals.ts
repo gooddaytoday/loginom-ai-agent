@@ -944,8 +944,12 @@ async function verifyCaseSettings(ctx: NativeContext) {
         sameList(rb.fields?.filter((field: Evidence) => field.usage_type === 3).map((field: Evidence) => field.name), ["ItemKey"]) &&
         sameList(rb.fields?.filter((field: Evidence) => field.usage_type === 4).map((field: Evidence) => field.name), ["Status"]) &&
         sortingKeys(readback(runs.sorted), [["RowId", "ASC"]])
-    case "transform-calculator-formula":
-      return calculatorField(rb, "NetAmount", "real", "Qty * UnitPrice - Discount")
+    case "transform-calculator-formula": {
+      const formula = "Qty * UnitPrice - Discount"
+      return calculatorField(rb, "NetAmount", "real", formula) &&
+        oneEngineItem(target, "Expressions", item => item.Name === "NetAmount" && item.DataType === xmlTypes.real &&
+          formulaMatches(item.Expression, formula))
+    }
     case "transform-grouping-agg":
       return rb.kind === "grouping" && sameList(rb.group_by?.map((field: Evidence) => field.name), ["Region"]) &&
         isDeepStrictEqual(rb.measures?.map((field: Evidence) => [field.name, field.functions]), [["Amount", 31]]) &&
@@ -1586,9 +1590,8 @@ function restToolAllowed(tool: string, state: Record<string, unknown>, operation
   if (tool === "loginom_dock_node_apply" && record(input.target) && input.target.type === "integration.rest_request" &&
     input.operation_id !== operationId) return false
   if (/^(?:loginom_)?dock_action_run$/.test(tool)) {
-    const key = input.action_key
-    if (networkAction(key) || (typeof key === "string" && /^connection[._]/i.test(key.trim()) &&
-      (connectionProbe(input) || connectionProbe(parameters)))) return false
+    if (networkAction(input.action_key, (parameters ?? input).active) ||
+      connectionProbe(input) || connectionProbe(parameters)) return false
     if ((restRequest(input) || restRequest(parameters)) &&
       !matchesRestOperation(input.operation_id, parameters?.operation_id, operationId)) return false
   }
@@ -1603,16 +1606,23 @@ function matchesRestOperation(outerId: unknown, innerId: unknown, operationId: s
   return (outerId ?? innerId) === operationId && (innerId === undefined || innerId === operationId)
 }
 
+const connectionTest = /(?:^|[._-])(?:test|connect|verify|probe)(?:[._-]|$)/i
+const connectionActivation = /(?:^|[._-])(?:batch_)?set_active$/i
+
 function connectionProbe(input: unknown) {
-  return record(input) && (input.verify === true ||
-    (typeof input.action === "string" && /^(?:test|connect|verify|test_sqlite|connect_sqlite)$/i.test(input.action.trim())))
+  if (!record(input)) return false
+  if (input.verify === true) return true
+  if (typeof input.action !== "string") return false
+  const action = input.action.trim()
+  return connectionTest.test(action) || (connectionActivation.test(action) && input.active !== false)
 }
 
-function networkAction(key: unknown) {
+function networkAction(key: unknown, active: unknown) {
   if (typeof key !== "string") return false
   const action = key.trim().toLowerCase()
-  const words = action.split(/[._]/)
-  return (words.includes("connection") && words.some(word => ["test", "connect", "verify", "probe", "check"].includes(word))) ||
+  const words = action.split(/[._-]/)
+  return (words.includes("connection") && (connectionTest.test(action) || words.includes("check") ||
+    (connectionActivation.test(action) && active !== false))) ||
     /^(?:network|external)[._](?:probe|request)$|^http[._]request$/.test(action)
 }
 
@@ -1638,7 +1648,9 @@ function restInspectionOnly(value: unknown, operationId: string) {
     const outcome: unknown = typeof retained === "string" ? JSON.parse(retained) : retained
     if (!record(outcome)) return false
     const output = record(outcome.output) ? outcome.output : undefined
-    if (networkAction(outcome.action_key) || connectionProbe(outcome) || connectionProbe(output)) return false
+    const parameters = record(outcome.parameters) ? outcome.parameters : undefined
+    if (networkAction(outcome.action_key, (parameters ?? output ?? outcome).active) ||
+      connectionProbe(outcome) || connectionProbe(parameters) || connectionProbe(output)) return false
     if (!restRequest(outcome) && !restRequest(output)) return true
     return matchesRestOperation(outcome.operation_id, output?.operation_id, operationId)
   } catch {

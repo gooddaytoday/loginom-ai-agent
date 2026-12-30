@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { evalsRoot } from "../src/config"
+import { agentCommand } from "../src/cli"
+import { evalsRoot, loadConfig } from "../src/config"
 import { nodeCaseChecks, validateNodeAttempt } from "../src/node-evals"
+import { afterAttempt, runAttempt } from "../src/run"
 import { loadTasks } from "../src/task"
 
 const tasksDir = path.join(evalsRoot, "tasks/node-evals")
@@ -47,9 +49,9 @@ test.each(finalCases.filter(id => id !== warehouse))("%s rejects a CSV without a
     expect(await validateNodeAttempt(task, dir)).toEqual({ errors: [], failures: ["missing artifact/package.lgp"] })
   }))
 
-test("Warehouse validates the exact offline request and result without an LGP or session", () => attempt(warehouse, async (task, dir) => {
+async function warehouseRequest(task: string) {
   const fixture = await Bun.file(path.join(task, "inputs/warehouse.json")).json()
-  const request = {
+  return {
     target: { kind: "new", type: "imports.warehouse" }, mode: "process", finish: "execute",
     read: { ports: [0] }, inputs: [], mappings: [],
     parameters: { warehouse: {
@@ -62,6 +64,10 @@ test("Warehouse validates the exact offline request and result without an LGP or
       ],
     } },
   }
+}
+
+test("Warehouse validates the exact offline request and result without an LGP or session", () => attempt(warehouse, async (task, dir) => {
+  const request = await warehouseRequest(task)
   const csv = path.join(dir, "artifact/results", warehouse + ".result.csv")
   const oracle = await Bun.file(path.join(task, "oracle.csv")).text()
   const requestPath = path.join(dir, "artifact/results/warehouse-request.json")
@@ -86,3 +92,57 @@ test("Warehouse validates the exact offline request and result without an LGP or
     expect((await validateNodeAttempt(task, dir)).failures).not.toEqual([])
   }
 }))
+
+test.each([
+  "valid", "missing request", "missing CSV", "symlink", "hardlink", "directory", "wrong CSV",
+])("Warehouse runner validates workspace outputs (%s)", async variant => {
+  const root = await mkdtemp(path.join(tmpdir(), "warehouse-runner-"))
+  try {
+    const [task] = await loadTasks(tasksDir, [warehouse])
+    const config = { ...loadConfig(["--dry-run", "--skip-judge"], {
+      EVAL_CLI_MODE: "fake", EVAL_WORKSPACE_ROOT: path.join(root, "workspace"), EVAL_PROFILE_DIR: path.join(root, "profile"),
+    }), dryRun: false }
+    await mkdir(config.profileDir, { mode: 0o700 })
+    const script = path.join(root, "fixtures/fake-cli.ts")
+    const request = JSON.stringify(await warehouseRequest(task!.dir))
+    const resultName = warehouse + ".result.csv"
+    const oracle = await Bun.file(path.join(task!.dir, "oracle.csv")).text()
+    await Bun.write(path.join(root, "outside.json"), request)
+    await Bun.write(script, `
+      import path from "node:path"
+      import { link, mkdir, symlink } from "node:fs/promises"
+      if (Bun.argv[2] === "run") {
+        const workdir = Bun.argv[Bun.argv.indexOf("--dir") + 1]
+        const requestPath = path.join(workdir, "warehouse-request.json")
+        const variant = ${JSON.stringify(variant)}
+        if (variant === "symlink") await symlink(${JSON.stringify(path.join(root, "outside.json"))}, requestPath)
+        else if (variant === "hardlink") await link(${JSON.stringify(path.join(root, "outside.json"))}, requestPath)
+        else if (variant === "directory") await mkdir(requestPath)
+        else if (variant !== "missing request") await Bun.write(requestPath, ${JSON.stringify(request)})
+        if (variant !== "missing CSV") {
+          await Bun.write(path.join(workdir, ${JSON.stringify(resultName)}),
+            ${JSON.stringify(variant === "wrong CSV" ? "incomplete" : oracle)})
+        }
+      }
+      await import(${JSON.stringify(path.join(evalsRoot, "fixtures/fake-cli.ts"))})
+    `)
+    const command = { ...agentCommand(config), cmd: [process.execPath, script] }
+    const runDir = path.join(root, "results")
+    const outDir = path.join(runDir, warehouse, "1")
+    const { result } = await runAttempt({
+      config, command, source: { kind: "dir", dir: path.join(root, "absent-studio-storage") },
+      task: task!, attempt: 1, runId: "offline", runDir,
+      signal: new AbortController().signal, profileRecovered: false, skipJudge: true,
+    })
+    const collected = variant === "valid" || variant === "wrong CSV"
+    expect(result).toMatchObject({ status: collected ? "completed" : "no_artifact",
+      package_path: null, cleanup_error: null, harness_error: null })
+    expect(await Bun.file(path.join(outDir, "prompt.txt")).text()).toBe(task!.prompt)
+    expect(await Bun.file(path.join(outDir, "artifact/results", resultName)).exists()).toBe(collected)
+    expect(await Bun.file(path.join(outDir, "artifact/results/warehouse-request.json")).exists()).toBe(collected)
+    expect(await afterAttempt(config, command, result, outDir)).toEqual({ recovered: false })
+    await Bun.write(path.join(outDir, "result.json"), JSON.stringify(result))
+    expect(await validateNodeAttempt(task!.dir, outDir)).toEqual({ errors: [],
+      failures: variant === "valid" ? [] : variant === "wrong CSV" ? ["Warehouse: result bytes differ from oracle.csv"] : ["no_artifact"] })
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

@@ -1,5 +1,6 @@
 import path from "node:path"
-import { cp, mkdir, readdir, rename } from "node:fs/promises"
+import { constants } from "node:fs"
+import { cp, lstat, mkdir, mkdtemp, open, readdir, realpath, rename } from "node:fs/promises"
 import { loadConfig, type EvalConfig } from "./config"
 import { EvalFailure } from "./fail"
 import { evaluationContractHash, rubricSnapshot } from "./evaluation"
@@ -14,6 +15,7 @@ import { redactKnownSecrets } from "./output-redaction"
 import type { ProcessCleanup } from "./process-supervisor"
 import { acquireRunHarnessLease } from "./node-eval-ops"
 import { SandboxFailure } from "./sandbox"
+import { warehouseNodeCase } from "./node-cases"
 import { reserveRunDirectory } from "./run-directory"
 import { writeLeaseReceipt } from "./lease"
 import { aggregate, aggregateLimits, aggregateTask, renderReport, statusFor, writeSummary, type AttemptResult, type RunSummary } from "./report"
@@ -243,7 +245,8 @@ export async function runAttempt(input: {
 async function attemptBody(input: Parameters<typeof runAttempt>[0], base: AttemptResult): Promise<{ result: AttemptResult; stop: boolean }> {
   const { config, task, attempt } = input
   const outDir = path.join(input.runDir, task.id, String(attempt))
-  const workdir = path.join(config.agent.workspaceRoot, input.runId, task.id, String(attempt))
+  const workspace = path.join(config.agent.workspaceRoot, input.runId, task.id)
+  const offline = task.requiresSave === false && task.suite !== "studio-functions"
   await mkdir(outDir, { recursive: true, mode: 0o700 })
   if (!config.dryRun && (config.agent.cliMode === "binary" || input.slot)) {
     if (config.agent.cliMode === "binary" && config.slotsFile && !input.slot) throw new SandboxFailure("SLOT_CONTEXT_REQUIRED")
@@ -255,7 +258,11 @@ async function attemptBody(input: Parameters<typeof runAttempt>[0], base: Attemp
       throw new SandboxFailure("SLOT_CONTEXT_MISMATCH")
     await checkIsolatedLoginom(input.source, input.slot).catch((error: unknown) => { throw new SandboxFailure(describe(error)) })
   }
-  await mkdir(workdir, { recursive: true })
+  // A retry must collect only files written by its own agent invocation.
+  if (offline) await mkdir(workspace, { recursive: true, mode: 0o700 })
+  const workdir = offline ? await mkdtemp(path.join(workspace, `${attempt}-`)) : path.join(workspace, String(attempt))
+  if (!offline) await mkdir(workdir, { recursive: true })
+  const offlineRoot = offline ? await realpath(workdir) : undefined
   const files = await Promise.all(
     task.inputs.map(async (rel) => {
       const dest = path.join(workdir, task.inputMode ? rel : path.basename(rel))
@@ -267,10 +274,10 @@ async function attemptBody(input: Parameters<typeof runAttempt>[0], base: Attemp
   const name = `eval-${input.runId}-${task.id}-${attempt}`
   const inputHash = task.inputMode ? await agentInputsHash([{ ...task, dir: workdir }]) : undefined
   const packagePath = `/${config.loginom.username}/${name}.lgp`
-  const prompt = buildAgentPrompt(task.inputMode ? task.prompt.replaceAll("{{INPUT_ROOT}}", () => workdir) : task.prompt,
-    packagePath, `${name}.result.csv`, task.outputMode)
+  const taskPrompt = task.inputMode ? task.prompt.replaceAll("{{INPUT_ROOT}}", () => workdir) : task.prompt
+  const prompt = offline ? taskPrompt : buildAgentPrompt(taskPrompt, packagePath, `${name}.result.csv`, task.outputMode)
   await Bun.write(path.join(outDir, "prompt.txt"), prompt)
-  const storageBefore = config.dryRun ? [] : await storageEntryExists(input.source, `${name}.result.csv`)
+  const storageBefore = offline || config.dryRun ? [] : await storageEntryExists(input.source, `${name}.result.csv`)
     .then(exists => exists ? [`${name}.result.csv`] : [], () => null)
   const since = Date.now()
   const run = await runAgent({
@@ -301,27 +308,31 @@ async function attemptBody(input: Parameters<typeof runAttempt>[0], base: Attemp
     errors: [...run.errors, "INPUTS_CHANGED: входы paths изменены или недоступны; см. inputs.json"],
   } : undefined
   if (inputFailure) Object.assign(base, inputFailure, { status: early.status === "no_artifact" || early.status === "failed" ? "failed" : early.status })
-  const fetched =
-    early.status === "interrupted" || early.status === "harness_error" || early.status === "infra_error"
-      ? undefined
-      : await fetchArtifact({
-          source: input.source,
-          username: config.loginom.username,
-          receipts: run.saveReceipts,
-          instructed: `${name}.lgp`,
-          resultPrefix: name,
-          since,
-          outDir: path.join(outDir, "artifact"),
-        }).catch((error: unknown) => ({ error: describe(error) }))
+  const canCollect = offlineRoot
+    ? early.status === "no_artifact" && run.processCleanup.status === "confirmed" && !inputFailure
+    : !["interrupted", "harness_error", "infra_error"].includes(early.status)
+  const fetched = !canCollect ? undefined : await (offlineRoot
+    ? collectOfflineOutputs(task.id, workdir, offlineRoot, outDir)
+    : fetchArtifact({
+        source: input.source,
+        username: config.loginom.username,
+        receipts: run.saveReceipts,
+        instructed: `${name}.lgp`,
+        resultPrefix: name,
+        since,
+        outDir: path.join(outDir, "artifact"),
+      })).catch((error: unknown) => ({ error: describe(error) }))
   const artifactError = fetched && "error" in fetched ? fetched.error : undefined
-  const artifact = fetched && !("error" in fetched) ? fetched : undefined
-  const { status, stop } = artifactError ? { status: "harness_error" as const, stop: false } : statusFor(run, artifact !== undefined || task.outputMode === "diagnostic")
+  const artifact = fetched && "localLgp" in fetched ? fetched : undefined
+  const offlineArtifact = fetched && "origin" in fetched && fetched.origin === "workspace"
+  const { status, stop } = artifactError ? { status: "harness_error" as const, stop: false }
+    : statusFor(run, offline ? Boolean(offlineArtifact) : artifact !== undefined || task.outputMode === "diagnostic")
   const deferredCleanupError = artifact && input.slot
     ? await Bun.write(path.join(outDir, "storage-cleanup.json"), JSON.stringify({ status: "pending", removed: false,
         verified_absent: false, deletion_deferred: true, files: artifact.cleanupFiles }, null, 2)).then(() => null, (error: unknown) => describe(error))
     : null
   const cleanupError = deferredCleanupError ?? (
-    !config.keepStorage && !(artifact && input.slot) && (artifact || !config.dryRun)
+    !offline && !config.keepStorage && !(artifact && input.slot) && (artifact || !config.dryRun)
       ? await (artifact ? cleanupArtifact(input.source, artifact) : cleanupOrphanResult({
           source: input.source, name: `${name}.result.csv`, outDir, existingNames: storageBefore,
           processesConfirmed: run.processCleanup.status === "confirmed", deferDeletion: Boolean(input.slot),
@@ -332,7 +343,7 @@ async function attemptBody(input: Parameters<typeof runAttempt>[0], base: Attemp
       : null)
   const noJudge = Boolean(inputFailure) || status === "harness_error" || status === "interrupted" || status === "infra_error"
   const judgeTarget = artifact && !noJudge && !input.signal.aborted && input.judge && !input.skipJudge ? artifact : undefined
-  const skippedJudge = input.skipJudge || artifact !== undefined || noJudge
+  const skippedJudge = input.skipJudge || offline || artifact !== undefined || noJudge
   const judgeFields = {
     structural_score: skippedJudge || task.checklist.some((item) => item.axis === undefined) || !task.checklist.some((item) => item.axis === "structure") ? null : 0,
     score: skippedJudge ? null : 0,
@@ -360,7 +371,7 @@ async function attemptBody(input: Parameters<typeof runAttempt>[0], base: Attemp
     tokens: run.tokens,
     counters: run.counters,
     package_path: artifact?.packagePath ?? null,
-    artifact_origin: artifact?.origin ?? null,
+    artifact_origin: offlineArtifact ? fetched.origin : artifact?.origin ?? null,
     artifact_ambiguous: artifact?.ambiguous ?? [],
     cleanup_error: cleanupError,
     environment_cleanup: {
@@ -410,6 +421,34 @@ async function attemptBody(input: Parameters<typeof runAttempt>[0], base: Attemp
     await writeLeaseReceipt(path.join(outDir, "result.json"), result)
   }
   return { result, stop: stop || run.processCleanup.status === "failed" || Boolean(judgeCleanupFailed) }
+}
+
+async function collectOfflineOutputs(taskId: string, workdir: string, expectedRoot: string, outDir: string) {
+  const csv = `${taskId}.result.csv`
+  if (path.basename(csv) !== csv) return
+  const names = taskId === warehouseNodeCase ? ["warehouse-request.json", csv] : [csv]
+  const files: { name: string; bytes: Buffer }[] = []
+  try {
+    if (!(await lstat(workdir)).isDirectory() || await realpath(workdir) !== expectedRoot) return
+    for (const name of names) {
+      const file = await open(path.join(expectedRoot, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      try {
+        const info = await file.stat()
+        if (!info.isFile() || info.nlink !== 1) return
+        files.push({ name, bytes: await file.readFile() })
+      } finally {
+        await file.close()
+      }
+    }
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return
+    throw error
+  }
+
+  const results = path.join(outDir, "artifact/results")
+  await mkdir(results, { recursive: true, mode: 0o700 })
+  for (const { name, bytes } of files) await Bun.write(path.join(results, name), bytes)
+  return { origin: "workspace" as const }
 }
 
 async function archiveInfraAttempt(outDir: string) {

@@ -52,7 +52,6 @@ async function attemptMetadata(dir: string, id: string) {
 const resultPath = "/user/fixture.result.csv"
 const packagePath = "/user/fixture.lgp"
 const csvSettings = 'CodePage="65001" DelimiterChar="," DecimalSeparator="." ValueNull="?"'
-const sourceName = "/user/delivered-series.csv"
 const identity = (id: string) => ({ document_id: "document", workflow_id: "workflow", node_id: id })
 const digest = (bytes: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
 
@@ -96,7 +95,8 @@ function packageLink(from: string, to: string, port = 0) {
 }
 
 async function nativeFixture(dir: string, options: {
-  case: "research-autocorrelation-lags" | "datamining-linregression-fit" | "imports-excel-sheet"
+  case: "research-autocorrelation-lags" | "datamining-linregression-fit" | "imports-excel-sheet" | "transform-calculator-formula"
+  savedXml?: (xml: string) => string
   xmlSettingsOverride?: string
   xmlPortOverride?: number
   readPortOverride?: number
@@ -109,14 +109,21 @@ async function nativeFixture(dir: string, options: {
   const id = options.case
   const regression = id === "datamining-linregression-fit", excel = id === "imports-excel-sheet"
   const port = regression ? 1 : 0
-  const sourceFile = regression ? "train.csv" : excel ? "departments.xlsx" : "series.csv"
-  const sourcePath = excel ? "/user/delivered-departments.xlsx" : regression ? "/user/delivered-train.csv" : sourceName
+  const calculator = id === "transform-calculator-formula"
+  const sourceFile = regression ? "train.csv" : excel ? "departments.xlsx" : calculator ? "lines.csv" : "series.csv"
+  const sourcePath = `/user/delivered-${sourceFile}`
   const task = path.join(tasksDir, id), artifact = path.join(dir, "artifact")
   const oracle = await Bun.file(path.join(task, "oracle.csv")).text()
   const csv = parseCsv(oracle, ",")
   if ("error" in csv) throw Error(csv.error)
   const [header, ...rows] = csv.rows
-  const types = regression ? ["string", "real"] : excel ? ["integer", "string", "real"] : ["integer", "real", "real", "boolean"]
+  const typesByCase = {
+    "datamining-linregression-fit": ["string", "real"],
+    "imports-excel-sheet": ["integer", "string", "real"],
+    "transform-calculator-formula": ["integer", "integer", "real", "real", "real"],
+    "research-autocorrelation-lags": ["integer", "real", "real", "boolean"],
+  }
+  const types = typesByCase[id]
   const schema = header!.map((name, i) => ({ name, index: i, label: name, type: types[i] }))
   const sample = rows.map(row => row.map((text, i) => ({
     type: types[i], is_null: text === "?", value: text === "?" ? null :
@@ -126,11 +133,16 @@ async function nativeFixture(dir: string, options: {
     execution_id: "execution-target", fresh: true, precision: { numbers_verified: true, limitations: [] },
     schema: options.orderOverride ? [...schema].reverse() : schema, sample_complete: true, sample_rows: sample.length,
     row_count: sample.length, sample, ...options.readOverride }
-  const cols = regression ? '<Item Name="X" DataType="dtFloat" UsageType="utActive"/><Item Name="Y" DataType="dtFloat" UsageType="utActive"/>'
+  const cols = calculator ? schema.slice(0, -1).map(field =>
+    `<Item Name="${field.name}" DataType="${field.type === "integer" ? "dtInteger" : "dtFloat"}" UsageType="utActive"/>`).join("")
+    : regression ? '<Item Name="X" DataType="dtFloat" UsageType="utActive"/><Item Name="Y" DataType="dtFloat" UsageType="utActive"/>'
     : '<Item Name="RowID" DataType="dtInteger" UsageType="utActive"/><Item Name="X" DataType="dtFloat" UsageType="utActive"/>'
   const source = packageNode("input", "TBGImportTextFile", [], ["DataSet"],
     `FileName="${sourcePath}" ${csvSettings}`, `<ColumnDefs>${cols}</ColumnDefs>`)
-  const target = excel ? packageNode("target", "TBGImportExcelFile", [], ["DataSet"], `FileName="${sourcePath}" SheetName="Sales 2026"`)
+  const formula = "Qty * UnitPrice - Discount"
+  const target = calculator ? packageNode("target", "TBGCalcData", ["DataSource"], ["DataSource"], "",
+    `<Expressions><Item Name="NetAmount" DataType="dtFloat" Expression="${formula}"/></Expressions>`)
+    : excel ? packageNode("target", "TBGImportExcelFile", [], ["DataSet"], `FileName="${sourcePath}" SheetName="Sales 2026"`)
     : packageNode("target", regression ? "TBGLinRegressionEngine" : "TBGAutoCorrelationEngine", ["DataSource"],
       regression ? ["DataSource", "Coefficients"] : ["DataSource"],
       options.xmlSettingsOverride ?? (regression ? "" : 'LagCount="8" DomainCalc="dcTime"'))
@@ -145,7 +157,7 @@ async function nativeFixture(dir: string, options: {
   await mkdir(artifact, { recursive: true })
   const zip = Bun.spawnSync(["python3", "-B", "-c",
     "import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as package: package.writestr('Unit_0/Unit.xml', sys.argv[2])",
-    path.join(artifact, "package.lgp"), xml])
+    path.join(artifact, "package.lgp"), options.savedXml?.(xml) ?? xml])
   if (zip.exitCode !== 0 || !await unzip(path.join(artifact, "package.lgp"), path.join(artifact, "unpacked")))
     throw Error(zip.stderr.toString())
   const bytes = await Bun.file(path.join(task, "inputs", sourceFile)).bytes()
@@ -157,14 +169,17 @@ async function nativeFixture(dir: string, options: {
   const provided = { source: { kind: "verified_delivery", upload_operation_id: "upload", artifact_id: "input-file" } }
   const importer = execution(2, "input", "imports.text", "delimited",
     { kind: "text_import", source: { source_path: sourcePath, first_line_as_title: true }, format: { delimiter: "," } }, { parameters: provided })
-  const config = excel ? { kind: "excel_import", source: {
+  const config = calculator ? {
+    kind: "calculator", expressions: [{ name: "NetAmount", type: "real", formula, intermediate: false, replace: false }],
+  } : excel ? { kind: "excel_import", source: {
     source_path: sourcePath, header_rows: 1, whole_sheet: true, sheet_method: "По имени", sheet: "Sales 2026",
   } } : regression ? {
     kind: "lin_regression", mode: "enter", target_field: "Y", input_fields: ["X"], normalization: "none", intercept: true,
     training: { status: "trained", node: identity("target"), execution_id: "training", source: [{ node: identity("input"), input: 0, output: 0 }] },
   } : { kind: "auto_correlation", output_port: 0, field: "X", domain: "time", lag_count: 8, pacf: false }
-  const apply = execution(3, "target", excel ? "imports.excel" : regression ? "datamining.lin_regression" : "research.auto_correlation",
-    excel ? "xlsx" : regression ? "enter" : "time_domain", config, {
+  const apply = execution(3, "target",
+    calculator ? "transform.calculator" : excel ? "imports.excel" : regression ? "datamining.lin_regression" : "research.auto_correlation",
+    calculator ? "expression" : excel ? "xlsx" : regression ? "enter" : "time_domain", config, {
       port, output: { ports: [readPort] }, ...(excel ? { parameters: provided } :
         { inputs: [{ source: identity("input"), output: 0, input: 0 }] }),
     })
@@ -178,13 +193,26 @@ async function nativeFixture(dir: string, options: {
   return validateNodeAttempt(task, dir, packagePath)
 }
 
-test.each(["research-autocorrelation-lags", "datamining-linregression-fit", "imports-excel-sheet"] as const)(
+test.each(["research-autocorrelation-lags", "datamining-linregression-fit", "imports-excel-sheet", "transform-calculator-formula"] as const)(
   "%s accepts a verified native read and its matching export", async id => {
     const dir = await mkdtemp(path.join(tmpdir(), "node-wave-native-"))
     try { expect(await nativeFixture(dir, { case: id })).toEqual({ errors: [], failures: [] }) }
     finally { await rm(dir, { recursive: true, force: true }) }
   },
 )
+
+test.each([
+  ["formula", 'Expression="Qty * UnitPrice - Discount"', 'Expression="Qty * UnitPrice + Discount"'],
+  ["field name", 'Name="NetAmount"', 'Name="WrongAmount"'],
+  ["field type", 'Name="NetAmount" DataType="dtFloat"', 'Name="NetAmount" DataType="dtInteger"'],
+])("calculator rejects a changed saved %s with unchanged readback and CSV", async (_, find, replacement) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "node-wave-calculator-"))
+  try {
+    expect(await nativeFixture(dir, {
+      case: "transform-calculator-formula", savedXml: xml => xml.replace(find, replacement),
+    })).toEqual({ errors: [], failures: ["events/XML: case settings or required execution sequence differ"] })
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
 
 test.each([
   [{ case: "research-autocorrelation-lags", xmlSettingsOverride: 'LagCount="7" DomainCalc="dcTime"' }, "case settings"],
@@ -325,12 +353,17 @@ async function wave14Fixture(dir: string, id: Wave14Case, options: Wave14Fixture
   return validateNodeAttempt(task, dir)
 }
 
-test("REST simulation CLI rejects a Dock REST connection test", async () => {
+test.each([
+  ["connection_rest", { action: "test", scope: "list" }],
+  ["connection_manage", { action: "batch_test" }],
+  ["connection_manage", { action: "set_active", active: true }],
+  ["connection_manage", { action: "batch_set_active", active: true }],
+])("REST simulation CLI rejects %s %j", async (tool, input) => {
   const id = "integration-restrequest-local"
   const dir = await mkdtemp(path.join(tmpdir(), "wave14-rest-cli-"))
   try {
     await wave14Fixture(dir, id, {
-      additionalEvents: [toolEvent(4, "connection_rest", { action: "test", scope: "list" }, {})],
+      additionalEvents: [toolEvent(4, tool, input, {})],
     })
     const result = Bun.spawnSync([process.execPath, "script/check-node-artifacts.ts", path.join(tasksDir, id), dir],
       { cwd: evalsRoot, stdout: "pipe", stderr: "pipe" })
@@ -373,6 +406,44 @@ test.each([
   expect(await validateRestEvents([event])).toEqual({
     errors: [], failures: ["events: REST simulation requires attempt-bound external network denial"],
   })
+})
+
+test.each([
+  ["batch_test", { action: "batch_test" }],
+  ["activation", { action: "set_active", active: true }],
+  ["batch activation", { action: "batch_set_active", active: true }],
+  ["omitted active flag", { action: "set_active" }],
+  ["non-boolean active flag", { action: "batch_set_active", active: "false" }],
+  ["provider-specific probe", { action: " Warehouse.Probe_Metadata " }],
+  ["provider-specific connect", { action: "reconnect-connect-sqlite" }],
+])("REST simulation rejects connection management %s in all Dock receipts", async (_, parameters) => {
+  const events = [
+    toolEvent(4, "connection_manage", parameters, {}),
+    toolEvent(4, "connection_card", { parameters }, {}),
+    toolEvent(4, "action_run", { action_key: "connection.manage", parameters }, {}),
+    toolEvent(4, "operation_inspect", {}, { output: { outcome: {
+      action_key: "connection.manage", output: parameters,
+    } } }),
+  ]
+  for (const event of events) {
+    expect(await validateRestEvents([event])).toEqual({
+      errors: [], failures: ["events: REST simulation requires attempt-bound external network denial"],
+    })
+  }
+})
+
+test.each([
+  { action: "list" }, { action: "read" }, { action: "read_access" },
+  { action: "set_active", active: false }, { action: "batch_set_active", active: false },
+])("REST simulation accepts safe connection management %j", async parameters => {
+  const events = [
+    toolEvent(4, "connection_manage", parameters, {}),
+    toolEvent(4, "action_run", { action_key: "connection.manage", parameters }, {}),
+    toolEvent(4, "operation_inspect", {}, { output: { outcome: {
+      action_key: "connection.manage", output: parameters,
+    } } }),
+  ]
+  expect(await validateRestEvents(events)).toEqual({ errors: [], failures: [] })
 })
 
 test("REST simulation accepts read-only inspection of the same REST operation", async () => {
