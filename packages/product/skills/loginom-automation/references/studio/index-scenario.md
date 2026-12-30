@@ -12,6 +12,7 @@ Operations for scenario canvas editing, links, notes/comments, execution/process
 | Placement | [Insert a node or control autolinking](scenario-insert-autolink.md) |
 | Ports and order | [Port labels, output counts, and execution order](scenario-ports-order.md) |
 | Read canvas ports | [Read ports, links, and displayed counts](canvas-ports.md) |
+| Derived instances | [Read instance state and provenance before synchronization](derived-inspect.md) |
 | Canvas node controls | [Node view, layout, viewport, palette, labels, setup, delete](canvas-nodes.md) |
 | Canvas commands | [Commands, clipboard, port labels, quick access, link labels](canvas-nodes-commands.md) |
 | Node inspector | [Inspect and edit selected node properties](canvas-nodes-inspector.md) |
