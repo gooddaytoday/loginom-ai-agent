@@ -1,4 +1,4 @@
-import {canvasCommandState, canvasNodeBody, canvasSurface} from './canvas-nodes-browser.mjs';
+import {canvasCommandState, canvasSurface} from './canvas-nodes-browser.mjs';
 import {
   makeStudioBrowserCode, makeStudioReceipt, prepareStudioScenario, STUDIO_ID_SCHEMA, studioObjectSchema,
 } from './shared-browser.mjs';
@@ -62,7 +62,7 @@ export const interactiveModeInspectOp = {
     }
   },
   browserCode:task => makeStudioBrowserCode(runInspect, task, makeStudioReceipt,
-    inspectSurface, canvasSurface, canvasCommandState, inspectNode, canvasNodeBody, tooltips, key),
+    inspectSurface, canvasSurface, canvasCommandState, inspectNode, tooltips, key),
   validateReceipt({parameters}, receipt) {
     if (receipt.status === 'SUCCEEDED' && (receipt.effect_possible ||
         (receipt.output.target?.node_id ?? undefined) !== parameters.node_id ||
@@ -72,11 +72,11 @@ export const interactiveModeInspectOp = {
   },
 };
 
-async function runInspect(page, task, runtime, _poll, _evaluate, receipt, read, surface, commandState, readNode, nodeBody, tooltips, actionKey) {
+async function runInspect(page, task, runtime, _poll, _evaluate, receipt, read, surface, commandState, readNode, tooltips, actionKey) {
   const finish = result => receipt(task, {actionKey, ...result});
   try {
     const output = await page.evaluate(`(${read})((${runtime})(${JSON.stringify(task)}),${JSON.stringify(task)},`
-      + `${surface},${commandState},${readNode},${nodeBody},${JSON.stringify(tooltips)})`);
+      + `${surface},${commandState},${readNode},${JSON.stringify(tooltips)})`);
     if (output.error) return finish({status:'NOT_APPLIED', ...output.error});
     const {document_id, workflow_id} = task.parameters;
     return finish({status:'SUCCEEDED', output:{document_id, workflow_id, ...output}});
@@ -98,7 +98,7 @@ async function runInspect(page, task, runtime, _poll, _evaluate, receipt, read, 
   }
 }
 
-function inspectSurface(rt, task, surface, commandState, readNode, nodeBody, tooltips) {
+function inspectSurface(rt, task, surface, commandState, readNode, tooltips) {
   const state = surface(rt, {writable:false});
   if (state?.view !== 'graph' || !canvasExposed(state.canvas)) return {error:{code:'INTERACTIVE_MODE_GRAPH_UNAVAILABLE',
     message:'The active graph is unavailable or blocked. Show and uncover the graph, dismiss any dialog or menu, and wait for masks to clear.'}};
@@ -127,7 +127,7 @@ function inspectSurface(rt, task, surface, commandState, readNode, nodeBody, too
     return [name, {visible, availability:commandState(visible ? element : null, cmp),
       tooltip:distinctTips.size === 1 ? tips[0] : 'unknown'}];
   }));
-  const target = task.parameters.node_id ? readNode(rt, task, state, nodes, nodeBody) : null;
+  const target = task.parameters.node_id ? readNode(rt, task, state, nodes) : null;
   if (target?.error) return target;
   return {selection, commands, target};
 
@@ -145,37 +145,68 @@ function inspectSurface(rt, task, surface, commandState, readNode, nodeBody, too
   }
 }
 
-function inspectNode(rt, task, state, nodes, nodeBody) {
-  const {graph, canvas} = state;
+function inspectNode(rt, task, state, nodes) {
+  const {graph, canvas, model} = state;
   const {node_id} = task.parameters;
   const graphPrefix = task.workflowRef.prefix + ';Graph;';
   const matches = Array.isArray(nodes) ? nodes.filter(node => node.FGuid === node_id) : [];
   if (matches.length !== 1) return {error:{code:'INTERACTIVE_MODE_NODE_NOT_FOUND',
     message:'The node ID does not identify one node on the active graph. Observe this graph and supply its exact node_id.'}};
   const [node] = matches;
-  const drawing = node.FCell && graph.view?.getState(node.FCell)?.shape?.node;
-  const tid = drawing?.getAttribute('data-tid');
-  const body = tid?.startsWith(graphPrefix) && !tid.slice(graphPrefix.length).includes(';')
-    ? nodeBody(rt, state, node, drawing) : null;
-  if (!body?.points.some(body.hits) || rt.exact(tid, canvas).length !== 1) {
+  const nodeCell = node.FCell;
+  const drawingOf = cell => cell && graph.view?.getState(cell)?.shape?.node;
+  const nativeTag = cell => cell && model.FDiagram.TestIdentifier?.GetId?.(cell);
+  const drawing = drawingOf(nodeCell);
+  const bodyTag = drawing?.getAttribute('data-tid');
+  const bodyNativeTag = nativeTag(nodeCell);
+  const tid = bodyTag || bodyNativeTag;
+  const isNodeTag = tag => tag?.startsWith(graphPrefix) && tag.length > graphPrefix.length &&
+    !tag.slice(graphPrefix.length).includes(';');
+  const otherTags = tid ? null : new Set(nodes.filter(other => other !== node).flatMap(({FCell}) => [
+    drawingOf(FCell)?.getAttribute('data-tid'), nativeTag(FCell),
+  ]));
+  const ownsTag = tag => isNodeTag(tag) && (tid ? tag === tid : !otherTags.has(tag));
+  if ((bodyTag && bodyNativeTag && bodyTag !== bodyNativeTag) ||
+      (tid && (!isNodeTag(tid) || rt.exact(tid, canvas).some(element => element !== drawing))) ||
+      !rt.visible(drawing) || !canvas.contains(drawing) || !nodeExposed()) {
     return {error:{code:'INTERACTIVE_MODE_NODE_UNAVAILABLE',
       message:'The requested node is not uniquely visible on the active graph. Reveal that node and uncover its drawing before retrying.'}};
   }
 
-  const prefix = tid + ';';
-  const members = rt.all('[data-tid]', canvas)
-    .map(element => [element.getAttribute('data-tid'), element])
-    .filter(([name]) => name.startsWith(prefix));
   const images = elements => elements.flatMap(element => rt.all('image[href]', element)
     .map(image => image.getAttribute('href').split(/[?#]/u, 1)[0].split('/').at(-1)));
-  const byName = name => members.filter(([id]) => id === prefix + name).map(([, el]) => el);
+  const byName = name => tid ? rt.exact(tid + ';' + name, canvas) : [];
   const outputs = new Map();
-  for (const [name, element] of members) {
-    const port = name.slice(prefix.length);
-    if (!/^Output_[A-Za-z][A-Za-z0-9_]*(?:-[0-9]+)?$/u.test(port)) continue;
+  const nativeOutputs = (node.FPorts ?? []).flatMap(group => group?.FCollection ?? []).filter(port => port.FType === 1);
+  if (node.FOrderOutputPort && !nativeOutputs.includes(node.FOrderOutputPort)) nativeOutputs.push(node.FOrderOutputPort);
+  for (const [position, socket] of nativeOutputs.entries()) {
+    const cell = socket.FCell;
+    if (socket.parent !== node || cell?.parent !== node.FCell) continue;
+    const element = drawingOf(cell);
+    if (!rt.visible(element) || !canvas.contains(element)) continue;
+
+    const domTid = element.getAttribute('data-tid');
+    const nativeTid = nativeTag(cell);
+    if (domTid && nativeTid && domTid !== nativeTid) continue;
+    const marker = domTid || nativeTid;
+    const tag = marker && /^(.*);(Output_[A-Za-z][A-Za-z0-9_]*)(?:-(\d+))?$/u.exec(marker);
+    if (marker && (!tag || !ownsTag(tag[1]))) continue;
     const icons = images([element]);
     const icon = icons.length === 1 ? icons[0] : '';
-    const status = /^output_(?:table|variable|datatree|model|connection)_(active|inactive|warning|error)(?:_no_automapping)?\.svg$/u.exec(icon)?.[1];
+    const signal = /^output_(table|variable|datatree|model|connection)_(active|inactive|warning|error)(?:_no_automapping)?\.svg$/u.exec(icon);
+    const kind = {1:'Data', 3:'Var', 6:'Connection', 9:'Order'}[socket.FSubType] ??
+      {datatree:'DataTree', model:'Model'}[signal?.[1]];
+    if (tag && ((kind && (tag[2] !== 'Output_' + kind || (kind === 'Order') !== (tag[3] === undefined))) ||
+        (tag[3] !== undefined && socket.FPortIndex !== undefined && Number(tag[3]) !== socket.FPortIndex))) continue;
+    // The full output collection preserves the index even when some drawings are hidden.
+    const index = socket.FPortIndex ?? position;
+    const port = tag ? marker.slice(tag[1].length + 1)
+      : kind === 'Order' ? 'Output_Order'
+      : kind && Number.isInteger(index) && index >= 0 ? 'Output_' + kind + '-' + index : null;
+    if (!port) continue;
+    const fullTag = marker || (tid && tid + ';' + port);
+    if (fullTag && rt.exact(fullTag, canvas).some(match => match !== element)) continue;
+    const status = signal?.[2];
     outputs.set(port, outputs.has(port) ? 'unknown' : status ?? (icon === 'orderport_inactive.svg' ? 'inactive' : 'unknown'));
   }
 
@@ -196,4 +227,28 @@ function inspectNode(rt, task, state, nodes, nodeBody) {
     : 'unknown';
   return {node_id, border, execution, stop_visible:stop.length > 0,
     status_icon_visible:images(byName('Status')).includes('status.svg'), outputs:result};
+
+  function nodeExposed() {
+    if (typeof graph.getCellAt !== 'function') return false;
+    const frame = canvas.getBoundingClientRect();
+    const body = drawing.getBoundingClientRect();
+    if (body.width <= 0 || body.height <= 0) return false;
+    const samples = [0.5, 0.1, 0.9, 0.25, 0.75];
+    return samples.some(dx => samples.some(dy => {
+      const x = body.x + body.width * dx;
+      const y = body.y + body.height * dy;
+      if (x < frame.x || x >= frame.x + frame.width || y < frame.y || y >= frame.y + frame.height) return false;
+      const hit = document.elementFromPoint(x, y);
+      if (!canvas.contains(hit)) return false;
+      const cell = graph.getCellAt(x - frame.x + (canvas.scrollLeft ?? 0), y - frame.y + (canvas.scrollTop ?? 0));
+      const tagged = hit.closest('[data-tid]');
+      const hitTag = tagged?.getAttribute('data-tid');
+      if (cell === nodeCell && drawing.contains(hit) &&
+          (hitTag === tid || !drawing.contains(tagged))) return true;
+      const control = /^(.*);(?:Vertex|NodesControls|Launch|Setting|Visualizers|Actions|ControlStop)$/u.exec(hitTag);
+      return control && ownsTag(control[1]) &&
+        (cell === nodeCell || cell?.parent === nodeCell || cell?.parent?.parent === nodeCell) &&
+        (tid || drawingOf(cell)?.contains(hit));
+    }));
+  }
 }

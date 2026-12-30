@@ -34,14 +34,19 @@ function fixture() {
     drawing.rect = {x, y:150, width:64, height:50};
     const border = addElement(drawing, 'rect', {attrs:{stroke}});
     border.rect = drawing.rect;
-    const node = {FGuid:id, FCell:{drawing}};
+    const outputs = [];
+    const node = {FGuid:id, FCell:{drawing}, FPorts:[{FCollection:[]}, {FCollection:outputs}]};
     nodes.push(node);
     return {node, border, drawing, icon(name, image, y = 152) {
       const group = addElement(canvas, 'g', {tid:tid + ';' + name});
       group.rect = {x:x + 68, y, width:12, height:12};
       const icon = addElement(group, 'image', {attrs:{href:'/assets/' + image + '.svg'}});
       icon.rect = group.rect;
-      return {group, icon};
+      const kind = /^Output_(Data|Var)-(\d+)$/.exec(name);
+      const port = kind && {FType:1, FSubType:kind[1] === 'Data' ? 1 : 3, FPortIndex:Number(kind[2]),
+        parent:node, FCell:{parent:node.FCell, drawing:group}};
+      if (port) outputs.push(port);
+      return {group, icon, port};
     }};
   }
   controller.FController.FDiagram = {FmxGraph:graph, FNodes:{FCollection:nodes},
@@ -194,6 +199,103 @@ test('reports running, completed, error and unknown from separate SVG signals', 
   const uncertain = await read();
   assert.equal(uncertain.execution, 'unknown');
   assert.equal(uncertain.outputs[0].state, 'unknown');
+});
+
+test('reads an active output after preview removes its tag and native test ID', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');
+  f.select([target.node.FCell]);
+  const hidden = target.icon('Output_Data-0', 'output_table_inactive');
+  hidden.group.style.display = 'none';
+  const active = target.icon('Output_Data-1', 'output_table_active', 170);
+  delete active.group.attrs['data-tid'];
+  delete active.port.FPortIndex;
+
+  const result = await f.run({node_id:'node-b'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.target.outputs, [{port:'Output_Data-1', state:'active'}]);
+  assert.equal(result.output.target.execution, 'active');
+});
+
+test('reads the exact graph node when its visible body loses data-tid after preview', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');
+  target.icon('Output_Data-0', 'output_table_active');
+  delete target.drawing.attrs['data-tid'];
+
+  const result = await f.run({node_id:'node-b'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.target.outputs, [{port:'Output_Data-0', state:'active'}]);
+});
+
+test('discards output tags that disagree with the node, port index or native tag', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');
+  const other = f.addNode('node-a', 'Other', 100, '#39b54a');
+  const ownTag = target.drawing.getAttribute('data-tid');
+  const otherTag = other.drawing.getAttribute('data-tid');
+  const active = target.icon('Output_Data-0', 'output_table_active');
+  const diagram = f.controller.FController.FDiagram;
+  const read = async () => {
+    const result = await f.run({node_id:'node-b'});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    return result.output.target.outputs;
+  };
+
+  active.group.setAttribute('data-tid', ownTag + ';Output_Data-1');
+  assert.deepEqual(await read(), []);
+  delete target.drawing.attrs['data-tid'];
+  active.group.setAttribute('data-tid', otherTag + ';Output_Data-0');
+  assert.deepEqual(await read(), []);
+  diagram.TestIdentifier = {GetId:cell => cell === active.port.FCell ? ownTag + ';Output_Data-0' : null};
+  assert.deepEqual(await read(), []);
+  delete active.group.attrs['data-tid'];
+  assert.deepEqual(await read(), [{port:'Output_Data-0', state:'active'}]);
+});
+
+test('reads a selected node through its own Vertex, NodesControls and button layers', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'Worker', 260, '#71b1e4');
+  const foreign = f.addNode('node-a', 'Other', 100, '#39b54a');
+  const tid = target.drawing.getAttribute('data-tid');
+  const vertex = f.addElement(f.canvas, 'g', {tid:tid + ';Vertex'});
+  vertex.rect = target.drawing.rect;
+  const controls = f.addElement(f.canvas, 'g', {tid:tid + ';NodesControls'});
+  controls.rect = {...vertex.rect, height:30};
+  const button = f.addElement(f.canvas, 'image', {tid:tid + ';Launch'});
+  button.rect = {...controls.rect, width:24};
+  const cells = new Map([
+    [vertex, {parent:target.node.FCell, drawing:vertex}],
+    [controls, {parent:target.node.FCell, drawing:controls}],
+    [button, {parent:{parent:target.node.FCell}, drawing:button}],
+  ]);
+  f.graph.getCellAt = (x, y) => cells.get(f.document.elementFromPoint(x, y + f.canvas.rect.y));
+  f.select([target.node.FCell]);
+
+  for (const bodyTagged of [true, false]) {
+    if (!bodyTagged) delete target.drawing.attrs['data-tid'];
+    const result = await f.run({node_id:'node-b'});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.deepEqual(result.output.selection, {cell_count:1, node_ids:['node-b']});
+    assert.equal(result.effect_possible, false);
+  }
+
+  target.drawing.setAttribute('data-tid', tid);
+  const otherTag = foreign.drawing.getAttribute('data-tid');
+  const layers = [[vertex, 'Vertex'], [controls, 'NodesControls'], [button, 'Launch']];
+  for (const [layer, suffix] of layers) {
+    layer.setAttribute('data-tid', otherTag + ';' + suffix);
+  }
+  const wrongTag = await f.run({node_id:'node-b'});
+  assert.equal(wrongTag.status, 'NOT_APPLIED');
+  assert.equal(wrongTag.error.code, 'INTERACTIVE_MODE_NODE_UNAVAILABLE');
+  for (const [layer, suffix] of layers) {
+    layer.setAttribute('data-tid', tid + ';' + suffix);
+  }
+  cells.get(vertex).parent = cells.get(controls).parent = cells.get(button).parent.parent = foreign.node.FCell;
+  const refused = await f.run({node_id:'node-b'});
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.error.code, 'INTERACTIVE_MODE_NODE_UNAVAILABLE');
 });
 
 test('refuses an obscured graph even without a node target', async () => {
