@@ -4637,7 +4637,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           source:o.nodeApply?.phases.find(p=>p.phase==='source')?.value?.source,scan_receipt:o.scanReceipt}));
       let admissionSources=null,admissionFailure=null,admissionUncertainty=null;
       const checkExcelDestination=request.target.type==='exports.excel'&&getStorageBinding()?.document_id===request.document_id;
-      if(!operation&&!addOnly&&(serverDownloads||checkExcelDestination)){
+      const checkXmlDestination=request.target.type==='exports.xml'&&request.parameters.destination!==undefined;
+      if(!operation&&!addOnly&&(serverDownloads||checkExcelDestination||checkXmlDestination)){
         const proofs=new Map(),deadline=Math.min(admissionDeadline,now()+request.budgets.configure_ms);
         const resolve=async(ref,receipt=scanReceipt)=>{
           if(!proofs.has(ref)){
@@ -4651,6 +4652,20 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           return serverDownloads.bind(proofs.get(ref),receipt);
         };
         try{
+          if(checkXmlDestination){
+            const destination=request.parameters.destination;
+            if(getStorageBinding()?.document_id!==request.document_id)
+              throw Error('Prepare the current document with its selected exports directory before checking an XML destination');
+            if(serverDownloads?.unsettled)throw Error('Resolve the pending Dock operation before checking an XML destination');
+            // The source-format allowlist excludes XML. Keep its pending-download guard for this export lookup.
+            const result=await runtime.serverDownload({operation_id:randomUUID(),path:destination},null,
+              {signal,sourceOperation:operationId,deadlineAt:deadline,exportDestination:true,downloadOperation:true});
+            const proof=result.output;
+            if(result.status!=='SUCCEEDED'||proof?.verified!==true||proof.destination!==destination||typeof proof.exists!=='boolean')
+              throw Error('Exact XML destination could not be verified in Files');
+            if(proof.exists)throw Error('XML destination exists: '+destination);
+            await onRecord({operation_id:operationId,phase:'xml_export_destination_preflight_completed',proof});
+          }
           if(checkExcelDestination){
             const proof=await preflightExcelExportDestination(request,async path=>{
               const result=await runtime.serverDownload({operation_id:randomUUID(),path},null,

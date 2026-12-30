@@ -26,6 +26,8 @@ export function createXmlExportNodeSupport({targetOrigin,targetBuild}){
     throw Error('Add the XML export node and link a distinct XSD connection before using xsd mode');
    if(request.finish!=='close')
     throw Error('XML export requires native root and mapping verification before Done or Execute; use Close to inspect the prepared node');
+   if(parameters.destination!==undefined&&!/\.xml$/i.test(parameters.destination))
+    throw Error('Invalid parameters.destination: expected an .xml filename');
    if(request.target.position!==undefined||request.target.label!==undefined)
     throw Error('XML export inspection does not accept a target position or label');
    if(request.inputs.length||request.variable_inputs?.length||request.mappings.length

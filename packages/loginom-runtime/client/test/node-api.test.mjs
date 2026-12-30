@@ -21,8 +21,9 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-8203 adds Firebird warehouse import modes and its closed parameter schema.
  // LAB-8254 requires a connection GUID and ASCII output names (+4 full, 0 compact).
  // LAB-9900 registers XML export and the native XSD source ID (+448 full, +14 compact).
+ // LAB-9764 reuses destination and changes its full-schema key order (+0 full, +0 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,215524,'6e9ec62b35f5f09b04c0619bbb113ab3d0421251e139dc30e8a97ab9577fb5d7'],
+  [nodeApiTools,215524,'b17f0fe239f37b190f63862d2b7485639bf71f17c9636b7b54048efb8bee43ce'],
   [nodeApiTools.map(userNodeTool),14873,'1b249dec13515fc53db58eae65d1733bd36cd22b0ccd11307aeec39f764698b6'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
