@@ -148,9 +148,6 @@ export const connectionFirebirdOp = {
         [settings?.title, settings?.comment].some(value => value !== undefined && !safeFirebirdText(value))) {
       throw Error('Supply only safe arguments and confirmations for the selected Firebird action');
     }
-    if (settings?.single_session === true && settings.clear_pool_on_deactivate === true) {
-      throw Error('clear_pool_on_deactivate requires pool mode (single_session: false)');
-    }
     const { safe, compose } = firebirdAddress();
     const built = expectsDialogEdits ? compose(dialog) : null;
     if ((settings?.connection_string !== undefined && !safe(settings.connection_string)) ||
@@ -315,8 +312,9 @@ async function runFirebird(page, task, runtime, poll, _evaluate, bind, receipt, 
   const configure = async original => {
     const singleSession = patch.single_session ?? original.single_session;
     const clearPool = patch.clear_pool_on_deactivate;
-    if (singleSession && (clearPool === true ||
-        (original.single_session && clearPool !== undefined && clearPool !== original.clear_pool_on_deactivate))) {
+    const clearingChanged = clearPool !== undefined && clearPool !== original.clear_pool_on_deactivate;
+    // Done ignores draft changes to the clearing flag while the control is locked.
+    if (singleSession && clearingChanged && (action === 'create' || action === 'update' || original.single_session)) {
       fail('POOL_MODE_REQUIRED');
     }
     if (patch.connection_string !== undefined) await set('connection_string', patch.connection_string);
@@ -385,6 +383,10 @@ async function runFirebird(page, task, runtime, poll, _evaluate, bind, receipt, 
     handle = await page.evaluateHandle('(' + bind + ')(' + JSON.stringify(task) + ',' + runtime + ',' + guid +
       ',' + JSON.stringify(spec) + ')');
     await ready('scenario');
+    // A new Firebird card starts with clearing disabled.
+    if (action === 'create' && patch.single_session === true && patch.clear_pool_on_deactivate === true) {
+      fail('POOL_MODE_REQUIRED');
+    }
     await enterModule();
     await move('connections', { method: 'dblclick' });
     await ready('list');
@@ -503,9 +505,13 @@ async function runFirebird(page, task, runtime, poll, _evaluate, bind, receipt, 
     }
   } else output = changed && target ? { connection_id: target.connection_id } : {};
   if (clean && deactivated) output.deactivated_for_edit = true;
+  const code = uncertain ? 'FIREBIRD_UNCONFIRMED' : failure;
   return receipt(task, {
     actionKey: 'connection.firebird', output,
     status: uncertain ? 'AMBIGUOUS' : failure ? (changed ? 'FAILED' : 'NOT_APPLIED') : 'SUCCEEDED',
-    code: uncertain ? 'FIREBIRD_UNCONFIRMED' : failure, effectPossible: uncertain || changed, cleanupComplete: clean,
+    code, effectPossible: uncertain || changed, cleanupComplete: clean,
+    message: code === 'FIREBIRD_POOL_MODE_REQUIRED'
+      ? 'Apply the clearing flag separately in pool mode (single_session:false), then enable single_session:true.'
+      : null,
   });
 }

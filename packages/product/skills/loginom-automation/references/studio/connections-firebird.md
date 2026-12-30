@@ -19,8 +19,8 @@ Prepare a writable root scenario and pass its `document_id`, `workflow_id` and a
 - `label_mode` is `auto` or `custom`. Supplying `title` selects custom mode. Use a nonblank title of at most 5,000 characters. Studio updates automatic titles after address blur or «Готово».
 - `comment` accepts multiple lines. `login` can be set or cleared when editable. The wizard reports the login prompt and Without Client flags and reports password editability. Supply no passwords, password references, or connection secrets.
 - Set `system_tables`, `quote_names`, and `character_set` as needed. Choose a charset offered by Studio, such as `UTF8` or `WIN1251`.
-- A request for `clear_pool_on_deactivate:true` requires pool mode (`single_session:false`). Dock rejects an explicit request to enable both flags before navigating to the card. With single-session mode already active, the clearing flag is locked. Dock rejects attempts to change it unless the patch switches back to pool mode.
-- Omitting `clear_pool_on_deactivate` preserves its current value when switching modes. To turn clearing off while switching from pool mode to one session, pass `clear_pool_on_deactivate:false` with `single_session:true`. Dock sets the flag before switching. When switching back to pool mode, Dock sets any requested clearing flag after unlocking it.
+- Studio locks `clear_pool_on_deactivate` in single-session mode and keeps the previously applied value when you click «Готово». For `create` and `update`, Dock refuses a change to the flag when the resulting mode is `single_session:true` with `FIREBIRD_POOL_MODE_REQUIRED`. A new card starts with clearing disabled. Apply the desired clearing flag in pool mode (`single_session:false`), then enable `single_session:true` in a separate update.
+- Omitting the flag or repeating its existing value preserves it in either mode. When returning to pool mode, Dock sets a requested flag after unlocking the control. From pool mode, `test` and `cancel` can change the flag in the draft before switching to one session. `tested_settings` reports the actual draft, and Dock checks rollback. If the card starts and stays in single-session mode, attempts to change the locked flag are refused.
 - `busy_timeout` takes integer seconds from 0 to 2073600. Set it in single-session mode or in the same patch that switches back to pool mode. Consult `settings.editable` for locks.
 
 ## Address constructor
@@ -29,7 +29,7 @@ Pass `connection_dialog:{action:"inspect"}` with `read` to compare the construct
 
 ## Active cards and connection tests
 
-An active card can be opened through the wizard only with `allow_deactivate:true`. A confirmed deactivation is reported as `deactivated_for_edit:true` and persists even when draft settings are discarded. The operation uses the one-time confirmation.
+An active card can be opened through the wizard only with `allow_deactivate:true`. A confirmed deactivation is reported as `deactivated_for_edit:true` and persists if a settings change is refused or a draft is discarded. The operation uses the one-time confirmation.
 
 For `update`, `cancel`, and `test`, an unsafe address in the card list prevents opening the wizard or deactivating the card.
 
