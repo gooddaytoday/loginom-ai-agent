@@ -80,9 +80,21 @@ async function runInspect(page, task, runtime, _poll, _evaluate, receipt, read, 
     if (output.error) return finish({status:'NOT_APPLIED', ...output.error});
     const {document_id, workflow_id} = task.parameters;
     return finish({status:'SUCCEEDED', output:{document_id, workflow_id, ...output}});
-  } catch {
+  } catch (error) {
+    const message = error?.message;
+    const reason = typeof message === 'string' && message.startsWith('page.evaluate: ')
+      ? message.replace(/^page\.evaluate: (?:Error: )?/, '').split('\n    at ', 1)[0]
+      : message;
+    if (reason === 'The active Studio workflow changed') {
+      return finish({status:'NOT_APPLIED', code:'INTERACTIVE_MODE_WORKFLOW_CHANGED',
+        message:'The active Studio workflow changed. Return to the prepared workflow graph and retry with a fresh operation ID.'});
+    }
+    if (reason === 'The original Studio session is unavailable') {
+      return finish({status:'NOT_APPLIED', code:'INTERACTIVE_MODE_SESSION_UNAVAILABLE',
+        message:'The original Studio session is unavailable. Run dock_prepare again and retry with the document_id and workflow_id from its Ready receipt and a fresh operation ID.'});
+    }
     return finish({status:'NOT_APPLIED', code:'INTERACTIVE_MODE_SURFACE_UNCONFIRMED',
-      message:'The prepared Studio graph could not be verified. Restore the original document and workflow tab or run dock_prepare again.'});
+      message:'The prepared Studio graph could not be verified. Check that the graph is available and retry with a fresh operation ID.'});
   }
 }
 

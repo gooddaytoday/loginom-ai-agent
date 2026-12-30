@@ -53,6 +53,14 @@ function fixture() {
   studio.main.Save = studio.main.SaveAs = () => assert.fail('Inspection must not save');
   page.mouse = {click:() => assert.fail('Inspection must not click'), move:() => assert.fail('Inspection must not hover')};
   page.keyboard = {press:() => assert.fail('Inspection must not press keys')};
+  const evaluate = page.evaluate.bind(page);
+  page.evaluate = async (...args) => {
+    try {
+      return await evaluate(...args);
+    } catch (error) {
+      throw new Error(`page.evaluate: Error: ${error.message}\n    at evaluate (<anonymous>)`);
+    }
+  };
   const runtime = createActionRuntime({
     pinned:{actions:new Map(), selectors:new Map()}, ...workspaceContext,
     execute:code => runInNewContext(code, {})(page),
@@ -242,4 +250,52 @@ test('rejects mismatched preparation and stops safely at a foreign modal', async
   assert.equal(blocked.error.code, 'INTERACTIVE_MODE_GRAPH_UNAVAILABLE');
   assert.match(blocked.error.message, /dismiss any dialog/i);
   assert.doesNotMatch(JSON.stringify(blocked), /synthetic dialog contents/);
+});
+
+test('asks the user to return to the prepared graph after a workflow change', async () => {
+  const f = fixture();
+  f.controller.Node.data.node = {};
+
+  const result = await f.run();
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.deepEqual(result.error, {
+    code:'INTERACTIVE_MODE_WORKFLOW_CHANGED',
+    message:'The active Studio workflow changed. Return to the prepared workflow graph and retry with a fresh operation ID.',
+  });
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(result.output, {});
+});
+
+test('asks the user to prepare again after losing the original session', async () => {
+  const f = fixture();
+  f.main.FMapTree.FServerConnection.Connected = false;
+
+  const result = await f.run();
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.deepEqual(result.error, {
+    code:'INTERACTIVE_MODE_SESSION_UNAVAILABLE',
+    message:'The original Studio session is unavailable. Run dock_prepare again and retry with the document_id and workflow_id from its Ready receipt and a fresh operation ID.',
+  });
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(result.output, {});
+});
+
+test('reports an unexpected read failure without exposing browser details', async () => {
+  const f = fixture();
+  f.graph.getSelectionCells = () => {
+    throw new Error('The active Studio workflow changed at https://studio.invalid/private <svg>');
+  };
+
+  const result = await f.run();
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.deepEqual(result.error, {
+    code:'INTERACTIVE_MODE_SURFACE_UNCONFIRMED',
+    message:'The prepared Studio graph could not be verified. Check that the graph is available and retry with a fresh operation ID.',
+  });
+  assert.doesNotMatch(JSON.stringify(result), /studio\.invalid|<svg>|at evaluate/);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(result.output, {});
 });
