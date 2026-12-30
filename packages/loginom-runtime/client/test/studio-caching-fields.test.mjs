@@ -13,7 +13,7 @@ const labels = ['Отключено', 'При активации', 'При об�
 
 function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', 'amount'],
   renderLimit = fieldNames.length, offscreen = false, deactivation = false, fromInput = false,
-  maskedWizardTeardown = false, closeLock = null, ...options} = {}) {
+  maskedWizardTeardown = false, closeLock = null, storeFor = (rows, makeStore) => makeStore(rows), ...options} = {}) {
   const studio = createStudioFixture(options);
   const {addElement, addWizard, showCloseConfirm, makeStore, components, controller, document,
     globals, workflow, page, workspaceContext} = studio;
@@ -136,7 +136,7 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
     const innerCells = [];
     let selected = [];
     const grid = add(fields, pageTid + ';grdTargetColumns', {ext:{
-      getStore:() => makeStore(rows),
+      getStore:() => storeFor(rows, makeStore),
       getView:() => ({getNode:record => rendered.get(record)}),
       ensureVisible(record, options) {
         assert.equal(options.select, false);
@@ -216,7 +216,7 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
       const tid = base + ';TuneDataSourceInputPortWizard';
       input = add(root, tid);
       title = add(root, base + ';cardWizardPanel;p.h;p.t', {text:'Настройка входных столбцов'});
-      const inputGrid = add(input, tid + ';grdTargetColumns', {ext:{getStore:() => makeStore(rows)}});
+      const inputGrid = add(input, tid + ';grdTargetColumns', {ext:{getStore:() => storeFor(rows, makeStore)}});
       const header = add(inputGrid, tid + ';colTargetDelete', {ext:{disabled:true}});
       add(header, null, {className:'x-mask x-border-box'});
     }
@@ -321,6 +321,126 @@ function userReply(tool, outcome) {
     delivered:boundedUserToolReply(reply, {tool:'dock_caching_fields_' + tool, operationId:result.operation_id}),
   };
 }
+
+const wideFieldNames = Array.from({length:201}, (_, i) => 'field_' + i);
+
+function wideFixture(options) {
+  return fixture({mode:0, fieldNames:wideFieldNames, methods:wideFieldNames.map(() => 0), renderLimit:3, ...options});
+}
+
+function assertFieldLimit(f, {delivered}) {
+  const result = delivered.structuredContent;
+  assert.equal(result.status, 'NOT_APPLIED', delivered.content[0].text);
+  assert.equal(result.error.code, 'CACHING_FIELDS_UNAVAILABLE');
+  assert.match(result.error.message, /at most 200 fields.*Studio/);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.wizard_count, 0);
+  assert.equal(f.elapsedMs, 0);
+  assert.deepEqual(f.clicks.map(tid => tid.split(';').at(-1)), ['btnSetup', 'btnClose', 'yes']);
+  assert.deepEqual(f.counters, {done:0, closes:1, wizard:0, save:0});
+}
+
+test('closes the field wizard when read without fields finds a complete 201-field schema', async () => {
+  assert.equal(findStudioOp('dock_caching_fields_read').mutates_package, false);
+  const f = wideFixture();
+  assertFieldLimit(f, userReply('read', await f.run('read')));
+});
+
+test('closes the field wizard before editing a complete 201-field schema', async () => {
+  const f = wideFixture();
+  assertFieldLimit(f, userReply('edit', await f.run('edit', {steps:[{mode:1}], finish:'apply'})));
+});
+
+test('closes the wizard on a complete 201-field input-columns card before advancing', async () => {
+  const f = wideFixture({fromInput:true});
+  assertFieldLimit(f, userReply('read', await f.run('read')));
+});
+
+test('waits for loaded, complete local stores before accepting or rejecting either page', async t => {
+  const pendingStores = {
+    unloaded: (rows, makeStore) => makeStore(rows, {loaded:false}),
+    partial: (rows, makeStore) => makeStore(rows, {totalCount:rows.length + 1}),
+    staleTotal: (rows, makeStore) => makeStore(rows, {totalCount:rows.length - 1}),
+    countMismatch: (rows, makeStore) => ({...makeStore(rows), getCount:() => rows.length + 1}),
+    filtered: (rows, makeStore) => makeStore([...rows, {}], {visibleRows:rows, filtered:true}),
+    remote: (rows, makeStore) => makeStore(rows, {remoteFilter:true}),
+  };
+  for (const [label, pendingStore] of Object.entries(pendingStores)) {
+    for (const fromInput of [false, true]) {
+      await t.test(`${label} on the ${fromInput ? 'input' : 'fields'} page`, async () => {
+        let pending = true;
+        const f = wideFixture({fromInput, storeFor(rows, makeStore) {
+          return pending ? pendingStore(rows, makeStore) : makeStore(rows.slice(0, 200));
+        }});
+        let waits = 0;
+        f.page.waitForTimeout = async () => {
+          assert.equal(++waits, 1, 'Expected one wait for the pending store');
+          pending = false;
+        };
+        const result = await f.run('read');
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+        assert.equal(waits, 1);
+        assert.deepEqual(result.output.current.field_names, wideFieldNames.slice(0, 200));
+        const expected = fromInput ? ['btnSetup', 'btnNext', 'btnClose', 'yes'] : ['btnSetup', 'btnClose', 'yes'];
+        assert.deepEqual(f.clicks.map(tid => tid.split(';').at(-1)), expected);
+        assert.deepEqual(f.counters, {done:0, closes:1, wizard:0, save:0});
+      });
+    }
+  }
+});
+
+test('preserves the graph confirmation error when cleaning up a wide wizard', async () => {
+  const f = wideFixture({fromInput:true, closeLock:'persistent'});
+  const result = await f.run('read');
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.error.code, 'CACHING_FIELDS_UNCONFIRMED');
+  assert.match(result.error.message, /^Timed out waiting for the original graph after discarding the wizard\./);
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(f.clicks.map(tid => tid.split(';').at(-1)), ['btnSetup', 'btnClose', 'yes']);
+  assert.deepEqual(f.counters, {done:0, closes:1, wizard:0, save:0});
+});
+
+test('does not close a replacement wizard after observing the input-column limit', async () => {
+  let observed = false;
+  const f = wideFixture({fromInput:true, storeFor(rows, makeStore) {
+    observed = true;
+    return makeStore(rows);
+  }});
+  const evaluate = f.page.evaluate;
+  let replacement;
+  f.page.evaluate = async expression => {
+    const result = await evaluate(expression);
+    if (observed && !replacement) {
+      const view = f.controller.FController.FView.el;
+      replacement = f.addWizard(view.dom.getAttribute('data-tid'));
+      view.dom.remove();
+      view.dom = replacement;
+    }
+    return result;
+  };
+  const result = await f.run('read');
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.match(result.error.message, /^The opened wizard owner changed\./);
+  assert.equal(result.cleanup_complete, false);
+  assert.ok(replacement.isConnected);
+  assert.deepEqual(f.clicks.map(tid => tid.split(';').at(-1)), ['btnSetup']);
+  assert.deepEqual(f.counters, {done:0, closes:0, wizard:1, save:0});
+});
+
+test('reports a possible effect if the reopened schema exceeds the field limit after Done', async () => {
+  const f = wideFixture({storeFor(rows, makeStore) {
+    return makeStore(f.counters.done ? rows : rows.slice(0, 200));
+  }});
+  const result = await f.run('edit', {steps:[{mode:1}], finish:'apply'});
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.match(result.error.message, /at most 200 fields.*Studio/);
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.wizard_count, 0);
+  assert.deepEqual(f.counters, {done:1, closes:1, wizard:0, save:0});
+});
 
 test('delivers the verified mode change to MCP for an 80-field schema', async t => {
   const fieldNames = Array.from({length:80}, (_, i) => 'source_cache_column_' + i);

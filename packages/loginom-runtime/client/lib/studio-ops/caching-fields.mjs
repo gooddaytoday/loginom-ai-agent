@@ -6,6 +6,7 @@ import {
 } from './shared-browser.mjs';
 
 const labels = ['Отключено', 'При активации', 'При обращении', 'Выбранные поля'];
+const maxFields = 200;
 // Studio field UsageType codes are single-digit integers (0–9).
 const maxUsageType = 9;
 const inputIdentity = {
@@ -15,7 +16,7 @@ const inputIdentity = {
   node_id:{...STUDIO_ID_SCHEMA, description:'ID of the selected inactive Parameters of Fields node.'},
 };
 const outputIdentity = {document_id:STUDIO_ID_SCHEMA, workflow_id:STUDIO_ID_SCHEMA, node_id:STUDIO_ID_SCHEMA};
-const names = {type:'array', minItems:1, maxItems:200, uniqueItems:true,
+const names = {type:'array', minItems:1, maxItems:maxFields, uniqueItems:true,
   items:{type:'string', minLength:1, maxLength:128, description:'Exact technical name of a field.'}};
 const fieldTarget = {
   description:'Exact field names or all fields in the ready schema.',
@@ -23,7 +24,7 @@ const fieldTarget = {
 };
 const modes = {type:'integer', minimum:0, maximum:3};
 const methods = {type:'integer', minimum:0, maximum:2};
-const fieldColumn = items => ({type:'array', maxItems:200, items});
+const fieldColumn = items => ({type:'array', maxItems:maxFields, items});
 const methodState = studioObjectSchema({mode:modes, methods:fieldColumn(methods)});
 const draftState = {oneOf:[methodState, studioObjectSchema({
   mode:modes, methods_unchanged:{const:true},
@@ -35,7 +36,7 @@ const snapshot = studioObjectSchema({
   required:fieldColumn({type:'boolean'}),
   usage_type:fieldColumn({type:'integer'}),
   is_derived:fieldColumn({type:'boolean'}),
-  cell_editable:{type:'string', maxLength:200, pattern:'^[01?]+$'},
+  cell_editable:{type:'string', maxLength:maxFields, pattern:'^[01?]+$'},
 });
 const editorState = studioObjectSchema({
   value:{enum:[null, 0, 1, 2]}, text:{type:'string'}, disabled:{type:'boolean'},
@@ -81,7 +82,7 @@ function cachingOperation(name, description, inputs, required, output, writable)
     },
     browserCode: task => makeStudioBrowserCode(
       runCachingFields, task, cachingFieldsSurface, canvasSurface, makeStudioReceipt, labels, USER_PREVIEW_WIRE_BUDGET,
-      maxUsageType,
+      maxUsageType, maxFields,
     ),
     validateReceipt({parameters}, {status, output}) {
       if (status === 'SUCCEEDED' && Object.keys(outputIdentity).some(key => output[key] !== parameters[key]))
@@ -107,13 +108,13 @@ export const cachingFieldsEditOp = cachingOperation('edit',
     })},
   }, true);
 
-async function runCachingFields(page, task, runtime, poll, _evaluate, surface, canvas, receipt, captions, budget, maxUsageType) {
+async function runCachingFields(page, task, runtime, poll, _evaluate, surface, canvas, receipt, captions, budget, maxUsageType, maxFields) {
   const {document_id, workflow_id, node_id, fields, steps, finish} = task.parameters;
   let rootId = null;
   let inGraph = true;
   let donePossible = false;
   const read = (kind, args) => page.evaluate(
-    `(${surface})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({kind, nodeId:node_id, rootId, ...args})},${canvas},${JSON.stringify(captions)},${maxUsageType})`,
+    `(${surface})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({kind, nodeId:node_id, rootId, ...args})},${canvas},${JSON.stringify(captions)},${maxUsageType},${maxFields})`,
   );
   const wait = (kind, label, args, accept = () => true) => poll(page, task.deadline, async () => {
     const value = await read(kind, args);
@@ -124,7 +125,14 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
   const check = (condition, message) => { if (!condition) throw Error(message); };
   const emit = (status, rest) => receipt(task, {actionKey:task.key, status, ...rest});
   const output = {document_id, workflow_id, node_id, wizard_count:0};
-  const snapshot = () => wait('snapshot', 'complete caching records on the owned field page');
+  const fieldLimitError = Error(
+    `Dock caching supports at most ${maxFields} fields. Reduce the input schema or configure caching directly in Studio`,
+  );
+  async function snapshot(checkFieldLimit = false) {
+    const state = await wait('snapshot', 'complete caching records on the owned field page', {checkFieldLimit});
+    if (state.stage === 'field_limit') await rejectFieldLimit();
+    return state;
+  }
   const methodsOf = state => state.fields.map(row => row.method);
   const methodState = state => ({mode:state.mode, methods:methodsOf(state)});
   const fieldColumns = state => ({
@@ -182,7 +190,7 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
     check(same(graph.viewport, ready.viewport), 'The original graph viewport changed before reopening');
     inGraph = false;
     await click(ready.point);
-    const opening = await wait('opening', 'the owned Parameters of Fields wizard');
+    let opening = await wait('opening', 'the owned Parameters of Fields wizard');
     if (opening.stage === 'deactivation') {
       await click(opening.point);
       await returnToGraph('closed');
@@ -191,13 +199,21 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
     rootId = opening.rootId;
     if (opening.stage === 'input') {
       await click(opening.point);
-      await wait('opening', 'the Parameters of Fields page', {}, state => state.stage === 'fields');
+      opening = await wait('opening', 'the Parameters of Fields page', {},
+        state => state.stage === 'fields' || state.stage === 'field_limit');
     }
+    if (opening.stage === 'field_limit') await rejectFieldLimit();
+    return snapshot(true);
   }
 
   async function close() {
     await click((await wait('close', 'the owned wizard Close button')).point);
     await returnToGraph('closing');
+  }
+
+  async function rejectFieldLimit() {
+    await close();
+    throw fieldLimitError;
   }
 
   async function pick(kind, value, args = {}) {
@@ -253,8 +269,7 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
   }
 
   try {
-    await open();
-    const before = await snapshot();
+    const before = await open();
     if (!steps) {
       const editor = fields ? await useEditor(fields, before.current, null) : null;
       if (editor) {
@@ -319,8 +334,7 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
       await close();
     }
 
-    await open();
-    const reopened = await snapshot();
+    const reopened = await open();
     await close();
     const expected = finish === 'apply' ? current : before.current;
     check(reopened.current.mode === expected.mode && same(methodsOf(reopened.current), methodsOf(expected)) &&
@@ -334,6 +348,7 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
   } catch (error) {
     const uncertain = donePossible || !inGraph;
     return emit(uncertain ? 'AMBIGUOUS' : 'NOT_APPLIED', {
+      output:error === fieldLimitError ? {wizard_count:0} : undefined,
       effectPossible:uncertain, cleanupComplete:inGraph,
       code:uncertain ? 'CACHING_FIELDS_UNCONFIRMED' : 'CACHING_FIELDS_UNAVAILABLE',
       message:String(error.message).slice(0, 240) + '. ' + (uncertain

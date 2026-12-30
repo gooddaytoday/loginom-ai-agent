@@ -1,4 +1,4 @@
-export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsageType) {
+export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsageType, maxFields) {
   const {prep, active, workflow, model, app, prefix} = rt.requireSession({writable:true, allowNested:true});
   const base = prefix + ';WizrdMCF';
   const wizards = rt.all('[data-tid]').filter(el => el.getAttribute('data-tid').endsWith(';WizrdMCF'));
@@ -56,11 +56,24 @@ export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsag
   rt.need(root.getAttribute('data-tid') === base && model.FView?.el?.dom === root && rt.native(root) &&
     (!q.rootId || root.id === q.rootId), 'The opened wizard owner changed');
 
+  const inputTid = base + ';TuneDataSourceInputPortWizard';
+  const inputHeaderMask = mask => {
+    const header = mask.parentElement;
+    const tid = header?.getAttribute('data-tid');
+    return [inputTid + ';colDelete', inputTid + ';colTargetDelete'].includes(tid) &&
+      root.contains(header) && rt.native(header)?.disabled === true &&
+      mask.matches('.x-mask.x-border-box') && !rt.text(mask) &&
+      !rt.all('.x-mask-msg,.bg-mask-message,[role="dialog"]', mask).length;
+  };
   if (q.kind === 'closing') {
-    const confirm = rt.findCloseConfirmDialog({prep, ownedWizard:root});
-    if (!confirm) return null;
-    const question = message(confirm.dialog, 'msgbox;cnt;cnt') || message(confirm.dialog, 'msgbox;cnt;cnt;cmp');
-    const yes = rt.hitPoint(confirm.yesButton);
+    if (overlays.dialogs.length !== 1 || overlays.menus.length) return null;
+    const [dialog] = overlays.dialogs;
+    const overlay = rt.classifyOverlays({prep, ownedWizard:root, expectedModal:dialog});
+    // The disabled input headers stay masked behind the discard confirmation.
+    if (overlay.blockingMasks.some(mask => !inputHeaderMask(mask))) return null;
+    const question = message(dialog, 'msgbox;cnt;cnt') || message(dialog, 'msgbox;cnt;cnt;cmp');
+    const yesButton = rt.inside(dialog, 'msgbox;tlb;yes');
+    const yes = rt.text(yesButton) === 'Да' && rt.hitPoint(yesButton);
     return question === 'Вы действительно хотите закрыть мастер настройки?' && yes ? {confirm:yes} : null;
   }
   if (q.kind === 'closed') return null;
@@ -72,15 +85,6 @@ export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsag
   if (editor && q.editorId && editor.id !== q.editorId) throw Error('The opened field editor changed');
   if (rt.all('.bg-mask-message').some(mask => mask !== root || !editor)) return null;
   const overlay = rt.classifyOverlays({prep, ownedWizard:root, expectedModal:editor ?? root});
-  const inputTid = base + ';TuneDataSourceInputPortWizard';
-  const inputHeaderMask = mask => {
-    const header = mask.parentElement;
-    const tid = header?.getAttribute('data-tid');
-    return [inputTid + ';colDelete', inputTid + ';colTargetDelete'].includes(tid) &&
-      root.contains(header) && rt.native(header)?.disabled === true &&
-      mask.matches('.x-mask.x-border-box') && !rt.text(mask) &&
-      !rt.all('.x-mask-msg,.bg-mask-message,[role="dialog"]', mask).length;
-  };
   if (overlay.foreignDialogs.some(dialog => dialog !== root) || overlay.menus.length ||
     overlay.blockingMasks.some(mask => !inputHeaderMask(mask))) return null;
   if (q.kind === 'close') {
@@ -92,11 +96,14 @@ export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsag
   const fields = rt.inside(root, fieldTid);
   if (q.kind === 'opening') {
     if (fields) return {stage:'fields', rootId:root.id};
-    const input = rt.native(rt.inside(root, inputTid + ';grdTargetColumns'));
     const titleEl = rt.inside(root, base + ';cardWizardPanel;p.h;p.t');
     const title = titleEl?.getAttribute('title') || rt.text(titleEl);
-    const inputRows = rt.readCompleteStoreRows(input?.getStore?.());
-    if (title !== 'Настройка входных столбцов' || !inputRows.complete || !inputRows.items.length) return null;
+    if (title !== 'Настройка входных столбцов') return null;
+    const input = rt.native(rt.inside(root, inputTid + ';grdTargetColumns'));
+    const store = input?.getStore?.();
+    const inputRows = rt.readCompleteStoreRows(store, {maxItems:maxFields});
+    if (exceedsFieldLimit(store, inputRows)) return {stage:'field_limit', rootId:root.id};
+    if (!inputRows.complete || !inputRows.items.length) return null;
     const next = point(root, base + ';btnNext');
     return next ? {stage:'input', rootId:root.id, point:next} : null;
   }
@@ -145,7 +152,9 @@ export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsag
   if (q.kind === 'mode_picker') return pickerPoint(fields, modeTid);
 
   const grid = rt.native(rt.inside(fields, fieldTid + ';grdTargetColumns'));
-  const inventory = rt.readCompleteStoreRows(grid?.getStore?.());
+  const store = grid?.getStore?.();
+  const inventory = rt.readCompleteStoreRows(store, {maxItems:maxFields});
+  if (q.checkFieldLimit && exceedsFieldLimit(store, inventory)) return {stage:'field_limit'};
   if (!inventory.complete) return null;
   const records = inventory.items;
   rt.need(records.length > 0, 'Connect a source with a ready schema before configuring caching');
@@ -220,4 +229,14 @@ export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsag
     return hit ? {point:hit} : null;
   }
   return {editorId:editor.id, editor:{value, text, disabled}};
+
+  function exceedsFieldLimit(store, inventory) {
+    if (inventory.reason !== 'store_count_or_limit') return false;
+    const count = store.getCount?.();
+    if (!Number.isSafeInteger(count) || count <= maxFields || store.getRemoteSort?.() === true ||
+      (typeof store.getTotalCount === 'function' && store.getTotalCount() !== count)) return false;
+    // Reuse the completeness checks at the observed size solely to prove the refusal.
+    const proof = rt.readCompleteStoreRows(store, {maxItems:count});
+    return proof.complete && proof.items.length === count;
+  }
 }
