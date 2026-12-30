@@ -35,7 +35,7 @@ Only for a user-requested test or connection on an authorized fixture, use `acti
 
 ## Consumer preview
 
-Select one consumer and call `inspect_consumer` with its `node_id`, the base `connection_id` and `consumer`. Use `expected_project` for an equality check or `missing_source: true` after loss. Changes are discarded.
+Select one consumer and call `inspect_consumer` with its `node_id`, the base `connection_id` and `consumer`. Use `expected_project` for an equality check or `missing_source: true` after loss. Its observed `link_id` identifies an existing line for replacement. Changes are discarded.
 
 - `import` uses `import_mode: "sql"` or `"table"` and optional `import_ignore_errors`.
 - `export` uses `export_mode` (0–5, Studio must enable it), or `export_variable: "ExportTypeVar"`. With the value 5 use `check_export_next: true` for the native rejection. `return_to_manual: true` checks the restored radio state.

@@ -32,7 +32,7 @@ export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindin
         link.FTargetPort?.parent?.FGuid, link.FTargetPort?.FGuid]).sort(),
     ]);
   };
-  let target, baseline, sourceId, reset;
+  let target, baseline, consumerLink, reset;
   const portOn = (port, node, direction) => port?.parent === node && port.FCell?.parent === node.FCell &&
     port.FType === direction;
 
@@ -50,7 +50,7 @@ export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindin
     const state = canvasSurface(ui, task);
     if (state?.view !== 'graph' || state.model !== original.model ||
         globalThis.Ext?.Ajax?.isLoading?.() !== false) return null;
-    if (command === 'sourceNode') return sourceId ? { source_node_id: sourceId } : {};
+    if (command === 'sourceNode') return consumerLink;
     if (command === 'resetStatus') return reset;
     if (command === 'openNode' || command === 'resetNode') {
       const nodes = diagram.FNodes?.FCollection;
@@ -76,7 +76,9 @@ export function bindBigQueryNode(task, ui, canvasSurface, guid, selector, bindin
           drawing.getAttribute('data-tid')?.endsWith(';Output_Undefined-0');
         if (missing_source ? Boolean(id) || Boolean(edge && !orphan && !connected) : id !== connection_id)
           throw Error('BIGQUERY_CONSUMER_SOURCE_MISMATCH');
-        sourceId = ownedSource ? guid(source.FGuid) : undefined;
+        const sourceId = ownedSource && guid(source.FGuid);
+        if (edge && (!sourceId || typeof edge.FGuid !== 'string')) throw Error('BIGQUERY_CONSUMER_SOURCE_MISMATCH');
+        consumerLink = edge ? { source_node_id: sourceId, link_id: edge.FGuid } : {};
       } else {
         if (node.FIconCls !== icon) throw Error('BIGQUERY_WRONG_PROVIDER');
         if (await bindingId(node, guid, connection_id, 'derived') !== connection_id) throw Error('BIGQUERY_DERIVED_SOURCE_MISMATCH');

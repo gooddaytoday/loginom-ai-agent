@@ -60,6 +60,7 @@ const scriptModes = shape({ run_each_row: bool, split_query: bool, ignore_errors
 const editorState = schema => shape({ availability, value: schema }, ['availability']);
 const consumerState = shape({
   missing_source: bool, activation_available: bool, matches_expected_project: bool, source_node_id: STUDIO_GUID_SCHEMA,
+  link_id: STUDIO_ID_SCHEMA,
   import_mode: importMode, query_editor_visible: bool, field_descriptions_visible: bool, description_labels_visible: bool,
   export_modes: { type: 'array', minItems: 6, maxItems: 6,
     items: shape({ mode: exportMode, selected: bool, available: bool }, ['mode', 'selected', 'available']) },

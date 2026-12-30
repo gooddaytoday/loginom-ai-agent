@@ -688,6 +688,7 @@ test('reports the missing source even when the broken line remains on the consum
   const result = await f.run({ action: 'inspect_consumer', node_id: consumerId, consumer: 'export', missing_source: true });
   assert.equal(result.output.consumer_state.missing_source, true);
   assert.equal(result.output.consumer_state.source_node_id, derivedId);
+  assert.equal(result.output.consumer_state.link_id, 'link-1');
   assert.equal(result.output.consumer_state.activation_available, true);
   assert.ok(result.output.consumer_state.export_modes.every(mode => !mode.available));
   assert.deepEqual(f.writes, ['export-next']);
