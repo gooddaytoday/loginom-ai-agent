@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { Schema } from "effect"
-import { REMOTE_SERVER, project, provider } from "../utils/app"
+import { REMOTE_SERVER, holdRoute, project, provider } from "../utils/app"
 import { mockOpenCodeServer } from "../utils/mock-server"
 import { conversations, openLoginomProjects, restoredDraft, sales, stock } from "../utils/loginom-projects"
 
@@ -98,6 +98,32 @@ test.describe("new conversation", () => {
       })
     }
   }
+
+  test("Settings opened while the start screen prepares its folder stay open", async ({ page }) => {
+    const settings = page.getByTestId("settings-screen")
+    const back = page.getByRole("button", { name: "Назад в приложение", exact: true })
+    await open(page, { forgetProjects: true, path: "/settings" })
+    await expect(settings).toBeVisible()
+    const folder = await holdRoute(page, (url) => url.pathname === "/api/experimental/project", { method: "POST" })
+    const forgotten: string[] = []
+    page.on("request", (request) => {
+      if (request.method() === "DELETE" && request.url().includes("/api/experimental/project/")) forgotten.push(request.url())
+    })
+
+    // Without an open conversation the product starts a new one, once its folder is ready.
+    await back.click()
+    await folder.arrived
+    await page.locator('[data-action="sidebar-settings"]').click()
+    await expect(settings).toBeVisible()
+
+    // The folder nobody needs any more is given back, and the screen the person chose stays.
+    folder.release()
+    await expect.poll(() => forgotten.length).toBe(1)
+    await expect(settings).toBeVisible()
+
+    await back.click()
+    await expect(page.getByRole("heading", { name: "Что сделать в Loginom?" })).toBeVisible()
+  })
 
   test("an unsent project draft keeps its text", async ({ page }) => {
     const view = await open(page, projectDraft)

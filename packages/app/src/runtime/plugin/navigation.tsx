@@ -147,6 +147,7 @@ function useNavigationDraftFolder() {
     draftID: string,
     directory: string | undefined,
     use: (directory: string) => void | Promise<object>,
+    wanted?: () => boolean,
   ) => {
     const policy = navigation()?.value
     const ctx = global.serverCtx(server)
@@ -184,16 +185,23 @@ function useNavigationDraftFolder() {
         forget,
       })
 
-      try {
-        signal.throwIfAborted()
-        signal.removeEventListener("abort", timedOut)
-
-        await use(chosen)
-      } catch (error) {
+      const discard = async () => {
         if (hidden !== false)
           await policy
             .discardDraft({ directory: chosen, forget: () => forget(chosen) })
             .catch(() => undefined)
+      }
+
+      try {
+        signal.throwIfAborted()
+        signal.removeEventListener("abort", timedOut)
+
+        // The person can open another screen while the folder is prepared.
+        if (wanted?.() === false) return await discard()
+
+        await use(chosen)
+      } catch (error) {
+        await discard()
         throw error
       }
     }
@@ -210,7 +218,8 @@ function useNavigationDraftFolder() {
 
 /**
  * Opens a draft where the built-in navigation keeps its conversations: in `directory`, else in a folder of the draft's
- * own. False when that navigation does not serve this server, so the caller opens the draft its own way.
+ * own. False when that navigation does not serve this server, so the caller opens the draft its own way. A draft that
+ * is no longer `wanted` when its folder is ready does not open.
  */
 export function useOpenNavigationDraft() {
   const folder = useNavigationDraftFolder()
@@ -222,9 +231,14 @@ export function useOpenNavigationDraft() {
     directory?: string,
     model?: ReturnType<ComposerState["model"]["current"]>,
     prompt: string | Prompt = "",
+    wanted?: () => boolean,
   ) =>
-    folder(server, draftID, directory, (chosen) =>
-      tabs.newDraft({ server, directory: chosen, draftID }, prompt, model),
+    folder(
+      server,
+      draftID,
+      directory,
+      (chosen) => tabs.newDraft({ server, directory: chosen, draftID }, prompt, model),
+      wanted,
     )
 }
 

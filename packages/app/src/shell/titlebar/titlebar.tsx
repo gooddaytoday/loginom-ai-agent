@@ -253,8 +253,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
             /**
              * Opens draft `draftID` for the current context. Returns false when there is nothing to open it in.
              * The built-in navigation takes no folder from it: a new conversation is always without a project.
+             * From Home, a draft no longer `wanted` when its folder is ready does not open.
              */
-            const openDraft = (draftID: string) => {
+            const openDraft = (draftID: string, wanted?: () => boolean) => {
               const route = layout.route()
 
               switch (route.type) {
@@ -323,7 +324,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                     const local = global.servers.list().find((item) => item.type === "sidecar")
 
                     if (local && openNavigationDraft(ServerConnection.key(local), draftID)) return true
-                  } else if (conn && openNavigationDraft(ServerConnection.key(conn), draftID)) {
+                  } else if (
+                    conn && openNavigationDraft(ServerConnection.key(conn), draftID, undefined, undefined, "", wanted)
+                  ) {
                     return true
                   }
 
@@ -375,7 +378,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                 const draft = tabsStore.findLast((tab) => tab.type === "draft" && !tab.projectPage)
 
                 if (draft) tabs.select(draft)
-                else openNewTab()
+                else openDraft(uuid(), () => layout.route().type === "home")
               })
             })
 
