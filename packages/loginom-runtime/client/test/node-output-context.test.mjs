@@ -5,11 +5,11 @@ import vm from 'node:vm';
 import {chromium} from 'playwright-core';
 import {readVariableRecords,readOutputContext,makeNodeOutputContextCode} from '../lib/node-output-context.mjs';
 const portGuid='11111111-1111-1111-1111-111111111111',viewGuid='22222222-2222-2222-2222-222222222222';
-function fixture(surface='graph') {
+function fixture(surface='graph',tableIndex=7) {
  const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;TF-1',navigation_path:[]},node:{node_id:'node'}};
  const base={verified:true,surface,tid:'MF;TF-1;Graph;Import',document_id:'doc',workflow_id:'flow',node_id:'node'};
  const elements=new Map(),el=tid=>{const e={getAttribute:k=>k==='data-tid'?tid:null,contains:x=>e.children?.includes(x)};elements.set(tid,e);return e;};
- const port=el(base.tid+';Output_Data-7');port.querySelectorAll=()=>[{getAttribute:k=>k==='href'?'/output_table_active.svg':null}];
+ const port=el(base.tid+';Output_Data-'+tableIndex);port.querySelectorAll=()=>[{getAttribute:k=>k==='href'?'/output_table_active.svg':null}];
  const cell={},node={FGuid:'node',FCell:cell,FPorts:[{FCollection:[{FGuid:portGuid,FCell:{},FDisplayName:'Data'}]}]};
  const d={FNodes:{FCollection:[node]},FmxGraph:{container:{contains:e=>e===port},getSelectionCells:()=>[cell],view:{getState:()=>({shape:{node:port}})}}};
  const panelEl=el('MF;TF-1;ViewsForm;cntPorts;'+portGuid),panel={el:{dom:panelEl}},nativeCard=el('MF;TF-1;ViewsForm;ViewerCard');panelEl.children=[nativeCard];
@@ -22,12 +22,24 @@ function fixture(surface='graph') {
  const document={querySelectorAll:q=>{const tid=JSON.parse(q.slice(10,-1)),e=elements.get(tid),matches=[...(e?[e]:[]),...copies.filter(c=>c.getAttribute('data-tid')===tid)];return {length:matches.length,...matches,[Symbol.iterator]:function*(){yield*matches;}};}};
  const context=vm.createContext({document,bg:{app}});
  const page={evaluate:(fn,arg)=>structuredClone(vm.runInContext('('+fn.toString()+')('+JSON.stringify(arg)+')',context))};
- return {binding,base,node,d,model,desc,panelEl,table,port,copies,page,readNode:async()=>({...base})};
+ return {binding,base,node,d,model,desc,panelEl,table,port,el,copies,page,readNode:async()=>({...base})};
 }
 test('native output IDs retain public order and distinguish selection from activation',async()=>{
  const f=fixture(),r=await readOutputContext(f.page,f.binding,f.readNode);assert.equal(r.verified,true);
  assert.equal(r.ports[0].native_index,7);assert.equal(r.ports[0].index,0);assert.equal(r.ports[0].port_guid,portGuid);
  assert.equal(r.node_selected,true);assert.equal(r.ports[0].active,true);assert.equal(r.execution_freshness_verified,false);
+});
+test('NeuralnetClass Summary is variable output 0 while the native port suffix is 1',async()=>{
+ const f=fixture('graph',0),summaryGuid='33333333-3333-3333-3333-333333333333';
+ const tid=f.base.tid+';Output_Var-1',summary=f.el(tid),summaryCell={parent:f.node.FCell};
+ f.node.FPorts.push({FCollection:[{FGuid:summaryGuid,FCell:summaryCell,parent:f.node,FType:1,FSubType:3,FStatus:1}]});
+ f.d.FmxGraph.container.contains=element=>element===f.port||element===summary;
+ f.d.FmxGraph.view.getState=cell=>({shape:{node:cell===summaryCell?summary:f.port}});
+ const result=await readOutputContext(f.page,f.binding,f.readNode);
+ assert.equal(result.verified,true);
+ assert.deepEqual(result.ports.map(({index,native_index,port_guid})=>[index,native_index,port_guid]),[[0,0,portGuid]]);
+ assert.deepEqual(result.variable_ports,[{index:0,native_index:1,port_guid:summaryGuid,tid,active:true,kind:'variables'}]);
+ assert.equal(result.execution_freshness_verified,false);
 });
 test('view descriptors bind the active table to a native port panel, not its title',async()=>{
  const f=fixture('views'),r=await readOutputContext(f.page,f.binding,f.readNode);assert.equal(r.verified,true);
