@@ -5,8 +5,9 @@ import {neuralNetClassConfigurationReadback,verifyNeuralNetClassPredictions} fro
 import {trainConfiguredNode} from './node-execution-procedure.mjs';
 
 export function createNeuralNetClassNodeSupport(config){
- return createTabularTransformNodeSupport(config,{
-  type:'datamining.neural_net_class',modes:['manual','apply'],revision:'neural-net-class-v1',
+ const support=createTabularTransformNodeSupport(config,{
+  type:'datamining.neural_net_class',modes:['manual','apply'],revision:'neural-net-class-v2',
+  refreshGraphBodyAfterPortCommit:true,
   parameterSchema:neuralNetClassParametersSchema,validate:validateNeuralNetClassParameters,
   validateInput:(p,resolved,native)=>resolveNeuralNetClassRoles(p.neural_net,resolved.fields??native.target_fields),
   configurationObservation:{condition:'owned NeuralnetClass input field roles',readLogRegression:true,
@@ -18,12 +19,13 @@ export function createNeuralNetClassNodeSupport(config){
     fields:configuration.fields,parameters:p.neural_net};
   },
   async beforeGraphExecute(options,ctx,configuration,channel){
+   if(options.operation.parameters.mode==='apply')return;
    const request={document_id:ctx.document_id,workflow_ref:ctx.workflow_ref};
    const observe=async()=>{
     const graph=await options.operation.nodeTargetAdapter.observe(request,ctx.deadline);
     const links=graph.links.filter(link=>link.target===ctx.node.node_id);
     const link=links[0],source=graph.nodes.find(node=>node.ref.node_id===link?.source)?.ref;
-    if(graph.complete!==true||links.length!==1||link.input!==0||!source){
+    if(graph.complete!==true||links.length!==1||link.input!==0||!source||source.node_id===ctx.node.node_id){
      throw Error('NeuralnetClass: training requires one verified current input source');
     }
     return [{node:source,output:link.output,input:link.input}];
@@ -43,4 +45,28 @@ export function createNeuralNetClassNodeSupport(config){
     execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports};
   },
  });
+ // The node wizard owns these settings; no separate output wizard is needed.
+ // Settle its Done or Close in output_mapping before the shared graph run.
+ support.nodeApplyHandlers.get('datamining.neural_net_class').output_wizard='embedded';
+ return {...support,nodeApplyDriverFactory:options=>{
+  const drivers=support.nodeApplyDriverFactory(options);
+  const request=options.operation.parameters,applying=request.mode==='apply';
+  return {...drivers,
+   async mapPorts(mappings,ctx){
+    if(ctx.receipt_id===options.operation.id+':input_mapping'){
+     if(applying)return {verified:true,cleanup_complete:true,effect_possible:false,settings_applied:false};
+     return drivers.mapPorts(mappings,ctx);
+    }
+    if(request.finish==='close')return {verified:true,cleanup_complete:true,effect_possible:false,settings_applied:false};
+    const output=await drivers.mapPorts(mappings,ctx);
+    const wizard_finish=await drivers.finish(applying?'close':'done',ctx);
+    return {...output,effect_possible:true,wizard_finish};
+   },
+   async finish(mode,ctx){
+    if(mode==='close')return drivers.finish(mode,ctx);
+    const result=await drivers.finishGraph(mode,ctx);
+    return applying?{...result,settings_applied:false}:result;
+   },
+  };
+ }};
 }

@@ -1059,7 +1059,6 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
         const neuralStage={
           'настройка параметров нейросети':'neural_class_training',
           'настройка автоматического подбора параметров нейросети':'neural_class_tuning',
-          'настройка соответствия между столбцами':'output_mapping',
         }[title?.toLowerCase()];
         if(neuralStage)stages.push(neuralStage);
       }

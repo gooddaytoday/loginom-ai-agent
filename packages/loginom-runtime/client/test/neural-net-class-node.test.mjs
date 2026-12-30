@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {dispatchNodeApi,nodeApiTools} from '../lib/node-api.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
@@ -28,11 +30,34 @@ test('the public tool admits explicit NeuralnetClass fit with prediction and Sum
  assert.ok(result.handler.modes.includes('manual'));
 });
 
-test('Apply uses the existing-node execution path with no settings wizard',async()=>{
+test('the public tool admits only saved-model field names for Apply',async()=>{
  await dispatchNodeApi(runtime(),'dock_node_apply',apply);
  await assert.rejects(dispatchNodeApi(runtime(),'dock_node_apply',{...apply,parameters:manual.parameters}),
   /apply accepts only|Invalid/);
- const support=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'});
- const drivers=support.nodeApplyDriverFactory({operation:{parameters:apply}});
- await assert.rejects(async()=>drivers.openWizard(),/cannot open or configure/);
 });
+
+for(const [profile,problem] of [
+ ['hidden-layer','a hidden layer'],['normalization','standardization'],['roles','different roles'],['tuning','automatic tuning'],
+]){
+ test('public Apply rejects '+problem+' even when neither output is requested',()=>{
+  runApply(profile);
+ });
+}
+
+test('public Apply leaves a lost cancellation unconfirmed without executing',()=>{
+ runApply('unconfirmed-cancel');
+});
+
+test('public Apply inspects and discards a supported profile before executing once without Train',()=>{
+ runApply('supported');
+});
+
+test('public Apply reads a Summary-only request in the saved native predictor order',()=>{
+ runApply('summary-only');
+});
+
+function runApply(profile){
+ const result=spawnSync(process.execPath,['--experimental-test-module-mocks',
+  fileURLToPath(new URL('./support/neural-net-class-apply.mjs',import.meta.url)),profile],{encoding:'utf8',timeout:10000});
+ assert.equal(result.status,0,result.stderr||String(result.error));
+}

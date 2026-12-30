@@ -1,5 +1,5 @@
 import {createNeuralNetClassNodeSupport} from './neural-net-class-node.mjs';
-import {readNeuralNetClassSummary,verifyNeuralNetClassPredictions} from './neural-net-class-readback.mjs';
+import {readNeuralNetClassSummary} from './neural-net-class-readback.mjs';
 import {createWarehouseImportNodeSupport} from './imports-warehouse-node.mjs';
 import {createLoopNodeSupport} from './loop-node.mjs';
 import {createSupernodeNodeSupport,createSupernodeOutputNodeSupport} from './supernode-node.mjs';
@@ -227,8 +227,7 @@ export function createCandidateNodeSupport(config) {
    let value=await drivers.readOutput(...args);
    const [read,ctx]=args;
    const nodeRequest=options.operation.parameters;
-   const neuralParameters=type==='datamining.neural_net_class'&&nodeRequest.mode!==NODE_READ_MODE?nodeRequest.parameters.neural_net:null;
-   if(neuralParameters&&nodeRequest.mode==='apply')for(const port of value.ports)verifyNeuralNetClassPredictions(port,neuralParameters);
+   const neuralNetClassRead=type==='datamining.neural_net_class'&&nodeRequest.mode!==NODE_READ_MODE;
    const fullImportVerification=await readDeferredImportCounts(options,ctx,config);
    if(fullImportVerification.length)value={...value,full_import_verification:fullImportVerification};
    if(type!=='variables.user'&&read.variable_ports?.length){
@@ -240,10 +239,11 @@ export function createCandidateNodeSupport(config) {
      preparedNodeContext:{document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:ctx.node},
      wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...options.receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
     const variable_ports=[];
-    const predictors=neuralParameters&&(value.ports[0]?.schema.filter(field=>neuralParameters.input_fields.includes(field.name))
-     .map(field=>field.name)??neuralParameters.input_fields);
+    const predictors=neuralNetClassRead?options.operation.nodeApply.phases.find(p=>p.phase==='configure')?.value?.configuration?.fields
+     .filter(field=>field.usage_type===3).map(field=>field.name):null;
+    if(neuralNetClassRead&&predictors?.length!==2)throw Error('NeuralnetClass: verified native predictor order required');
     for(const port of read.variable_ports){
-     const result=neuralParameters?await readNeuralNetClassSummary(channel,{execution,predictorNames:predictors})
+     const result=neuralNetClassRead?await readNeuralNetClassSummary(channel,{execution,predictorNames:predictors})
       :(await channel.readVariablePort({port,execution})).output;
      variable_ports.push(result);
     }

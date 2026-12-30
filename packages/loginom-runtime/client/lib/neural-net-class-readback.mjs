@@ -56,7 +56,8 @@ export function verifyNeuralNetClassPredictions(output,{input_fields,target_fiel
 }
 
 export function neuralNetClassConfigurationReadback({node,phases,operation_id}){
- const names=['input_mapping','configure','node_finish','output_mapping','finish'];
+ const separate=phases.some(phase=>phase.phase==='node_finish');
+ const names=['input_mapping','configure',...(separate?['node_finish']:[]),'output_mapping','finish'];
  const accepted=names.map(name=>{
   const matching=phases.filter(phase=>phase.phase===name);
   const phase=matching[0];
@@ -66,24 +67,39 @@ export function neuralNetClassConfigurationReadback({node,phases,operation_id}){
   }
   return phase;
  });
- const [,configured,saved,,finished]=accepted;
- const config=configured.value.configuration,training=finished.value.training??{status:'not_requested'};
+ const [,configured]=accepted,finished=accepted.at(-1).value;
+ const wizard=separate?accepted[2].value:accepted.at(-2).value.wizard_finish;
+ const config=configured.value.configuration,training=finished.training??{status:'not_requested'};
  const owns=context=>['document_id','workflow_id','node_id'].every(key=>context?.[key]===node[key]);
- const source=training.source?.[0];
- const trained=training.status==='trained'&&owns(training.node)&&typeof training.execution_id==='string'&&training.execution_id.length>0
-  &&training.execution_id!==finished.value.execution_id&&training.source?.length===1&&source?.input===0
-  &&source.node?.document_id===node.document_id&&source.node?.workflow_id===node.workflow_id;
- if(!owns(config?.node_context)||configured.value.validation?.status!=='accepted_by_loginom_next'
-  ||saved.value.settings_applied!==true||finished.value.settings_applied!==true
-  ||!(finished.value.mode==='execute'?trained:finished.value.mode==='done'&&training.status==='not_requested')){
-  throw Error('NeuralnetClass: verified settings and explicit training of the owned node are required');
+ if(!owns(config?.node_context)||wizard?.verified!==true||wizard.cleanup_complete!==true
+  ||(!separate&&(!owns(wizard.node_context)||wizard.node_context.verified!==true||wizard.node_context.surface!=='graph'||wizard.execution_started!==false))){
+  throw Error('NeuralnetClass: owned settings and wizard settlement are required');
+ }
+ const applying=config.mode==='apply';
+ if(applying){
+  if(configured.value.validation?.status!=='observed_saved_profile'||wizard.mode!=='close'||wizard.draft_discarded!==true
+   ||wizard.settings_applied!==false||finished.settings_applied!==false||finished.mode!=='execute'||training.status!=='not_requested'){
+   throw Error('NeuralnetClass: applying a saved model requires verified cancellation and no training');
+  }
+ }else{
+  const source=training.source?.[0];
+  const trained=training.status==='trained'&&owns(training.node)&&typeof training.execution_id==='string'&&training.execution_id.length>0
+   &&training.execution_id!==finished.execution_id&&training.source?.length===1&&source?.input===0
+   &&source.node?.document_id===node.document_id&&source.node?.workflow_id===node.workflow_id
+   &&typeof source.node.node_id==='string'&&source.node.node_id!==node.node_id;
+  if(configured.value.validation?.status!=='accepted_by_loginom_next'||wizard.settings_applied!==true||finished.settings_applied!==true
+   ||!(finished.mode==='execute'?trained:finished.mode==='done'&&training.status==='not_requested')){
+   throw Error('NeuralnetClass: verified settings and explicit training of the owned node are required');
+  }
  }
  const input_fields=config.fields.filter(field=>field.usage_type===3).map(field=>field.name);
- if(config.normalization.filter(field=>input_fields.includes(field.name)&&field.norm_type===0).length!==2){
-  throw Error('NeuralnetClass: observed unnormalized predictor fields are required');
+ const targets=config.fields.filter(field=>field.usage_type===4);
+ if(targets.length!==1||input_fields.length!==2
+  ||config.normalization.filter(field=>input_fields.includes(field.name)&&field.norm_type===0).length!==2){
+  throw Error('NeuralnetClass: one target and two observed unnormalized predictor fields are required');
  }
  return {kind:'neural_net_class',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node:structuredClone(node),
-  receipt_ids:accepted.map(phase=>phase.receipt_id),mode:'manual',input_fields,target_field:config.fields.find(field=>field.usage_type===4).name,
+  receipt_ids:accepted.map(phase=>phase.receipt_id),mode:applying?'apply':'manual',input_fields,target_field:targets[0].name,
   normalization:'none',settings:{...config.partition,...config.training},training:structuredClone(training),
   model_identity_verified:false,package_persistence_verified:false};
 }

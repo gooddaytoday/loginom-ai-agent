@@ -1,11 +1,13 @@
 import {bindReformInput} from './reform-input.mjs';
 import {observeOutputDefinitionPage,readOutputDefinitionPages} from './import-definition-pages.mjs';
 import {configureLogRegressionNormalization} from './log-regression-normalization.mjs';
+import {closePreparedWizard} from './node-wizard-close.mjs';
 import {resolveNeuralNetClassRoles} from './neural-net-class-parameters.mjs';
 
 const need=(valid,message)=>{if(!valid)throw Error('NeuralnetClass: '+message);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const normalized=text=>String(text).trim().toLowerCase().replaceAll('ё','е');
+const zeroLayers='Без скрытых слоев';
 const unique=(state,filter,message)=>{
  const controls=state.ui.elements.filter(filter);
  need(controls.length===1,message);
@@ -60,7 +62,7 @@ export async function configureNeuralNetClassTraining(channel,parameters){
 
  const training=observePage('neural_class_training');
  let state=await training.observe('owned NeuralnetClass training settings');
- const zeroLayers='Без скрытых слоев',layers=state.node_neural_class.fields.layers;
+ const layers=state.node_neural_class.fields.layers;
  if(normalized(layers.value)!==normalized(zeroLayers)){
   state=await selectOption(channel,state,training.observe,training.ready,layers.tid,zeroLayers);
   need(normalized(state.node_neural_class.fields.layers.value)===normalized(zeroLayers),'zero hidden layers were not observed');
@@ -125,8 +127,65 @@ async function configureRoles(channel,parameters,inputMapping){
  return current;
 }
 
+async function inspectSavedNeuralNetClass(channel,p){
+ const observe=(stage,{roles=false,settings=false}={})=>channel.observe({
+  condition:'inspect saved NeuralnetClass '+stage,readLogRegression:roles,readNeuralNetClass:settings,
+  ready:s=>s.wizard?.stage===stage&&(!roles||s.node_logregression?.verified===true)
+   &&(!settings||s.node_neural_class?.verified===true),
+ });
+ const reject=async message=>{
+  const closed=await closePreparedWizard(channel);
+  const error=Error('NeuralnetClass Apply: saved '+message+'; model was not executed');
+  error.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
+   verification:'neural_net_class_apply_preserved',proof:{closed}};
+  throw error;
+ };
+ const rolePage=await observe('input_mapping',{roles:true});
+ const fields=rolePage.node_logregression.fields;
+ let expected;
+ try{expected=resolveNeuralNetClassRoles(p,fields);}
+ catch(error){await reject('roles do not match the request ('+error.message+')');}
+ if(!fields.every((field,index)=>field.usage_type===expected[index].usage_type))await reject('roles do not match the request');
+
+ await advance(channel,'input_mapping','normalization');
+ const normalization=(await observe('normalization',{roles:true})).node_logregression.fields;
+ const used=fields.filter(field=>field.usage_type!==0);
+ if(!(normalization.length===used.length&&new Set(normalization.map(field=>field.name)).size===used.length
+  &&used.every(role=>normalization.some(field=>['index','name','label','type'].every(key=>role[key]===field[key])
+   &&(role.usage_type!==3||field.norm_type===0)))))await reject('predictors must use normalization None');
+
+ await advance(channel,'normalization','learn_partition');
+ const partitionPage=await observe('learn_partition',{roles:true,settings:true});
+ const {values,switches}=partitionPage.node_logregression;
+ const seed=partitionPage.node_neural_class.fields.seed.value;
+ const positive=value=>Number.isSafeInteger(value)&&value>=1&&value<=2147483647;
+ if(!([0,1].includes(values.sampling)&&values.train===100&&values.test===0&&values.validation===0
+  &&Object.values(switches).every(value=>value===false)&&positive(seed)))await reject('partition must be 100/0 without validation');
+
+ await advance(channel,'learn_partition','neural_class_training');
+ const {layers,restarts,regularization,max_epochs,continue_training}=
+  (await observe('neural_class_training',{settings:true})).node_neural_class.fields;
+ if(normalized(layers.value)!==normalized(zeroLayers))await reject('model must have zero hidden layers');
+ if(!(positive(restarts.value)&&positive(max_epochs.value)&&Number.isFinite(regularization.value)
+  &&regularization.value>=0&&regularization.value<=100&&continue_training.value===false)){
+  await reject('training settings are outside the supported profile');
+ }
+
+ await advance(channel,'neural_class_training','neural_class_tuning');
+ const tuning=await observe('neural_class_tuning',{settings:true});
+ const {tune_structure,tune_regularization}=tuning.node_neural_class.fields;
+ if(tune_structure.value!==false||tune_regularization.value!==false)await reject('automatic tuning must be disabled');
+ return {verified:true,cleanup_complete:true,effect_possible:false,settings_applied:false,
+  configuration:{mode:'apply',fields,normalization,partition:{seed,train_percent:values.train,test_percent:values.test,validation:'none'},
+   training:{layers:0,restarts:restarts.value,regularization:regularization.value,max_epochs:max_epochs.value,
+    continue_training:continue_training.value,tune_structure:tune_structure.value,tune_regularization:tune_regularization.value},
+   node_context:tuning.prepared_node_context},
+  validation:{status:'observed_saved_profile',node_context:tuning.prepared_node_context}};
+}
+
 export async function configureNeuralNetClass(channel,parameters,{request,inputMapping}){
  const p=parameters.neural_net;
+ if(request.mode==='apply')return inspectSavedNeuralNetClass(channel,p);
  if(request.finish==='close')return {verified:true,cleanup_complete:true,effect_possible:false,draft_edits_skipped:true};
  const fields=await configureRoles(channel,p,inputMapping);
  await advance(channel,'input_mapping','normalization');

@@ -321,7 +321,7 @@ const factorAnalysisApplyConfigurationReadback=object({...factorAnalysisModesCon
 const assnRulesConfigurationReadback=object({kind:values('assn_rules'),scope:values('observed_before_verified_finish'),values_are:values('observed_ui_values'),node:ref,
  receipt_ids:clusteringConfigurationReadback.properties.receipt_ids,mode:values('fp_growth','apply'),transaction_field:str,item_field:str,min_support_pct:{type:'number',minimum:0,maximum:100},min_confidence_pct:{type:'number',minimum:0,maximum:100},max_items:{type:'integer',minimum:2,maximum:3},min_lift:{type:'number',minimum:0},exclude_support_above_pct:{oneOf:[{type:'number',minimum:0,maximum:100},{const:null}]},singletons:{const:true},consequence_limit:{type:'integer',minimum:1,maximum:2},training:clusteringConfigurationReadback.properties.training,package_persistence_verified:{const:false}});
 const neuralNetClassConfigurationReadback=object({kind:values('neural_net_class'),scope:values('observed_before_verified_finish'),
- values_are:values('observed_ui_values'),node:ref,receipt_ids:{...array(str),minItems:5,maxItems:5},mode:values('manual'),
+ values_are:values('observed_ui_values'),node:ref,receipt_ids:{...array(str),minItems:4,maxItems:5},mode:values('manual','apply'),
  input_fields:{...array(str),minItems:2,maxItems:2},target_field:str,normalization:values('none'),
  settings:object({seed:integer,train_percent:{const:100},test_percent:{const:0},validation:values('none'),
   layers:{const:0},restarts:integer,regularization:{type:'number'},max_epochs:integer,continue_training:{const:false},

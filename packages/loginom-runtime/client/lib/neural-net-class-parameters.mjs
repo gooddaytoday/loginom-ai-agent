@@ -34,8 +34,9 @@ export function validateNeuralNetClassParameters(parameters,mode,request){
  need(request.mappings.length===0&&!(request.variable_inputs?.length)&&!(request.bindings?.length),'mapping overrides and variable bindings are outside stage 1');
  need(request.read.ports.every(port=>port===0)&&(request.read.variable_ports??[]).every(port=>port===0),
   'read prediction table 0 and Summary variable port 0');
- if(mode==='apply')need(request.target.kind==='existing'&&request.inputs.length===0&&request.finish==='execute',
-  'apply requires an existing trained node, unchanged input links and finish execute');
+ if(mode==='apply')need(request.target.kind==='existing'&&request.target.label===undefined&&request.target.position===undefined
+  &&request.inputs.length===0&&request.finish==='execute',
+  'apply requires an unchanged existing trained node and finish execute');
  else need(request.target.kind==='new'?request.inputs.length===1&&request.inputs[0].input===0:request.inputs.length===0,
   'connect input 0 on creation and preserve the existing input link on retrain');
 }
