@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createExecutionJournal} from '../lib/execution-journal.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
-import {nodeApplyInputSchema,validateNodeApplyEnvelope} from '../lib/node-api.mjs';
+import {dispatchNodeApi,nodeApplyInputSchema,validateNodeApplyEnvelope} from '../lib/node-api.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
@@ -211,7 +211,7 @@ async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorF
   mutate:async()=>assert.fail('Unexpected graph mutation')};
  const now=()=>Date.now()+clockOffset;
  const driver=nodeApplyDriverFactory({operation:{...operation,nodeTargetAdapter:adapter,deadline},now,receiptOptions:()=>({}),onRecord,execute});
- const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},now,onRecord,
+ const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},allowCandidate:true,now,onRecord,
   nodeApplyHandlers,nodeApplyDriverFactory,nodeTargetAdapterFactory:()=>adapter,
   execute:async code=>({status:'SUCCEEDED',output:{value:await execute(code)}})});
  const ctx={document_id:node.document_id,workflow_ref,node,deadline,stopSignal:controller.signal};
@@ -305,6 +305,35 @@ for(const checkpoint of ['unchanged','changed graph','expired'])test('warehouse 
  assert.equal(fixture.actions.filter(a=>a.verb==='execute_wizard').length,1);
  assert.equal(fixture.records.filter(e=>e.phase==='node_phase_prepared'&&e.receipt.phase==='execute').length,
   checkpoint==='unchanged'?2:1);
+});
+
+test('warehouse export resume leaves the native Firebird error toast untouched and redacts its evidence',async t=>{
+ const request={...makeRequest(),target:{kind:'existing',type:'exports.warehouse',ref:node},inputs:[],finish:'execute',
+  budgets:{configure_ms:5000,execute_ms:5000,total_ms:15000}};
+ const fixture=await warehouseBrowserFixture(t,request);
+ const operation={operation_id:request.operation_id};
+ const call=(name,args=operation)=>dispatchNodeApi(fixture.runtime,name,args);
+ await call('dock_node_apply',request);
+ assert.equal(await Promise.race([fixture.waiting,call('dock_node_wait',{...operation,timeout_ms:2500})]),undefined);
+ await call('dock_node_cancel');
+ const paused=await call('dock_node_wait');
+ assert.equal(paused.outcome.status,'AMBIGUOUS');
+ assert.ok(fixture.records.some(e=>e.phase==='node_phase_paused'));
+
+ fixture.fail({withToast:true});
+ const actionCount=fixture.actions.length;
+ const resume=await call('dock_node_resume');
+ const settled=await call('dock_node_wait',{...operation,timeout_ms:7500});
+ assert.equal(settled.outcome.status,'AMBIGUOUS');
+ const journal=await fixture.journal();
+ assert.equal(fixture.records.filter(e=>e.phase==='completed'&&e.operation_id===request.operation_id).length,2);
+ const evidence={resume:JSON.stringify(resume),wait:JSON.stringify(settled),journal};
+ const leaks=Object.entries(evidence).filter(([,value])=>value.includes(databasePath)
+  ||value.includes('I/O error during')||value.includes('Error while trying to open file')).map(([name])=>name);
+ assert.deepEqual({mutations:fixture.actions.slice(actionCount).map(({verb,ref})=>({verb,ref})),leaks},
+  {mutations:[],leaks:[]});
+ assert.ok(fixture.records.some(e=>e.phase==='node_observation_context_refused'
+  &&e.outcome?.output?.ui?.dialogs?.some(d=>d.ref==='ui-toast'&&d.text==='[redacted]')));
 });
 
 test('warehouse export records Stop before cancelling the owned server process',async t=>{

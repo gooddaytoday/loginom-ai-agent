@@ -225,9 +225,16 @@ export function createWarehouseExportNodeSupport(config){
     const deadline=Math.min(state.deadline,state.execution_wait?.deadline??Infinity);
     if(now()>=deadline)return false;
     signal=resumeSignal;signal?.throwIfAborted();operation.deadline=Math.min(deadline,now()+15000);
-    const surface=redactWarehouseEvidence(exportContinuationSurface(await channel.observe({
-     condition:'warehouse export execution checkpoint retained',readProcesses:true,
-     ready:s=>s.prepared_node_context?.surface==='graph'&&s.node_processes?.verified===true})));
+    const observer=createNodeProcedure({operation,execute,record,now,maxSteps:64,
+     targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,
+     signal:{throwIfAborted:()=>signal?.throwIfAborted(),get aborted(){return signal?.aborted;},get reason(){return signal?.reason;}},
+     preparedNodeContext:{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}});
+    let observed;
+    try{
+     observed=await observer.observe({condition:'warehouse export execution checkpoint retained',readProcesses:true,
+      ready:s=>s.prepared_node_context?.surface==='graph'&&s.node_processes?.verified===true});
+    }catch(error){throw warehouseExecutionError(error);}
+    const surface=redactWarehouseEvidence(exportContinuationSurface(observed));
     const confirmed=verifyExportContinuation({node:state.node,finish:state.phases.at(-1).value,surface,checkpoint:state.execution_wait});
     const saved=await record({operation_id:operation.id,phase:'node_continuation_checked',
      boundary:'warehouse_export_execute_wait',verified:confirmed,surface});
