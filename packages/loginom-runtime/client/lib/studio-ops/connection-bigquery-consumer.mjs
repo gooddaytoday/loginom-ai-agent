@@ -55,7 +55,10 @@ export function bigQueryConsumerControl(task, ui, selector, isolated, shell, bas
   const connection = component('edtConnection');
   const address = connection?.getValue?.();
   if (typeof address !== 'string' || (connection.readOnly !== true && connection.disabled !== true)) return null;
-  const missing = consumer === 'export' ? address === '' : Boolean(control('lblNoDBConnection'));
+  const modes = consumer === 'export' ? Array.from({ length: 6 }, (_, mode) =>
+    ({ mode, selected: value(radio(mode)), available: enabled(radio(mode)) })) : null;
+  if (modes?.some(item => typeof item.selected !== 'boolean')) return null;
+  const missing = modes ? Boolean(missing_source) && modes.every(mode => !mode.available) : Boolean(control('lblNoDBConnection'));
   if (Boolean(missing_source) !== missing || (!missing && !address)) return null;
   const result = {
     missing_source: missing,
@@ -70,10 +73,7 @@ export function bigQueryConsumerControl(task, ui, selector, isolated, shell, bas
       field_descriptions_visible: Boolean(control('colFieldDesc')),
       description_labels_visible: Boolean(control('pedFieldDescAsDisplayName')) };
   }
-  if (consumer === 'export') {
-    const modes = Array.from({ length: 6 }, (_, mode) =>
-      ({ mode, selected: value(radio(mode)), available: enabled(radio(mode)) }));
-    if (modes.some(item => typeof item.selected !== 'boolean')) return null;
+  if (modes) {
     return { ...result, export_modes: modes, create_table: availability('btnCreateTable'),
       batch_size: availability('pedMaxParamSets'), transaction_commit: availability('pedRecordCountForCommit'),
       fast_loader: availability('pedFastLoaderUsage') };

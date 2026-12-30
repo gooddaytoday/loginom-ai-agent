@@ -150,7 +150,8 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
       const importer = add(shell, base);
       const connection = add(importer, base + ';edtConnection');
       const missing = !links.length || orphaned;
-      Object.assign(native(connection), { disabled: true, readOnly: true, getValue: () => missing ? '' : saved.project });
+      Object.assign(native(connection), { disabled: true, readOnly: true,
+        getValue: () => missing ? consumer === 'export' ? 'Нет подключения к базе данных' : '' : saved.project });
       const activate = add(importer, base + ';btnConnect', 'Подключить', () => assert.fail('Unexpected connection'));
       if (missing && consumer !== 'export') {
         native(activate).disabled = true;
@@ -208,8 +209,8 @@ function bigQueryFixture({ systemTrust = false, reject = false, active = false, 
         for (let i = 0; i < 6; i++) {
           const tid = base + ';rbgExportType;radiofield' + (i ? '-' + i : '');
           const button = add(group, tid);
-          native(button).getValue = () => !variableMode && mode === i;
-          Object.defineProperty(native(button), 'disabled', { get: () => variableMode || i === 5 });
+          native(button).getValue = () => !missing && !variableMode && mode === i;
+          Object.defineProperty(native(button), 'disabled', { get: () => missing || variableMode || i === 5 });
           add(button, tid + ';DisplayEl', '', () => {
             assert.notEqual(i, 5);
             writes.push('export-draft-' + i);
@@ -688,6 +689,7 @@ test('reports the missing source even when the broken line remains on the consum
   assert.equal(result.output.consumer_state.missing_source, true);
   assert.equal(result.output.consumer_state.source_node_id, derivedId);
   assert.equal(result.output.consumer_state.activation_available, true);
+  assert.ok(result.output.consumer_state.export_modes.every(mode => !mode.available));
   assert.deepEqual(f.writes, ['export-next']);
 });
 

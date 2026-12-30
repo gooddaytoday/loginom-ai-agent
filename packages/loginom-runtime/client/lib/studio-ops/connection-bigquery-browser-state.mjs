@@ -34,7 +34,7 @@ export function bindBigQuery(task, runtime, bindDialog, bindList, guid, spec, bi
     ['TIMEOUT_INVALID', /Значение не может быть отрицательным|не может быть больше 2073600/i],
   ];
   const listState = async () => {
-    if (!await common('listQuiet')) return null;
+    if (!await common('listQuiet') || globalThis.Ext?.Ajax?.isLoading?.() !== false) return null;
     const store = controller.FController?.Store;
     const source = store && globalThis.bg.ext.GetStoreSource(store);
     const rows = source?.getRange?.();
@@ -76,7 +76,6 @@ export function bindBigQuery(task, runtime, bindDialog, bindList, guid, spec, bi
         const current = rows && rows.get(task.parameters.connection_id);
         if (current?.icon !== 'bg-vendor-icon-bigqueryodbcunidacdbconnection') return null;
         if (command === 'verifyList') {
-          if (globalThis.Ext?.Ajax?.isLoading?.() !== false) return null;
           if (rows.size !== listBefore?.size || [...listBefore].some(([id, before]) =>
             !rows.has(id) || rows.get(id).icon !== before.icon ||
             (id !== task.parameters.connection_id && rows.get(id).status !== before.status))) return null;
