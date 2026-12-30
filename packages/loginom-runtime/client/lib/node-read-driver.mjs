@@ -176,9 +176,6 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
       &&JSON.stringify(output.tree.schema)===JSON.stringify(schema),'Retained tree schema changed');
      ports.push(output);continue;
     }
-    if(request.target.type==='integration.data_to_xml')
-     need(output.sample_complete===true&&output.sample_rows===output.row_count&&!output.limitations?.length,
-      'Complete XML output exceeds the bounded table reader');
     const policy=operation.parameters.parameters.cross_table_policy;
     let materialized;
     if(policy){
@@ -193,7 +190,6 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
    }
    return verified({effect_possible:true,status:ports.every(p=>p.sample_complete)?'complete':'partial',
     execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports,
-    ...(request.target.type==='integration.data_to_xml'?{xml_full_output:true}:{}),
     ...(javascript&&!existing?{javascript_source:{...request.parameters.javascript_source,
      source_operation_id:request.parameters.source_operation_id,settings_sha256:sourceReceipt.settings_sha256,
      policy:sourceReceipt.effective_source.policy}}:{})});

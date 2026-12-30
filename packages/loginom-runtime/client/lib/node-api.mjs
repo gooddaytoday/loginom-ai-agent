@@ -17,6 +17,7 @@ import {jsonToTreeParametersSchema,treeToTableParametersSchema} from './tree-par
 import {excelSettingsSchema} from './imports-excel-parameters.mjs';
 import {importSourceSchema} from './storage-policy.mjs';
 import {restRequestParametersSchema} from './rest-request-parameters.mjs';
+import {dataToXmlGuidPattern} from './data-to-xml-target.mjs';
 import {DATE_TIME_OPERATIONS} from './date-time-parameters.mjs';
 import {JAVASCRIPT_DECLARED_TYPES,JAVASCRIPT_DECLARED_COLUMN_LIMIT} from './javascript-column-types.mjs';
 import {NODE_POSITION_MIN} from './node-contracts.mjs';
@@ -43,7 +44,7 @@ const column=object({source_name:{...text(120),description:'Observed source name
  type:choice('integer','real','string','boolean','datetime'),data_kind:choice('Неопределенное','Непрерывный','Дискретный'),used:boolean},[]);
 const samplingModeParametersSchema=object({seed:integer(0,2147483647),strata_fields:array(object({kind:choice('input_field'),name:fieldName}),128,1),bias_field:object({kind:choice('input_field'),name:fieldName}),bias_factors:array(object({value:{type:'string',maxLength:128},factor:{type:'number',minimum:0,maximum:1}}),128,1)},[]);
 export const dataToXmlParametersSchema=object({
- xsd_source_node_id:{...id,description:'GUID of the existing XSD reference linked to the target in this workflow.'},
+ xsd_source_node_id:{...id,pattern:dataToXmlGuidPattern,description:'Exact GUID of the existing XSD reference linked to the target in this workflow.'},
  root:{...object({name:text(200),namespace:{type:'string',maxLength:1024}}),description:'Exact XSD root name and namespace URI. Empty namespace means unqualified.'},
  xml_links:{...object({mode:choice('manual','automatic','clear'),fields:array(object({path:array(text(200),32,1),field:text(200)}),128,1)},['mode']),
   description:'Manual maps full root-to-leaf paths (attributes start with @) to technical input names. Automatic matches label and type. Clear removes all links.'},
@@ -264,8 +265,8 @@ nodeApplyInputSchema.allOf=[
  {if:{properties:{target:{properties:{type:choice('exports.text','exports.excel','exports.lgd')},required:['type']}},required:['target']},
   then:{properties:{read:{properties:{ports:{maxItems:0}}}}}},
  {if:{properties:{read:{properties:{coverage:{const:'full'}},required:['coverage']}},required:['read']},
-  then:{properties:{finish:{const:'execute'},target:{properties:{type:{enum:['transform.collapse_columns','transform.cross_table','programming.javascript','integration.data_to_xml']}}},read:{properties:{ports:{const:[0]}}}}}},
- {if:{properties:{target:{properties:{type:{enum:['programming.javascript','integration.data_to_xml']}},required:['type']},read:{properties:{coverage:{const:'full'}},required:['coverage']}},required:['target','read']},
+  then:{properties:{finish:{const:'execute'},target:{properties:{type:{enum:['transform.collapse_columns','transform.cross_table','programming.javascript']}}},read:{properties:{ports:{const:[0]}}}}}},
+ {if:{properties:{target:{properties:{type:{const:'programming.javascript'}},required:['type']},read:{properties:{coverage:{const:'full'}},required:['coverage']}},required:['target','read']},
   then:{properties:{read:{properties:{sample_rows:{const:100},require_exact_numbers:{const:true}}}}}},
  {if:{properties:{mode:{const:NODE_ADD_ONLY_MODE}},required:['mode']},
    then:{properties:{target:{properties:{kind:{const:'new'}}},finish:{const:'done'},parameters:{maxProperties:0},

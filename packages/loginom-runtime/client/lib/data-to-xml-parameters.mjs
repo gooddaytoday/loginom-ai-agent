@@ -1,3 +1,5 @@
+import {isDataToXmlGuid} from './data-to-xml-target.mjs';
+
 const object=(value,keys)=>value!==null&&typeof value==='object'&&!Array.isArray(value)
  &&Object.keys(value).every(key=>keys.includes(key));
 const text=(value,max=200)=>typeof value==='string'&&value.length<=max&&value.trim()===value&&value.length>0&&!/[\x00-\x1f]/.test(value);
@@ -5,7 +7,7 @@ export const dataToXmlType='integration.data_to_xml';
 
 export function validateDataToXmlParameters(p,mode,request){
  if(mode!=='xsd'||request.target.kind!=='existing'||!object(p,['xsd_source_node_id','root','xml_links','grouping'])
-   ||!text(p.xsd_source_node_id,128)||!/^[A-Za-z0-9_.:-]+$/.test(p.xsd_source_node_id)
+   ||!isDataToXmlGuid(p.xsd_source_node_id)||!isDataToXmlGuid(request.target.ref.node_id)
    ||p.xsd_source_node_id===request.target.ref.node_id
    ||request.target.label!==undefined||request.target.position!==undefined||request.inputs.length>1||request.inputs.some(input=>input.input!==0)
    ||request.variable_inputs?.length||request.mappings.length||request.read.variable_ports?.length
@@ -26,7 +28,8 @@ export function validateDataToXmlParameters(p,mode,request){
  if(p.grouping!==undefined&&(!object(p.grouping,['mode','field'])||!['all','row','field'].includes(p.grouping.mode)
    ||(p.grouping.mode==='field'?!text(p.grouping.field):p.grouping.field!==undefined)))
   throw Error('DataToXml grouping requires all, row, or field with an exact input field name');
- if(request.finish==='close'&&(request.inputs.length
-   ||p.root!==undefined||p.xml_links!==undefined||p.grouping!==undefined))
-  throw Error('DataToXml Close only inspects the existing settings');
+ if(request.finish==='close')
+  throw Error('DataToXml Close readback is unavailable in the shared node lifecycle');
+ if(p.root===undefined&&p.xml_links===undefined&&p.grouping===undefined)
+  throw Error('DataToXml apply without a settings change is unavailable in the shared node lifecycle');
 }

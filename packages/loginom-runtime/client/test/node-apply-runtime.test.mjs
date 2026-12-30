@@ -254,10 +254,8 @@ test('DataToXml can be added as a bare node for a separate XSD link',async()=>{
 
 for(const replace_existing of [false,true])test('DataToXml refuses a foreign XSD drawing before any gesture: replace='+replace_existing,async()=>{
  const support=createCandidateNodeSupport({});
- const node={document_id:'doc',workflow_id:'wf',node_id:'xml'};
- let sourceId;
- const f=fixture({wrapAdapter:(adapter,options)=>{
-  sourceId=options.xsdSourceNodeId;
+ const node={document_id:'doc',workflow_id:'wf',node_id:'00000000-0000-0000-0000-000000000001'};
+ const f=fixture({wrapAdapter:adapter=>{
   return {...adapter,verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow})};
  },wrapDrivers:context=>support.nodeApplyDriverFactory(context)});
  f.handlers.set('integration.data_to_xml',support.nodeApplyHandlers.get('integration.data_to_xml'));
@@ -265,13 +263,29 @@ for(const replace_existing of [false,true])test('DataToXml refuses a foreign XSD
  f.graph.foreign_links.push('MF;TF-1;Graph;Schema|Output_Connection-0|XML|Input_Connection-0');
  const result=await f.runtime.runNodeApply({...request(),target:{kind:'existing',type:'integration.data_to_xml',ref:node},
   inputs:replace_existing?[{input:0,output:0,source:{...node,node_id:'table'},replace_existing}]:[],
-  mode:'xsd',parameters:{xsd_source_node_id:'schema'}});
- assert.equal(sourceId,'schema');
+  mode:'xsd',parameters:{xsd_source_node_id:'00000000-0000-0000-0000-000000000002',grouping:{mode:'all'}}});
  assert.equal(result.status,'NOT_APPLIED');
  assert.equal(result.cleanup_complete,true);
  assert.match(result.error.message,/XSD/);
  assert.deepEqual(f.calls,[]);
  assert.equal(f.graph.foreign_links.length,1);
+ assert.ok(f.events.some(e=>e.phase==='node_phase_refused'&&e.receipt.phase==='target'&&e.receipt.effect_possible===false));
+});
+
+test('DataToXml target transport error retains the unresolved operation',async()=>{
+ const support=createCandidateNodeSupport({});
+ const node={document_id:'doc',workflow_id:'wf',node_id:'00000000-0000-0000-0000-000000000001'};
+ const f=fixture({wrapAdapter:adapter=>({...adapter,
+  verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow}),
+  observe:async()=>{throw Error('Target transport unavailable');},
+ }),wrapDrivers:context=>support.nodeApplyDriverFactory(context)});
+ f.handlers.set('integration.data_to_xml',support.nodeApplyHandlers.get('integration.data_to_xml'));
+ const result=await f.runtime.runNodeApply({...request(),target:{kind:'existing',type:'integration.data_to_xml',ref:node},
+  mode:'xsd',parameters:{xsd_source_node_id:'00000000-0000-0000-0000-000000000002',grouping:{mode:'all'}}});
+ assert.equal(result.status,'AMBIGUOUS');
+ assert.equal(result.cleanup_complete,false);
+ assert.equal(result.output.pending_phase,'target');
+ assert.deepEqual(f.calls,[]);
 });
 
 function addOnlyWindowFixture(browserRecovery){

@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {dataToXmlParametersSchema} from './node-api.mjs';
 import {dataToXmlType,validateDataToXmlParameters} from './data-to-xml-parameters.mjs';
 import {dataToXmlContextCode} from './data-to-xml-context.mjs';
@@ -8,6 +9,8 @@ import {openPreparedWizard} from './node-wizard-open.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
 import {releasePendingNode,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
+import {bindDataToXmlTarget} from './data-to-xml-target.mjs';
+import {createNodeReadDrivers} from './node-read-driver.mjs';
 
 const verified=value=>({verified:true,cleanup_complete:true,effect_possible:false,...value});
 const need=(ok,message)=>{if(!ok)throw Error('DataToXml: '+message);};
@@ -15,7 +18,7 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 
 export function createDataToXmlNodeSupport({targetOrigin,targetBuild}){
  return {nodeApplyHandlers:new Map([[dataToXmlType,{
-  revision:'data-to-xml-xsd-1',modes:['xsd'],parameter_schema:dataToXmlParametersSchema,fullUiOutput:true,
+  revision:'data-to-xml-xsd-1',modes:['xsd'],parameter_schema:dataToXmlParametersSchema,
   validate:validateDataToXmlParameters,configure:(ctx,p,drivers)=>drivers.configure(ctx,p),
   configurationReadback({node,phases}){
    const finish=phases.find(p=>p.phase==='finish');
@@ -26,6 +29,7 @@ export function createDataToXmlNodeSupport({targetOrigin,targetBuild}){
   },
  }]]),nodeApplyDriverFactory({operation,execute,onRecord,now,receiptOptions,readReceipt}){
   const request=operation.parameters;
+  operation.nodeTargetAdapter=bindDataToXmlTarget(operation.nodeTargetAdapter,request,operation);
   let channel,signal,configuration,previousConfiguration,execution,executionReceipt;
   const enter=ctx=>{
    signal=ctx.signal;
@@ -52,7 +56,8 @@ export function createDataToXmlNodeSupport({targetOrigin,targetBuild}){
   return {
    verifySource:async()=>verified({source_kind:'upstream_table'}),
    mapPorts:async()=>verified({not_applicable:true}),
-   ...(request.inputs[0]?.replace_existing===true?{async beforeTarget(ctx){
+   async beforeTarget(ctx){
+    if(request.inputs[0]?.replace_existing!==true)return verified();
     const sameNode={...ctx,node:request.target.ref};
     const readNative=enter(sameNode);
     const before=await graph(sameNode,false);
@@ -64,7 +69,7 @@ export function createDataToXmlNodeSupport({targetOrigin,targetBuild}){
     const after=await graph(sameNode,false);
     need(same(before.links,after.links),'input graph changed while reading saved XML settings');
     return verified({effect_possible:true,settings_changed:false});
-   }}:{}),
+   },
    async openWizard(ctx){
     enter(ctx);
     await open(ctx);
@@ -85,10 +90,8 @@ export function createDataToXmlNodeSupport({targetOrigin,targetBuild}){
      // A known validation failure can discard this draft. Lost replies and
      // unknown wizard ownership are left for the original operation's recovery.
      if(!operation.transportUncertain&&operation.cleanupConfirmed===true){
-      const closed=await closePreparedWizard(channel);
+      await closePreparedWizard(channel);
       await graph(ctx);
-      error.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,
-       settings_unchanged:true,execution_started:false,verification:'data_to_xml_draft_discarded',proof:{closed}};
      }
      throw error;
     }
@@ -154,6 +157,39 @@ export function createDataToXmlNodeSupport({targetOrigin,targetBuild}){
     return releasePendingNode({operation,channel,readReceipt,deadline,now});
    },
    verifyContinuation:async()=>false,
+  };
+ },nodeReadDriverFactory(options,config){
+  const {operation,onRecord}=options,request=operation.parameters;
+  operation.nodeTargetAdapter=bindDataToXmlTarget(operation.nodeTargetAdapter,request,operation);
+  const observe=ctx=>operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline,ctx.signal);
+  let nativeRead;
+  const reader=createNodeReadDrivers({...options,async onRecord(event){
+   const ack=await onRecord(event);
+   // The shared driver aligns schemas for general callers. Compare the
+   // original native inventory from the same journalled port read.
+   if(event.phase==='node_port_output_read')nativeRead=event.outcome.output;
+   return ack;
+  }},config);
+  return {...reader,
+   async beforeTarget(ctx){
+    if(request.parameters.execution_policy==='existing')await observe(ctx);
+    return await reader.beforeTarget?.(ctx)??verified();
+   },
+   async readOutput(read,ctx){
+    await observe(ctx);
+    nativeRead=undefined;
+    const result=await reader.readOutput(read,ctx);
+    const expected=request.parameters.schemas[0].schema;
+    need(nativeRead&&isDeepStrictEqual(nativeRead.schema,expected),'complete DataToXml output schema changed');
+    need(result.evidence_ref===operation.id+':read'&&result.evidence_ref===ctx.receipt_id
+     &&result.execution_id===ctx.execution.execution_id&&nativeRead.execution_id===result.execution_id
+     &&nativeRead.port===0&&nativeRead.fresh===true&&nativeRead.freshness_basis==='completed_execution_port_source',
+     'output receipt does not identify this completed execution and port 0');
+    need(result.status==='complete'&&nativeRead.sample_complete===true&&nativeRead.sample_rows===nativeRead.row_count
+     &&nativeRead.sample?.length===nativeRead.row_count&&nativeRead.sample.every(row=>row.length===expected.length)
+     &&!nativeRead.limitations?.length,'complete XML output exceeds the bounded table reader');
+    return {...result,xml_full_output:true};
+   },
   };
  }};
 }

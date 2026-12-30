@@ -20,9 +20,9 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-5507 documents typed REST URL bindings (+270 full, 0 compact).
  // LAB-8203 adds Firebird warehouse import modes and its closed parameter schema.
  // LAB-8254 requires a connection GUID and ASCII output names (+4 full, 0 compact).
- // DataToXml adds bare creation, then an XSD mode with a closed parameter schema.
+ // DataToXml adds bare creation and a closed XSD mode with a native GUID.
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,221686,'1bfafab123cc2183573762ffffc0813591277a3c696ec76252a5a959de6e99b0'],
+  [nodeApiTools,222000,'198ee17fd1a396df0b2c2e286993848acd5cf5b6641dde7fc2f53e975cd797ec'],
   [nodeApiTools.map(userNodeTool),14885,'64a7506c4331ff3b5cf94007d14587148e0eb8435e2335639ae7817b0497bf7d'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));

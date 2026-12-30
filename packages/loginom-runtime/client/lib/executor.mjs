@@ -13,7 +13,6 @@ import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode } from './node-target.mjs';
 import {isPythonInputOpening,settledPythonInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
-import { bindDataToXmlTarget } from './data-to-xml-target.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
 import { NODE_ADD_ONLY_MODE, validateNodeTargetRequest } from './node-contracts.mjs';
@@ -2598,17 +2597,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     phase:result.phase,effect_possible:operation.targetPhase?.effect_possible===true,cleanup_complete:result.cleanup_complete===true,
     output:result,error:result.error?{code:'NODE_TARGET_INCOMPLETE',message:result.error}:null,trace:[]});
   const nodeTargetRecord=event=>onRecord({...event,action_key:'node.target.internal',action_revision:'1'});
-  const targetAdapter=operation=>{
-    const request=operation.parameters;
-    const xsd=request?.target?.type==='integration.data_to_xml'&&['xsd',NODE_READ_MODE].includes(request.mode);
-    const adapter=nodeTargetAdapterFactory({execute:async(code,options)=>{
+  const targetAdapter=operation=>nodeTargetAdapterFactory({execute:async(code,options)=>{
     const wrapped='async page => {const base={action_key:"node.target.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"observed",effect_possible:false,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+code+')(page)}};}catch(error){return {...base,status:"FAILED",output:{},error:{code:"NODE_TARGET_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
     const response=await execute(wrapped,options);if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node target transport failed');return response.output.value;
   },pinned,origin:targetOrigin,build:targetBuild,record:nodeTargetRecord,
-    requireNoNativeWindow:request?.mode===NODE_ADD_ONLY_MODE,
-    ...(xsd?{xsdSourceNodeId:request.parameters.xsd_source_node_id}:{})});
-    return xsd?bindDataToXmlTarget(adapter,request):adapter;
-  };
+    requireNoNativeWindow:operation.parameters?.mode===NODE_ADD_ONLY_MODE});
   const nodeApplyOutcome=(operation,result)=>({status:result.status,action_key:'node.apply',
     action_revision:operation.action.revision,operation_id:operation.id,
     phase:result.status==='SUCCEEDED'?'node_ready':result.checkpoint_kind==='local_node_released'?'node_released':result.pending_phase??'node_incomplete',
@@ -4828,13 +4821,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                 // does not establish the embedded node-context identity.
                 const existingRead=request.mode===NODE_READ_MODE&&request.parameters.execution_policy==='existing';
                 if(existingRead)preflight=await operation.nodeApplyDrivers.beforeTarget(ctx);
-                let sourceGraph;
-                try{sourceGraph=await operation.nodeTargetAdapter.observe(graph,ctx.deadline,ctx.signal);}
-                catch(error){
-                  if(graph.target.type==='integration.data_to_xml'&&!existingRead&&!operation.targetPhase&&!operation.transportUncertain)
-                    error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
-                  throw error;
-                }
+                const sourceGraph=await operation.nodeTargetAdapter.observe(graph,ctx.deadline,ctx.signal);
                 if(sourceGraph?.complete!==true||sourceGraph.document_id!==graph.document_id
                   ||JSON.stringify(sourceGraph.workflow_ref)!==JSON.stringify(graph.workflow_ref))
                   throw Error('Complete owned graph required before node preflight');

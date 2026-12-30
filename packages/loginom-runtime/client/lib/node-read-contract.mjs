@@ -1,4 +1,4 @@
-import {verifiedDataToXmlConnection} from './data-to-xml-target.mjs';
+import {retainedDataToXmlEdge,verifiedDataToXmlConnection} from './data-to-xml-target.mjs';
 import {retainCrossTableReadPolicy} from './crosstable-schema.mjs';
 import {validateTreeConversionParameters} from './tree-conversion-parameters.mjs';
 // A reread is built from a completed local node receipt, never caller-provided
@@ -166,23 +166,7 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
  const dataToXml=request.target.type==='integration.data_to_xml';
  const readback=node.configuration?.readback;
  if(javascript)need(readback?.kind==='javascript', 'JavaScript output reread requires source-bound admission');
- const xsd=readback?.xsd_connection_link;
- if(dataToXml)need(source.cleanupConfirmed===true&&readback?.kind==='data_to_xml'
-  &&['observed_after_verified_finish','observed_without_commit'].includes(readback.scope)
-  &&['document_id','workflow_id','node_id'].every(key=>readback.node?.[key]===node.node[key])
-  &&verifiedDataToXmlConnection(xsd,node.node.node_id,xsd?.source)
-  &&readback.receipt_ids?.length===1&&readback.receipt_ids[0]===args.source_operation_id+':finish'
-  &&node.phases?.filter(p=>p.phase==='finish'&&p.status==='verified'&&p.receipt_id===readback.receipt_ids[0]).length===1,
-  'Invalid parameters.source_operation_id: the DataToXml XSD edge and its original finish receipt are required');
- if(dataToXml){
-  const read=node.output,[port]=read?.ports??[];
-  const receipt=args.source_operation_id+':read';
-  need(read?.evidence_ref===receipt&&read.execution_id===node.execution.execution_id
-   &&read.ports?.length===1&&port?.port===0&&port.fresh===true&&port.execution_id===read.execution_id
-   &&port.freshness_basis==='completed_execution_port_source'
-   &&node.phases?.filter(p=>p.phase==='read'&&p.status==='verified'&&p.receipt_id===receipt).length===1,
-   'Invalid parameters.source_operation_id: a fresh DataToXml output receipt for port 0 is required');
- }
+ const xsd=dataToXml?retainedDataToXmlEdge(source,args.source_operation_id):null;
  const previews=node.output?.ports?.map(p=>({port:p.port,schema:p.port_kind==='tree'?p.tree.schema:p.schema}))??[];
  // A verified local configuration retains the full mapping even when the
  // original operation requested no preview. Native freshness and table-schema

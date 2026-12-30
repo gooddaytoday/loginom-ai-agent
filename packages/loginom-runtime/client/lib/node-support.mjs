@@ -130,7 +130,9 @@ export function createCandidateNodeSupport(config) {
   const type=options.operation.parameters?.target?.type;
   const readOnly=options.operation.parameters?.mode===NODE_READ_MODE||isUnchangedTextImportExecution(options.operation.parameters)||nodeApplyHandlers.get(type)?.unchangedExecution?.(options.operation.parameters)===true||isUnchangedTransformExecution(options.operation.parameters,nodeApplyHandlers.get(type));
   const drivers=(()=>{
-  if(type==='integration.data_to_xml'&&!readOnly)return dataToXml.nodeApplyDriverFactory(options);
+  if(type==='integration.data_to_xml')return readOnly
+   ?dataToXml.nodeReadDriverFactory(options,{...config,redactor,handler:nodeApplyHandlers.get(type)})
+   :dataToXml.nodeApplyDriverFactory(options);
   if(type==='control.loop'&&!readOnly)return loop.nodeApplyDriverFactory(options);
   if(type==='control.supernode'&&!readOnly)return supernode.nodeApplyDriverFactory(options);
   if(type==='control.supernode_output')return supernodeOutput.nodeApplyDriverFactory(options);

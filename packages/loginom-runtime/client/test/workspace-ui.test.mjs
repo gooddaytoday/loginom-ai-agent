@@ -15,9 +15,12 @@ test('DataToXml recognizes the discovered XSD and grouping cards in the same wiz
  page.add('div',root+';cardWizardPanel;p.h;p.t','Сопоставление полей для формирования XML',undefined,wizard);
  page.add('button',root+';btnNext','Далее',undefined,wizard);
  const marker=page.add('div',root+';DataToXmlRequestWizard;cbxRootElement','',undefined,wizard);
+ const unrelated=root+';DataToXmlRequestWizard;colUnobserved';
+ page.add('span',unrelated,'',undefined,wizard);
  const mapping=await page.observe();
  assert.equal(mapping.wizard.stage,'data_to_xml_mapping');
  assert.equal(mapping.ui.elements.find(e=>e.tid===root+';btnNext')?.wizard_step?.stage,'data_to_xml_mapping');
+ assert.equal(mapping.ui.elements.some(e=>e.tid===unrelated),false);
  marker.remove();
  page.add('div',root+';DataToXmlParamsWizard;pedDocIDColumn','',undefined,wizard);
  const grouping=await page.observe();
