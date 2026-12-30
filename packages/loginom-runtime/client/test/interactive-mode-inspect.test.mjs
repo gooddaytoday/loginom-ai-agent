@@ -210,6 +210,116 @@ test('reads exact output and execution signals for compound Studio node labels',
   }
 });
 
+function outputCollision(label = 'a;b;c;Output_Data-0') {
+  const f = fixture();
+  const first = f.addNode('node-a', 'a;b;c', 100, '#39b54a');
+  const second = f.addNode('node-b', label, 260, '#ff0000');
+  const output = first.icon('Output_Data-0', 'output_table_active');
+  second.icon('Output_Data-0', 'output_table_warning');
+  return {f, first, second, output};
+}
+
+test('reads each node when a body and another node’s output share a tag', async t => {
+  for (const [node_id, border, execution, state] of [
+    ['node-a', 'active', 'active', 'active'],
+    ['node-b', 'error', 'error', 'warning'],
+  ]) {
+    await t.test(node_id, async () => {
+      for (const label of ['a;b;c;child', 'a;b;c;Output_Data-0']) {
+        const {f, first, second, output} = outputCollision(label);
+        const selection = [first.node.FCell];
+        f.select(selection);
+        f.document.activeElement = f.canvas;
+        assert.equal(output.group.getAttribute('data-tid') === second.drawing.getAttribute('data-tid'),
+          label.endsWith('Output_Data-0'));
+
+        const result = await f.run({node_id});
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+        assert.deepEqual(result.output.target, {node_id, border, execution, stop_visible:false,
+          status_icon_visible:false, outputs:[{port:'Output_Data-0', state}]});
+        assert.deepEqual(result.output.selection, {cell_count:1, node_ids:['node-a']});
+        assert.equal(result.effect_possible, false);
+        assert.equal(result.output.package_saved, false);
+        assert.equal(f.graph.getSelectionCells(), selection);
+        assert.equal(f.document.activeElement, f.canvas);
+      }
+    });
+  }
+});
+
+test('refuses ambiguous bodies and outputs even with a cross-role tag collision', async t => {
+  for (const [problem, change] of [
+    ['duplicate body', ({f}) => f.addNode('node-c', 'a;b;c;Output_Data-0', 460, '#9a9faf')],
+    ['duplicate output', ({first}) => first.icon('Output_Data-0', 'output_table_error', 170)],
+    ['duplicate native output tag', ({f, first, output}) => {
+      const {port, group} = first.icon('Output_Data-1', 'output_table_error', 170);
+      delete group.attrs['data-tid'];
+      f.controller.FController.FDiagram.TestIdentifier = {
+        GetId:cell => cell === port.FCell ? output.group.getAttribute('data-tid') : null,
+      };
+    }],
+    ['extra unowned element', ({f, output}) => {
+      const extra = f.addElement(f.canvas, 'g', {tid:output.group.getAttribute('data-tid')});
+      extra.rect = {...output.group.rect, x:460};
+    }],
+    ['conflicting body tag', ({f, second}) => {
+      f.controller.FController.FDiagram.TestIdentifier = {
+        GetId:cell => cell === second.node.FCell ? f.prefix + ';Graph;conflict' : null,
+      };
+    }],
+    ['output hit resolves to another cell', ({f, first, output}) => {
+      const getCellAt = f.graph.getCellAt;
+      f.graph.getCellAt = (x, y) => {
+        const cell = getCellAt(x, y);
+        return cell === output.port.FCell ? first.node.FCell : cell;
+      };
+    }],
+  ]) {
+    await t.test(problem, async () => {
+      const pair = outputCollision();
+      change(pair);
+      await assertCollisionRefused(pair.f, 'node-a', 'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED');
+      await assertCollisionRefused(pair.f, 'node-b', 'INTERACTIVE_MODE_NODE_UNAVAILABLE');
+    });
+  }
+});
+
+test('requires a graph identity for the other drawing sharing a tag', async t => {
+  for (const [problem, nodeId, change] of [
+    ['unowned body', 'node-a', ({f}) => f.nodes.pop()],
+    ['unowned output', 'node-b', ({first}) => first.node.FPorts[1].FCollection.pop()],
+    ['ambiguous output owner', 'node-b', ({f, output}) => {
+      const other = f.addNode('node-c', 'Other', 460, '#9a9faf');
+      other.node.FPorts[1].FCollection.push(output.port);
+    }],
+    ['wrong output parent cell', 'node-b', ({second, output}) => {
+      output.port.FCell.parent = second.node.FCell;
+    }],
+    ['conflicting output tag', 'node-b', ({f, output}) => {
+      f.controller.FController.FDiagram.TestIdentifier = {
+        GetId:cell => cell === output.port.FCell ? f.prefix + ';Graph;a;b;c;Output_Data-1' : null,
+      };
+    }],
+    ['wrong output index', 'node-b', ({output}) => { output.port.FPortIndex = 1; }],
+  ]) {
+    await t.test(problem, async () => {
+      const pair = outputCollision();
+      change(pair);
+      await assertCollisionRefused(pair.f, nodeId, nodeId === 'node-a'
+        ? 'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED' : 'INTERACTIVE_MODE_NODE_UNAVAILABLE');
+    });
+  }
+});
+
+async function assertCollisionRefused(f, node_id, code) {
+  const result = await f.run({node_id});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.output));
+  assert.equal(result.error.code, code);
+  assert.deepEqual(result.output, {});
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+}
+
 test('reads an intact native compound label when the body loses data-tid', async () => {
   const f = fixture();
   const target = f.addNode('node-b', 'a;b;c;Output_Data-0', 260, '#71b1e4');

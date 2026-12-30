@@ -176,13 +176,6 @@ function inspectNode(rt, task, state, nodes) {
     !tag.slice(graphPrefix.length).includes(';') && !otherTags.has(tag);
   const frame = canvas.getBoundingClientRect();
   const confirmedTags = new Set(tid ? [tid] : []);
-  if ((bodyTag && bodyNativeTag && bodyTag !== bodyNativeTag) ||
-      (tid && (!isGraphTag(tid) || otherTags.has(tid) || rt.exact(tid, canvas).some(element => element !== drawing))) ||
-      otherBodies.has(drawing) || !rt.visible(drawing) || !canvas.contains(drawing) || !nodeExposed()) {
-    return {error:{code:'INTERACTIVE_MODE_NODE_UNAVAILABLE',
-      message:'The requested node is not uniquely visible on the active graph. Reveal that node and uncover its drawing before retrying.'}};
-  }
-
   const iconName = elements => {
     const images = elements.flatMap(element => rt.all('image', element));
     if (images.length !== 1) return '';
@@ -192,9 +185,21 @@ function inspectNode(rt, task, state, nodes) {
     if (href && xlinkHref && href !== xlinkHref) return '';
     return (href ?? xlinkHref ?? '').split(/[?#]/u, 1)[0].split('/').at(-1);
   };
+  const parseOutputTag = tag => /^(.*);(Output_[A-Za-z][A-Za-z0-9_]*)(?:-(\d+))?$/u.exec(tag);
+  const outputSignal = icon => /^output_(table|variable|datatree|model|connection)_(active|inactive|warning|error)(?:_no_automapping)?\.svg$/u.exec(icon);
+  const outputKind = (socket, signal) => ({1:'Data', 3:'Var', 6:'Connection', 9:'Order'})[socket.FSubType] ??
+    {datatree:'DataTree', model:'Model'}[signal?.[1]];
+
+  if ((bodyTag && bodyNativeTag && bodyTag !== bodyNativeTag) ||
+      otherBodies.has(drawing) || !rt.visible(drawing) || !canvas.contains(drawing) || !nodeExposed() ||
+      (tid && (!isGraphTag(tid) || otherTags.has(tid) ||
+        hasDuplicate(tid, drawing, port => isBodyPortCollision(tid, drawing, port))))) {
+    return {error:{code:'INTERACTIVE_MODE_NODE_UNAVAILABLE',
+      message:'The requested node is not uniquely visible on the active graph. Reveal that node and uncover its drawing before retrying.'}};
+  }
+
   const outputs = new Map();
-  const nativeOutputs = (node.FPorts ?? []).flatMap(group => group?.FCollection ?? []).filter(port => port.FType === 1);
-  if (node.FOrderOutputPort && !nativeOutputs.includes(node.FOrderOutputPort)) nativeOutputs.push(node.FOrderOutputPort);
+  const nativeOutputs = nodeOutputs(node);
   for (const socket of nativeOutputs) {
     const cell = socket.FCell;
     if (socket.FType !== 1 || socket.parent !== node || cell?.parent !== nodeCell) continue;
@@ -205,23 +210,19 @@ function inspectNode(rt, task, state, nodes) {
     const nativeTid = nativeTag(cell);
     if (domTid && nativeTid && domTid !== nativeTid) continue;
     const marker = domTid || nativeTid;
-    const tag = marker && /^(.*);(Output_[A-Za-z][A-Za-z0-9_]*)(?:-(\d+))?$/u.exec(marker);
+    const tag = marker && parseOutputTag(marker);
     if (marker && (!tag || !ownsTag(tag[1]))) continue;
-    if (socket.FSubType === 10 && (!tag ||
-        (socket.FGuid == null && tag[2] === 'Output_Add' && tag[3] === undefined))) continue;
     const icon = iconName([element]);
-    const signal = /^output_(table|variable|datatree|model|connection)_(active|inactive|warning|error)(?:_no_automapping)?\.svg$/u.exec(icon);
-    const kind = {1:'Data', 3:'Var', 6:'Connection', 9:'Order'}[socket.FSubType] ??
-      {datatree:'DataTree', model:'Model'}[signal?.[1]];
-    if (tag && ((kind && (tag[2] !== 'Output_' + kind || (kind === 'Order') !== (tag[3] === undefined))) ||
-        (tag[3] !== undefined && socket.FPortIndex !== undefined && Number(tag[3]) !== socket.FPortIndex))) continue;
+    const signal = outputSignal(icon);
+    const kind = outputKind(socket, signal);
+    if (!matchesPortTag(socket, tag, kind)) continue;
     const index = socket.FPortIndex;
     const port = tag ? marker.slice(tag[1].length + 1)
       : kind === 'Order' ? 'Output_Order'
       : kind && Number.isInteger(index) && index >= 0 ? 'Output_' + kind + '-' + index : null;
     const fullTag = marker || (tid && tid + ';' + port);
-    if (!port || otherBodies.has(element) || (!domTid && !portExposed(socket, element)) || outputs.has(port) ||
-        (fullTag && rt.exact(fullTag, canvas).some(match => match !== element))) {
+    if (!port || otherBodies.has(element) || (!domTid && !portExposed(socket, element, nativeOutputs)) || outputs.has(port) ||
+        (fullTag && hasDuplicate(fullTag, element, body => isBodyPortCollision(fullTag, body, element)))) {
       return {error:{code:'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED',
         message:'A visible output could not be matched to a unique port and index. Uncover the node and its outputs on the active graph, then retry with a fresh operation ID.'}};
     }
@@ -256,6 +257,62 @@ function inspectNode(rt, task, state, nodes) {
   return {node_id, border, execution, stop_visible:stop.length > 0,
     status_icon_visible:iconName(status) === 'status.svg', outputs:result};
 
+  function nodeOutputs(owner) {
+    const ports = (owner.FPorts ?? []).flatMap(group => group?.FCollection ?? []).filter(port => port.FType === 1);
+    if (owner.FOrderOutputPort && !ports.includes(owner.FOrderOutputPort)) ports.push(owner.FOrderOutputPort);
+    return ports;
+  }
+
+  function matchesPortTag(socket, tag, kind) {
+    if (socket.FSubType === 10 && (!tag ||
+        (socket.FGuid == null && tag[2] === 'Output_Add' && tag[3] === undefined))) return false;
+    return !tag || ((!kind || (tag[2] === 'Output_' + kind && (kind === 'Order') === (tag[3] === undefined))) &&
+      (tag[3] === undefined || socket.FPortIndex === undefined || Number(tag[3]) === socket.FPortIndex));
+  }
+
+  function hasDuplicate(tag, element, isOtherRole) {
+    const matches = rt.exact(tag, canvas).filter(match => match !== element);
+    return matches.length > 1 || (matches.length === 1 && !isOtherRole(matches[0]));
+  }
+
+  function confirmedBody(tag) {
+    const claims = nodes.filter(other => drawingOf(other.FCell)?.getAttribute('data-tid') === tag ||
+      nativeTag(other.FCell) === tag);
+    if (claims.length !== 1) return null;
+    const [owner] = claims;
+    const cell = owner.FCell;
+    const element = drawingOf(cell);
+    const dom = element?.getAttribute('data-tid');
+    const native = nativeTag(cell);
+    if (!owner.FGuid || (dom && native && dom !== native) || !rt.visible(element) || !canvas.contains(element) ||
+        nodes.some(other => other !== owner && (other.FGuid === owner.FGuid ||
+          other.FCell === cell || drawingOf(other.FCell) === element))) return null;
+    return nodeExposed(cell, element, tag, value => value === tag) ? owner : null;
+  }
+
+  function isBodyPortCollision(tag, body, port) {
+    const parsed = parseOutputTag(tag);
+    if (!parsed || !isGraphTag(parsed[1])) return false;
+    const bodyNode = confirmedBody(tag);
+    const owner = confirmedBody(parsed[1]);
+    if (!bodyNode || drawingOf(bodyNode.FCell) !== body || !owner || bodyNode === owner ||
+        nodes.some(other => drawingOf(other.FCell) === port)) return false;
+
+    // Both roles must resolve to separate graph cells, even when their SVG tags coincide.
+    const ownerPorts = nodeOutputs(owner);
+    const claims = nodes.flatMap(other => other === owner ? ownerPorts : nodeOutputs(other))
+      .filter(socket => drawingOf(socket.FCell) === port || nativeTag(socket.FCell) === tag);
+    if (claims.length !== 1) return false;
+    const [socket] = claims;
+    const cell = socket.FCell;
+    const dom = port.getAttribute('data-tid');
+    const native = nativeTag(cell);
+    if (!ownerPorts.includes(socket) || socket.FType !== 1 || socket.parent !== owner || cell?.parent !== owner.FCell ||
+        drawingOf(cell) !== port || (dom || native) !== tag || (dom && native && dom !== native)) return false;
+    return matchesPortTag(socket, parsed, outputKind(socket, outputSignal(iconName([port])))) &&
+      portExposed(socket, port, ownerPorts);
+  }
+
   function hitAt(x, y) {
     if (x < frame.x || x >= frame.x + frame.width || y < frame.y || y >= frame.y + frame.height) return {};
     const hit = document.elementFromPoint(x, y);
@@ -263,9 +320,9 @@ function inspectNode(rt, task, state, nodes) {
     return {hit, cell:graph.getCellAt(x - frame.x + (canvas.scrollLeft ?? 0), y - frame.y + (canvas.scrollTop ?? 0))};
   }
 
-  function portExposed(socket, element) {
+  function portExposed(socket, element, ports) {
     if (!socket.FGuid || !socket.data || !Number.isInteger(socket.FSubType) ||
-        nativeOutputs.some(other => other !== socket && (other.FGuid === socket.FGuid ||
+        ports.some(other => other !== socket && (other.FGuid === socket.FGuid ||
           other.FCell === socket.FCell || drawingOf(other.FCell) === element))) return false;
     const {x, y, width, height} = element.getBoundingClientRect();
     if (width <= 0 || height <= 0) return false;
@@ -273,9 +330,9 @@ function inspectNode(rt, task, state, nodes) {
     return cell === socket.FCell && element.contains(hit);
   }
 
-  function nodeExposed() {
+  function nodeExposed(bodyCell = nodeCell, element = drawing, tag = tid, matchesTag = ownsTag) {
     if (typeof graph.getCellAt !== 'function') return false;
-    const body = drawing.getBoundingClientRect();
+    const body = element.getBoundingClientRect();
     if (body.width <= 0 || body.height <= 0) return false;
     const samples = [0.5, 0.1, 0.9, 0.25, 0.75];
     return samples.some(dx => samples.some(dy => {
@@ -285,13 +342,13 @@ function inspectNode(rt, task, state, nodes) {
       if (!hit) return false;
       const tagged = hit.closest('[data-tid]');
       const hitTag = tagged?.getAttribute('data-tid');
-      if (cell === nodeCell && drawing.contains(hit) &&
-          (hitTag === tid || !drawing.contains(tagged))) return true;
+      if (cell === bodyCell && element.contains(hit) &&
+          (hitTag === tag || !element.contains(tagged))) return true;
       const control = /^(.*);(?:Vertex|NodesControls|Launch|Setting|Visualizers|Actions|ControlStop)$/u.exec(hitTag);
-      if (control && !otherBodies.has(tagged) && ownsTag(control[1]) &&
-        (cell === nodeCell || cell?.parent === nodeCell || cell?.parent?.parent === nodeCell) &&
-        (tid || drawingOf(cell)?.contains(hit))) {
-        confirmedTags.add(control[1]);
+      if (control && tagged !== drawing && !otherBodies.has(tagged) && matchesTag(control[1]) &&
+        (cell === bodyCell || cell?.parent === bodyCell || cell?.parent?.parent === bodyCell) &&
+        (tag || drawingOf(cell)?.contains(hit))) {
+        if (bodyCell === nodeCell) confirmedTags.add(control[1]);
         return true;
       }
       return false;
