@@ -79,7 +79,20 @@ function fixture({portIndex=0,xsdSourceNodeId}={}){
   collection[index]=port;
   return port;
  };
- return {refreshPortProxy,page,request,adapter,diagram:model.FDiagram,reopened,crumb,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
+ const sonn = (proven) => {
+  const vendor = {}, type = Symbol('IBGSONNComponentVendor');
+  context.bg.IBGSONNComponentVendor = type;
+  context.safeCast = async (value, interfaceType) => value === vendor && interfaceType === type && proven ? value : null;
+  request.target = {kind:'existing', type:'datamining.sonn', ref:{document_id:'doc', workflow_id:'wf', node_id:'n'}};
+  node.FIconCls = 'unknown-native-icon';
+  node.GetData = async () => ({Vendor:vendor});
+  node.FLabel.FRawValue = 'Самоорганизующаяся сеть';
+  for (const [suffix, index, direction] of [['Input_Data-0',0,0],['Output_Data-1',1,1]]) {
+   const nativePort = addService(nodeTid + ';' + suffix).port;
+   Object.assign(nativePort,{FGuid:suffix, data:{}, FType:direction, FSubType:1, FPortIndex:index});
+  }
+ };
+ return {sonn,refreshPortProxy,page,request,adapter,diagram:model.FDiagram,reopened,crumb,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
 }
 for(const readOnly of [false,true])test('reopened graph reads native bindings and the quiet package, readOnly='+readOnly,async()=>{
  const state=fixture().reopened(readOnly);
@@ -768,4 +781,12 @@ for(const [name,change,error] of [
  assert.equal(receipt.cleanup_complete,true);
  assert.match(receipt.error,error);
  assert.deepEqual(interactions,[]);
+});
+test('SONN graph type requires the native vendor interface on the rendered node', async () => {
+ for (const proven of [true,false]) {
+  const fixtureState = fixture();
+  fixtureState.sonn(proven);
+  const graph = await fixtureState.read();
+  assert.equal(graph.nodes[0].type, proven ? 'datamining.sonn' : 'unknown-native-icon');
+ }
 });

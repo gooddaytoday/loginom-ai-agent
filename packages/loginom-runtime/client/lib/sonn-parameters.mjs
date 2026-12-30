@@ -12,6 +12,7 @@ export function validateSonnParameters(parameters, mode, request) {
     requireSonn(request.target.kind === 'existing', 'apply requires an existing trained node');
     requireSonn(Object.keys(parameters).length === 0, 'use parameters:{} to retain the saved model settings');
     requireSonn(request.inputs.length === 0, 'apply preserves the connections');
+    requireSonn(request.target.label === undefined && request.target.position === undefined, 'apply preserves the node caption and position');
     requireSonn(request.finish === 'execute', 'apply requires finish execute');
     return;
   }
@@ -21,13 +22,11 @@ export function validateSonnParameters(parameters, mode, request) {
     (!creating || request.inputs.length === 1), 'connect one table to input 0');
 
   const {features, size_x, seed, normalization} = parameters;
-  if (creating || features !== undefined) {
-    requireSonn(Array.isArray(features) && features.length > 0 && features.length <= 128 &&
+  requireSonn(Array.isArray(features) && features.length > 0 && features.length <= 128 &&
       features.every(field => field?.kind === 'input_field' && Object.keys(field).length === 2 &&
         Object.hasOwn(field, 'name') && typeof field.name === 'string' && field.name.length > 0 && field.name.length <= 128) &&
       new Set(features.map(field => field.name)).size === features.length,
-    'features must list distinct input_field names');
-  }
+  'features must list distinct input_field names');
   if (creating || size_x !== undefined)
     requireSonn(Number.isSafeInteger(size_x) && size_x >= 2 && size_x <= 100, 'size_x must be an integer from 2 to 100');
   if (creating || seed !== undefined)

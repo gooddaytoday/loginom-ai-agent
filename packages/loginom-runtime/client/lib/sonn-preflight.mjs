@@ -10,17 +10,14 @@ function refuse(message, code = 'SONN_INPUT_UNVERIFIED') {
 // This hook belongs before target preparation. Reading the source never
 // activates it, opens the SONN wizard or changes any connection.
 export async function preflightSonnSource(options, context, config, {createProcedure = createNodeProcedure} = {}) {
-  const {operation, execute, onRecord, now} = options;
+  const {operation} = options;
   const request = operation.parameters;
   if (request.mode === 'apply') return {verified: true, not_applicable: true};
 
   const features = request.parameters.features?.map(feature => feature.name);
   if (!features?.length) refuse('specify the selected features to verify the training input before editing the node');
   const input = request.inputs[0] ?? await linkedInput(operation, request, context);
-  const binding = {document_id: request.document_id, workflow_ref: request.workflow_ref, node: input.source};
-  const channel = createProcedure({operation, execute, record: onRecord, now,
-    targetOrigin: config.targetOrigin, targetBuild: config.targetBuild, signal: context.signal, preparedNodeContext: binding});
-
+  const channel = sourceProcedure(options, context, config, input.source, createProcedure);
   const snapshot = await channel.readExistingProcesses();
   let execution;
   try {
@@ -97,4 +94,19 @@ async function linkedInput(operation, request, context) {
   const nodes = graph.nodes.filter(node => node.ref.node_id === link.source);
   if (nodes.length !== 1) refuse('training source node is ambiguous');
   return {source: nodes[0].ref, output: link.output, input: 0};
+}
+
+function sourceProcedure(options, context, config, source, createProcedure=createNodeProcedure) {
+  const {operation, execute, onRecord, now} = options;
+  return createProcedure({operation,execute,record:onRecord,now,targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,
+    signal:context.signal,preparedNodeContext:{document_id:context.document_id??source.document_id,
+      workflow_ref:context.workflow_ref??operation.parameters.workflow_ref,node:source}});
+}
+
+export async function verifySonnSourceExecution(options, context, config, source, previous) {
+  const channel = sourceProcedure(options, context, config, source.node);
+  const proof = existingOutputExecution(await channel.readExistingProcesses(), source.node);
+  if (proof.status!=='completed' || previous && proof.execution_id!==previous)
+    throw Error('SONN: the verified source execution changed; run the input again before a new operation');
+  return proof.execution_id;
 }

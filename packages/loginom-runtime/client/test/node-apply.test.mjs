@@ -1052,3 +1052,29 @@ test('node_finish caption refusal is public NODE_LABEL_NOT_PRESERVED, never NODE
  const {AjvJsonSchemaValidator}=await import('@modelcontextprotocol/sdk/validation/ajv');
  const validation=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema)(result);assert.equal(validation.valid,true,validation.errorMessage);
 });
+
+test('SONN Apply requires cancellation of the inspected settings and reports the executed source without training', async () => {
+ const {createSonnNodeSupport}=await import('../lib/sonn-node.mjs');
+ const run=async commit=>{
+  const f=fixture(),p=request(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+  const source={node:{...node,node_id:'source'},input:0,output:0};
+  p.target={kind:'existing',type:'datamining.sonn',ref:node};p.mode='apply';
+  f.handlers.set(p.target.type,createSonnNodeSupport({}).nodeApplyHandlers.get(p.target.type));
+  f.drivers.configureCalculator=async()=>({verified:true,cleanup_complete:true,configuration:{
+   verified:true,mode:'apply',node_context:node,fields:[{name:'X',usage_type:3}],size_x:3,seed:42,normalization:'none'},
+   validation:{status:'accepted_by_loginom_next'}});
+  f.drivers.finish=async()=>({verified:true,cleanup_complete:true,mode:commit?'done':'close',
+   settings_applied:commit,draft_discarded:!commit,execution_started:false});
+  f.drivers.mapPorts=async()=>({verified:true,cleanup_complete:true,deferred_schema:true});
+  f.drivers.finishGraph=async mode=>({verified:true,cleanup_complete:true,mode,settings_applied:false,execution_id:'execution1',
+   sonn_source:source,sonn_source_execution_id:'source-execution'});
+  return {result:await f.run(p),source};
+ };
+ const {result,source}=await run(false);
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(result.configuration.readback.training,{status:'not_requested'});
+ assert.deepEqual(result.configuration.readback.source,source);
+ assert.equal(result.configuration.readback.source_execution_id,'source-execution');
+ assert.equal(result.configuration.readback.execution_id,'execution1');
+ assert.match((await run(true)).result.error.message,/must discard/);
+});

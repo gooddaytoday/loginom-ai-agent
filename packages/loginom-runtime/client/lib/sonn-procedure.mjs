@@ -1,3 +1,5 @@
+import {configureClusteringRoles} from './clustering-procedure.mjs';
+import {closePreparedWizard} from './node-wizard-close.mjs';
 import {trainConfiguredNode} from './node-execution-procedure.mjs';
 import {selectPreparedGraphNode} from './node-graph-selection.mjs';
 
@@ -5,18 +7,7 @@ export async function beforeSonnExecute({operation}, context, _configuration, ch
   const request = operation.nodeApply.request;
   if (request.mode === 'apply') return {};
   if (request.mode !== 'kohonen') throw Error('SONN: explicit Kohonen training mode required');
-  const observeSource = async () => {
-    const graph = await operation.nodeTargetAdapter.observe({
-      document_id: context.document_id,
-      workflow_ref: context.workflow_ref,
-    }, context.deadline, context.signal);
-    const links = graph.links.filter(link => link.target === context.node.node_id);
-    const link = links[0];
-    const sources = link ? graph.nodes.filter(entry => entry.ref.node_id === link.source) : [];
-    if (!graph.complete || links.length !== 1 || link.input !== 0 || sources.length !== 1)
-      throw Error('SONN: one verified source at input 0 is required for training');
-    return {node: sources[0].ref, output: link.output, input: link.input};
-  };
+  const observeSource = () => observeSonnInput(operation, context);
 
   const source = await observeSource();
   const owned = state => {
@@ -60,4 +51,171 @@ export async function beforeSonnExecute({operation}, context, _configuration, ch
   const training = await trainConfiguredNode(channel, context.node);
   await checkSource();
   return {training: {...training, source: [source]}};
+}
+
+export async function observeSonnInput(operation, context) {
+  const graph = await operation.nodeTargetAdapter.observe({
+    document_id: context.document_id,
+    workflow_ref: context.workflow_ref,
+  }, context.deadline, context.signal);
+  const links = graph.links.filter(link => link.target === context.node.node_id);
+  const link = links[0];
+  const sources = link ? graph.nodes.filter(entry => entry.ref.node_id === link.source) : [];
+  if (!graph.complete || links.length !== 1 || link.input !== 0 || sources.length !== 1)
+    throw Error('SONN: one verified source at input 0 is required for training');
+  return {node: sources[0].ref, output: link.output, input: link.input};
+}
+
+const need = (condition, message) => {
+  if (!condition) throw Error('SONN: '+message);
+};
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+
+function settingsControls(state) {
+  need(state.wizard?.stage === 'sonn' && state.prepared_node_context?.verified === true &&
+    state.prepared_node_context.surface === 'wizard', 'owned SONNWizard required');
+  const prefix = state.wizard.root_tid+';SONNWizard;';
+  const controls = state.ui.elements.filter(element =>
+    (element.tid ?? element.identity?.anchor_tid)?.startsWith(prefix));
+  const selected = element => element.check_state?.checked === true ? element.label
+    : element.role === 'combobox' ? element.signature?.value : undefined;
+  need(controls.filter(element => selected(element) === 'Сеть Кохонена').length === 1 &&
+    controls.filter(element => selected(element) === '1D').length === 1,
+  'only a verified 1D Kohonen network is supported');
+  const field = (label, minimum, maximum) => {
+    const matches = controls.filter(element => element.label === label && element.signature?.tag === 'input'
+      && element.allowed_actions?.includes('fill') && element.allowed_actions.includes('press'));
+    need(matches.length === 1, 'unique owned '+label+' input is unverified');
+    const control = matches[0], text = control.signature.value;
+    const value = typeof text === 'string' && /^\d+$/.test(text) ? Number(text) : NaN;
+    need(Number.isSafeInteger(value) && value >= minimum && value <= maximum, 'invalid observed '+label);
+    return {control, value};
+  };
+  return {size_x:field('X',2,100), seed:field('Random seed',1,Number.MAX_SAFE_INTEGER)};
+}
+
+export async function configureSonnSettings(channel, parameters) {
+  const ready = state => state.wizard?.stage === 'sonn' && state.prepared_node_context?.verified === true;
+  const observe = condition => channel.observe({condition, ready});
+  let state = await observe('owned SONN network settings');
+  const previous = settingsControls(state);
+  const desired = {size_x:parameters.size_x ?? previous.size_x.value, seed:parameters.seed ?? previous.seed.value};
+  for (const [field, value] of Object.entries(desired)) {
+    if (settingsControls(state)[field].value === value) continue;
+    const initial = settingsControls(state)[field].control.identity ?? settingsControls(state)[field].control.tid;
+    const edit = async action => channel.perform({
+      condition:'SONN '+field+' '+action.verb, initialObservation:state, ready,
+      identity:current=>({node:current.prepared_node_context, field:settingsControls(current)[field].control.identity
+        ?? settingsControls(current)[field].control.tid}),
+      resolve:current=>{
+        const {control} = settingsControls(current)[field];
+        need(same(control.identity ?? control.tid, initial), 'native settings control changed');
+        return {...action, ref:control.ref};
+      },
+    });
+    await edit({verb:'fill', text:String(value)});
+    state = await observe('SONN setting before commit');
+    await edit({verb:'press', key:'Tab'});
+    state = await observe('SONN setting readback');
+  }
+  const after = settingsControls(state);
+  need(Object.entries(desired).every(([key,value])=>after[key].value===value &&
+    same(after[key].control.identity ?? after[key].control.tid, previous[key].control.identity ?? previous[key].control.tid)),
+  'settings or control ownership differ after readback');
+  return desired;
+}
+
+const wizard = stage => state => state.wizard?.stage === stage
+  && state.prepared_node_context?.verified === true && state.prepared_node_context.surface === 'wizard';
+const actionControl = (state, tid, verb) => {
+  const elements = state.ui.elements.filter(element=>element.tid === tid && element.allowed_actions.includes(verb));
+  need(elements.length === 1, 'unique '+verb+' control unavailable on '+state.wizard.stage);
+  return elements[0].ref;
+};
+async function advance(channel, stage, expected_stage) {
+  await channel.perform({
+    condition:'SONN '+stage+' to '+expected_stage, ready:wizard(stage),
+    identity:state=>state.prepared_node_context,
+    resolve:state=>({verb:'wizard_step', ref:actionControl(state,state.wizard.root_tid+';btnNext','wizard_step'), expected_stage}),
+  });
+}
+
+async function normalizeSonn(channel, fields, change) {
+  const ready = state => wizard('normalization')(state) && state.node_clustering?.verified === true
+    && state.node_clustering.kind === 'normalization';
+  const observe = condition => channel.observe({condition, readClustering:true, ready});
+  let state = await observe('SONN normalizer inventory');
+  const baseline = state.node_clustering.fields;
+  need(same(baseline.map(field=>field.name), fields.map(field=>field.name)), 'normalizers differ from selected features');
+  if (change) for (const field of baseline.filter(entry=>entry.norm_type !== 0)) {
+    const click = async (condition, tid, guard=ready) => channel.perform({
+      condition, initialObservation:state, ready:guard, identity:current=>({node:current.prepared_node_context,field}),
+      resolve:current=>({verb:'click', ref:actionControl(current,tid,'click')}),
+    });
+    const base = state.wizard.root_tid+';NormTuneWizard;';
+    await click('select SONN normalizer',base+'colDisplayName_'+field.name.replace(/\s/g,'_').replace(/,/g,''));
+    state = await observe('confirm selected SONN normalizer');
+    const chosen = current => ready(current) && same(current.node_clustering.selected,[field.record_id]);
+    need(chosen(state),'normalizer selection changed');
+    await click('open owned SONN normalizer',base+'btnEdit',chosen);
+    state = await observe('owned SONN normalizer editor');
+    const editor = current => chosen(current) && same(current.node_clustering.editor?.record_ids,[field.record_id]);
+    need(editor(state),'normalizer editor has a different owner');
+    const root = state.node_clustering.editor.root_tid;
+    await click('open SONN normalizer options',root+';cbxNormType;trg_picker',editor);
+    state = await channel.observe({condition:'observed None option', readClustering:true,
+      ready:current=>editor(current)&&current.ui.elements.some(e=>e.label==='Нет'&&e.tid?.startsWith(root+';cbxNormType;boundlist;'))});
+    const options = state.ui.elements.filter(e=>e.label==='Нет'&&e.tid?.startsWith(root+';cbxNormType;boundlist;'));
+    need(options.length===1,'None option is ambiguous');
+    await click('choose None for SONN',options[0].tid,editor);
+    state = await observe('None read back in owned editor');
+    const none = current=>editor(current)&&current.node_clustering.editor.norm_type===0;
+    need(none(state),'None selection is unconfirmed');
+    await click('commit SONN normalizer',root+';btnApply',none);
+    state = await observe('SONN normalizer committed');
+    need(!state.node_clustering.editor,'SONN normalizer editor still open');
+  }
+  const after = state.node_clustering.fields;
+  need(after.every(field=>field.norm_type===0) &&
+    same(after.map(({norm_type,...field})=>field),baseline.map(({norm_type,...field})=>field)),
+  'expected None for each feature and unchanged remaining normalization settings');
+}
+
+export async function configureSonn(channel, parameters, {request,inputMapping}) {
+  const applying = request.mode === 'apply';
+  const ready = state => wizard('input_mapping')(state) && state.node_clustering?.verified === true;
+  const roles = async () => {
+    const state = await channel.observe({condition:'owned SONN input roles', readClustering:true, ready});
+    return state.node_clustering;
+  };
+  if (request.finish === 'close') {
+    await roles();
+    return {verified:true, cleanup_complete:true, effect_possible:false, draft_edits_skipped:true};
+  }
+  const result = applying ? {configuration:await roles()} : await configureClusteringRoles(channel,parameters,inputMapping);
+  const fields = result.configuration.fields.filter(field=>field.usage_type===3);
+  need(fields.length>0&&fields.every(field=>['integer','real'].includes(field.type)&&field.data_kind==='Непрерывный'),
+    'selected features must be continuous numeric input fields');
+  await advance(channel,'input_mapping','normalization');
+  await normalizeSonn(channel,fields,!applying&&(request.target.kind==='new'||parameters.normalization==='none'));
+  await advance(channel,'normalization','sonn');
+  const settings = await configureSonnSettings(channel,parameters);
+  await advance(channel,'sonn','done');
+  const done = await channel.observe({condition:'SONN settings accepted by Next', ready:wizard('done')});
+  return {
+    ...result,
+    verified:true, cleanup_complete:true, effect_possible:!applying, settings_applied:false,
+    configuration:{...result.configuration,...settings,mode:request.mode,normalization:'none',node_context:done.prepared_node_context},
+    validation:{status:'accepted_by_loginom_next',node_context:done.prepared_node_context},
+  };
+}
+
+export async function inspectSonnInput(channel) {
+  await channel.openInputPort(0);
+  const state = await channel.observe({condition:'owned SONN input mapping',
+    readMappings:true, ready:current=>wizard('input_mapping')(current)&&current.node_mapping?.verified===true
+      &&current.prepared_node_context.input_port?.port===0});
+  const close = await closePreparedWizard(channel);
+  return {verified:true, cleanup_complete:true, effect_possible:close.effect_possible,
+    native_mapping:state.node_mapping};
 }

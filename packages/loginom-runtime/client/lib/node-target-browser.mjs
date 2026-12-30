@@ -6,16 +6,16 @@ import {bindAddOnlyDrop,readAddOnlyDrop,settleAddOnlyDrop} from './node-add-only
 import {exportPaletteScroll} from './text-export-palette.mjs';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementPosition,nodePlacementGap,nodePlacementOverflow,revealNodePlacement,samePlacementGraph} from './node-placement.mjs';
 
-// Read cached graph objects and rendered SVG only. Never dereference the data
-// proxy or call Loginom server methods. GUID + prepared document/workflow is the
-// identity; labels and native port indexes are rebound on every observation.
+// GUID + prepared document/workflow bind cached graph and rendered SVG. SONN
+// additionally resolves the vendor through the native interface, without
+// relying on an icon or a string fulltype.
 export async function readGraph(page, task, inspectClone) {
   // Reuse completed browser receipts, not captions alone, to recognize a
   // source renamed by our own wizard completion in this prepared workflow.
   const finishes=[...(page[Symbol.for('loginom-dock.operation-receipts.v1')]?.values()??[])]
     .filter(r=>r.state==='completed'&&r.outcome?.status==='SUCCEEDED'&&r.outcome.action_key==='ui.act'&&r.outcome.cleanup_complete===true)
     .map(r=>({context:r.outcome.output?.prepared_node_context,trace:r.outcome.trace}));
-  const observe = (task, inspectClone) => {
+  const observe = function observe(task, inspectClone, bindSonn=true) {
     const {request,types,origin,build,read_bindings=false,window_blocker_selector,
       track_link_guids=false,finishes,step_rebaseline=false,reopened}=task;
     const readClone=inspectClone?.({task,control:'graph'});
@@ -66,6 +66,7 @@ export async function readGraph(page, task, inspectClone) {
     const domEpoch=epoch(containers[0]);
     const portIdentities=record.nodeTargetPortIdentities??=new WeakMap();
     const stepPorts=[];
+    const sonnPorts=new Map();
     const collection = diagram.FNodes?.FCollection;
     if (!Array.isArray(collection) || collection.length > 200) fail('Graph node bound exceeded');
     const nodeTypes = Object.values(types), byTid = new Map(),variableByTid=new Map(),connectionPorts = new Map(),nativeBindings=[];
@@ -84,7 +85,7 @@ export async function readGraph(page, task, inspectClone) {
           || !containers[0].contains(labelElements[0]) || !visible(labelElements[0])))) fail('Node label is not bound to its rendered identity');
       const label = nativeLabel.FRawValue;
       const boundaryRole=diagram.FIsSubmodel===true&&(diagram.GenericInputNode===n?'input':diagram.GenericOutputNode===n?'output':null);
-      const type=boundaryRole==='output'?'control.supernode_output':nodeTypes.find(t=>t.type!=='control.supernode_output'&&t.icon_class===n.FIconCls)?.type??n.FIconCls;
+      const type=boundaryRole==='output'?'control.supernode_output':nodeTypes.find(t=>t.type!=='control.supernode_output'&&t.icon_class!==null&&t.icon_class===n.FIconCls)?.type??n.FIconCls;
       if(boundaryRole&&(n.FIconCls!=='bg-vendor-icon-nullvendor'||!n.data
         ||(n.FPorts??[]).flatMap(g=>g.FCollection??[]).some(p=>p.parent!==n||p.FCell?.parent!==n.FCell||p.FType!==(boundaryRole==='input'?1:0))))fail('Submodel boundary identity changed');
       const inputs = [], outputs = [], allPorts=[],variableInputs=[],variableOutputs=[];
@@ -182,6 +183,7 @@ export async function readGraph(page, task, inspectClone) {
           && (nativeRebound||[...exact(ptid)].filter(e=>containers[0].contains(e)).length===1)){
           const identity={graph,node:n,nodeGuid:n.FGuid,cell:p.FCell,guid:p.FGuid,data:p.data,nodeTid:tid,type:p.FType,subtype:p.FSubType,tid:ptid};
           if(step_rebaseline)stepPorts.push([p,identity]);else portIdentities.set(p,identity);
+          if(bindSonn&&request.target?.type==='datamining.sonn')sonnPorts.set(p,ptid);
           if(renderedPort!==element) alternatePortTids?.set(p,ptid);
         }
         const suffix = ptid.slice(tid.length + 1), m = /^(Input|Output)_Data(Tree)?-(\d+)$/.exec(suffix);
@@ -340,8 +342,58 @@ export async function readGraph(page, task, inspectClone) {
     for(const [port,identity] of stepPorts)portIdentities.set(port,identity);
     const cloneGraph=clone ? {nativeLinks:clone.links.map(({drawing,...link})=>link),annotations:clone.annotations,
       unboundLinkIds,sourceSelected:clone.sourceSelected} : {};
-    return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(xsd_connection_link?{xsd_connection_link}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),...cloneGraph,
+    const snapshot={complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(xsd_connection_link?{xsd_connection_link}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),...cloneGraph,
       interaction_ready:model.FCreateDraggedNodeStarted===false && model.FDraggingOverGraph===false && !model.FDraggedNode};
+    if(!bindSonn||request.target?.type!=='datamining.sonn')return snapshot;
+    return (async()=>{
+      const vendorInterface=globalThis.bg?.IBGSONNComponentVendor;
+      const cast=globalThis.safeCast;
+      const isSonnVendor=async vendor=>Boolean(vendor&&vendorInterface&&typeof cast==='function'
+        &&await cast(await vendor,vendorInterface));
+      let paletteBinding;
+      if(task.sonn_palette_check){
+        const row=exact(task.sonn_palette_check);
+        const trees=exact(request.workflow_ref.prefix+';ModelForm;pnlVendors');
+        const tree=trees.length===1&&globalThis.Ext?.getCmp?.(trees[0].id);
+        const view=tree?.getView?.();
+        const getRecord=()=>{
+          const tr=row[0]?.closest('tr'),table=tr?.closest('table[data-boundview]');
+          return (table&&view?.getRecord?.(table))??(tr&&view?.getRecord?.(tr));
+        };
+        const item=row.length===1&&tree?.el?.dom===trees[0]&&trees[0].contains(row[0])&&getRecord();
+        const vendor=item?.data?.vendor;
+        if(item?.data?.leaf!==true||item.data.text!==types['datamining.sonn'].title
+          ||!await isSonnVendor(vendor))fail('SONN palette vendor identity is unverified');
+        paletteBinding=()=>exact(task.sonn_palette_check).length===1
+          &&exact(task.sonn_palette_check)[0]===row[0]&&getRecord()===item&&item.data.vendor===vendor;
+      }
+      const baseline=JSON.stringify(snapshot);
+      const proven=[];
+      for(const entry of nodes){
+        if(request.target.kind==='existing'&&entry.ref.node_id!==request.target.ref.node_id)continue;
+        if(entry.input_kinds||entry.output_kinds||entry.inputs.length!==1||entry.outputs.length!==2)continue;
+        const native=collection.filter(node=>node.FGuid===entry.ref.node_id);
+        if(native.length!==1)continue;
+        const node=native[0],data=node.data,cell=node.FCell;
+        const portTids=['Input_Data-0','Output_Data-0','Output_Data-1'];
+        const bindings=portTids.map(suffix=>(node.FPorts??[]).flatMap(group=>group.FCollection??[])
+          .filter(port=>sonnPorts.get(port)===graph.view.getState(cell)?.shape?.node?.getAttribute('data-tid')+';'+suffix));
+        if(bindings.some(ports=>ports.length!==1))continue;
+        const ports=bindings.flat();
+        if(new Set(ports.map(port=>port.FGuid)).size!==3
+          ||ports.some((port,index)=>port.parent!==node||port.FCell.parent!==cell||port.FType!==(index===0?0:1)||port.FSubType!==1))
+          continue;
+        if(await isSonnVendor((await node.GetData?.())?.Vendor)){
+          if(node.data!==data||node.FCell!==cell||!diagram.FNodes.FCollection.includes(node))
+            fail('SONN native graph owner changed during type verification');
+          proven.push(entry);
+        }
+      }
+      if(JSON.stringify(observe(task,inspectClone,false))!==baseline||paletteBinding&&!paletteBinding())
+        fail('SONN graph or palette changed during type verification');
+      for(const entry of proven)entry.type='datamining.sonn';
+      return snapshot;
+    })();
   };
   // The fixed Clone reader and the SVG projection must run in the same browser turn.
   const args={...task,finishes};
@@ -398,6 +450,11 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       if(!await source.evaluate((row,p)=>row.contains(document.elementFromPoint(p.x,p.y)),from))
         throw Error('Palette row moved before mouse down');
     }
+    if(paletteTid&&task.request.target?.type==='datamining.sonn'){
+      const admitted=await read(page,{...task,sonn_palette_check:paletteTid});
+      if(JSON.stringify(admitted)!==JSON.stringify(current)||!await source.evaluate((row,p)=>row.contains(document.elementFromPoint(p.x,p.y)),from))
+        throw Error('SONN palette row or graph changed before mouse down');
+    }
     remaining();held=true;effectPossible=true;
     try{remaining();await page.mouse.down();for(let step=1;step<=24;step++){remaining();await ensureContext();await page.mouse.move(from.x+(to.x-from.x)*step/24,from.y+(to.y-from.y)*step/24);}}finally{await page.mouse.up();held=false;}};
   try {
@@ -415,6 +472,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       if(!sameGraph(before,gestureBefore))throw Error('Graph changed after target navigation');
     }
     if(kind==='create'){
+      if(addOnly&&p.type==='datamining.sonn')throw Error('Use kohonen mode to create a configured SONN');
       const title=task.types[p.type].title.replace(/\s/g,'_');
       const palette=task.request.workflow_ref.prefix+';ModelForm;colVendors_Компоненты>'+task.types[p.type].palette_group+'>'+title+';TreeText';
       const canvas=find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram');

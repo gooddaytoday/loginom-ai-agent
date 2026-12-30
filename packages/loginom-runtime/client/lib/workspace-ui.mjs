@@ -2,7 +2,7 @@ import {readPreparedNodeContext, validatePreparedNodeContext} from './node-conte
 import {captureProcessNodeFocus,restoreProcessNodeFocus} from './process-node-focus.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
 
-const nodeTypesByIcon=Object.fromEntries(Object.values(NODE_TYPES).map(node=>[node.icon_class,node.type]));
+const nodeTypesByIcon=Object.fromEntries(Object.values(NODE_TYPES).filter(node=>node.icon_class!==null).map(node=>[node.icon_class,node.type]));
 
 // Execution-journal diagnostics only. Never issue refs or classify a window as
 // safe from this read; require the already observed DOM incarnation.
@@ -39,7 +39,7 @@ export const uiActionSchema = {
   type: 'object', additionalProperties: false, required: ['verb'],
   properties: {
     verb: { type: 'string', enum: ['click', 'double_click', 'right_click', 'fill', 'press', 'drag', 'scroll', 'scroll_horizontal', 'set_checked', 'replace_expression', 'set_wizard_field', 'wizard_step', 'select_wizard_option', 'apply_expression_parameters', 'cancel_expression_parameters', 'open_wizard', 'begin_wizard', 'confirm_wizard_deactivation', 'finish_wizard', 'execute_wizard', 'execute_graph_node', 'deactivate_graph_node', 'confirm_wizard_close', 'show_process_node', 'cancel_process', 'open_node_views', 'enter_table', 'apply_output_column', 'cancel_output_column', 'apply_reform_column', 'cancel_reform_column'] },
-    expected_stage: { oneOf:[{type:'string',enum:['loop_node','loop_params','supernode','python_columns','python_code','datatovar','lgd_import','lgd_export','coarse_classes','coarse_classes_model','coarse_classes_mapping_1','coarse_classes_mapping_2','factor_analysis','table_tree','tree_json','assn_rules','assn_rules_auxiliary','binning','binning_ranges_mapping','auto_correlation','json_tree','tree_table','tree_input_mapping','tree_output_mapping','corr_analysis','excel_import_file','excel_import_columns','learn_partition','lin_regression','lin_regression_details','ungroup_seasonal','normalization','clustering','text_import_file','text_import_format','text_export_params','text_export_format','excel_export','input_mapping','output_mapping','variables_to_table','calculator','grouping','crosstable','sorting','replacement','collapse','missing_values','sampling','data_partition','smoothing','sliding_window','date_time','field_parameters','row_filter','ungroup','join','union','enrich','col_union','done']},{const:['output_mapping','done']},{const:['tree_output_mapping','done']}],
+    expected_stage: { oneOf:[{type:'string',enum:['loop_node','loop_params','supernode','python_columns','python_code','datatovar','lgd_import','lgd_export','coarse_classes','coarse_classes_model','coarse_classes_mapping_1','coarse_classes_mapping_2','factor_analysis','table_tree','tree_json','assn_rules','assn_rules_auxiliary','binning','binning_ranges_mapping','auto_correlation','json_tree','tree_table','tree_input_mapping','tree_output_mapping','corr_analysis','excel_import_file','excel_import_columns','learn_partition','lin_regression','lin_regression_details','ungroup_seasonal','normalization','clustering','sonn','text_import_file','text_import_format','text_export_params','text_export_format','excel_export','input_mapping','output_mapping','variables_to_table','calculator','grouping','crosstable','sorting','replacement','collapse','missing_values','sampling','data_partition','smoothing','sliding_window','date_time','field_parameters','row_filter','ungroup','join','union','enrich','col_union','done']},{const:['output_mapping','done']},{const:['tree_output_mapping','done']}],
       description: 'Required only for wizard_step: destination after the observed next/previous control, not the current stage. For delimited Text Import, next follows text_import_file → text_import_format → output_mapping → done; previous reverses this order. input_mapping means a separate INPUT PORT mapping wizard, never Text Import output columns. Calculator, Grouping and Sorting validation may use [output_mapping, done] for its conditional output page; JSON-to-tree may use [tree_output_mapping, done]. Other wizard families may have different paths; inspect their current UI and sources instead of guessing. Do not pass this field to open_wizard or finish_wizard.' },
     checked: { type: 'boolean' },
     delta_y: { type: 'integer', minimum: -1000, maximum: 1000 },
@@ -74,6 +74,14 @@ export function validateUiAction(action, snapshot) {
     for (const ref of refs) {
       const elements = snapshot.ui.elements.filter(element => element.ref === ref);
       if (elements.length !== 1 || !elements[0].allowed_actions?.includes(action.verb)) throw new Error('UI reference is absent, ambiguous, or does not support this action');
+      const stage=snapshot.wizard?.stage, destination=action.expected_stage;
+      if(action.verb==='wizard_step'&&(stage==='sonn'||destination==='sonn')){
+        const step=elements[0].wizard_step;
+        if(snapshot.wizard.sonn_page!==true||step?.stage!==stage||step.root_ref!==snapshot.wizard.root_ref
+          ||!(step.direction==='next'&&(stage==='normalization'&&destination==='sonn'||stage==='sonn'&&destination==='done')
+            ||step.direction==='previous'&&stage==='sonn'&&destination==='normalization'))
+          throw Error('SONN wizard requires its owned normalization or completion transition');
+      }
       if(action.verb==='press'&&action.key==='F3') {
         // Automatic node names contain native delimiters. Resolve the full
         // observed graph key, then admit only its exact terminal table port.
@@ -381,7 +389,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const detailElements=dom.length;
     // E2E bg/selectors.ts wizard lifecycle and P3 wizard selectors. These
     // fixed markers expose the current page without scanning its whole tree.
-    const wizardMarkers={loop_node:';LoopNodeWizard;pnlNodesTree',loop_params:';LoopParamsWizard;pedLoopKind',supernode:';GenericModelComponentWizard;grdModelPorts',python_columns:';PythonColumnsWizard;BooleanPropEdit;ValueControl',python_code:';PythonCodeWizard;cmpCodeCM',variables_column_union:';DerivedVariablesMappingEngineOutputPortWizard;btnAutoSyncThroughColumns',col_union:';ColUnionDataWizard;pedRowsPaddingType',variables_to_table:';VariablesToDataWizard',lgd_import:';ImportNativePreviewWizard;edtFileName',lgd_export:';ExportNativeParamsWizard;edtFileName',coarse_classes:';CoarseClassesWizard-1',coarse_classes_model:';CoarseClassesWizard-2',coarse_classes_mapping_2:';DerivedDataSourceMappingEngineOutputPortWizard-2;btnAddMappingColumn',factor_analysis:';FactorAnalysisWizard;pedNFactors',table_tree:';DataToTreeWizard;trpDataTree',tree_json:';TreeToJSONWizard;pedRootExcluded',assn_rules:';AssnRulesWizard;pedMinSupport',assn_rules_auxiliary:';TuneDataSourceInputPortWizard-1;grdTargetColumns',binning:';MethodSettingsWizard-1;grdColumns',binning_ranges_mapping:';DerivedDataSourceMappingEngineOutputPortWizard-1;btnAddMappingColumn',auto_correlation:';AutoCorrelationWizard;pedLagCount',json_tree:';JSONToTreeWizard;pedSourceColumn',tree_table:';TreeToDataWizard;trpDataTree',tree_input_mapping:';TuneDataTreeInputPortWizard',tree_output_mapping:';DataTreeNodesMappingEngineOutputPortWizard',corr_analysis:';CorrAnalysisWizard;cbCorrTypeLinear',sampling:';SamplingComponentWizard;pedSamplingMethod',data_partition:';PartitionComponentWizard;pedSamplingMethod',excel_import_file:';ImportExcelFilePreviewWizard;edtFileName',excel_import_columns:';ImportExcelColumnDefsWizard;cbbAutoDetectColumnsMode',learn_partition:';LearnPartitionWizard;SizeGridForm;grdDataSet',lin_regression:[';LinRegressionWizard;pedRegressionMethod',';LogRegressionWizard;pedRegressionMethod'],lin_regression_details:[';LinRegressionWizard-1;pedEpsilon',';LogRegressionWizard-1;pedEpsilon'],normalization:';NormTuneWizard',clustering:';ClusterizationWizard;pedClusters',text_import_file:';ImportTextFilePreviewWizard;edtFileName',
+    const wizardMarkers={loop_node:';LoopNodeWizard;pnlNodesTree',loop_params:';LoopParamsWizard;pedLoopKind',supernode:';GenericModelComponentWizard;grdModelPorts',python_columns:';PythonColumnsWizard;BooleanPropEdit;ValueControl',python_code:';PythonCodeWizard;cmpCodeCM',variables_column_union:';DerivedVariablesMappingEngineOutputPortWizard;btnAutoSyncThroughColumns',col_union:';ColUnionDataWizard;pedRowsPaddingType',variables_to_table:';VariablesToDataWizard',lgd_import:';ImportNativePreviewWizard;edtFileName',lgd_export:';ExportNativeParamsWizard;edtFileName',coarse_classes:';CoarseClassesWizard-1',coarse_classes_model:';CoarseClassesWizard-2',coarse_classes_mapping_2:';DerivedDataSourceMappingEngineOutputPortWizard-2;btnAddMappingColumn',factor_analysis:';FactorAnalysisWizard;pedNFactors',table_tree:';DataToTreeWizard;trpDataTree',tree_json:';TreeToJSONWizard;pedRootExcluded',assn_rules:';AssnRulesWizard;pedMinSupport',assn_rules_auxiliary:';TuneDataSourceInputPortWizard-1;grdTargetColumns',binning:';MethodSettingsWizard-1;grdColumns',binning_ranges_mapping:';DerivedDataSourceMappingEngineOutputPortWizard-1;btnAddMappingColumn',auto_correlation:';AutoCorrelationWizard;pedLagCount',json_tree:';JSONToTreeWizard;pedSourceColumn',tree_table:';TreeToDataWizard;trpDataTree',tree_input_mapping:';TuneDataTreeInputPortWizard',tree_output_mapping:';DataTreeNodesMappingEngineOutputPortWizard',corr_analysis:';CorrAnalysisWizard;cbCorrTypeLinear',sampling:';SamplingComponentWizard;pedSamplingMethod',data_partition:';PartitionComponentWizard;pedSamplingMethod',excel_import_file:';ImportExcelFilePreviewWizard;edtFileName',excel_import_columns:';ImportExcelColumnDefsWizard;cbbAutoDetectColumnsMode',learn_partition:';LearnPartitionWizard;SizeGridForm;grdDataSet',lin_regression:[';LinRegressionWizard;pedRegressionMethod',';LogRegressionWizard;pedRegressionMethod'],lin_regression_details:[';LinRegressionWizard-1;pedEpsilon',';LogRegressionWizard-1;pedEpsilon'],normalization:';NormTuneWizard',sonn:';SONNWizard',clustering:';ClusterizationWizard;pedClusters',text_import_file:';ImportTextFilePreviewWizard;edtFileName',
       text_import_format:';ImportTextFileParamsWizard;edtValueNull',
       excel_export:';ExportExcelFilePreviewWizard;edtFileName',
       text_export_params:';ExportTextFileParamsWizard;edtFileName',
@@ -1046,6 +1054,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       const owned=name=>{const es=[...document.querySelectorAll('[data-tid='+JSON.stringify(base+';'+name)+']')];return es.length===1&&form.contains(es[0]);};
       factorWizard=['FactorAnalysisWizard','DerivedDataSourceMappingEngineOutputPortWizard','DerivedDataSourceMappingEngineOutputPortWizard-1'].every(owned)
         &&!document.querySelectorAll('[data-tid='+JSON.stringify(base+';DerivedDataSourceMappingEngineOutputPortWizard-2')+']').length;
+      const sonnPage=owned('SONNWizard');
       const stages=Object.entries(wizardMarkers).flatMap(([key,suffixes])=>{
         if(key==='coarse_classes_mapping_2'&&!(tids.get(base+';CoarseClassesWizard-1')??[]).some(element=>form.contains(element)))return [];
         const counts=[suffixes].flat().map(suffix=>key==='binning_ranges_mapping'&&qualityWizard||key==='output_mapping'&&!qualityWizard&&/Wizard-[1-4];/.test(suffix)?0:matching(suffix).length);
@@ -1054,7 +1063,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
         if(key==='input_mapping'&&counts[0]===1&&counts[1]===1)counts[1]=0;
         return counts.flatMap(count=>Array(count).fill(key));
       });
-      wizard={status:'observed',root_tid:base,root_ref:refOf(form),title:titles.length===1?textOf(titles[0],true):null,
+      wizard={status:'observed',root_tid:base,root_ref:refOf(form),...(sonnPage?{sonn_page:true}:{}),title:titles.length===1?textOf(titles[0],true):null,
         title_status:titles.length===1?'observed':titles.length?'ambiguous':'unobserved',
         stage:stages.length===1?stages[0]:null,stage_status:stages.length===1?'observed':stages.length?'ambiguous':'unrecognized',
         controls:Object.fromEntries(wizardButtons.map(name=>{const found=matching(';'+name);return [name,
@@ -3767,7 +3776,12 @@ function readRenderedInputMapping(observation) {
       const editable = element.matches('textarea,input:not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),[contenteditable="true"]') && !element.readOnly;
       // Scrollers carry navigation identity. The wide mapping grid's label
       // would otherwise walk every buffered row.
-      const label = publicTid!==tid?restCaption:tableScrollers.has(state.ids.get(element))||importScroller(element)||element===wideTextOutputGrid?'':short(element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.getAttribute('title') || textOf(element));
+      const sonnField=wizard.stage==='sonn'&&preparedNodeWizard
+        &&getTid(element.closest('[data-tid]'))?.startsWith(wizard.root_tid+';SONNWizard;');
+      const sonnLabels=sonnField?[...(element.labels??[])].filter(label=>
+        label.control===element&&label.closest('[data-tid$=";SONNWizard"]')?.getAttribute('data-tid')===wizard.root_tid+';SONNWizard'):[];
+      const sonnLabel=sonnLabels.length===1?textOf(sonnLabels[0]).trim().replace(/:$/,'').trim():null;
+      const label = publicTid!==tid?restCaption:tableScrollers.has(state.ids.get(element))||importScroller(element)||element===wideTextOutputGrid?'':short(sonnLabel || element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.getAttribute('title') || textOf(element));
       const role = element.getAttribute('role'), kind = /;(?:Input|Output)_/.test(tid ?? '') ? 'port' : editable ? 'field' : /;Graph;/.test(tid ?? '') ? 'graph' : 'control';
       const isEnabled = enabled(element), allowed = identity && isEnabled && !dangerous(element);
       const scroll = scrollOf(element);
