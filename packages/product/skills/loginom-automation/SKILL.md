@@ -132,6 +132,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |Duplicates and conflicts| [`research.duplicates`](references/nodes/research.duplicates.md) / mark|
 |Missing values| [`preprocessing.data_recovery`](references/nodes/preprocessing.data_recovery.md) / impute|
 |XLSX export| [`exports.excel`](references/nodes/exports.excel.md) / xlsx|
+|XML export| [`exports.xml`](references/nodes/exports.xml.md) / xsd|
 |CSV/TXT export| [`exports.text`](references/nodes/exports.text.md) / delimited|
 |XLSX import| [`imports.excel`](references/nodes/imports.excel.md) / xlsx|
 |CSV/TXT import| [`imports.text`](references/nodes/imports.text.md) / delimited|

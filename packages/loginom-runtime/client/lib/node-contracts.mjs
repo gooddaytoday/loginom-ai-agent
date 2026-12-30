@@ -86,7 +86,7 @@ export const NODE_TYPES = freeze(Object.fromEntries(definitions.map(([type, titl
     : type === 'control.condition' ? 'Switch: first true branch runs, others are blocked; built-in Иначе runs when none is true. Ports exist only after mode ports (new node, finish done); then link table input 0 and variables input 0 and use mode variable_branch. Output 0 = branch, 1 = Иначе; reading a blocked branch port is refused as not active.'
     : type === 'transform.join_data' ? 'Join two tables by keys; not positional Соединение.'
     : type === 'transform.union_data' ? 'Append rows, preserving duplicates; not UNION DISTINCT.' : type === 'research.duplicates' ? 'Mark all copies and contradictions; retain all rows. Filtering Duplicate=false removes every member of a duplicate group. Unassigned fields are preserved and ignored. No automatic deduplication or conflict resolution.' : title,
-  ...(type==='exports.xml'?{semantics:'XML file export with one XSD connection and one table input. Configuration and execution require an installed XML export handler.'}:{}),
+  ...(type==='exports.xml'?{semantics:'XML file sink: one table input and one native XSD connection. The xsd candidate inspects an existing node and closes its draft.'}:{}),
   ...(type==='control.loop'?{palette_group:'Управление',semantics:'group_rows'}:{}),
   graph_handler: 'node_target_v1', graph_handler_status: 'internal_candidate', configuration_handler: null,
   configuration_status: type==='programming.javascript'?'planned_in_subplan_javascript':type==='exports.text'?'candidate_in_subplan_17':type==='exports.xml'?'planned_in_subplan_exports_xml':'planned_in_subplans_03_to_10',
