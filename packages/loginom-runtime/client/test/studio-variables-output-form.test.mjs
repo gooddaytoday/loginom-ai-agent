@@ -33,16 +33,41 @@ test('Dock reads the selected output row commands and Add form, then cancels and
   assert.deepEqual(ui.records.map(row => row.data.Name), ['Result', 'Other']);
 });
 
-test('Dock verifies the three original definitions when Cancel leaves the Add total at four', async () => {
-  const ui = outputFixture({ staleAddTotal: true });
+for (const [reloads, scenario] of [[0, 'without a reload'], [1, 'after one reload']]) {
+  test(`Dock verifies all three definitions with the stale Add total ${scenario}`, async () => {
+    const ui = outputFixture({
+      staleAddTotal: true,
+      afterCancel: (_, store) => { store.loadCount += reloads; },
+    });
+    const result = await runOperation(ui);
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.definitions_unchanged, true);
+    assert.equal(result.output.package_saved, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(ui.gestures, inspectGestures);
+    assert.deepEqual(ui.records.map(row => row.data.Name), ['Result', 'Other', 'Last']);
+    assert.equal(ui.store.getTotalCount(), 4);
+  });
+}
+
+test('Dock waits for the output store to finish reloading after Cancel before closing the wizard', async () => {
+  let loading = false;
+  const ui = outputFixture({
+    staleAddTotal: true,
+    afterCancel: (_, store) => {
+      loading = true;
+      store.isLoading = () => loading;
+    },
+  });
+  ui.page.waitForTimeout = async () => {
+    if (ui.gestures.at(-1) !== 'cancel') return;
+    loading = false;
+    ui.store.loadCount++;
+  };
   const result = await runOperation(ui);
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.definitions_unchanged, true);
-  assert.equal(result.output.package_saved, false);
-  assert.equal(result.cleanup_complete, true);
   assert.deepEqual(ui.gestures, inspectGestures);
-  assert.deepEqual(ui.records.map(row => row.data.Name), ['Result', 'Other', 'Last']);
-  assert.equal(ui.store.getTotalCount(), 4);
 });
 
 test('Dock waits for cancellation after the unlocked graph returns', async () => {
@@ -130,6 +155,7 @@ test('Dock closes the wizard but withholds success if a definition changed after
 
 for (const [reason, afterCancel] of [
   ['a row is missing', records => records.pop()],
+  ['a row property changed', records => { records[0].data.DisplayName = 'Changed'; }],
   ['rows are reordered', records => records.reverse()],
   ['a row link changed', records => { records[0].data.ConnectedRecord = records[1]; }],
   ['the local collection disagrees with the count', (_, store) => {
@@ -138,13 +164,18 @@ for (const [reason, afterCancel] of [
   ['the source contains a filtered-out row', (records, store) => {
     store.getData().getSource().items = [...records, { isModel: true, data: { ID: 4, Name: 'Hidden' } }];
   }],
-  ['the store is loading', (_, store) => { store.isLoading = () => true; }],
-  ['the store has reloaded', (_, store) => { store.loadCount++; }],
+  ['the store has reloaded twice', (_, store) => { store.loadCount++; }],
   ['the total exceeds the single Add increment', (_, store) => { store.getTotalCount = () => 5; }],
   ['the grid was removed', (_, _store, grid) => grid.remove()],
 ]) {
   test('Dock withholds success after Cancel when ' + reason, async () => {
-    const ui = outputFixture({ staleAddTotal: true, afterCancel });
+    const ui = outputFixture({
+      staleAddTotal: true,
+      afterCancel(records, store, grid) {
+        store.loadCount++;
+        afterCancel(records, store, grid);
+      },
+    });
     const result = await runOperation(ui);
     assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
     assert.match(result.error.message, /definitions could not be verified/);
@@ -152,6 +183,25 @@ for (const [reason, afterCancel] of [
     assert.deepEqual(ui.gestures, inspectGestures);
   });
 }
+
+test('Dock closes and withholds success if the store keeps loading after Cancel', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const ui = outputFixture({
+    staleAddTotal: true,
+    afterCancel: (_, store) => { store.isLoading = () => true; },
+  });
+  let waitedForLoad = false;
+  ui.page.waitForTimeout = async ms => {
+    if (ui.gestures.at(-1) === 'cancel') waitedForLoad = true;
+    t.mock.timers.tick(ms);
+  };
+  const result = await runOperation(ui);
+  assert.equal(waitedForLoad, true);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.match(result.error.message, /definitions could not be verified/);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(ui.gestures, inspectGestures);
+});
 
 test('Dock refuses Add if the initial store total indicates missing definitions', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });

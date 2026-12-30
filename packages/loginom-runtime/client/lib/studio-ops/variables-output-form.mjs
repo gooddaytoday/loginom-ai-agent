@@ -54,11 +54,13 @@ export const variablesOutputFormOp = {
 };
 
 async function runOutputForm(page, task, runtime, poll, evaluate, surface, receipt) {
+  const reserve = Math.min(6000, Math.floor((task.deadline - Date.now()) / 2));
+  const formDeadline = task.deadline - reserve;
   const inspect = stage => evaluate(page, task, runtime, surface, {
     stage, parameters: task.parameters, operationId: task.operationId,
+    waitForStore: stage === 'cleanup' && Date.now() < formDeadline,
   });
-  const reserve = Math.min(6000, Math.floor((task.deadline - Date.now()) / 2));
-  const wait = (stage, deadline = task.deadline - reserve) =>
+  const wait = (stage, deadline = formDeadline) =>
     poll(page, deadline, () => inspect(stage), { label: stage });
   const click = ({ x, y }, options) => page.mouse.click(x, y, options);
   let started = false;
@@ -107,7 +109,7 @@ async function runOutputForm(page, task, runtime, poll, evaluate, surface, recei
   });
 }
 
-async function inspectOutputForm(studio, { stage, parameters, operationId }) {
+async function inspectOutputForm(studio, { stage, parameters, operationId, waitForStore }) {
   const { node_id, port: index, port_guid, name } = parameters;
   const { need, all, exact, one, inside, native, control, hitPoint, text, visible } = studio;
   const key = Symbol.for('loginom-dock.variables-output-form.v1');
@@ -276,9 +278,13 @@ async function inspectOutputForm(studio, { stage, parameters, operationId }) {
       const before = owner.before;
       if (owner.cancelled && before && store && !store.destroying && !store.destroyed
         && !grid.destroying && !grid.destroyed && visible(grid.el?.dom)) {
-        let rows = readRows(store);
-        if (rows.reason === 'store_count_or_limit' && store === before.store
-          && store.loadCount === before.loadCount && before.total === before.count
+        const loading = store.isLoading?.();
+        // Keep the reserved time available for Close and the server rollback.
+        if (loading && waitForStore) return null;
+        let rows = loading ? null : readRows(store);
+        if (rows?.reason === 'store_count_or_limit' && store === before.store
+          && (store.loadCount === before.loadCount || store.loadCount === before.loadCount + 1)
+          && before.total === before.count
           && store.getCount?.() === before.count && store.getTotalCount?.() === before.count + 1) {
           // Studio 7.4.2 can keep Add's increment in the total after Cancel.
           const localRows = new Proxy(store, {
@@ -290,7 +296,7 @@ async function inspectOutputForm(studio, { stage, parameters, operationId }) {
           });
           rows = readRows(localRows);
         }
-        owner.definitionsUnchanged = rows.complete && definitions(rows.items) === before.signature;
+        owner.definitionsUnchanged = rows?.complete === true && definitions(rows.items) === before.signature;
       }
       owner.cancellation = observeWizardCancellation(globalThis.bg);
       owner.closing = true;
