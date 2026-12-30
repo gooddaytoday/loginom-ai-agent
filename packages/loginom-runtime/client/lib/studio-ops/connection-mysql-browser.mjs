@@ -1,4 +1,5 @@
-export async function runMySql(page, task, runtime, poll, _evaluate, bind, receipt, guid, safeAddress, spec, secrets) {
+export async function runMySql(page, task, runtime, poll, _evaluate, bind, receipt, guid,
+  safeAddress, hasCredentialAssignment, spec, secrets) {
   const p = task.parameters, { action, scope } = p, patch = p.settings ?? {};
   const writesSettings = action === 'create' || action === 'update';
   const requiresPoolMode = original => (patch.single_session ?? original.single_session) === true &&
@@ -438,13 +439,14 @@ export async function runMySql(page, task, runtime, poll, _evaluate, bind, recei
   // Native messages and password controls never contribute strings to the receipt.
   const unsafeAddresses = [card?.path, output.settings?.connection_string, output.tested_settings?.connection_string,
     dialogState?.applied_string].filter(address => typeof address === 'string' && !safeAddress(address));
-  const redact = value => {
+  const redact = (value, ssl = false) => {
     if (typeof value === 'string') {
-      return /\x1b|\b(?:password|passwd|pwd|token|secret|authorization)\s*=|(?:^|\/\/|\s)[^\s:/@]*:[^\s:/@]*@/iu.test(value) ||
+      return /\x1b|(?:^|\/\/|\s)[^\s:/@]*:[^\s:/@]*@/iu.test(value) ||
+        hasCredentialAssignment(value, !ssl) ||
         unsafeAddresses.some(address => value.includes(address)) ||
         Object.values(secrets).some(secret => value.includes(secret)) ? '[redacted]' : value;
     }
-    if (Array.isArray(value)) return value.map(redact);
+    if (Array.isArray(value)) return value.map(item => redact(item, ssl));
     if (value && typeof value === 'object') {
       const hideInitial = unsafeAddresses.length > 0 &&
         (typeof value.applied_string === 'string' ? !safeAddress(value.applied_string) : true);
@@ -452,7 +454,7 @@ export async function runMySql(page, task, runtime, poll, _evaluate, bind, recei
         if (hideInitial && (k === 'initial_server' || k === 'initial_database')) return [k, ''];
         return [k, ['label', 'title', 'comment', 'connection_string', 'login', 'summary', 'initial_server', 'initial_database',
           'applied_string', 'name', 'ca_cert_path', 'client_cert_path', 'client_key_path'].includes(k) ||
-          (v && typeof v === 'object') ? redact(v) : v];
+          (v && typeof v === 'object') ? redact(v, ssl || k === 'ssl') : v];
       }));
     }
     return value;

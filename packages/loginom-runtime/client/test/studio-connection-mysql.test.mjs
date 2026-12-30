@@ -578,20 +578,23 @@ test('refuses selection on disabled or read-only MySQL components and typing int
 
 test('applies all MySQL settings including Direct, wait_timeout_transaction, clear_pool, and 3-mode SSL', async () => {
   const f = fixture({ empty: true });
+  const caPath = 'ssl/team=qa/db_password=ca.pem';
   const settings = {
-    label_mode: 'custom', title: 'Edited MySQL', comment: 'line 1\nline 2', connection_string: 'db.example.test:3306:next',
+    label_mode: 'custom', title: 'Edited MySQL (tier=dev)', comment: 'line 1\nretry_count=3',
+    connection_string: 'db.example.test:3306:next',
     login: 'mysql-test-user', login_prompt: false, without_client: true, system_tables: true, quote_names: false,
     clear_pool: false, wait_timeout_transaction: 31536000, single_session: true, busy_timeout: 42,
     connection_timeout: 17, lock_timeout: 'infinite',
-    ssl: { use_ssl: true, cert_check_mode: 'ca_only', ca_cert_path: 'ssl/ca.pem',
+    ssl: { use_ssl: true, cert_check_mode: 'ca_only', ca_cert_path: caPath,
       client_cert_path: 'ssl/client.pem', client_key_path: 'ssl/client-key.pem' },
   };
   const draft = await f.run('create', { settings });
   assert.equal(draft.status, 'SUCCEEDED', JSON.stringify(draft));
   assert.deepEqual(draft.output.settings, {
     ...settings,
-    ssl: { ...settings.ssl, summary: 'SSL:1:ssl/ca.pem,ssl/client.pem,ssl/client-key.pem' },
+    ssl: { ...settings.ssl, summary: `SSL:1:${caPath},ssl/client.pem,ssl/client-key.pem` },
   });
+  assert.equal(draft.output.label, settings.title);
   assert.equal(draft.output.package_saved, false);
   const read = await f.run('read', { connection_id: draft.output.connection_id, include_properties: true });
   assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
@@ -612,7 +615,7 @@ test('applies all MySQL settings including Direct, wait_timeout_transaction, cle
   assert.equal(sslOff.output.settings.wait_timeout_transaction, 1);
   assert.equal(sslOff.output.settings.lock_timeout, 9);
   assert.equal(sslOff.output.settings.ssl.use_ssl, false);
-  assert.equal(sslOff.output.settings.ssl.ca_cert_path, 'ssl/ca.pem');
+  assert.equal(sslOff.output.settings.ssl.ca_cert_path, caPath);
   assert.equal(sslOff.output.settings.ssl.summary, '');
 
   const sslDisableEmpty = await f.run('update', {
@@ -1046,6 +1049,25 @@ test('validates selector, ranges, combinations, credentials, and delete flags at
   assert.equal((await duplicates.run('read', { connection_id: sampleId(1) })).status, 'SUCCEEDED');
 });
 
+test('rejects assignments in MySQL connection addresses and keeps ordinary SSL paths', () => {
+  const { workspaceContext } = createStudioFixture();
+  for (const key of ['access_token', 'db_password', 'client_secret', 'user_pwd', 'socket_timeout']) {
+    const assignment = `${key}=fixture-value`;
+    const address = `db.example.test:3306:sales?${assignment}`;
+    for (const patch of [
+      { settings: { connection_string: address } },
+      { connection_dialog: { action: 'apply', server: address, database: 'sales' } },
+      { connection_dialog: { action: 'apply', server: 'db.example.test', database: `sales;${assignment}` } },
+    ]) {
+      assert.throws(() => op().prepare({ ...request, action: 'create', ...patch }, workspaceContext),
+        /without embedded credentials or control characters/);
+    }
+  }
+  const settings = { connection_string: 'db.example.test:3306:sales', ssl: { ca_cert_path: 'ssl/team=qa/db_password.pem' } };
+  const draft = op().prepare({ ...request, action: 'create', settings }, workspaceContext);
+  assert.deepEqual(draft.browserTask.parameters.settings, settings);
+});
+
 test('reports sanitized MySQL test error categories without echoing raw diagnostics', async () => {
   for (const [mode, category] of [
     ['Не указана строка подключения', 'empty_connection_string'],
@@ -1190,6 +1212,47 @@ test('redacts pre-existing credentialed addresses in read and connection_dialog 
     assert.equal(result.output.label, '[redacted]');
     assert.equal(JSON.stringify([result, f.journal]).includes(sample), false);
   }
+});
+
+test('masks MySQL addresses with stored credential assignments in read and inspect', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'mysql-address-read-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const sample = 'stored-fixture-value';
+  const recordExecution = createExecutionJournal({ directory, metadata: {} });
+  for (const [separator, key] of [['?', 'access_token'], [';', 'db_password'], ['&', 'client_secret'], ['?', 'user_pwd']]) {
+    const assignment = `${key}=${sample}`;
+    const address = `db.example.test:sales${separator}${assignment}`;
+    const f = fixture({ recordExecution });
+    Object.assign(f.base.state, { connection_string: address, title: address, label_mode: true, comment: assignment });
+    Object.assign(f.base.data, { ConnectionPath: address, Title: address });
+    for (const dialog of [{}, { connection_dialog: { action: 'inspect' } }]) {
+      const result = await f.run('read', { connection_id: sampleId(1), ...dialog });
+      assert.equal(result.status, 'SUCCEEDED');
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(result.output.settings.connection_string, '[redacted]');
+      assert.equal(result.output.settings.title, '[redacted]');
+      assert.equal(result.output.settings.comment, '[redacted]');
+      assert.equal(result.output.label, '[redacted]');
+      if (dialog.connection_dialog) {
+        assert.deepEqual(result.output.connection_dialog_state, {
+          initial_server: '', initial_database: '', applied_string: null,
+        });
+      }
+      assert.equal(JSON.stringify([result, op().redactForLog(result), f.journal]).includes(sample), false);
+    }
+
+    f.clicks.length = 0;
+    const result = await f.run('test', { connection_id: sampleId(1) });
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error?.code, 'MYSQL_UNSAFE_ADDRESS');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.ok(!f.clicks.some(tid => /;(btnTestConnection|btnExecute|btnDone)$/.test(tid)));
+    assert.equal(JSON.stringify([result, op().redactForLog(result), f.journal]).includes(sample), false);
+  }
+  const log = readFileSync(join(directory, 'execution-events.jsonl'), 'utf8');
+  assert.ok(log.includes('MYSQL_UNSAFE_ADDRESS'));
+  assert.doesNotMatch(log, /db\.example\.test|stored-fixture-value/);
 });
 
 test('reads bounded UTF-8 secret files under LOGINOM_MYSQL_SECRETS_DIR without symlinks or reuse', t => {

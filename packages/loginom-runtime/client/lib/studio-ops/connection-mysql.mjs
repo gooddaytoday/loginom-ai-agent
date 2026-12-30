@@ -126,8 +126,15 @@ function guid(value) {
   return /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ? id.toLowerCase() : null;
 }
 
-function safeAddress(value) {
-  return typeof value === 'string' && !/\p{Cc}|@|\b(?:password|passwd|pwd|token|secret|authorization)\s*=/iu.test(value);
+function safeAddress(value, allowEquals = false) {
+  return typeof value === 'string' && !/[\p{Cc}@]/u.test(value) && (allowEquals || !value.includes('='));
+}
+
+function hasCredentialAssignment(value, includeCompound = true) {
+  for (const [, prefix] of value.matchAll(/\b(\w*_)?(?:password|passwd|pwd|token|secret|authorization)\s*=/giu)) {
+    if (includeCompound || !prefix) return true;
+  }
+  return false;
 }
 
 const resolvedSecrets = new Map();
@@ -254,8 +261,10 @@ export const connectionMySqlOp = {
         (prompt && (prompt.action === 'cancel' ? prompt.password_ref || prompt.login !== undefined : !prompt.password_ref))) {
       throw Error('Supply only the MySQL arguments required by the selected action');
     }
-    if ([settings?.connection_string, dialog?.server, dialog?.database, settings?.ssl?.ca_cert_path,
-      settings?.ssl?.client_cert_path, settings?.ssl?.client_key_path].some(value => value !== undefined && !safeAddress(value))) {
+    const addresses = [settings?.connection_string, dialog?.server, dialog?.database];
+    const sslPaths = [settings?.ssl?.ca_cert_path, settings?.ssl?.client_cert_path, settings?.ssl?.client_key_path];
+    if (addresses.some(value => value !== undefined && !safeAddress(value)) ||
+        sslPaths.some(value => value !== undefined && (!safeAddress(value, true) || hasCredentialAssignment(value, false)))) {
       throw Error('Use connection addresses and SSL paths without embedded credentials or control characters');
     }
     const prepared = prepareStudioScenario({
@@ -286,7 +295,7 @@ export const connectionMySqlOp = {
         (ssl_key_password_ref && !secrets.keyPassword)) throw secretError();
     if (prompt_auth) parameters.prompt_auth = { action: prompt_auth.action, login: prompt_auth.login };
     return makeStudioBrowserCode(runMySql, { ...task, parameters }, bindMySql, makeStudioReceipt,
-      guid, safeAddress, browserSpec, secrets);
+      guid, safeAddress, hasCredentialAssignment, browserSpec, secrets);
   },
   validateReceipt({ parameters: p }, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
