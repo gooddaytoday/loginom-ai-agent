@@ -89,7 +89,7 @@ async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorF
   rest_connection_links:[{source:'dw-ref',output:'connection:0',target:node.node_id,input:'connection:0'}]};
  const proof={root_id:'root',record_id:'child',process_id:'1.1',node_id:node.node_id,owner_verified:true,
   can_cancel:true,source:'native_process_model_identity'};
- let pending,consoleOpen=false,menu=false,wizard=false,launched=false,toast=false,messageBox,state='running';
+ let pending,consoleOpen=false,menu=false,wizard=false,launched=false,toast=false,messageBox,state='running',failureUi={};
  let childSelected=false,preview=false,selectedNode=node;
  const waiting=Promise.withResolvers();
  const uiRef=tid=>'ui-'+tid.replace(/[^a-zA-Z0-9-]/g,'-');
@@ -120,7 +120,8 @@ async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorF
    ...(withToast?{error_toast:{kind:'error',caption:'Export:',message:firebirdError,text:firebirdError,details:firebirdError}}:{})}]
    :messageBox?.ui.dialogs??[],
    messages:messageBox?.ui.messages??[],
-   masks:[],truncated:{elements:false,dialogs:false,masks:false},elements:[
+   table_cells:failureUi.table_cells??[],masks:failureUi.masks??[],
+   truncated:{elements:false,dialogs:false,masks:false},elements:[
    element(toolbar),
    element(workflow_ref.prefix+';NavigationBar;NavigationPanel'),
    ...(consoleOpen?[element(grid,['right_click']),element(close),
@@ -134,6 +135,7 @@ async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorF
    ...(selectedNode===upstream?[element(port.tid,['click','press'],{kind:'port'})]:[]),
    ...(preview?[element(previewClose)]:[]),
    ...(toast&&withToast?[element('toast;p.h;close',['click'],{signature:{dialog_ref:'ui-toast'}})]:[]),
+   ...(failureUi.elements??[]),
   ]}});
  const sources=links.map(({source_column:name},index)=>({name,index,type:5}));
  let stage=0;
@@ -220,7 +222,7 @@ async function warehouseBrowserFixture(t,parameters,{acknowledgeStop=true,priorF
   expireWait:()=>{clockOffset=records.find(e=>e.phase==='node_phase_paused').receipt.deadline-Date.now();},
   stop:()=>controller.abort(Error('User requested Stop')),
   showMessageBox:(ui,readDetail)=>{messageBox={ui,readDetail};},
-  fail:({withToast=false}={})=>{state='failed';toast=withToast;},
+  fail:({withToast=false,ui={}}={})=>{state='failed';toast=withToast;failureUi=ui;},
   journal:()=>readFile(join(directory,'execution-events.jsonl'),'utf8')};
 }
 
@@ -307,7 +309,9 @@ for(const checkpoint of ['unchanged','changed graph','expired'])test('warehouse 
   checkpoint==='unchanged'?2:1);
 });
 
-test('warehouse export resume leaves the native Firebird error toast untouched and redacts its evidence',async t=>{
+for(const processUi of [false,true])test(processUi
+ ?'warehouse export resume redacts process UI evidence when the Firebird toast blocks continuation (LAB-9717)'
+ :'warehouse export resume leaves the native Firebird error toast untouched and redacts its evidence',async t=>{
  const request={...makeRequest(),target:{kind:'existing',type:'exports.warehouse',ref:node},inputs:[],finish:'execute',
   budgets:{configure_ms:5000,execute_ms:5000,total_ms:15000}};
  const fixture=await warehouseBrowserFixture(t,request);
@@ -320,7 +324,20 @@ test('warehouse export resume leaves the native Firebird error toast untouched a
  assert.equal(paused.outcome.status,'AMBIGUOUS');
  assert.ok(fixture.records.some(e=>e.phase==='node_phase_paused'));
 
- fixture.fail({withToast:true});
+ const elements=[
+  {tid:'MF;ConsoleForm;btnDetails',kind:'button'},
+  {tid:'progressform;grd',kind:'control'},
+  {tid:'ErrorDetails',kind:'control'},
+  {tid:'toast;body',kind:'control'},
+  {tid:'process-status',kind:'region'},
+ ].map(element=>({...element,text:firebirdError,label:firebirdError,value:firebirdError,
+  signature:{tid:element.tid,label:firebirdError,text:firebirdError}}));
+ const failureUi={
+  table_cells:[{text:firebirdError,data_cell:{display_text:firebirdError}}],
+  masks:[{kind:'busy',text:firebirdError}],
+  elements:[...elements,{tid:'Form;btnHelp',kind:'button',label:'Help'}],
+ };
+ fixture.fail({withToast:true,ui:processUi?failureUi:undefined});
  const actionCount=fixture.actions.length;
  const resume=await call('dock_node_resume');
  const settled=await call('dock_node_wait',{...operation,timeout_ms:7500});
@@ -334,6 +351,19 @@ test('warehouse export resume leaves the native Firebird error toast untouched a
   {mutations:[],leaks:[]});
  assert.ok(fixture.records.some(e=>e.phase==='node_observation_context_refused'
   &&e.outcome?.output?.ui?.dialogs?.some(d=>d.ref==='ui-toast'&&d.text==='[redacted]')));
+ if(processUi){
+  const refusal=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(e=>
+   e.phase==='node_observation_context_refused'&&e.stage==='error_toast_gate'&&e.checks.launch_bound===false);
+  assert.ok(refusal,'missing continuation toast refusal in journal');
+  const ui=refusal.outcome.output.ui;
+  assert.deepEqual(ui.table_cells,[{text:'[redacted]',data_cell:{display_text:'[redacted]'}}]);
+  assert.deepEqual(ui.masks,[{kind:'busy',text:'[redacted]'}]);
+  assert.deepEqual(ui.elements.slice(-failureUi.elements.length),[
+   ...elements.map(element=>({...element,text:'[redacted]',label:'[redacted]',value:'[redacted]',
+    signature:{...element.signature,label:'[redacted]',text:'[redacted]'}})),
+   failureUi.elements.at(-1),
+  ]);
+ }
 });
 
 test('warehouse export records Stop before cancelling the owned server process',async t=>{

@@ -35,6 +35,16 @@ function redactWarehouseEvidence(value){
    redactFields(message,['text','title']);
    return message;
   });
+ if(Array.isArray(value.ui?.table_cells))for(const cell of value.ui.table_cells){
+  redactFields(cell,['text']);
+  redactFields(cell?.data_cell,['display_text']);
+ }
+ if(Array.isArray(value.ui?.masks))for(const mask of value.ui.masks)redactFields(mask,['text']);
+ if(Array.isArray(value.ui?.elements))for(const element of value.ui.elements){
+  if(element?.kind!=='region'&&!/ConsoleForm|ProgressForm|ErrorDetails|toast/i.test(element?.tid))continue;
+  redactFields(element,['text','label','value']);
+  redactFields(element.signature,['label','text']);
+ }
  if(value.phase==='node_blocking_dialog_observed'){
   const elements=value.outcome?.output?.ui?.elements;
   if(Array.isArray(elements))for(const element of elements){
