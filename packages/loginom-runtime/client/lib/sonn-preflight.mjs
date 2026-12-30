@@ -14,6 +14,12 @@ export async function preflightSonnSource(options, context, config, {createProce
   const request = operation.parameters;
   if (request.mode === 'apply') return {verified: true, not_applicable: true};
 
+  // The target phase can edit the graph before the wizard can verify the saved topology.
+  if (request.target.kind === 'existing' &&
+    (request.inputs.length || request.variable_inputs?.length ||
+      request.target.label !== undefined || request.target.position !== undefined))
+    refuse('preserve the existing graph when retraining: use inputs:[] and omit graph edits; update the linked source separately');
+
   const features = request.parameters.features?.map(feature => feature.name);
   if (!features?.length) refuse('specify the selected features to verify the training input before editing the node');
   const input = request.inputs[0] ?? await linkedInput(operation, request, context);
@@ -88,6 +94,10 @@ async function linkedInput(operation, request, context) {
   if (graph.complete !== true || graph.document_id !== request.document_id ||
     JSON.stringify(graph.workflow_ref) !== JSON.stringify(request.workflow_ref))
     refuse('training source graph is unconfirmed');
+  const targets = graph.nodes.filter(node => node.ref.node_id === request.target.ref.node_id);
+  if (targets.length !== 1 || targets[0].type !== request.target.type ||
+    !['document_id', 'workflow_id'].every(key => targets[0].ref[key] === request.target.ref[key]))
+    refuse('native SONN component type is unverified');
   const links = graph.links.filter(link => link.target === request.target.ref.node_id && link.input === 0);
   if (links.length !== 1) refuse('one training source at input 0 is required');
   const [link] = links;

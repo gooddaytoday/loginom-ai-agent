@@ -28,8 +28,11 @@ test('SONN validates public requests for existing nodes and refuses creation and
     const reply = await dispatchNodeApi(runtime, 'dock_node_apply', request);
     assert.equal(reply, 'datamining.sonn');
   }
+  await assert.rejects(dispatchNodeApi(runtime, 'dock_node_apply', {
+    ...train, target:{kind:'new', type:'datamining.sonn'},
+    inputs:[{input:0, output:0, source:{...node, node_id:'source'}}],
+  }),/existing targets only/);
   for (const request of [
-    {...train, target:{kind:'new', type:'datamining.sonn'}},
     {...train, parameters:{...train.parameters, size_x:101}},
     {...train, parameters:{...train.parameters, normalization:'standardize'}},
     {...train, mode:'g_means'},
