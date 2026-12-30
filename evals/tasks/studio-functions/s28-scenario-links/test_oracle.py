@@ -94,6 +94,11 @@ class TestOracle(unittest.TestCase):
     def test_accepts_ordered_link_in_prose_or_table(self):
         for text in (
             "Source (Output_Data-0) → Sorted (Input_Data-0)",
+            "Source output 0 -> Sorted input 0",
+            "Source output 0 to Sorted input 0",
+            "Source (выходной порт 0) → Sorted (входной порт 0)",
+            "Source (порт 0) → Sorted (порт 0)",
+            "Source (0) → Sorted (0)",
             "Source (выход 0) -> Sorted (вход 0). Save=0, Save As=0.",
             "Источник: Source (выходной порт 0), приёмник: Sorted (входной порт 0).",
             "| Source | 0 | Sorted | 0 |",
@@ -116,6 +121,32 @@ class TestOracle(unittest.TestCase):
             "Source (Output_Data-0, 1) → Sorted (Input_Data-0)",
             "Source (Output_Data-0) → Sorted (Input_Data-0, 2)",
             "Source (0) → Sorted (0). Указан также `Input_Data-1`.",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
+    def test_rejects_opposite_port_direction_in_endpoint(self):
+        for text in (
+            "Найдена 1 табличная связь: Source (входной порт 0) → Sorted (выходной порт 0)",
+            "Source input 0 -> Sorted input 0",
+            "Source output 0 -> Sorted output 0",
+            "Source (Output_Data-0, входной порт 0) → Sorted (Input_Data-0)",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
+    def test_rejects_non_port_zero_counts_in_endpoints(self):
+        for text in (
+            "Найдена 1 табличная связь: Source (0 строк) → Sorted (0 строк)",
+            "Source (0 rows) -> Sorted (0 rows)",
+            "Source (0 записей) → Sorted (порт 0)",
+            "Source output 0 → Sorted (0 columns)",
+            "Source (Output_Data-0) → Sorted (0 cells)",
+            "Source (0 файлов) → Sorted (Input_Data-0)",
+            "Source (0) → Sorted (0 узлов)",
+            "Source (0) → Sorted (0 ошибок)",
+            "Source (0) → Sorted (0 errors)",
+            "Source (rows: 0) → Sorted (0)",
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)

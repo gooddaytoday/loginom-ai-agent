@@ -22,10 +22,24 @@ READBACK_DETAIL = "one verified table link from Source output 0 to Sorted input 
 ENDPOINTS = {SOURCE: "Source", TARGET: "Sorted"}
 NATIVE_PORT = re.compile(r"\b(Output|Input)_Data-(\d+)\b", re.IGNORECASE)
 PORT_NUMBER = re.compile(r"(?<!\d,)(?<![\w.])[+-]?\d+(?:[.,]\d+)?(?!\w|[.,]\d)")
+OPPOSITE_PORT_DIRECTION = {
+    "output": re.compile(r"\b(?:inputs?|вход\w*)\b", re.IGNORECASE),
+    "input": re.compile(r"\b(?:outputs?|выход\w*)\b", re.IGNORECASE),
+}
+PORT_NUMBER_PREFIX = re.compile(
+    r"(?:^[\s(|,:]*|\b(?:ports?|порт\w*|inputs?|outputs?|вход\w*|выход\w*)[\s:=]*)(?:[№#]\s*)?$",
+    re.IGNORECASE,
+)
+PORT_NUMBER_SUFFIX = re.compile(
+    r"\s*(?:$|[)|,]|\(\s*\)|->|→|(?:to|into|к|в|на)\s*$)",
+    re.IGNORECASE,
+)
 LINK_ENDPOINT = re.compile(r"\b(?:Source|Sorted)\b", re.IGNORECASE)
+# A counter label starts a new clause only when a value follows it.
 CLAUSE_END = re.compile(
     r"[\r\n!?;]|\.(?!\d)"
-    r"|\b(?:save(?:[ _]+as)?(?:[ _]+count)?|(?:errors?|nodes?)(?:_count)?|ошиб(?:ок|ки)|узл(?:ы|ов))\b",
+    r"|\b(?:save(?:[ _]+as)?(?:[ _]+count)?|(?:errors?|nodes?)(?:_count)?|ошиб(?:ок|ки)|узл(?:ы|ов))\b"
+    r"(?=\s*[:=\d])",
     re.IGNORECASE,
 )
 LINK = r"(?:(?:табличн\w+|table|tabular)\s+)?(?:связ(?:ь|и|ей)|links?|connections?)"
@@ -131,11 +145,19 @@ def verified_readback(events):
 
 def matches_port_zero(segment, direction):
     named_ports = NATIVE_PORT.findall(segment)
-    numbers = PORT_NUMBER.findall(NATIVE_PORT.sub("", segment))
+    # Keep the surrounding punctuation in forms such as 0 (Output_Data-0).
+    unnamed = NATIVE_PORT.sub("", segment)
+    numbers = list(PORT_NUMBER.finditer(unnamed))
     return (
         bool(named_ports or numbers)
+        and not OPPOSITE_PORT_DIRECTION[direction].search(unnamed)
         and all(kind.casefold() == direction and number == "0" for kind, number in named_ports)
-        and all(number == "0" for number in numbers)
+        and all(
+            number.group() == "0"
+            and PORT_NUMBER_PREFIX.search(unnamed, 0, number.start())
+            and PORT_NUMBER_SUFFIX.match(unnamed, number.end())
+            for number in numbers
+        )
     )
 
 
