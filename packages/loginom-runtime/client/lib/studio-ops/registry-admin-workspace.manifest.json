@@ -24,6 +24,12 @@
     "action_key": "processes.panel"
   },
   {
+    "module": "./user-profile-menu.mjs",
+    "symbol": "userProfileOp",
+    "tool": "dock_user_profile",
+    "action_key": "user_profile"
+  },
+  {
     "module": "./workspace-tabs.mjs",
     "symbol": "workspaceTabsOp",
     "tool": "dock_workspace_tabs",
