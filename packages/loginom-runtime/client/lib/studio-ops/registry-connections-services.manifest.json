@@ -36,6 +36,12 @@
     "action_key": "soap.request"
   },
   {
+    "module": "./web-method-selection.mjs",
+    "symbol": "webMethodSelectionOp",
+    "tool": "dock_web_method_selection",
+    "action_key": "web_services.method_selection"
+  },
+  {
     "module": "./web-services-modes.mjs",
     "symbol": "webServicesModesOp",
     "tool": "dock_web_services_modes",
