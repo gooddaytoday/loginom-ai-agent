@@ -636,7 +636,7 @@ test('counts an empty DSN picker and closes it without changing the address', as
   assert.equal(counts.closed, 1);
 });
 
-function mountReferenceScenario(f, { reopened = false, dataLink = false } = {}) {
+function mountReferenceScenario(f, { reopened = false, dataLink = false, orderLink = false } = {}) {
   const { scenario, document, globals, record, components, control, list, setView, workflow } = f;
   const canvas = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
   canvas.rect = { x: 200, y: 200, width: 400, height: 300 };
@@ -669,15 +669,24 @@ function mountReferenceScenario(f, { reopened = false, dataLink = false } = {}) 
     const source = addPort(reference, 1, 'Output_Connection-0');
     const target = addPort(consumer, 0, 'Input_Connection-0');
     addLink('60606060-6060-6060-6060-606060606060', source, target);
-    if (dataLink) {
+    if (dataLink || orderLink) {
       const exporter = makeNode('70707070-7070-7070-7070-707070707070', 'bg-vendor-icon-dbexport', {});
       nodes.push(exporter);
-      addPort(exporter, 0, 'Input_Connection-0').FPortIndex = 0;
-      const dataSource = addPort(consumer, 1, 'Output_Data-0', 1);
-      const dataTarget = addPort(exporter, 0, 'Input_Data-1', 1);
-      dataSource.FPortIndex = 0;
-      dataTarget.FPortIndex = 1;
-      addLink('80808080-8080-8080-8080-808080808080', dataSource, dataTarget);
+      if (dataLink) {
+        addPort(exporter, 0, 'Input_Connection-0').FPortIndex = 0;
+        const dataSource = addPort(consumer, 1, 'Output_Data-0', 1);
+        const dataTarget = addPort(exporter, 0, 'Input_Data-1', 1);
+        dataSource.FPortIndex = 0;
+        dataTarget.FPortIndex = 1;
+        addLink('80808080-8080-8080-8080-808080808080', dataSource, dataTarget);
+      }
+      if (orderLink) {
+        const orderSource = addPort(consumer, 1, 'Output_Order', 9);
+        const orderTarget = addPort(exporter, 0, 'Input_Order', 9);
+        consumer.FOrderOutputPort = consumer.FPorts[1].FCollection.pop();
+        exporter.FOrderInputPort = exporter.FPorts[0].FCollection.pop();
+        addLink('90909090-9090-9090-9090-909090909090', orderSource, orderTarget);
+      }
     }
   }
   scenario.FDiagram = {
@@ -785,10 +794,36 @@ test('inspects the exact ODBC source and consumer after reopening without port i
   assert.doesNotMatch(JSON.stringify([result, f.journal]), /synthetic-(address|config)-marker/);
 });
 
+test('inspects an ODBC reference after reopening beside a native order line', async () => {
+  const f = fixture({ readOnly: true, packagePath: '/fixture/Scenario.lgp' });
+  const { reference, links } = mountReferenceScenario(f, { reopened: true, orderLink: true });
+  const [, order] = links;
+  order.FSourcePort.FPortIndex = order.FTargetPort.FPortIndex = 0;
+  const result = await f.run('inspect_references');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.references, [{
+    node_id: reference.FGuid, connection_id: connectionId, broken: false, consumer_count: 1,
+  }]);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.ok(f.dispatched.every(tid => /;cnrNaviMode;|;ListView;headercontainer;title_/.test(tid)));
+});
+
 test('replaces the ODBC source after reopening beside an explicitly indexed data line', async () => {
+  await assertOdbcReferenceReplacement({ dataLink: true }, 1);
+});
+
+test('replaces the ODBC source after reopening beside a native order line', async () => {
+  await assertOdbcReferenceReplacement({ orderLink: true }, null);
+});
+
+async function assertOdbcReferenceReplacement(lineOptions, adjacentInputIndex) {
   const f = fixture({ packagePath: '/fixture/Scenario.lgp' });
-  const { reference, engine, links, replacement } = mountReferenceScenario(f, { reopened: true, dataLink: true });
-  const [{ FSourcePort: source, FTargetPort: target }] = links;
+  const { reference, engine, links, replacement } = mountReferenceScenario(f, { reopened: true, ...lineOptions });
+  const [{ FSourcePort: source, FTargetPort: target }, adjacent] = links;
+  if (lineOptions.orderLink) adjacent.FTargetPort.FPortIndex = null;
   const originals = links.map(edge => ({ edge, ...edge }));
   const consumer = target.parent;
   const node_id = reference.FGuid;
@@ -823,7 +858,8 @@ test('replaces the ODBC source after reopening beside an explicitly indexed data
     assert.equal(edge.FCell.source, edge.FSourcePort.FCell);
     assert.equal(edge.FCell.target, edge.FTargetPort.FCell);
   }
-  assert.equal(links[1].FTargetPort.FPortIndex, 1);
+  assert.equal(adjacent.FTargetPort.FPortIndex, adjacentInputIndex);
+  if (lineOptions.orderLink) assert.ok(!Object.hasOwn(adjacent.FSourcePort, 'FPortIndex'));
   assert.ok([source, target].every(port => !Object.hasOwn(port, 'FPortIndex')));
   assert.equal(f.controller.Node.data.node, f.workflow);
   const scenarioGestures = f.dispatched.slice(dispatchStart)
@@ -833,6 +869,28 @@ test('replaces the ODBC source after reopening beside an explicitly indexed data
     prefix + ';WizrdMCF;row-1;TreeCheckbox', prefix + ';WizrdMCF;btnDone',
   ]);
   assert.doesNotMatch(JSON.stringify([before, result, after, f.journal]), /synthetic-(address|config)-marker/);
+}
+
+test('refuses to replace an ODBC reference when an order port cell is shared', async () => {
+  const f = fixture({ packagePath: '/fixture/Scenario.lgp' });
+  const { reference, engine, links, replacement } = mountReferenceScenario(f, { reopened: true, orderLink: true });
+  const [consumerLine, order] = links;
+  const { FSourcePort: port } = order;
+  port.parent.FOrderInputPort = { parent: port.parent, FType: 0, FSubType: 9, FCell: port.FCell };
+  const original = engine.ReferencedNode;
+  const result = await f.run('replace_reference', { node_id: reference.FGuid, connection_id: replacement.Guid },
+    'dock_connection_odbc');
+
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.output.consumers_preserved, undefined);
+  assert.equal(engine.ReferencedNode, original);
+  assert.equal(links.length, 2);
+  assert.equal(links[0], consumerLine);
+  assert.equal(links[1], order);
+  assert.equal(f.controller.Node.data.node, f.workflow);
+  assert.ok(f.dispatched.every(tid => /;cnrNaviMode;|;ListView;headercontainer;title_/.test(tid)));
 });
 
 test('adds one ODBC reference through the shared connection handler and confirms its node', async () => {

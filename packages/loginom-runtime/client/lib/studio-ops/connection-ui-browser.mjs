@@ -588,9 +588,19 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
       || port.FType !== direction || !Number.isInteger(port.FSubType) || port.FSubType < 0) return;
     const groups = node.FPorts;
     if (!Array.isArray(groups) || !groups.every(group => Array.isArray(group?.FCollection))) return;
+    const sameEndpoint = candidate => candidate === port || candidate?.FCell === port.FCell;
+    if (port.FSubType === 9) {
+      // Studio keeps native order ports outside FPorts.
+      const orderPort = direction === 0 ? node.FOrderInputPort : node.FOrderOutputPort;
+      const oppositePort = direction === 0 ? node.FOrderOutputPort : node.FOrderInputPort;
+      if (port !== orderPort || sameEndpoint(oppositePort)
+        || groups.some(group => group.FCollection.some(sameEndpoint))) return;
+      const nativeIndex = port.FPortIndex;
+      return nativeIndex == null || nativeIndex === 0 ? 0 : undefined;
+    }
     const collection = groups[direction]?.FCollection;
-    if (!collection?.includes(port) || groups.flatMap(group => group.FCollection).filter(candidate =>
-      candidate === port || candidate?.FCell === port.FCell).length !== 1) return;
+    if (!collection?.includes(port)
+      || groups.flatMap(group => group.FCollection).filter(sameEndpoint).length !== 1) return;
     const nativeIndex = port.FPortIndex;
     // Other port types can have explicit indexes that differ from their subtype ordinals.
     if (nativeIndex != null && port.FSubType !== 6) {
