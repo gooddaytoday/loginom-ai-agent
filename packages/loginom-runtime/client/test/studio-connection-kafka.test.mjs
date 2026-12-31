@@ -179,6 +179,113 @@ test('editing an active Kafka card requires explicit deactivation permission', a
   assert.equal(fixture.cards[0].stored.comment, 'accepted');
 });
 
+test('connect with empty settings and properties leaves an active Kafka card connected', async () => {
+  const fixture = kafkaFixture({}, { active: true });
+  for (const allow of [{}, { allow_deactivate: true }]) {
+    for (const patch of [{}, { settings: {} }, { properties: [] }, { settings: {}, properties: [] }]) {
+      const receipt = await fixture.run('connect', { ...allow, ...patch });
+      assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+      assert.equal(receipt.cleanup_complete, true);
+      assert.equal(receipt.output.deactivated_for_edit, undefined);
+      assert.partialDeepStrictEqual(receipt.output, {
+        status: 'on', connected: true, settings_applied: false, package_saved: false,
+      });
+    }
+  }
+  assert.equal(fixture.wizardOpens(), 0);
+  assert.equal(fixture.cards[0].data.ConnectionStatus, 1);
+  assert.equal(fixture.inScenario(), true);
+  assert.deepEqual(fixture.submissions, []);
+});
+
+test('active connect still requires permission for a patch, including a secret-only patch', async t => {
+  const env = 'LOGINOM_KAFKA_SECRET_ACTIVE_FIXTURE';
+  const original = process.env[env];
+  process.env[env] = 'synthetic-active-fixture';
+  t.after(() => {
+    if (original === undefined) delete process.env[env];
+    else process.env[env] = original;
+  });
+  const fixture = kafkaFixture({ protocol: 3 }, { active: true });
+  for (const patch of [
+    { settings: { comment: 'proposed' } },
+    { properties: [{ action: 'add', name: 'client.id', value: 'sample' }] },
+    { settings: { password_ref: { env } } },
+    { settings: { key_password_ref: { env } } },
+  ]) {
+    const receipt = await fixture.run('connect', patch);
+    assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt));
+    assert.equal(receipt.error.code, 'KAFKA_ACTIVE_CARD');
+    assert.equal(receipt.cleanup_complete, true);
+  }
+  assert.equal(fixture.wizardOpens(), 0);
+  assert.equal(fixture.cards[0].data.ConnectionStatus, 1);
+  assert.deepEqual(fixture.submissions, []);
+  assert.doesNotMatch(JSON.stringify(fixture.journal), /synthetic-active-fixture|LOGINOM_KAFKA_SECRET_/);
+
+  for (const action of ['test', 'connect']) {
+    for (const patch of [{ settings: {} }, { properties: [] }]) {
+      await assert.rejects(fixture.run(action, { scope: 'list', ...patch }), { code: 'KAFKA_INVALID_ARGUMENTS' });
+    }
+  }
+});
+
+test('update refuses a SASL username on a card that inherits PLAINTEXT', async () => {
+  const fixture = kafkaFixture();
+  const receipt = await fixture.run('update', { settings: { username: 'test-user' } });
+  assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt));
+  assert.equal(receipt.error.code, 'KAFKA_SASL_PROTOCOL_REQUIRED');
+  assert.equal(receipt.cleanup_complete, true);
+  assert.deepEqual(fixture.submissions, []);
+  assert.equal(fixture.stored().protocol, 0);
+  assert.equal(fixture.stored().username, '');
+});
+
+test('SASL fields are refused before editing or submitting a non-SASL card', async t => {
+  const env = 'LOGINOM_KAFKA_SECRET_PROTOCOL_FIXTURE';
+  const original = process.env[env];
+  process.env[env] = 'synthetic-protocol-fixture';
+  t.after(() => {
+    if (original === undefined) delete process.env[env];
+    else process.env[env] = original;
+  });
+  const saslPatches = [{ username: 'test-user' }, { mechanism: 'SCRAM-SHA-256' }, { password_ref: { env } }];
+  for (const protocol of [0, 2]) {
+    const fixture = kafkaFixture({ protocol });
+    for (const action of ['update', 'test', 'connect']) {
+      for (const patch of saslPatches) {
+        const receipt = await fixture.run(action, { settings: { comment: 'proposed', ...patch } });
+        assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt));
+        assert.equal(receipt.error.code, 'KAFKA_SASL_PROTOCOL_REQUIRED');
+        assert.equal(receipt.effect_possible, false);
+        assert.equal(receipt.cleanup_complete, true);
+        assert.doesNotMatch(JSON.stringify(receipt), /synthetic-protocol-fixture|LOGINOM_KAFKA_SECRET_/);
+      }
+    }
+    assert.deepEqual(fixture.fieldEdits, []);
+    assert.deepEqual(fixture.submissions, []);
+    assert.equal(fixture.stored().protocol, protocol);
+    assert.equal(fixture.inScenario(), true);
+    assert.doesNotMatch(JSON.stringify(fixture.journal), /synthetic-protocol-fixture|LOGINOM_KAFKA_SECRET_/);
+  }
+
+  const fixture = kafkaFixture({ protocol: 3 }, { active: true });
+  const error = { code: 'KAFKA_SASL_PROTOCOL_REQUIRED' };
+  for (const patch of saslPatches) {
+    await assert.rejects(fixture.run('create', { settings: { ...creationSettings, ...patch } }), error);
+    await assert.rejects(fixture.run('create', { settings: patch }), error);
+    for (const action of ['update', 'test', 'connect']) {
+      await assert.rejects(fixture.run(action, {
+        allow_deactivate: true, settings: { protocol: 'SSL', ...patch },
+      }), error);
+    }
+  }
+  assert.deepEqual(fixture.journal, []);
+  assert.equal(fixture.cards.length, 1);
+  assert.equal(fixture.cards[0].data.ConnectionStatus, 1);
+  assert.equal(fixture.wizardOpens(), 0);
+});
+
 test('existing SASL card with masked credentials cannot be applied, tested or connected', async () => {
   const fixture = kafkaFixture({ protocol: 3, username: 'test-user' });
   for (const action of ['update', 'test', 'connect']) {
@@ -222,6 +329,11 @@ test('each indirect password reaches its own enabled editor and stays out of rec
   assert.equal(fixture.stored().password, 'synthetic-sasl-fixture');
   assert.equal(fixture.stored().key_password, 'synthetic-key-fixture');
   assert.doesNotMatch(JSON.stringify([receipt, fixture.journal]), /synthetic-(?:sasl|key)-fixture|LOGINOM_KAFKA_SECRET_/);
+
+  const cancelled = await fixture.run('cancel', { settings: { username: 'trial-user' } });
+  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+  assert.equal(fixture.stored().username, 'test-user');
+  assert.deepEqual(fixture.submissions, ['apply']);
 });
 
 test('applies property edits, moves and deletes by current row identity and hides the values', async () => {
@@ -344,6 +456,7 @@ function kafkaFixture(initial = {}, {
   workflow.ParentNode = module;
 
   const handlers = new Map(), inputs = new Map(), keyHandlers = new Map(), submissions = [], journal = [];
+  const fieldEdits = [];
   const add = (root, tid, options = {}) => f.addElement(root, 'div', { tid, ...options });
   const control = (root, tid, text, click, ext = {}) => {
     const el = add(root, tid, { text, ext });
@@ -358,7 +471,7 @@ function kafkaFixture(initial = {}, {
   scenario.FDiagram = {};
   class ConnectionsViewWizard {}
   let tick = Date.now(), opId = 0, selected, wizard, draft, pending, listMaskUntil = 0, vendorDoubleClicks = 0;
-  let closeYesClicks = 0;
+  let closeYesClicks = 0, wizardOpens = 0;
   let navigationTrialsAfterCreate = 0, ownerChanged = false, gesturesAfterOwnerChange = 0;
   const cards = [];
   function newCard(guid, settings = {}, status = 0) {
@@ -485,6 +598,7 @@ function kafkaFixture(initial = {}, {
     };
   }
   function open() {
+    wizardOpens++;
     draft = structuredClone(selected.stored);
     if (reopenProtocol !== undefined && submissions.includes('apply')) draft.protocol = reopenProtocol;
     wizard = f.addWizard(wizardTid);
@@ -510,6 +624,7 @@ function kafkaFixture(initial = {}, {
           const choicesForField = name === 'protocol' ? [0, 1, 2, 3] : [true, false];
           const records = choicesForField.map(value => ({ get: () => value }));
           const choices = records.map((record, i) => control(picker, fieldTid + ';picker;' + i, String(i), () => {
+            fieldEdits.push(name);
             draft[name] = record.get();
             cmp(fieldEl).isExpanded = false;
             picker.remove();
@@ -544,7 +659,7 @@ function kafkaFixture(initial = {}, {
         attrs: { type: name.includes('password') ? 'password' : 'text' } });
       Object.defineProperty(input, 'value', { get: () => draft[name] });
       cmp(fieldEl).inputEl = { dom: input };
-      inputs.set(input, value => { draft[name] = value; });
+      inputs.set(input, value => { fieldEdits.push(name); draft[name] = value; });
     }
     const gridTid = innerTid + ';ParametersList';
     const records = draft.properties.map(pair => ({ get: name => pair[name], pair }));
@@ -708,7 +823,8 @@ function kafkaFixture(initial = {}, {
     now: () => tick, redactor: createRedactor(), onRecord: record => journal.push(record),
     execute: code => runInNewContext(code, { Date: globals.Date })(page),
   });
-  return { submissions, journal, cards, stored: () => existing.stored,
+  return { submissions, journal, cards, fieldEdits, stored: () => existing.stored,
+    wizardOpens: () => wizardOpens,
     vendorDoubleClicks: () => vendorDoubleClicks,
     closeYesClicks: () => closeYesClicks,
     navigationTrialsAfterCreate: () => navigationTrialsAfterCreate,

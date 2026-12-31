@@ -63,6 +63,10 @@ const secretFields = ['password', 'key_password'];
 const resolvedSecrets = new WeakMap();
 const refusal = code => Object.assign(Error(code), { code });
 
+function writesSaslFields({ mechanism, username, password_ref }) {
+  return mechanism !== undefined || username !== undefined || password_ref !== undefined;
+}
+
 function guid(value) {
   const pattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   if (typeof value !== 'string') return null;
@@ -108,6 +112,10 @@ function validate(request) {
       (patch.ca_path !== undefined && !allowedProperty('ssl.ca.location', patch.ca_path)) ||
       secretFields.some(field => patch[field + '_ref'] && patch['clear_' + field])) {
     throw refusal('KAFKA_INVALID_ARGUMENTS');
+  }
+  const protocol = patch.protocol ?? (action === 'create' ? 'PLAINTEXT' : undefined);
+  if (protocol && !protocol.startsWith('SASL') && writesSaslFields(patch)) {
+    throw refusal('KAFKA_SASL_PROTOCOL_REQUIRED');
   }
   if (action === 'create' && patch.protocol?.startsWith('SASL') &&
       (!patch.username?.trim() || !patch.password_ref)) throw refusal('KAFKA_SASL_INCOMPLETE');
@@ -165,7 +173,8 @@ export const connectionKafkaOp = {
     }
     return makeStudioBrowserCode(runKafkaWizard, { ...task, parameters: { ...task.parameters,
       ...(task.parameters.settings ? { settings } : {}) } }, bindKafkaSurface, makeStudioReceipt, kafkaBrowserSpec,
-      guid, bindKafkaForm, allowedProperty, safePath, kafkaSubmissionError, bindConnectionUi, secrets, editKafkaProperties);
+      guid, bindKafkaForm, allowedProperty, safePath, kafkaSubmissionError, bindConnectionUi, secrets, editKafkaProperties,
+      writesSaslFields(task.parameters.settings ?? {}));
   },
   validateReceipt({ browserTask: { parameters: admitted } }, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;

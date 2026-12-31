@@ -1,5 +1,5 @@
 export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind, receipt, spec, guid,
-  formFor, allowedProperty, safePath, guard, binding, secrets, editProperties) {
+  formFor, allowedProperty, safePath, guard, binding, secrets, editProperties, writesSaslFields) {
   const request = task.parameters;
   const { action, document_id, workflow_id } = request;
   const patch = request.settings ?? {};
@@ -112,6 +112,8 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
   }
 
   async function configure(settings) {
+    const protocol = patch.protocol ?? settings.protocol;
+    if (!protocol.startsWith('SASL') && writesSaslFields) throw Error('KAFKA_SASL_PROTOCOL_REQUIRED');
     if (patch.brokers !== undefined) await edit('brokers', patch.brokers);
     if (patch.label_mode !== undefined || patch.title !== undefined || patch.reset_title) {
       await edit('label_mode', patch.label_mode ?? 'manual');
@@ -125,12 +127,9 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
       await until('matches', ['title', 'Kafka']);
       await until('matches', ['label_mode', 'manual']);
     }
-    const protocol = patch.protocol ?? settings.protocol;
-    const sasl = ['mechanism', 'username', 'clear_password'].some(name => patch[name] !== undefined) ||
-      Object.hasOwn(secrets, 'password');
     const ssl = ['cert_path', 'key_path', 'clear_key_password'].some(name => patch[name] !== undefined) ||
       Object.hasOwn(secrets, 'key_password');
-    const useSasl = sasl || protocol.startsWith('SASL');
+    const useSasl = patch.clear_password || protocol.startsWith('SASL');
     const useSsl = ssl || protocol.endsWith('SSL');
     const editingProtocol = useSasl ? useSsl ? 'SASL_SSL' : 'SASL_PLAINTEXT' : useSsl ? 'SSL' : 'PLAINTEXT';
     await edit('protocol', editingProtocol);
@@ -246,7 +245,8 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
       output = { settings_applied: false };
       return;
     }
-    if (action === 'connect' && target.status === 'on' && !request.settings && !request.properties) {
+    if (action === 'connect' && target.status === 'on' &&
+        !Object.keys(patch).length && !request.properties?.length && !Object.keys(secrets).length) {
       output = { settings_applied: false };
       return;
     }
@@ -329,7 +329,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     if (deactivated && action !== 'connect' && row.status === 'on') throw Error('KAFKA_UNCONFIRMED');
   } catch (error) {
     trace.push({ event: 'kafka_primary_failure', stage });
-    const codes = ['KAFKA_CAPACITY', 'KAFKA_NOT_FOUND', 'KAFKA_ACTIVE_CARD', 'KAFKA_SASL_INCOMPLETE',
+    const codes = ['KAFKA_CAPACITY', 'KAFKA_NOT_FOUND', 'KAFKA_ACTIVE_CARD', 'KAFKA_SASL_INCOMPLETE', 'KAFKA_SASL_PROTOCOL_REQUIRED',
       'KAFKA_BROKERS_REQUIRED', 'KAFKA_PROPERTY_INDEX', 'KAFKA_PROPERTY_BLOCKED', 'KAFKA_STUDIO_REJECTED'];
     failure = codes.includes(error.message) ? error.message : effect ? 'KAFKA_UNCONFIRMED' : 'KAFKA_EDIT_UNAVAILABLE';
   } finally {
