@@ -445,34 +445,27 @@ test('reads an intact native compound label when the body loses data-tid', async
   assert.deepEqual(confirmed.output.selection, {cell_count:1, node_ids:['node-b']});
 });
 
-test('ignores a foreign port under the same label prefix and refuses duplicate output tags', async () => {
+test('ignores an output owned by another node under the same label prefix', async () => {
   const f = fixture();
   const target = f.addNode('node-b', 'a;b;c', 260, '#71b1e4');
   const foreign = f.addNode('node-a', 'a;b;c;child', 100, '#39b54a');
-  const own = target.icon('Output_Data-0', 'output_table_inactive');
-  const misplaced = target.icon('Output_Data-1', 'output_table_error', 170);
-  const foreignPort = foreign.icon('Output_Data-1', 'output_table_error', 170);
-  const foreignTag = foreignPort.group.getAttribute('data-tid');
-  const nativeTag = misplaced.group.getAttribute('data-tid');
-  misplaced.group.setAttribute('data-tid', foreignTag);
+  target.icon('Output_Data-0', 'output_table_inactive');
+  foreign.icon('Output_Data-0', 'output_table_error');
+  f.select([target.node.FCell]);
 
   const result = await f.run({node_id:'node-b'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.deepEqual(result.output.target, {node_id:'node-b', border:'selected', execution:'inactive',
     stop_visible:false, status_icon_visible:false, outputs:[{port:'Output_Data-0', state:'inactive'}]});
+});
 
-  const diagram = f.controller.FController.FDiagram;
-  diagram.TestIdentifier = {GetId:cell => cell === misplaced.port.FCell ? nativeTag : null};
-  const conflict = await f.run({node_id:'node-b'});
-  assert.equal(conflict.status, 'SUCCEEDED', JSON.stringify(conflict.error));
-  assert.deepEqual(conflict.output.target, {...result.output.target, execution:'unknown'});
-  delete diagram.TestIdentifier;
-
+test('refuses duplicate DOM output tags on the requested node', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'a;b;c', 260, '#71b1e4');
+  const own = target.icon('Output_Data-0', 'output_table_inactive');
+  const misplaced = target.icon('Output_Data-1', 'output_table_error', 170);
   misplaced.group.setAttribute('data-tid', own.group.getAttribute('data-tid'));
-  const duplicate = await f.run({node_id:'node-b'});
-  assert.equal(duplicate.status, 'NOT_APPLIED');
-  assert.equal(duplicate.error.code, 'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED');
-  assert.deepEqual(duplicate.output, {});
+  await assertCollisionRefused(f, 'node-b', 'INTERACTIVE_MODE_OUTPUT_UNCONFIRMED');
 });
 
 test('does not interpret other node bodies with control suffixes as execution controls', async () => {
@@ -834,16 +827,24 @@ test('discards output tags that disagree with the node, port index or native tag
   assert.deepEqual(await read(), [{port:'Output_Data-0', state:'active'}]);
 });
 
-test('preserves uncertainty when a visible owned output has conflicting tags', async t => {
-  for (const [name, domPort, nativePort] of [
-    ['wrong DOM index', 'Output_Data-2', null],
-    ['wrong DOM kind', 'Output_Var-0', null],
-    ['DOM and native disagree', 'Output_Data-0', 'Output_Data-2'],
-    ['wrong native index without a DOM tag', null, 'Output_Data-1'],
+test('preserves uncertainty when a visible owned output has invalid tags', async t => {
+  for (const [name, domTag, nativeTag] of [
+    ['wrong DOM index', 'JavaScript;Output_Data-2', null],
+    ['wrong DOM kind', 'JavaScript;Output_Var-0', null],
+    ['DOM and native disagree', 'JavaScript;Output_Data-0', 'JavaScript;Output_Data-2'],
+    ['wrong native index without a DOM tag', null, 'JavaScript;Output_Data-1'],
+    ['foreign DOM prefix', 'JavaScript;Child;Output_Data-0', null],
+    ['foreign native prefix without a DOM tag', null, 'JavaScript;Child;Output_Data-0'],
+    ['matching foreign prefixes', 'JavaScript;Child;Output_Data-0', 'JavaScript;Child;Output_Data-0'],
+    ['different foreign prefixes', 'JavaScript;Child;Output_Data-0', 'Other;Output_Data-0'],
+    ['foreign DOM prefix with the correct native tag', 'JavaScript;Child;Output_Data-0', 'JavaScript;Output_Data-0'],
+    ['unparseable DOM tag', 'JavaScript;Invalid', null],
+    ['unparseable native tag without a DOM tag', null, 'JavaScript;Invalid'],
   ]) {
     await t.test(name, async () => {
       const f = fixture();
       const target = f.addNode('node-b', 'JavaScript', 260, '#71b1e4');
+      f.addNode('node-a', 'JavaScript;Child', 100, '#39b54a');
       const active = target.icon('Output_Data-0', 'output_table_active');
       target.icon('Output_Data-1', 'output_table_inactive', 170);
       const selection = [target.node.FCell];
@@ -855,12 +856,12 @@ test('preserves uncertainty when a visible owned output has conflicting tags', a
       assert.equal(control.status, 'SUCCEEDED', JSON.stringify(control.error));
       assert.equal(control.output.target.execution, 'active');
 
-      const prefix = target.drawing.getAttribute('data-tid') + ';';
-      if (domPort) active.group.setAttribute('data-tid', prefix + domPort);
+      const prefix = f.prefix + ';Graph;';
+      if (domTag) active.group.setAttribute('data-tid', prefix + domTag);
       else delete active.group.attrs['data-tid'];
-      if (nativePort) {
+      if (nativeTag) {
         f.controller.FController.FDiagram.TestIdentifier = {
-          GetId:cell => cell === active.port.FCell ? prefix + nativePort : null,
+          GetId:cell => cell === active.port.FCell ? prefix + nativeTag : null,
         };
       }
 

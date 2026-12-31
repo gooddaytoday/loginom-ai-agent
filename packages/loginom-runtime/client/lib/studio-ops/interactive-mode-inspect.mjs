@@ -212,18 +212,18 @@ function inspectNode(rt, task, state, nodes) {
     const nativeTid = nativeTag(cell);
     const marker = domTid || nativeTid;
     const tag = marker && parseOutputTag(marker);
-    if (domTid && nativeTid && domTid !== nativeTid) {
-      const tags = [tag, parseOutputTag(nativeTid)].filter(Boolean);
-      if (tags.some(candidate => ownsTag(candidate[1])) &&
-          !tags.some(candidate => isAddPort(socket, candidate))) outputTagConflict = true;
+    const conflictingTags = domTid && nativeTid && domTid !== nativeTid;
+    if ((!marker && socket.FSubType === 10) || isAddPort(socket, tag) ||
+        (conflictingTags && isAddPort(socket, parseOutputTag(nativeTid)))) continue;
+    if (conflictingTags || (marker && (!tag || !ownsTag(tag[1])))) {
+      outputTagConflict = true;
       continue;
     }
-    if (marker && (!tag || !ownsTag(tag[1]))) continue;
     const icon = iconName([element]);
     const signal = outputSignal(icon);
     const kind = outputKind(socket, signal);
     if (!matchesPortTag(socket, tag, kind)) {
-      if (!isAddPort(socket, tag)) outputTagConflict = true;
+      outputTagConflict = true;
       continue;
     }
     const index = socket.FPortIndex;
@@ -278,8 +278,8 @@ function inspectNode(rt, task, state, nodes) {
   }
 
   function isAddPort(socket, tag) {
-    return socket.FSubType === 10 && (!tag ||
-      (socket.FGuid == null && tag[2] === 'Output_Add' && tag[3] === undefined));
+    return socket.FSubType === 10 && socket.FGuid == null &&
+      tag?.[2] === 'Output_Add' && tag[3] === undefined;
   }
 
   function matchesPortTag(socket, tag, kind) {
