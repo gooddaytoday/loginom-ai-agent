@@ -160,6 +160,47 @@ test('module return reports a missing navigator row after opening the navigator 
   assert.equal(fixture.navigatorClicks(), 1);
 });
 
+test('drag returns through the module row while the Navigator backdrop is shown', async () => {
+  const fixture = kafkaFixture({}, { empty: true, returnFault: 'navigator-backdrop' });
+  assert.equal(fixture.cards.length, 0);
+  const receipt = await fixture.run('create', { create_via: 'drag', settings: creationSettings });
+  assert.equal(fixture.cards.length, 1);
+  assert.equal(fixture.vendorDrags(), 1);
+  assert.deepEqual(fixture.submissions, ['apply']);
+  const navigation = fixture.navigatorNavigation();
+  assert.equal(navigation.opens, 1);
+  assert.deepEqual(fixture.returnNavigation(), { trials: 0, clicks: 0 });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify({ receipt, navigation }));
+  assert.deepEqual(navigation, { opens: 1, trials: 1, clicks: 1 });
+  assert.equal(receipt.cleanup_complete, true);
+  const [created] = fixture.cards;
+  assert.partialDeepStrictEqual(receipt.output, {
+    connection_id: created.data.Data.Guid, status: 'untested', settings_applied: true, package_saved: false,
+    settings: { protocol: 'PLAINTEXT', label_mode: 'manual', brokers_set: true },
+  });
+  assert.equal(created.data.Title, creationSettings.title);
+  assert.equal(created.data.ConnectionPath, creationSettings.brokers);
+  assert.equal(fixture.openSurfaces(), 0);
+  assert.equal(fixture.saveClicks(), 0);
+  assert.equal(fixture.inScenario(), true);
+});
+
+for (const navigatorFault of ['foreign-mask', 'second-mask', 'x-mask-msg', 'bg-mask-message', 'window', 'dialog',
+  'menu', 'foreign-module', 'ambiguous-rows', 'disabled-row', 'changed-session', 'changed-tab']) {
+  test('drag refuses the Navigator row with ' + navigatorFault, async () => {
+    const replaceOwner = navigatorFault === 'changed-session' ? 'session'
+      : navigatorFault === 'changed-tab' ? 'tab' : undefined;
+    const fixture = kafkaFixture({}, { empty: true, returnFault: 'navigator-backdrop', navigatorFault, replaceOwner });
+    const receipt = await fixture.run('create', { create_via: 'drag', settings: creationSettings });
+    const openSurfaces = ['window', 'dialog'].includes(navigatorFault) ? 1 : 0;
+    assertFailedModuleReturn(fixture, receipt, { trials: 0, clicks: 0 }, 'module_navigator_row', openSurfaces);
+    assert.deepEqual(fixture.navigatorNavigation(), { opens: 1, trials: replaceOwner ? 1 : 0, clicks: 0 });
+    assert.equal(fixture.vendorDrags(), 1);
+    assert.equal(fixture.saveClicks(), 0);
+    assert.equal(fixture.gesturesAfterOwnerChange(), 0);
+  });
+}
+
 test('drag cannot succeed if the reopened card shows a different security protocol', async () => {
   const fixture = kafkaFixture({}, { empty: true, reopenProtocol: 2 });
   const receipt = await fixture.run('create', { create_via: 'drag', settings: creationSettings });
@@ -195,7 +236,7 @@ test('a session or tab owner change during a navigation trial stops subsequent g
   }
 });
 
-function assertFailedModuleReturn(fixture, receipt, navigation, step) {
+function assertFailedModuleReturn(fixture, receipt, navigation, step, openSurfaces = 0) {
   assert.equal(receipt.status, 'AMBIGUOUS', JSON.stringify(receipt));
   assert.equal(receipt.error.code, 'KAFKA_UNCONFIRMED');
   assert.equal(receipt.cleanup_complete, false);
@@ -206,7 +247,7 @@ function assertFailedModuleReturn(fixture, receipt, navigation, step) {
   assert.deepEqual(fixture.returnNavigation(), navigation);
   assert.deepEqual(fixture.submissions, ['apply']);
   assert.equal(fixture.cards.length, 1);
-  assert.equal(fixture.openSurfaces(), 0);
+  assert.equal(fixture.openSurfaces(), openSurfaces);
   assert.equal(fixture.inScenario(), false);
 }
 
@@ -503,7 +544,8 @@ test('wizard test waits for its own reply and discards the temporary edit', asyn
 
 function kafkaFixture(initial = {}, {
   active = false, closeConfirm = false, closeMaskMs = 0, delayCatalog = false, empty = false, listEntryMaskMs = 0,
-  interruptVendorTrial = false, loseCloseAnswer = false, reopenProtocol, replaceOwner, returnFault, returnTrialMaskMs = 0,
+  interruptVendorTrial = false, loseCloseAnswer = false, navigatorFault, reopenProtocol, replaceOwner, returnFault,
+  returnTrialMaskMs = 0,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
@@ -536,6 +578,8 @@ function kafkaFixture(initial = {}, {
   let closeYesClicks = 0, wizardOpens = 0;
   let ownerChanged = false, gesturesAfterOwnerChange = 0;
   let returnTrials = 0, returnClicks = 0, navigatorClicks = 0;
+  let navigatorRowTrials = 0, navigatorRowClicks = 0, vendorDrags = 0, saveClicks = 0;
+  const navigatorRecords = new Map();
   const cards = [];
   function newCard(guid, settings = {}, status = 0) {
     const stored = {
@@ -591,23 +635,54 @@ function kafkaFixture(initial = {}, {
     controller.FController = model;
     moduleRoot.style.display = node === module ? '' : 'none';
     listRoot.style.display = node === connections ? '' : 'none';
-    if (returnFault === 'navigator-row') crumb.style.display = node === connections ? 'none' : '';
+    if (returnFault === 'navigator-row' || returnFault === 'navigator-backdrop') {
+      crumb.style.display = node === connections ? 'none' : '';
+    }
   }
   const enterModule = () => move(module, view(moduleRoot));
   const crumbTid = prefix + ';cnrNaviMode;b.s_module';
   const addCrumb = id => control(document.body, crumbTid, 'Module', enterModule,
     { id, _node: { data: { node: module } } });
   const crumb = addCrumb();
-  control(document.body, 'MF;cntMain;tlbMainToolbar;btnNavigator', 'Navigator', () => {
+  for (const name of ['btnSavePackage', 'btnSaveAsPackage']) {
+    control(document.body, 'MF;MainMenuForm;' + name, name, () => { saveClicks++; });
+  }
+  const navigatorToggle = control(document.body, 'MF;cntMain;tlbMainToolbar;btnNavigator', 'Navigator', () => {
     navigatorClicks++;
-    let item;
-    const tree = add(document.body, 'MF;MapTreeForm;tree', { ext: {
-      getRecord: () => ({ data: { node: module } }), findItemByChild: () => item,
+    const addBackdrop = () => add(document.body, null, { className: 'x-mask x-border-box', attrs: { role: 'presentation' } });
+    const backdrop = returnFault === 'navigator-backdrop'
+      ? addBackdrop() : null;
+    if (navigatorFault === 'second-mask') addBackdrop();
+    if (navigatorFault === 'x-mask-msg' || navigatorFault === 'bg-mask-message') backdrop.classList.add(navigatorFault);
+    const blockerClass = { window: 'x-window', dialog: 'bg-dialog', menu: 'x-menu' }[navigatorFault];
+    if (blockerClass) add(document.body, null, { className: blockerClass });
+    cmp(navigatorToggle).pressed = true;
+    const panel = add(document.body, 'MF;MapTreeForm', {
+      className: 'bg-maptree-panel x-layer x-tree-panel',
+      ext: {
+        $className: 'bg.app.view.MapTreeForm',
+        zIndexManager: { mask: { dom: navigatorFault === 'foreign-mask' ? null : backdrop } },
+      },
+    });
+    const tree = add(panel, 'MF;MapTreeForm;tree', { ext: {
+      getRecord: item => navigatorRecords.get(item),
+      findItemByChild: el => navigatorRecords.has(el) ? el : null,
     } });
+    const addRow = (path, node) => {
+      const row = control(tree, 'MF;MapTreeForm;colNavigation_Сервер>Пакеты>' + path + ';TreeText', 'Module', () => {
+        panel.remove();
+        backdrop?.remove();
+        cmp(navigatorToggle).pressed = false;
+        enterModule();
+      });
+      if (navigatorFault === 'disabled-row') row.disabled = true;
+      navigatorRecords.set(row, { data: { node } });
+    };
     if (returnFault !== 'navigator-row') {
-      item = control(tree, 'MF;MapTreeForm;Module;TreeText', 'Module', () => { tree.remove(); enterModule(); });
+      addRow('Module', navigatorFault === 'foreign-module' ? { ParentNode: pkg } : module);
+      if (navigatorFault === 'ambiguous-rows') addRow('Other>Module', module);
     }
-  });
+  }, { pressed: false });
   function maskListFor(ms) {
     listRoot.classList.add('bg-mask-message');
     listMaskUntil = tick + ms;
@@ -856,6 +931,11 @@ function kafkaFixture(initial = {}, {
       const el = selector.startsWith('#') ? components.get(selector.slice(1))?.el.dom : document.querySelectorAll(selector)[0];
       assert.ok(el?.checkVisibility(), selector);
       const click = async options => {
+        const isNavigatorRow = navigatorRecords.has(el);
+        if (isNavigatorRow) {
+          if (options.trial) navigatorRowTrials++;
+          else navigatorRowClicks++;
+        }
         if (el.getAttribute('data-tid') === crumbTid && controller.Node.data.node === connections) {
           if (options.trial) {
             returnTrials++;
@@ -885,7 +965,7 @@ function kafkaFixture(initial = {}, {
             pending = () => move(connections, list);
             throw Error('synthetic browser exception');
           }
-          if (el === crumb && replaceOwner && controller.Node.data.node === connections) {
+          if ((el === crumb || isNavigatorRow) && replaceOwner && controller.Node.data.node === connections) {
             if (replaceOwner === 'session') main.FMapTree.FServerConnection.Session = {};
             else main.Items.Workspace.getActiveTab = () => ({});
             ownerChanged = true;
@@ -905,6 +985,7 @@ function kafkaFixture(initial = {}, {
         async dragTo(destination) {
           assert.equal(el, vendor);
           assert.equal(destination.element, drop);
+          vendorDrags++;
           await handlers.get(el)();
           open();
         },
@@ -923,7 +1004,10 @@ function kafkaFixture(initial = {}, {
     gesturesAfterOwnerChange: () => gesturesAfterOwnerChange,
     returnNavigation: () => ({ trials: returnTrials, clicks: returnClicks }),
     navigatorClicks: () => navigatorClicks,
-    openSurfaces: () => document.querySelectorAll('[data-tid="' + wizardTid + '"],.x-window,.x-message-box').length,
+    navigatorNavigation: () => ({ opens: navigatorClicks, trials: navigatorRowTrials, clicks: navigatorRowClicks }),
+    vendorDrags: () => vendorDrags,
+    saveClicks: () => saveClicks,
+    openSurfaces: () => document.querySelectorAll('[data-tid="' + wizardTid + '"],.x-window,.bg-dialog,.x-message-box').length,
     inScenario: () => controller.Node.data.node === workflow,
     run(action, args = {}) {
       const { connection_id, ...scope } = request;

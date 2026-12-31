@@ -22,6 +22,7 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
       : tid && exact(tid) === el ? '[data-tid=' + JSON.stringify(tid) + ']:visible' : null;
   };
   const nav = binding(task, runtime, guid, () => true, { label: 'Title', path: 'ConnectionPath', group: 'Group' }, () => null);
+  const diagram = original.model.FDiagram;
   const bindForm = formFor(ui, spec, select, (name, value) => allowedPropertyFn(name, value, safePath));
   const id = async model => guid(await model?.Guid) ?? guid(await model?.FConnectionNode?.Guid);
   const samePairs = (a, b) => a && b && a.length === b.length &&
@@ -61,6 +62,34 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
       : active === connections && view?.constructor?.name === 'ConnectionsViewWizard' ? 'list'
       : inner ? 'wizard' : null;
     const overlay = ui.classifyOverlays({ ownedWizard: wizard });
+    if (command === 'navigatorRow' && (where === 'list' || where === 'scenario')) {
+      const panelTid = 'MF;MapTreeForm';
+      const tree = exact(panelTid + ';tree');
+      if (tree) {
+        ui.need(prep.id === task.documentId && original.model.FDiagram === diagram, 'KAFKA_SESSION_CHANGED');
+        if (overlay.dialogs.length || overlay.menus.length || overlay.blockingMasks.length > 1) return null;
+        const [mask] = overlay.blockingMasks;
+        if (mask) {
+          // Studio 7.4.2 binds this sibling backdrop to the native Navigator panel.
+          const panel = exact(panelTid), nativePanel = ui.native(panel);
+          const toggle = ui.native(exact('MF;cntMain;tlbMainToolbar;btnNavigator'));
+          if (toggle?.pressed !== true || !panel?.contains(tree) ||
+              nativePanel?.$className !== 'bg.app.view.MapTreeForm' ||
+              mask !== nativePanel.zIndexManager?.mask?.dom ||
+              !mask.matches('div.x-mask.x-border-box:not(.x-mask-msg):not(.bg-mask-message)') ||
+              mask.getAttribute('data-tid') !== null || ui.text(mask) ||
+              mask.parentElement !== panel.parentElement || mask.parentElement !== document.body ||
+              document.body.getAttribute('data-tid') !== 'MF') return null;
+        }
+        const nativeTree = ui.native(tree), render = nativeTree?.getView?.() ?? nativeTree;
+        return select(ui.one(ui.all('[data-tid]', tree).filter(el => {
+          const tid = el.getAttribute('data-tid');
+          if (!tid?.startsWith(panelTid + ';colNavigation_') || !tid.endsWith(';TreeText')) return false;
+          const item = render?.findItemByChild?.(el) ?? el.closest('[data-recordid]');
+          return item && tree.contains(item) && render?.getRecord?.(item)?.data?.node === module;
+        })));
+      }
+    }
     const blocks = el => ![document.body, wizard, inner, root].includes(el) ||
       !el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
     const quiet = !overlay.foreignDialogs.length && !overlay.menus.length && !overlay.blockingMasks.some(blocks);
