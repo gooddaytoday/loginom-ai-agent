@@ -546,6 +546,8 @@ function xsdFixture({
  target.node.FIconCls='bg-vendor-icon-'+icon;
  Object.assign(source.port,{FGuid:'schema-port',FType:1,FSubType:6,FName:'Connection'});
  Object.assign(target.port,{FGuid:'xml-port',FType:0,FSubType:6,FName:'XSDConnection'});
+ source.port.FCell.id='source-cell';
+ target.port.FCell.id='target-cell';
  target.port.FCell.edges=[edge];
  const nativeLink={FGuid:'xsd-edge',FSourcePort:source.port,FTargetPort:target.port,FCell:edge};
  f.diagram.FLinks={FCollection:[nativeLink]};
@@ -562,6 +564,36 @@ test('XML import binds the expected pre-existing XSD edge in its prepared workfl
   source_port_guid:'schema-port',target_port_guid:'xml-port',native_link_guid:'xsd-edge',
  });
  assert.deepEqual(Array.from(graph.foreign_links),[]);
+});
+
+const exactXsdCache=value=>({'source-cell':{'target-cell':value}});
+
+for(const name of ['',undefined,null])test('XML import binds an unnamed XSD input with cached compatibility: '+String(name),async()=>{
+ const f=xsdFixture();
+ if(name===undefined)delete f.target.port.FName;
+ else f.target.port.FName=name;
+ f.diagram.FValidatedConnectionsCache={FCache:exactXsdCache(true)};
+ const graph=await f.read();
+ assert.equal(graph.xsd_connection_link.native_link_guid,'xsd-edge');
+ assert.deepEqual(Array.from(graph.foreign_links),[]);
+});
+
+for(const [name,FCache,missingId] of [
+ ['false',exactXsdCache(false)],
+ ['undefined',exactXsdCache(undefined)],
+ ['1',exactXsdCache(1)],
+ ['the reverse pair',{'target-cell':{'source-cell':true}}],
+ ['another target',{'source-cell':{'other-cell':true}}],
+ ['an inherited source entry',Object.create(exactXsdCache(true))],
+ ['an inherited target entry',{'source-cell':Object.create({'target-cell':true})}],
+ ['a missing source ID',{undefined:{'target-cell':true}},'source'],
+ ['a missing target ID',{'source-cell':{undefined:true}},'target'],
+])test('XML graph refuses an unnamed XSD input with '+name,async()=>{
+ const f=xsdFixture();
+ f.target.port.FName='';
+ f.diagram.FValidatedConnectionsCache={FCache};
+ if(missingId)delete f[missingId].port.FCell.id;
+ await assert.rejects(f.read(),/Expected existing XSD edge/);
 });
 
 test('XML move requires the same native XSD edge after the gesture',async()=>{
@@ -654,9 +686,15 @@ for(const [name,change] of [
  ['a missing reciprocal terminal',f=>{f.target.port.FCell.edges=[];}],
  ['a missing edge',f=>{f.diagram.FLinks.FCollection=[];f.removeLink(f);}],
 ])test('XML graph refuses '+name,async()=>{
- const f=xsdFixture();
- change(f);
- await assert.rejects(f.read(),/Expected existing XSD edge/);
+ for(const cached of [false,true]){
+  const f=xsdFixture();
+  if(cached){
+   f.target.port.FName='';
+   f.diagram.FValidatedConnectionsCache={FCache:exactXsdCache(true)};
+  }
+  change(f);
+  await assert.rejects(f.read(),/Expected existing XSD edge/);
+ }
 });
 
 test('XML graph refuses another rendered foreign link even in the same workflow',async()=>{

@@ -319,8 +319,17 @@ export async function readGraph(page, task, inspectClone) {
       };
       const source=boundPort(from,sourceId,'bg-vendor-icon-xsdfilesconnection',output,1);
       const target=boundPort(to,targetId,targetIcon,input,0);
-      if(!linkId||!source||!target||to.FName!=='XSDConnection'
-        ||tid!==request.workflow_ref.prefix+';Graph;'+[source,output,target,input].join('|')
+      if(!linkId||!source||!target)refuse();
+      const targetName=to.FName;
+      if(targetName!=='XSDConnection'){
+        if(targetName!=null&&targetName!=='')refuse();
+        const fromId=from.FCell.id,toId=to.FCell.id;
+        if(fromId==null||fromId===''||toId==null||toId==='')refuse();
+        const cache=diagram.FValidatedConnectionsCache?.FCache;
+        const targets=cache!=null&&Object.hasOwn(cache,fromId)?cache[fromId]:null;
+        if(targets==null||!Object.hasOwn(targets,toId)||targets[toId]!==true)refuse();
+      }
+      if(tid!==request.workflow_ref.prefix+';Graph;'+[source,output,target,input].join('|')
         ||cell.source!==from.FCell||cell.target!==to.FCell
         ||!from.FCell.edges?.includes(cell)||!to.FCell.edges?.includes(cell)
         ||nativeLinks.some(link=>link!==matches[0]&&link.FTargetPort===to))refuse();
