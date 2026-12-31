@@ -76,6 +76,10 @@ export function verifyNodeTargetEffect(effect, after, positionMatches) {
   const before=effect.before,p=effect.parameters,kind=effect.kind;
   if(kind==='connect')after=normalizeVariablesToTableLinkGraph(before,after,p.edge);
   if(!after.complete || after.dom_epoch!==before.dom_epoch || after.document_id!==before.document_id || !same(after.workflow_ref,before.workflow_ref))return null;
+  const xsd=before.xsd_connection_link;
+  // Only deletion of an endpoint can remove its existing XSD edge.
+  const deletesXsdEndpoint=kind==='delete_node'&&xsd&&(xsd.source===p.ref.node_id||xsd.target===p.ref.node_id);
+  if(!same(after.xsd_connection_link,deletesXsdEndpoint?undefined:xsd))return null;
   const keep=(g,ids,edges=[])=>({nodes:g.nodes.filter(n=>!ids.includes(n.ref.node_id)).map(domainNode),links:g.links.filter(e=>!edges.includes(edgeKey(e))),variable_links:(g.variable_links??[]).filter(e=>!edges.includes(edgeKey(e)))});
   if(kind==='create'){
     if(effect.receipt?.create_mismatch)return null;
