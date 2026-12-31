@@ -128,6 +128,7 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
   const fieldLimitError = Error(
     `Dock caching supports at most ${maxFields} fields. Reduce the input schema or configure caching directly in Studio`,
   );
+  const lostLinksError = Error('Studio reported lost links while opening the caching fields');
   async function snapshot(checkFieldLimit = false) {
     const state = await wait('snapshot', 'complete caching records on the owned field page', {checkFieldLimit});
     if (state.stage === 'field_limit') await rejectFieldLimit();
@@ -199,8 +200,13 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
     rootId = opening.rootId;
     if (opening.stage === 'input') {
       await click(opening.point);
-      opening = await wait('opening', 'the Parameters of Fields page', {},
-        state => state.stage === 'fields' || state.stage === 'field_limit');
+      opening = await wait('opening', 'the Parameters of Fields page', {afterInputNext:true},
+        state => state.stage === 'fields' || state.stage === 'field_limit' || state.stage === 'lost_links');
+      if (opening.stage === 'lost_links') {
+        await click(opening.point);
+        await close();
+        throw lostLinksError;
+      }
     }
     if (opening.stage === 'field_limit') await rejectFieldLimit();
     return snapshot(true);
@@ -353,7 +359,8 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
       code:uncertain ? 'CACHING_FIELDS_UNCONFIRMED' : 'CACHING_FIELDS_UNAVAILABLE',
       message:String(error.message).slice(0, 240) + '. ' + (uncertain
         ? 'Inspect the original operation and Studio wizard before issuing another command.'
-        : 'Check the selected node, field names and ready schema before retrying.'),
+        : error === lostLinksError ? 'Prepare or activate the input source in Studio before retrying.'
+          : 'Check the selected node, field names and ready schema before retrying.'),
     });
   }
 }

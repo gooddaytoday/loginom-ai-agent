@@ -13,7 +13,8 @@ const labels = ['Отключено', 'При активации', 'При об�
 
 function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', 'amount'],
   renderLimit = fieldNames.length, offscreen = false, deactivation = false, fromInput = false,
-  maskedWizardTeardown = false, closeLock = null, storeFor = (rows, makeStore) => makeStore(rows), ...options} = {}) {
+  lostLinks = false, maskedWizardTeardown = false, closeLock = null,
+  storeFor = (rows, makeStore) => makeStore(rows), ...options} = {}) {
   const studio = createStudioFixture(options);
   const {addElement, addWizard, showCloseConfirm, makeStore, components, controller, document,
     globals, workflow, page, workspaceContext} = studio;
@@ -58,7 +59,7 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
   studio.main.Save = studio.main.SaveAs = () => { counters.save++; };
   page.mouse = {click:async (x, y) => {
     const el = document.elementFromPoint(x, y);
-    const tid = el.getAttribute('data-tid');
+    const tid = el.getAttribute('data-tid') ?? el.textContent;
     clicks.push(tid);
     assert.ok(handlers.has(el), 'Unexpected click at ' + tid);
     handlers.get(el)();
@@ -211,17 +212,39 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
     donePage.style.display = done.style.display = 'none';
     let input = null;
     let title = null;
-    if (fromInput) {
+    let headerMask = null;
+    if (fromInput === 'reopen' ? counters.done > 0 : fromInput) {
       fields.remove();
       const tid = base + ';TuneDataSourceInputPortWizard';
       input = add(root, tid);
       title = add(root, base + ';cardWizardPanel;p.h;p.t', {text:'Настройка входных столбцов'});
       const inputGrid = add(input, tid + ';grdTargetColumns', {ext:{getStore:() => storeFor(rows, makeStore)}});
       const header = add(inputGrid, tid + ';colTargetDelete', {ext:{disabled:true}});
-      add(header, null, {className:'x-mask x-border-box'});
+      headerMask = add(header, null, {className:'x-mask x-border-box'});
     }
-    button(root, base + ';btnNext', () => {
+    const next = button(root, base + ';btnNext', () => {
       if (input?.isConnected) {
+        if (lostLinks) {
+          headerMask.remove();
+          next.disabled = true;
+          const {mask, dialog, yesButton} = showCloseConfirm(root, {message:''});
+          yesButton.remove();
+          add(dialog, 'msgbox;p.h;p.t', {text:'Loginom 7.4.2'});
+          const body = add(dialog, null, {className:'x-message-box-text'});
+          body.innerText = 'Обнаружены связи с несуществующими объектами.\nВы хотите удалить все потерянные связи и продолжить?';
+          for (const [index, label] of ['Удалить и продолжить', 'Не удалять и продолжить', 'Отмена'].entries()) {
+            const choice = addElement(dialog, 'a', {className:'x-btn', text:label, ext:{}});
+            choice.rect = {x:700 + index * 190, y:580, width:170, height:20};
+            handlers.set(choice, () => {
+              assert.equal(label, 'Отмена');
+              mask.remove();
+              dialog.remove();
+              root.classList.remove('bg-mask-message');
+              next.disabled = false;
+            });
+          }
+          return;
+        }
         input.remove();
         title.remove();
         root.appendChild(fields);
@@ -355,6 +378,77 @@ test('closes the field wizard before editing a complete 201-field schema', async
 test('closes the wizard on a complete 201-field input-columns card before advancing', async () => {
   const f = wideFixture({fromInput:true});
   assertFieldLimit(f, userReply('read', await f.run('read')));
+});
+
+test('cancels the lost-links warning after one Next and discards the input wizard', async () => {
+  const f = fixture({fromInput:true, lostLinks:true, fieldNames:['idx'], methods:[1]});
+  const result = await f.run('read');
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.match(result.error.message, /Prepare or activate the input source/);
+  assert.deepEqual(f.clicks.map(label => label.split(';').at(-1)), ['btnSetup', 'btnNext', 'Отмена', 'btnClose', 'yes']);
+  assert.deepEqual(f.counters, {done:0, closes:1, wizard:0, save:0});
+  assert.equal(f.controller.Node.data.node, f.workflow);
+});
+
+test('does not click a replaced warning or act on a different wizard', async t => {
+  for (const change of ['dialog text', 'wizard before Cancel', 'wizard after Cancel']) {
+    await t.test(change, async () => {
+      const f = fixture({fromInput:true, lostLinks:true});
+      const click = f.page.mouse.click;
+      f.page.mouse.click = async (x, y) => {
+        await click(x, y);
+        const label = f.clicks.at(-1).split(';').at(-1);
+        if (label !== (change === 'wizard after Cancel' ? 'Отмена' : 'btnNext')) return;
+        if (change === 'dialog text') {
+          const [body] = f.document.querySelectorAll('.x-message-box-text');
+          body.innerText += ' Другая операция.';
+          return;
+        }
+        const view = f.controller.FController.FView.el;
+        const replacement = f.addWizard(view.dom.getAttribute('data-tid'));
+        view.dom.remove();
+        view.dom = replacement;
+      };
+      const result = await f.run('read');
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(result.cleanup_complete, false);
+      assert.equal(result.effect_possible, true);
+      const expected = change === 'wizard after Cancel'
+        ? ['btnSetup', 'btnNext', 'Отмена'] : ['btnSetup', 'btnNext'];
+      assert.deepEqual(f.clicks.map(label => label.split(';').at(-1)), expected);
+      assert.deepEqual(f.counters, {done:0, closes:0, wizard:1, save:0});
+    });
+  }
+});
+
+test('keeps lost-links cancellation ambiguous when the graph does not settle by the deadline', async () => {
+  const f = fixture({fromInput:true, lostLinks:true, closeLock:'persistent'});
+  const click = f.page.mouse.click;
+  f.page.mouse.click = async (x, y) => {
+    await click(x, y);
+    if (f.clicks.at(-1).endsWith(';btnNext')) await f.page.waitForTimeout(24_900);
+  };
+  const result = await f.run('read');
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(result.effect_possible, true);
+  assert.match(result.error.message, /^Timed out waiting for the original graph after discarding the wizard\./);
+  assert.equal(f.elapsedMs, 25_000);
+  assert.deepEqual(f.clicks.map(label => label.split(';').at(-1)), ['btnSetup', 'btnNext', 'Отмена', 'btnClose', 'yes']);
+  assert.deepEqual(f.counters, {done:0, closes:1, wizard:0, save:0});
+});
+
+test('preserves the possible effect after Done when reopening is cancelled due to lost links', async () => {
+  const f = fixture({fromInput:'reopen', lostLinks:true});
+  const result = await f.run('edit', {steps:[{mode:1}], finish:'apply'});
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(f.clicks.slice(-5).map(label => label.split(';').at(-1)),
+    ['btnSetup', 'btnNext', 'Отмена', 'btnClose', 'yes']);
+  assert.deepEqual(f.counters, {done:1, closes:1, wizard:0, save:0});
 });
 
 test('waits for loaded, complete local stores before accepting or rejecting either page', async t => {

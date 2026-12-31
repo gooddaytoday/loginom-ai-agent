@@ -57,6 +57,11 @@ export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsag
     (!q.rootId || root.id === q.rootId), 'The opened wizard owner changed');
 
   const inputTid = base + ';TuneDataSourceInputPortWizard';
+  const fieldTid = base + ';ReformColumnsWizard';
+  const onInputPage = () => {
+    const title = rt.inside(root, base + ';cardWizardPanel;p.h;p.t');
+    return (title?.getAttribute('title') || rt.text(title)) === 'Настройка входных столбцов';
+  };
   const inputHeaderMask = mask => {
     const header = mask.parentElement;
     const tid = header?.getAttribute('data-tid');
@@ -83,22 +88,38 @@ export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsag
   const wantsEditor = ['editor', 'editor_picker', 'editor_option', 'editor_finish'].includes(q.kind);
   if (wantsEditor !== Boolean(editor)) return null;
   if (editor && q.editorId && editor.id !== q.editorId) throw Error('The opened field editor changed');
-  if (rt.all('.bg-mask-message').some(mask => mask !== root || !editor)) return null;
   const overlay = rt.classifyOverlays({prep, ownedWizard:root, expectedModal:editor ?? root});
-  if (overlay.foreignDialogs.some(dialog => dialog !== root) || overlay.menus.length ||
+  const foreignDialogs = overlay.foreignDialogs.filter(dialog => dialog !== root);
+  // Studio leaves the owned input page masked behind this warning after Next.
+  if (q.kind === 'opening' && q.afterInputNext && q.rootId && foreignDialogs.length) {
+    const dialog = rt.one(foreignDialogs, 'input-column transition dialog');
+    const heading = rt.inside(dialog, 'msgbox;p.h;p.t') ?? rt.one(rt.all('.x-title-text', dialog), 'dialog title');
+    const body = rt.one(rt.all('.x-message-box-text', dialog), 'message text') ??
+      rt.one(rt.all('.x-window-body', dialog), 'message body');
+    const warning = body?.innerText?.replace(/\s+/g, ' ').trim();
+    const buttons = rt.all('a.x-btn,button', dialog);
+    rt.need(onInputPage() && !rt.inside(root, fieldTid) && !rt.inside(root, base + ';btnError') &&
+      rt.native(dialog)?.$className === 'Ext.window.MessageBox' && rt.text(heading) === 'Loginom 7.4.2' &&
+      warning === 'Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить?' &&
+      buttons.length === 3 && rt.text(buttons[0]) === 'Удалить и продолжить' &&
+      rt.text(buttons[1]) === 'Не удалять и продолжить' && rt.text(buttons[2]) === 'Отмена',
+    'Unexpected dialog after advancing from input columns');
+    if (overlay.menus.length || overlay.blockingMasks.length) return null;
+    const cancel = rt.hitPoint(buttons[2]);
+    return cancel ? {stage:'lost_links', point:cancel} : null;
+  }
+  if (rt.all('.bg-mask-message').some(mask => mask !== root || !editor)) return null;
+  if (foreignDialogs.length || overlay.menus.length ||
     overlay.blockingMasks.some(mask => !inputHeaderMask(mask))) return null;
   if (q.kind === 'close') {
     const close = point(root, base + ';btnClose');
     return close ? {point:close} : null;
   }
 
-  const fieldTid = base + ';ReformColumnsWizard';
   const fields = rt.inside(root, fieldTid);
   if (q.kind === 'opening') {
     if (fields) return {stage:'fields', rootId:root.id};
-    const titleEl = rt.inside(root, base + ';cardWizardPanel;p.h;p.t');
-    const title = titleEl?.getAttribute('title') || rt.text(titleEl);
-    if (title !== 'Настройка входных столбцов') return null;
+    if (!onInputPage()) return null;
     const input = rt.native(rt.inside(root, inputTid + ';grdTargetColumns'));
     const store = input?.getStore?.();
     const inputRows = rt.readCompleteStoreRows(store, {maxItems:maxFields});
