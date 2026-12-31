@@ -174,14 +174,25 @@ test('compact Save retains optional arrangement warnings after dropping its inte
 });
 test('initial knowledge bundle omits per-type schemas, cache hashes and repeated handler identities', () => {
   const schema = { type: 'object', required: ['keys'] };
+  const sorting = { type: 'transform.sorting', modes: ['keys'], semantics: 'Sort rows.' };
+  const unavailable = { type: 'fixture.unavailable', modes: ['existing'], semantics: 'Fixture.',
+    candidate_node_apply_available: false, limitations: ['Requires a handler.'], knowledge_sha256: 'fixture-hash', validated_for: '7.4.2' };
   const result = compactKnowledgeBundle({ session_manifest: { digest: 'pin' }, actions: [{ action_key: 'save', input_schema: schema, revision: '2' }],
-    node_types: [{ type: 'transform.sorting', contract_revision: '1.0.0', modes: ['keys'], parameter_schema: schema, cache_key: 'cache', source: 'internal references',
-      candidate_node_apply_available: true, candidate_apply_tool: 'dock_node_apply', configuration_handler: 'sorting-v1', semantics: 'Sort rows.' }] });
-  assert.equal(result.session_manifest.digest, 'pin');assert.equal(result.node_types[0].parameter_schema, undefined);
-  assert.equal(result.node_types[0].cache_key, undefined);assert.equal(result.node_types[0].source, undefined);
+    node_types: [{ ...sorting, contract_revision: '1.0.0', parameter_schema: schema, cache_key: 'cache', source: 'internal references',
+      candidate_node_apply_available: true, candidate_apply_tool: 'dock_node_apply', configuration_handler: 'sorting-v1' }, unavailable] });
+  const { node_type_defaults: defaults, node_type_columns: columns, node_types: rows, session_manifest: manifest } =
+    JSON.parse(JSON.stringify(result));
+  assert.equal(manifest.digest, 'pin');
+  assert.deepEqual(defaults, { candidate_node_apply_available: true });
+  assert.deepEqual(columns, ['type', 'modes', 'semantics']);
+  const { type, modes, semantics, ...details } = unavailable;
+  assert.deepEqual(rows, [[sorting.type, sorting.modes, sorting.semantics], [type, modes, semantics, details]]);
+  const restored = rows.map(row => ({ ...defaults, ...Object.fromEntries(columns.map((key, index) => [key, row[index]])), ...row[3] }));
+  assert.equal(restored[0].parameter_schema, undefined);
+  assert.equal(restored[0].cache_key, undefined);assert.equal(restored[0].source, undefined);
   // Identical in every type or handler-internal; dock_action_describe keeps them per type.
-  for (const key of ['contract_revision', 'candidate_apply_tool', 'configuration_handler']) assert.equal(result.node_types[0][key], undefined, key);
-  assert.deepEqual(result.node_types[0], { type: 'transform.sorting', candidate_node_apply_available: true, semantics: 'Sort rows.', modes: ['keys'] });
+  for (const key of ['contract_revision', 'candidate_apply_tool', 'configuration_handler']) assert.equal(restored[0][key], undefined, key);
+  assert.deepEqual(restored, [{ ...sorting, candidate_node_apply_available: true }, unavailable]);
 });
 
 test('user-v1 retains exact scalar representation and an explicitly unverified variant without type guessing',()=>{
@@ -204,8 +215,16 @@ test('installed import discovery supplies its complete parameter vocabulary on t
   const cards = [...support.nodeApplyHandlers.keys()].flatMap(type=>describeNodeTypes([type], { runtime: 'pin' }, new Map(), support.nodeApplyHandlers, '7.4.2'));
   // The initial prepare bundle only lists installed types; the schema of a
   // selected type comes from dock_action_describe({node_types:[type]}).
-  const knowledge = compactKnowledgeBundle({ session_manifest: { runtime: 'pin' }, actions: [], node_types: cards });
-  for (const card of knowledge.node_types) { assert.equal(card.candidate_node_apply_available, true, card.type); assert.equal(card.parameter_schema, undefined, card.type); }
+  const knowledge = JSON.parse(JSON.stringify(compactKnowledgeBundle({ session_manifest: { runtime: 'pin' }, actions: [], node_types: cards })));
+  const retainedKeys = ['type', 'candidate_node_apply_available', 'modes', 'semantics', 'limitations', 'knowledge_sha256', 'validated_for'];
+  const expected = cards.map(card => Object.fromEntries(retainedKeys.filter(key => card[key] !== undefined).map(key => [key, card[key]])));
+  const restored = knowledge.node_types.map(row => Array.isArray(row)
+    ? { ...knowledge.node_type_defaults, ...Object.fromEntries(knowledge.node_type_columns.map((key, index) => [key, row[index]])), ...row[3] }
+    : row);
+  assert.deepEqual(restored, expected);
+  assert.deepEqual(knowledge.node_types.find(row => row.type === 'programming.javascript'),
+    expected.find(card => card.type === 'programming.javascript'));
+  for (const card of restored) { assert.equal(card.candidate_node_apply_available, true, card.type); assert.equal(card.parameter_schema, undefined, card.type); }
   for (const card of cards) assert.ok(card.parameter_schema, card.type);
   const schema = cards.find(card => card.type === 'imports.text').parameter_schema;
   assert.deepEqual(schema.required, ['settings']);

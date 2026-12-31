@@ -100,19 +100,31 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
  mock.module('@modelcontextprotocol/sdk/client/index.js',{namedExports:{Client:ExternalClient}});
  mock.module('@modelcontextprotocol/sdk/client/stdio.js',{namedExports:{StdioClientTransport:ExternalTransport,getDefaultEnvironment:()=>({})}});
  mock.module('@modelcontextprotocol/sdk/client/streamableHttp.js',{namedExports:{StreamableHTTPClientTransport:ExternalTransport}});
+ const prepareAttempts=[];
+ if(sevenFiles){
+  const budget=await import('../../lib/user-response-budget.mjs');
+  mock.module('../../lib/user-response-budget.mjs',{namedExports:{...budget,boundedUserToolReply(reply,options){
+   if(options?.tool==='dock_prepare')prepareAttempts.push(reply);
+   return budget.boundedUserToolReply(reply,options);
+  }}});
+ }
  const {createBridge}=await import('../../lib/bridge.mjs');
  let bridge,client;
- try{
-  const session={directory,browserCli:'/unit/browser.mjs',browserConfig:'/unit/browser.json',browserRoot:'/unit/browser',
+ const makeSession=async directory=>({directory,browserCli:'/unit/browser.mjs',browserConfig:'/unit/browser.json',browserRoot:'/unit/browser',
     metadata:{client:'unit',clientRevision:'d'.repeat(64),sessionId:fullWorkspace?'s'.repeat(36):'protocol-budget-session'},async save(){},
-    artifactStore:await createArtifactStore({directory:join(directory,'input')})};
+    artifactStore:await createArtifactStore({directory:join(directory,'input')})});
+ const connect=async session=>{
   bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
     endpoint:'http://memory.invalid/mcp',apiKey:'UNIT_NONSECRET',loginomUrl:'http://loginom.test/app/',
-    mode:'executor-replay',resultProfile:'user-v1',stateDir:directory,
+    mode:'executor-replay',resultProfile:'user-v1',stateDir:session.directory,
     ...(fullWorkspace||threeFiles?{storageDirectories:{inputs:'/'+account,packages:'/'+account,exports:'/'+account}}:{})},session);
   client=new Client({name:'budget-protocol-client',version:'1'});
   const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
   await Promise.all([client.connect(agentTransport),bridge.server.connect(bridgeTransport)]);
+ };
+ try{
+  let session=await makeSession(directory);
+  await connect(session);
   const call=(name,args={})=>client.callTool({name,arguments:args});
   const parse=reply=>JSON.parse(reply.content[0].text);
   const size=reply=>Buffer.byteLength(JSON.stringify(reply));
@@ -159,34 +171,50 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
 
   if(sevenFiles){
    const sourcePath=join(directory,'source.csv');await writeFile(sourcePath,'Branch,Amount\nA,1\n');
-   for(let index=1;index<=7;index++)await session.artifactStore.admit({sourcePath,
-    name:'a'.repeat(64)+'-'+index+'-branch-0'+index+'.csv',bytes:18,
-    sha256:createHash('sha256').update('Branch,Amount\nA,1\n').digest('hex'),upload:{directory:'/'+account,overwrite:'reject'}});
-   const prepared=await call('dock_prepare',{intent:'new_draft',operation_id:operationId});
-   const diagnosticPath=join(directory,'diagnostics',createHash('sha256').update('dock:'+session.metadata.sessionId).digest('hex'),'events.jsonl');
-   const retained=JSON.parse((await readFile(diagnosticPath,'utf8')).trim().split('\n')[0]).result;
-   t.diagnostic('seven-file full prepare envelope bytes: '+size({content:[{type:'text',text:JSON.stringify(retained)}]}));
-   t.diagnostic('seven-file prepare envelope bytes: '+size(prepared));
-   assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
-   const delivered=parse(prepared);
-   assert.equal(delivered.prepared,true);assert.equal(delivered.workspace.status,'READY');
-   assert.equal(delivered.workspace.operation_id,operationId);
-   assert.equal(delivered.workspace.document_id,documentId);
-   assert.deepEqual(delivered.input_artifacts,session.artifactStore.list());
-   assert.ok(size(prepared)<=46000);
-   assert.deepEqual(delivered.knowledge.node_types.map(node=>node.type),retained.knowledge.node_types.map(node=>node.type));
-   assert.equal(delivered.next_step.tool,'dock_action_describe');
-   assert.ok(retained.knowledge.node_types.some(node=>node.limitations?.length));
-   for(const node of delivered.knowledge.node_types){
-    const full=retained.knowledge.node_types.find(item=>item.type===node.type);
-    assert.deepEqual(node.modes,full.modes);
-    assert.equal(node.candidate_node_apply_available,full.candidate_node_apply_available);
+   for(const count of [7,12]){
+    if(count===12){
+     await client.close();await bridge.close();
+     session=await makeSession(await mkdtemp(join(directory,'fallback-')));
+     await connect(session);
+    }
+    for(let index=1;index<=count;index++)await session.artifactStore.admit({sourcePath,
+     name:'a'.repeat(64)+'-'+index+'-branch-0'+index+'.csv',bytes:18,
+     sha256:createHash('sha256').update('Branch,Amount\nA,1\n').digest('hex'),upload:{directory:'/'+account,overwrite:'reject'}});
+    const firstAttempt=prepareAttempts.length;
+    const prepared=await call('dock_prepare',{intent:'new_draft',operation_id:operationId});
+    const full=prepareAttempts[firstAttempt];
+    const diagnosticPath=join(session.directory,'diagnostics',createHash('sha256').update('dock:'+session.metadata.sessionId).digest('hex'),'events.jsonl');
+    const retained=JSON.parse((await readFile(diagnosticPath,'utf8')).trim().split('\n')[0]).result;
+    const label=count===7?'seven-file':'twelve-file';
+    t.diagnostic(label+' full prepare envelope bytes: '+size(full));
+    t.diagnostic(label+' prepare envelope bytes: '+size(prepared));
+    assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+    const delivered=parse(prepared);
+    assert.equal(delivered.prepared,true);assert.equal(delivered.workspace.status,'READY');
+    assert.equal(delivered.workspace.operation_id,operationId);
+    assert.equal(delivered.workspace.document_id,documentId);
+    assert.equal(delivered.input_artifacts.length,count);
+    assert.deepEqual(delivered.input_artifacts,session.artifactStore.list());
+    assert.ok(size(prepared)<=46000);
+    assert.deepEqual(parse(full).knowledge,retained.knowledge);
+    const cards=decodePrepareCatalog(retained.knowledge);
+    assert.ok(cards.some(node=>node.limitations?.length));
+    if(count===7){
+     assert.deepEqual(prepared,full);
+     assert.equal(delivered.next_step,undefined);
+    }else{
+     assert.ok(size(full)>46000);
+     assert.equal(delivered.next_step.tool,'dock_action_describe');
+     const {node_type_columns,node_types,...knowledge}=retained.knowledge;
+     assert.deepEqual(delivered.knowledge,{...knowledge,node_types:cards.map(({type,modes})=>({type,modes}))});
+     assert.ok(cards.every(card=>card.candidate_node_apply_available===delivered.knowledge.node_type_defaults.candidate_node_apply_available));
+    }
+    const described=parse(await call('dock_action_describe',{node_types:['imports.text'],modes:['delimited']}));
+    assert.ok(described.node_types[0].parameter_schema);
+    const reused=await call('dock_prepare',{intent:'new_draft',operation_id:operationId});
+    assert.notEqual(reused.isError,true);assert.equal(parse(reused).knowledge.reused,true);
+    assert.equal(parse(reused).workspace.document_id,documentId);
    }
-   const described=parse(await call('dock_action_describe',{node_types:['imports.text'],modes:['delimited']}));
-   assert.ok(described.node_types[0].parameter_schema);
-   const reused=await call('dock_prepare',{intent:'new_draft',operation_id:operationId});
-   assert.notEqual(reused.isError,true);assert.equal(parse(reused).knowledge.reused,true);
-   assert.equal(parse(reused).workspace.document_id,documentId);
    return;
   }
 
@@ -211,19 +239,19 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
    const retained=JSON.parse((await readFile(diagnosticPath,'utf8')).trim().split('\n')[0]).result;
    assert.deepEqual(delivered.knowledge,retained.knowledge);
    assert.ok(delivered.knowledge.session_manifest.actionManifestDigest);
+   const cards=decodePrepareCatalog(delivered.knowledge);
+   assert.deepEqual(cards.map(node=>node.type),parse(inventory).available_node_types);
    let importCard;
-   for(const node of delivered.knowledge.node_types){
+   for(const node of cards){
     assert.equal(node.cache_key,undefined);
     const described=parse(await call('dock_action_describe',{node_types:[node.type]})).node_types[0];
     assert.match(described.cache_key,/^[a-f0-9]{64}$/);
     if(node.type==='imports.text')importCard=described;
-    for(const key of Object.keys(node)){
-     // Prepare retains its compact limitations; describe routes details to the
-     // verified reference without duplicating the diagnostic knowledge asset.
-     const expected=node.type==='programming.javascript'&&key==='limitations'
-      ?describeJavascriptKnowledge('7.4.2').limitations:described[key];
-     assert.deepEqual(node[key],expected,node.type+': '+key);
-    }
+    // Prepare retains its compact JS limitations, and describe routes to the verified reference.
+    const expected=Object.fromEntries(['type','modes','semantics','candidate_node_apply_available','limitations','knowledge_sha256','validated_for']
+     .filter(key=>described[key]!==undefined).map(key=>[key,described[key]]));
+    if(node.type==='programming.javascript')expected.limitations=describeJavascriptKnowledge('7.4.2').limitations;
+    assert.deepEqual(node,expected,node.type);
    }
    assert.ok(importCard?.parameter_schema);
    const repeated=parse(await call('dock_action_describe',{node_types:['imports.text']}));
@@ -381,3 +409,9 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
   await client?.close();await bridge?.close();mock.restoreAll();await rm(directory,{recursive:true,force:true});
  }
 });
+
+function decodePrepareCatalog({node_types,node_type_columns,node_type_defaults}){
+ return node_types.map(row=>Array.isArray(row)
+  ?{...node_type_defaults,...Object.fromEntries(node_type_columns.map((key,index)=>[key,row[index]])),...row[3]}
+  :row);
+}

@@ -869,8 +869,8 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Preparation is a discovery step. Node rules/schemas are still
               // required through describe before apply; do not let the number
               // of registered node cards crowd out readiness or input grants.
-              delivered.knowledge={...bundle,node_types:bundle.node_types.map(node=>({
-                type:node.type,candidate_node_apply_available:node.candidate_node_apply_available,modes:node.modes}))};
+              delivered.knowledge={...bundle,node_types:bundle.node_types.map(node=>Array.isArray(node)?{type:node[0],modes:node[1]}:{type:node.type,modes:node.modes})};
+              delete delivered.knowledge.node_type_columns;
               delivered.next_step={tool:'dock_action_describe',instruction:'The preparation catalog lists types and modes only. Request selected node_types and modes for complete semantics, rules and parameter schemas before applying nodes.'};
               reply=boundedUserToolReply({content:[{type:'text',text:JSON.stringify(delivered)}]},budget);
             }
