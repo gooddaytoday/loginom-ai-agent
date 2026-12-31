@@ -18,6 +18,12 @@
     "action_key": "connection.dialog"
   },
   {
+    "module": "./connection-firebird.mjs",
+    "symbol": "connectionFirebirdOp",
+    "tool": "dock_connection_firebird",
+    "action_key": "connection.firebird"
+  },
+  {
     "module": "./connection-manage.mjs",
     "symbol": "connectionManageOp",
     "tool": "dock_connection_manage",
