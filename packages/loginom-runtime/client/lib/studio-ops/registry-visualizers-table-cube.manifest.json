@@ -84,6 +84,12 @@
     "action_key": "visualizer.table.detail"
   },
   {
+    "module": "./visualizer-table-filter-picker.mjs",
+    "symbol": "visualizerTableFilterPickerOp",
+    "tool": "dock_visualizer_table_filter_picker",
+    "action_key": "visualizer.table.filter_picker"
+  },
+  {
     "module": "./visualizer-table-layout.mjs",
     "symbol": "visualizerTableLayoutOp",
     "tool": "dock_visualizer_table_layout",
