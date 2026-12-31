@@ -893,10 +893,11 @@ test('refuses to replace an ODBC reference when an order port cell is shared', a
   assert.ok(f.dispatched.every(tid => /;cnrNaviMode;|;ListView;headercontainer;title_/.test(tid)));
 });
 
-test('adds one ODBC reference through the shared connection handler and confirms its node', async () => {
-  const f = fixture();
+function mountAddReference(f, entries = [{ record: f.record, data: { node: f.record.data.Data } }]) {
   const node_id = '30303030-3030-3030-3030-303030303030';
-  const { document, scenario, record } = f;
+  const { document, scenario } = f;
+  const records = entries.map(entry => entry.record);
+  f.list.Store = { ...f.makeStore(records), getRange: () => records };
   const canvas = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
   const tree = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;pnlConnections' });
   tree.querySelector = css => tree.querySelectorAll(css)[0] ?? null;
@@ -908,20 +909,24 @@ test('adds one ODBC reference through the shared connection handler and confirms
     expand: () => { expanded = true; },
     collapse: () => { expanded = false; },
   };
-  const leaf = { data: { node: record.data.Data }, parentNode: group };
+  const leaves = entries.map(entry => ({ data: entry.data, parentNode: group }));
   const root = {
     data: { loaded: true, expanded: true }, childNodes: [group],
-    cascadeBy: callback => [root, group, leaf].forEach(callback),
+    cascadeBy: callback => [root, group, ...leaves].forEach(callback),
   };
-  const row = f.control(tree, prefix + ';reference-row', '', () => { selected = leaf; });
+  const rows = leaves.map((leaf, index) => {
+    const row = f.control(tree, prefix + ';reference-row-' + index, leaf.data.text ?? '', () => { selected = leaf; });
+    row.rect.y = 150 + 30 * index;
+    return row;
+  });
   const menu = f.control(document.body, 'mn;mniAddConnectionReferenceNode', 'Добавить ссылку', () => {
-    assert.equal(selected, leaf);
+    const source = entries[leaves.indexOf(selected)].record.data.Data;
     const cell = { geometry: { x: 64, y: 64, width: 80, height: 42 } };
     const port = { FCell: { parent: cell }, FType: 1, FSubType: 6, FPortIndex: 0 };
     drawing = f.addElement(canvas, 'div', { tid: prefix + ';Graph;reference;Output_Connection-0' });
     nodes.push({
       FGuid: node_id, FCell: cell, FPorts: [{ FCollection: [port] }],
-      data: { SourceNode: record.data.Data },
+      data: { SourceNode: source },
     });
     menu.remove();
   });
@@ -929,8 +934,8 @@ test('adds one ODBC reference through the shared connection handler and confirms
     pnlConnections: {
       el: { dom: tree }, getStore: () => ({ getRoot: () => root }),
       getView: () => ({
-        getNode: entry => entry === leaf && expanded ? row : null,
-        getRecord: element => element === row ? leaf : null,
+        getNode: entry => expanded ? rows[leaves.indexOf(entry)] : null,
+        getRecord: element => leaves[rows.indexOf(element)],
         refresh() {},
       }),
       getSelectionModel: () => ({ getSelection: () => selected ? [selected] : [] }),
@@ -942,7 +947,22 @@ test('adds one ODBC reference through the shared connection handler and confirms
     FNodes: { FCollection: nodes }, FLinks: { FCollection: links },
     FmxGraph: { container: canvas, view: { getState: () => ({ shape: { node: drawing } }) } },
   };
+  return { nodes, node_id, isExpanded: () => expanded };
+}
 
+function duplicateOdbcRows(f, nativeFields) {
+  const otherId = '20202020-2020-2020-2020-202020202020';
+  Object.assign(f.record.data, { Title: 'Shared ODBC label', GeneratedTitle: false });
+  const other = { data: { ...f.record.data, Data: { Guid: otherId, Visibility: 0 }, ConnectionPath: 'Other DSN' } };
+  return [other, f.record].map((record, index) => ({
+    record,
+    data: { text: record.data.Title, id: index + 1, ...nativeFields(record.data.Data.Guid) },
+  }));
+}
+
+test('adds one ODBC reference through the shared connection handler and confirms its node', async () => {
+  const f = fixture();
+  const { nodes, node_id, isExpanded } = mountAddReference(f);
   const result = await f.run('add_reference', { connection_id: connectionId }, 'dock_connection_odbc');
   assert.deepEqual(nodes.map(node => node.FGuid), [node_id], JSON.stringify(result));
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
@@ -951,9 +971,33 @@ test('adds one ODBC reference through the shared connection handler and confirms
   assert.equal(result.output.package_saved, false);
   assert.equal(result.effect_possible, true);
   assert.equal(result.cleanup_complete, true);
-  assert.equal(expanded, false);
+  assert.equal(isExpanded(), false);
   assert.equal(f.controller.Node.data.node, f.workflow);
   assert.doesNotMatch(JSON.stringify([result, f.journal]), /synthetic-(address|config)-marker/);
+});
+
+for (const [field, nativeFields] of [
+  ['Node.FConnectionNode.Guid', id => ({ Node: Promise.resolve({ FConnectionNode: { Guid: Promise.resolve(id) } }) })],
+  ['modelNode.Guid', id => ({ modelNode: { Guid: Promise.resolve(id) } })],
+]) {
+  test(`ODBC add_reference selects the second duplicate label by ${field}`, async () => {
+    const f = fixture();
+    const { nodes } = mountAddReference(f, duplicateOdbcRows(f, nativeFields));
+    const result = await f.run('add_reference', { connection_id: connectionId }, 'dock_connection_odbc');
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(nodes.map(node => node.data.SourceNode.Guid), [connectionId]);
+  });
+}
+
+test('ODBC add_reference refuses duplicate labels with only numeric palette IDs before adding a reference', async () => {
+  const f = fixture();
+  const { nodes } = mountAddReference(f, duplicateOdbcRows(f, () => ({})));
+  const result = await f.run('add_reference', { connection_id: connectionId }, 'dock_connection_odbc');
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.error.code, 'ODBC_COMMON_ACTION_REFUSED');
+  assert.deepEqual(nodes, []);
+  assert.ok(!f.dispatched.includes('mn;mniAddConnectionReferenceNode'));
 });
 
 test('cancels the owned login prompt over the Studio mask without reading its credentials', async () => {
