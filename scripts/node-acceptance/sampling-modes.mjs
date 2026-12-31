@@ -6,6 +6,8 @@ const need=(v,m)=>{if(!v)throw Error('SAMPLING_'+m);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const orderedFields=(a,b)=>same(a.map(({name,type})=>({name,type})),b.map(({name,type})=>({name,type})));
 const sameFields=(a,b)=>Array.isArray(a)&&a.length===b.length&&new Set(a.map(c=>c.name)).size===a.length&&b.every(c=>a.some(f=>f.name===c.name&&f.type===c.type));
+const allowsLiteralAutosync=(mode,autosync)=>autosync===true&&['stratified','biased'].includes(mode);
+const allowsNativeFieldOrder=(mode,autosync)=>mode==='random'||allowsLiteralAutosync(mode,autosync);
 export function makeSamplingExpected(proposal,mode,package_path){
  need(['random','stratified','biased','uniform'].includes(mode),'MODE_UNSUPPORTED');
  need(['preprocessing.sampling','preprocessing.data_partition'].includes(proposal?.node_type),'TYPE_UNSUPPORTED');
@@ -66,13 +68,16 @@ export async function observeSamplingColdMapping({load,channel,node,port,expecte
   const s=await channel.observe({condition:'sampling cold unchanged output definition',readMappings:true,
    ready:s=>s.node_mapping?.verified===true&&s.node_mapping.inventory_complete===true});
   const m=s.node_mapping,n=m.node_context;
-  const frozen=expected.sampling_modes.mode!=='random'&&m.autosync===false&&Array.isArray(m.source_fields)&&m.source_fields.length===0
+  const mode=expected.sampling_modes.mode;
+  const frozen=mode!=='random'&&m.autosync===false;
+  const literalDefinition=(frozen||allowsLiteralAutosync(mode,m.autosync))&&Array.isArray(m.source_fields)&&m.source_fields.length===0
    &&m.target_fields.every(f=>f.source===null&&f.inherited===false&&!f.excluded);
-  need((m.source_identity_verified===true||frozen)&&['document_id','workflow_id','node_id'].every(k=>n?.[k]===node[k])
+  need((m.source_identity_verified===true||literalDefinition)&&['document_id','workflow_id','node_id'].every(k=>n?.[k]===node[k])
    &&n.output_port?.direction==='output'&&n.output_port.port===port,'MAPPING_OWNER');
   const columns=m.target_fields.map(({name,type})=>({name,type}));
-  need(m.target_fields.every(f=>!f.excluded)&&sameFields(columns,want.columns)&&(expected.sampling_modes.mode==='random'||orderedFields(columns,want.columns)),'NATIVE_FIELDS');
-  proof={verified:true,node:{...node},port,columns};
+  need(m.target_fields.every(f=>!f.excluded)&&sameFields(columns,want.columns)
+   &&(allowsNativeFieldOrder(mode,m.autosync)||orderedFields(columns,want.columns)),'NATIVE_FIELDS');
+  proof={verified:true,node:{...node},port,columns,autosync:m.autosync};
  }finally{
   const closed=await closePreparedWizard(channel);
   need(closed.verified===true&&closed.cleanup_complete===true&&closed.settings_applied===false,'MAPPING_CANCEL');
@@ -83,7 +88,8 @@ function coldMappingData(expected,record){
  const proof=record.sampling_mapping,want=expected.outputs.find(o=>o.output_port===record.output_port),data=record.data;
  need(want&&proof?.verified===true&&proof.cleanup_complete===true&&proof.settings_applied===false
   &&proof.port===record.output_port&&['document_id','workflow_id','node_id'].every(k=>typeof record.node?.[k]==='string'&&proof.node?.[k]===record.node[k])
-  &&sameFields(proof.columns,want.columns)&&(expected.sampling_modes.mode==='random'||orderedFields(proof.columns,want.columns)),'COLD_MAPPING_PROOF');
+  &&sameFields(proof.columns,want.columns)
+  &&(allowsNativeFieldOrder(expected.sampling_modes.mode,proof.autosync)||orderedFields(proof.columns,want.columns)),'COLD_MAPPING_PROOF');
  // A Table visualizer can keep a presentation order independent of the saved
  // output definition. Bind field names/types to that independent definition.
  need(Array.isArray(data?.schema)&&data.schema.length===proof.columns.length

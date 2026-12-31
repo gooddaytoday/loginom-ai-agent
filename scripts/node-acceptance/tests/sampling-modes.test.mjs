@@ -147,12 +147,13 @@ test('cold output definition uses owned port, complete native schema and verifie
   assert.deepEqual(calls,[port,'table','cancel']);
  }
 });
-test('stratified enforces cardinality, class quotas, port relations and native definition order',()=>{
+test('stratified enforces cardinality, class quotas, port relations and frozen definition order',()=>{
  for(const partition of [false,true]){
   const bad=fixture(partition,'stratified',true);
   assert.throws(()=>checkSamplingMain(bad.expected,bad.replies,bad.csvs),/ROW_COUNT/);
   const f=fixture(partition,'stratified'),baseline=checkSamplingMain(f.expected,f.replies,f.csvs);
   const cold=structuredClone(f.actual);cold[0].sampling_mapping.columns.reverse();
+  cold[0].sampling_mapping.autosync=false;
   assert.throws(()=>checkSamplingCold(f.expected,cold,baseline),/COLD_MAPPING_PROOF/);
  }
  const f=fixture(false,'stratified');
@@ -161,6 +162,26 @@ test('stratified enforces cardinality, class quotas, port relations and native d
  const p=fixture(true,'stratified');
  for(const r of p.replies)r.output.ports[0].sample[0][0].value=true;
  assert.throws(()=>checkSamplingMain(p.expected,p.replies,p.csvs),/COMBINED_RELATION/);
+});
+for(const partition of [false,true])for(const mode of ['stratified','biased'])
+test(`${partition?'partition':'sampling'} ${mode}: cold accepts native autosync column order on every port`,()=>{
+ const {expected,actual,replies,csvs}=fixture(partition,mode);
+ const baseline=checkSamplingMain(expected,replies,csvs);
+ const cold=structuredClone(actual);
+ for(const r of cold){
+  r.sampling_mapping.autosync=true;
+  r.sampling_mapping.columns.reverse();
+  r.data.schema=r.data.schema.toReversed().map((field,index)=>({...field,index}));
+  r.data.sample=r.data.sample.map(row=>row.toReversed());
+ }
+ const {evidence}=checkSamplingCold(expected,cold,baseline);
+ assert.deepEqual(evidence.output_definitions,expected.outputs.map(({output_port,columns})=>({
+  port:output_port,columns:columns.toReversed().map(({name,type})=>({name,type})),settings_applied:false,
+ })));
+ for(const mutate of [proof=>proof.columns.pop(),proof=>proof.columns.find(f=>f.name==='Value').type='string',proof=>proof.autosync=false]){
+  const bad=structuredClone(cold);mutate(bad[0].sampling_mapping);
+  assert.throws(()=>checkSamplingCold(expected,bad,baseline),/COLD_MAPPING_PROOF/);
+ }
 });
 test('biased accepts variable sizes and quotas but requires the observed factors',()=>{
  for(const partition of [false,true]){
@@ -180,9 +201,14 @@ test('cold admits the complete frozen categorical definition without claiming na
   const channel={openOutputPort:async()=>{},observe:async o=>{assert.ok(o.ready({node_mapping:mapping}));return {node_mapping:mapping};}};
   const load=async()=>({showMissingValuesMappingTable:async()=>{},closePreparedWizard:async()=>({verified:true,cleanup_complete:true,settings_applied:false})});
   const run=()=>observeSamplingColdMapping({load,channel,node,port:0,expected:f.expected});
-  if(mode==='random'){await assert.rejects(run(),/MAPPING_OWNER/);continue;}
+  if(mode==='random'){
+   await assert.rejects(run(),/MAPPING_OWNER/);
+   mapping.autosync=true;
+   await assert.rejects(run(),/MAPPING_OWNER/);
+   continue;
+  }
   assert.deepEqual((await run()).columns,want.columns.map(({name,type})=>({name,type})));
-  for(const mutate of [m=>m.autosync=true,m=>m.source_fields.push({name:'foreign'}),m=>m.target_fields[0].inherited=true]){
+  for(const mutate of [m=>m.source_fields.push({name:'foreign'}),m=>m.target_fields[0].inherited=true]){
    const before=structuredClone(mapping);mutate(mapping);await assert.rejects(run(),/MAPPING_OWNER/);Object.assign(mapping,before);
   }
  }
@@ -194,6 +220,10 @@ for(const partition of [false,true])test('uniform complete membership, repeat, g
  for(const r of f.replies)Object.assign(r.configuration.readback,{mode:'uniform',group_size_rows:partition?[1,1]:[1]});
  const baseline=checkSamplingMain(f.expected,f.replies,f.csvs);
  assert.equal(checkSamplingCold(f.expected,f.actual,baseline).evidence.relations,true);
+ const cold=structuredClone(f.actual);
+ cold[0].sampling_mapping.autosync=true;
+ cold[0].sampling_mapping.columns.reverse();
+ assert.throws(()=>checkSamplingCold(f.expected,cold,baseline),/COLD_MAPPING_PROOF/);
  const changed=structuredClone(f.replies);changed[0].configuration.readback.group_size_rows=[9];
  assert.throws(()=>checkSamplingMain(f.expected,changed,f.csvs),/GROUP_SIZES_CHANGED/);
  if(partition){
