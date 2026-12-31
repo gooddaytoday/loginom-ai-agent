@@ -350,7 +350,27 @@ function inspectNode(rt, task, state, nodes) {
 
   function confirmedOutputImage(hit, socket, element, tag) {
     if (!tid || !tag || hit?.namespaceURI !== 'http://www.w3.org/2000/svg' || !hit.matches('image') ||
-        hit.getAttribute('data-tid') !== tag || !rt.visible(hit) || otherTags.has(tag)) return false;
+        !rt.visible(hit) || otherTags.has(tag)) return false;
+    const hitTag = hit.getAttribute('data-tid');
+    if (hitTag !== null && hitTag !== tag) return false;
+    if (hitTag === null) {
+      const svg = element.ownerSVGElement;
+      if (!svg || hit.ownerSVGElement !== svg) return false;
+      const portTag = parseOutputTag(tag);
+      const kind = portTag[2].slice('Output_'.length);
+      const hoverIcon = {
+        Data:'output_table_hover.svg', Var:'output_variable_hover.svg', DataTree:'output_datatree_hover.svg',
+        Model:'output_model_hover.svg', Connection:'output_connection_hover.svg', Order:'orderport_hover.svg',
+      }[kind];
+      if (!hoverIcon || imageName(hit) !== hoverIcon || !matchesPortTag(socket, portTag, kind)) return false;
+      for (let ancestor = hit.parentElement; ancestor && ancestor !== svg; ancestor = ancestor.parentElement) {
+        const ancestorTag = ancestor.getAttribute('data-tid');
+        if (ancestorTag !== null && ancestorTag !== tag) return false;
+      }
+      if (nodes.some(owner => drawingOf(owner.FOrderInputPort?.FCell)?.contains(hit) ||
+          owner.FPorts?.some(group => group?.FCollection?.some(port =>
+            port.FType === 0 && drawingOf(port.FCell)?.contains(hit))))) return false;
+    }
     // The preview layer can share the native port tag, but no other graph drawing can claim it.
     return !nodes.some(owner => owner.FCell === socket.FCell || drawingOf(owner.FCell)?.contains(hit) ||
       nodeOutputs(owner).some(other => {
