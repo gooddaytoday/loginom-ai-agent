@@ -158,6 +158,144 @@ test('accept_observed_state releases the original inspection only after late can
   assert.equal((await run('next-inspection')).status, 'SUCCEEDED');
 });
 
+test('accept_observed_state releases cleanup after Configure leaves the original graph', async t => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  let open = false;
+  const ui = outputFixture({ configureOutput: openWizard => { if (open) openWizard(); } });
+  const { runtime, run, recover } = outputRuntime(ui, t);
+
+  const result = await run();
+  assert.equal(Date.now(), start + 30_000);
+  assert.deepEqual(ui.gestures, ['port menu', 'configure']);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(runtime.hasUnsettledWork(), true);
+  await assert.rejects(run('next-inspection'), /pending Dock operation/);
+
+  const proof = await recover();
+  assert.equal(proof.status, 'NOT_APPLIED', JSON.stringify(proof));
+  assert.equal(proof.operation_id, request.operation_id);
+  assert.equal(proof.effect_possible, false);
+  assert.equal(proof.cleanup_complete, true);
+  assert.deepEqual(proof.error, result.error);
+  assert.deepEqual(ui.gestures, ['port menu', 'configure']);
+  assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+  assert.equal(runtime.hasUnsettledWork(), false);
+
+  open = true;
+  assert.equal((await run('next-inspection')).status, 'SUCCEEDED');
+});
+
+test('a cleanup error before the deadline does not enable pre-wizard recovery', async t => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const ui = outputFixture({ configureOutput() {} });
+  const evaluate = ui.page.evaluate;
+  ui.page.evaluate = async code => {
+    if (code.includes('"stage":"cleanup"')) throw Error('Could not inspect Studio');
+    return evaluate(code);
+  };
+  const { runtime, run, recover } = outputRuntime(ui, t);
+
+  const result = await run();
+  assert.ok(Date.now() < start + 30_000);
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+  await assert.rejects(recover(), /does not prove/);
+  assert.equal(runtime.hasUnsettledWork(), true);
+  assert.deepEqual(ui.gestures, ['port menu', 'configure']);
+});
+
+test('release rechecks the target at the cleanup deadline', async t => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const ui = outputFixture({ configureOutput() {} });
+  const { runtime, run, recover } = outputRuntime(ui, t);
+  const wait = ui.page.waitForTimeout;
+  ui.page.waitForTimeout = async ms => {
+    await wait(ms);
+    if (Date.now() === start + 30_000) ui.node.FPorts[0].FCollection[0].FPortIndex++;
+  };
+
+  const result = await run();
+  assert.equal(Date.now(), start + 30_000);
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+  await assert.rejects(recover(), /does not prove/);
+  assert.equal(runtime.hasUnsettledWork(), true);
+  assert.deepEqual(ui.gestures, ['port menu', 'configure']);
+});
+
+for (const [reason, change, timing, nodeStatus = 2] of [
+  ['a wizard opened', (_ui, openWizard) => openWizard(), 'before'],
+  ['a wizard appears while reading status', ui => ui.addWizard()],
+  ['a dialog appears while reading status', ui => ui.addElement(ui.document.body, 'div', { className: 'x-window' })],
+  ['a menu appears while reading status', ui => ui.addElement(ui.document.body, 'div', { className: 'x-menu' })],
+  ['a mask appears while reading status', ui => ui.addElement(ui.document.body, 'div', { className: 'x-mask' })],
+  ['the port changed while reading status', ui => { ui.node.FPorts[0].FCollection[0].FPortIndex++; }],
+  ['the graph changed while reading status', ui => { ui.controller.FController.FDiagram.FmxGraph = {}; }],
+  ['the node started running while reading status', ui => { ui.node.FRunning = true; }],
+  ['Studio reports an active node', () => {}, 'during', 4],
+]) {
+  test('pre-wizard verification keeps Dock blocked when ' + reason, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    let openWizard;
+    const ui = outputFixture({ configureOutput: open => { openWizard = open; } });
+    const { runtime, run, recover } = outputRuntime(ui, t);
+    const result = await run();
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, false);
+
+    const changedBeforeVerify = timing === 'before';
+    let statusReads = 0;
+    Object.defineProperty(ui.node.data, 'Status', {
+      get() {
+        statusReads++;
+        return Promise.resolve().then(() => {
+          change(ui, openWizard);
+          return nodeStatus;
+        });
+      },
+    });
+    if (changedBeforeVerify) change(ui, openWizard);
+    await assert.rejects(recover(), /does not prove/);
+    assert.equal(statusReads, changedBeforeVerify ? 0 : 1);
+    assert.equal(runtime.hasUnsettledWork(), true);
+    await assert.rejects(run('next-inspection'), /pending Dock operation/);
+    assert.deepEqual(ui.gestures, ['port menu', 'configure']);
+    assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+  });
+}
+
+test('verification outside cleanup mode cannot settle pre-wizard recovery', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const ui = outputFixture({ configureOutput() {} });
+  const { runtime, run, recover } = outputRuntime(ui, t);
+  const result = await run();
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+
+  const op = findStudioOp('dock_variables_output_form');
+  const prepared = op.prepare(request, ui.workspaceContext);
+  const code = op.verifyCode({
+    ...prepared.browserTask, operationId: request.operation_id, deadline: Date.now() + 5000, verifyCleanupOnly: false,
+  });
+  let statusReads = 0;
+  Object.defineProperty(ui.node.data, 'Status', { get() { statusReads++; return 2; } });
+  const proof = await Function('return ' + code)()(ui.page);
+  assert.equal(statusReads, 0);
+  assert.equal(proof.status, 'AMBIGUOUS', JSON.stringify(proof));
+  assert.equal(proof.cleanup_complete, false);
+  assert.equal(runtime.hasUnsettledWork(), true);
+  await assert.rejects(run('next-inspection'), /pending Dock operation/);
+  assert.deepEqual(ui.gestures, ['port menu', 'configure']);
+
+  assert.equal((await recover()).cleanup_complete, true);
+  assert.equal(statusReads, 1);
+});
+
 test('accept_observed_state waits for the wizard cancellation after a different cookie finishes', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const end = Promise.withResolvers();
@@ -557,6 +695,7 @@ function outputFixture({
   afterCancel = () => {}, wizardTid = formTid, endOperation = Promise.resolve(), invokeEndOperation = true,
   staleAddTotal = false, afterClose = () => {}, readableForm = true,
   foreignEndOperation = Promise.resolve(), beforeWizardCancellation = () => {},
+  configureOutput = openWizard => openWizard(),
 } = {}) {
   const ui = createStudioFixture();
   ui.globals.Date = Date;
@@ -702,7 +841,7 @@ function outputFixture({
       model.FCurrentPortMenu = port;
       button(menu, 'mn;mniConfigurePort', 'configure', () => {
         menu.remove();
-        openWizard();
+        configureOutput(openWizard);
       });
       return;
     }

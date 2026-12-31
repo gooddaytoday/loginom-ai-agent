@@ -75,7 +75,7 @@ async function runOutputForm(page, task, runtime, poll, evaluate, surface, recei
     code: task.uncertainCode, message: 'Return to the original graph could not be confirmed',
   });
   if (task.verifyOnly) {
-    const proof = await inspect('verify').catch(() => null);
+    const proof = await inspect('verify', { verifyCleanupOnly: task.verifyCleanupOnly }).catch(() => null);
     if (!proof) return unconfirmed();
     if (task.verifyCleanupOnly) return proof.form ? unconfirmed() : unavailable(proof.failure);
     return proof.form && proof.commands ? success(proof) : unconfirmed();
@@ -110,8 +110,11 @@ async function runOutputForm(page, task, runtime, poll, evaluate, surface, recei
         }
         await click(next.point);
       }
-    } catch {
-      const recoverable = await inspect('release', { commands, form, failure }).catch(() => false);
+    } catch (error) {
+      const cleanupTimedOut = error?.message === 'Timed out waiting for cleanup' && Date.now() >= task.deadline;
+      const recoverable = await inspect('release', {
+        commands, form, failure, cleanupTimedOut, sourceOperation: task.sourceOperation, prefix: task.workflowRef.prefix,
+      }).catch(() => false);
       if (recoverable && !form) return unavailable(failure, false);
       return unconfirmed();
     }
@@ -121,14 +124,15 @@ async function runOutputForm(page, task, runtime, poll, evaluate, surface, recei
 
 async function inspectOutputForm(studio, {
   stage, parameters, operationId, waitForStore, commands: readCommands, form: readForm, failure,
+  cleanupTimedOut, sourceOperation, prefix: releasePrefix, verifyCleanupOnly,
 }) {
   const { node_id, port: index, port_guid, name } = parameters;
   const { need, all, exact, one, inside, native, control, hitPoint, text, visible } = studio;
   const key = Symbol.for('loginom-dock.variables-output-form.v1');
+  const prep = globalThis.__loginomDockPreparationV1;
+  const owner = prep?.[key];
   if (stage === 'release') {
     // The session check requires time remaining, even when only releasing the observer.
-    const prep = globalThis.__loginomDockPreparationV1;
-    const owner = prep?.[key];
     if (prep?.document === document && owner?.operationId === operationId) {
       const cancellation = owner.cancellation;
       cancellation?.restore?.();
@@ -138,11 +142,44 @@ async function inspectOutputForm(studio, {
         return true;
       }
       delete owner.cancellation;
+      if (cleanupTimedOut && owner.configure === true && !owner.wizard && !owner.closing && !owner.declined && !readForm) {
+        // The deadline has passed, so check the live binding directly.
+        const prepare = prep.receipts?.get(sourceOperation);
+        const main = globalThis.bg?.app?.Application?.FInstance?.FMainForm;
+        const conn = main?.FMapTree?.FServerConnection;
+        const card = main?.Items?.Workspace?.getActiveTab?.();
+        const controller = card?.Controller;
+        const workflow = prepare?.nodeTargetWorkflowNode ?? prepare?.stepWorkflowNode;
+        if (prepare?.phase === 'verified' && conn?.Connected === true && main.FReconnecting !== true
+          && prepare.packageNode?.ReadOnly === false && card?.tab?.el?.dom === prepare.tab
+          && quietPreWizard({
+            prep, prepare, conn, workflow, active: controller?.Node?.data?.node,
+            model: controller?.FController, prefix: releasePrefix,
+          })) {
+          owner.recovery = { kind: 'pre_wizard', failure, settled: false };
+          return true;
+        }
+      }
     }
     return false;
   }
-  const { app, prep, prepare, conn, workflow, active, model, prefix } = studio.requireSession({ allowNested: true });
-  const owner = prep[key];
+  const session = studio.requireSession({ allowNested: true });
+  const { app, prepare, conn, workflow, active, model, prefix } = session;
+  const requireInactiveNode = async node => {
+    // Studio can remember confirmation and deactivate without showing a prompt.
+    const status = await node.data.Status;
+    const current = studio.requireSession();
+    need(current.model === model && node.FLocked === false && node.FRunning !== true
+      && [0, 1, 2, 3].includes(status), 'An inactive output node is required');
+  };
+  if (stage === 'verify' && owner?.recovery?.kind === 'pre_wizard') {
+    if (!verifyCleanupOnly || !quietPreWizard(session)) return null;
+    const recovery = owner.recovery;
+    await requireInactiveNode(owner.node);
+    if (!quietPreWizard(studio.requireSession()) || owner.recovery !== recovery) return null;
+    recovery.settled = true;
+    return recovery;
+  }
   const base = prefix + ';WizrdMCF';
   const formTid = base + ';DerivedVariablesOutputSocketWizard';
   const wrapper = one(exact(base), 'variable wizard');
@@ -151,18 +188,12 @@ async function inspectOutputForm(studio, {
   const graph = active === workflow && model instanceof app.ModelForm ? model.FDiagram.FmxGraph : null;
   const canvas = one(exact(prefix + ';ModelForm;cmpDiagram'), 'scenario canvas');
   const button = (root, tid) => hitPoint(control(root, tid));
-  const requireInactiveNode = async node => {
-    // Studio can remember confirmation and deactivate without showing a prompt.
-    const status = await node.data.Status;
-    const current = studio.requireSession();
-    need(current.model === model && node.FLocked === false && node.FRunning !== true
-      && [0, 1, 2, 3].includes(status), 'An inactive output node is required');
-  };
 
   if (stage === 'port') {
     // The executor admits a new operation only after the pending receipt has settled.
-    const previousSettled = owner?.recovery && owner.cancellation.status === 'completed'
-      && owner.operationId !== operationId;
+    const previousSettled = owner?.recovery && owner.operationId !== operationId
+      && (owner.cancellation?.status === 'completed'
+        || (owner.recovery.kind === 'pre_wizard' && owner.recovery.settled === true));
     need((!owner || previousSettled) && !wrapper && !ui.hasBlockingOverlay && graph && canvas === graph.container,
       'A quiet prepared scenario graph is required');
     const node = one(model.FDiagram.FNodes.FCollection.filter(item => item.FGuid === node_id), 'output node');
@@ -191,17 +222,13 @@ async function inspectOutputForm(studio, {
     return point;
   }
 
-  need(owner?.operationId === operationId && owner.prepare === prepare && owner.nativeSession === conn.Session,
-    'The original output inspection was lost');
-  need(owner.node.data === owner.nodeData && owner.node.FGuid === node_id && owner.port.data === owner.portData
-    && owner.port.FGuid === port_guid && owner.port.FPortIndex === index
-    && owner.port.FType === 1 && owner.port.FSubType === 3,
-    'The original output changed');
+  need(ownsInspection(session), 'The original output inspection was lost');
+  need(sameOutput(), 'The original output changed');
   if (graph && !wrapper) {
     need(graph === owner.graph && model === owner.model, 'The original scenario graph changed');
     if (stage === 'verify') {
       if (!owner.recovery || owner.cancellation.status !== 'completed' || owner.wizardRoot?.isConnected !== false
-        || !quietOriginalGraph()) return null;
+        || !quietOriginalGraph(ui, canvas)) return null;
       return owner.recovery;
     }
     if (ui.menus.length) {
@@ -231,7 +258,7 @@ async function inspectOutputForm(studio, {
       if (point) owner.declined = true;
       return point && { point };
     }
-    if (stage !== 'cleanup' || !quietOriginalGraph()
+    if (stage !== 'cleanup' || !quietOriginalGraph(ui, canvas)
       || (owner.configure && !owner.closing && !owner.declined)) return null;
     if (owner.closing) {
       need(owner.cancellation.status !== 'failed', 'Studio failed to finish cancelling the output wizard');
@@ -382,9 +409,30 @@ async function inspectOutputForm(studio, {
   owner.commands = commands;
   return { point, commands };
 
-  function quietOriginalGraph() {
-    return !ui.hasBlockingOverlay && canvas === graph.container && owner.node.FLocked === false
-      && owner.node.FRunning !== true && model.FDiagram.FNodes.FCollection.includes(owner.node)
+  function ownsInspection(current) {
+    return owner?.operationId === operationId && current.prep?.document === document
+      && current.prep.id === parameters.document_id && current.prep[key] === owner
+      && owner.prepare === current.prepare && owner.nativeSession === current.conn?.Session;
+  }
+
+  function sameOutput() {
+    return owner.node.data === owner.nodeData && owner.node.FGuid === node_id && owner.port.data === owner.portData
+      && owner.port.FGuid === port_guid && owner.port.FPortIndex === index
+      && owner.port.FType === 1 && owner.port.FSubType === 3;
+  }
+
+  function quietPreWizard(current) {
+    if (!ownsInspection(current) || owner.wizard || current.active !== current.workflow
+      || current.model !== owner.model || current.model.FDiagram?.FmxGraph !== owner.graph
+      || !sameOutput() || exact(current.prefix + ';WizrdMCF').length) return false;
+    const canvas = one(exact(current.prefix + ';ModelForm;cmpDiagram'), 'scenario canvas');
+    return quietOriginalGraph(studio.classifyOverlays({ prep: current.prep }), canvas);
+  }
+
+  function quietOriginalGraph(ui, canvas) {
+    return Boolean(canvas) && canvas === owner.graph.container && !ui.hasBlockingOverlay
+      && owner.node.FLocked === false
+      && owner.node.FRunning !== true && owner.model.FDiagram.FNodes.FCollection.includes(owner.node)
       && owner.port.parent === owner.node && owner.port.FCell?.parent === owner.node.FCell
       && owner.node.FPorts.some(group => group.FCollection.includes(owner.port));
   }
