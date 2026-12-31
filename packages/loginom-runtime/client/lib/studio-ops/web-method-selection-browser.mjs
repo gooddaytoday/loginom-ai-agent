@@ -6,8 +6,15 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
   const find = (root, name) => one(all('[data-tid]', root).filter(el => named(el, name)), name);
   const pathOf = value => typeof value === 'string' && value
     ? '/' + value.replaceAll(String.fromCharCode(92), '/').replace(/^\/+/, '') : null;
-  const fail = code => { throw Object.assign(Error(code), {code}); };
-  const unknown = code => ({status: 'AMBIGUOUS', cleanupComplete: false, code});
+  let refusalCode;
+  const fail = code => {
+    refusalCode = code;
+    throw Error(code);
+  };
+  const messageAt = (code, stage) => stage ? code + ' (' + stage + ')' : code;
+  const unknown = (code, stage) => ({
+    status: 'AMBIGUOUS', cleanupComplete: false, code, message: messageAt(code, stage),
+  });
   const listForm = 'PublishedPackagesListForm';
   const clear = () => !ui.classifyOverlays().hasBlockingOverlay;
   const session = () => ui.requireSession({writable: false});
@@ -55,6 +62,7 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
 
   let registryTab;
   let registryView;
+  let originalTree;
   let expandedByOperation;
   const registry = () => {
     if (!clear() || activeTab() !== registryTab || viewOf(registryTab) !== registryView || !visible(registryView)) return null;
@@ -105,6 +113,7 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
 
   let result;
   let entryAttempted = false;
+  let stage;
   try {
     const entry = one(exact('MF;cntMain;tlbMainToolbar;btnWebService'), 'Web Services toolbar');
     if (!clear() || !hitPoint(entry) || native(entry)?.isDisabled?.() === true) fail('WEB_SERVICES_UNAVAILABLE');
@@ -118,7 +127,9 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
       registryView = view;
       return true;
     }, 'Web Services tab');
+    stage = 'wait_root';
     const before = await wait(registry, 'loaded publication tree');
+    originalTree = before.tree;
     const {root, method} = target(before);
     const baseline = snapshot(before);
     expandedByOperation = root.isExpanded() ? null : root;
@@ -132,10 +143,11 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
           snapshot(state, expandedByOperation) !== gestureBaseline) {
         fail('WEB_PUBLICATION_REGISTRY_CHANGED');
       }
-      return state;
+      return root.isExpandingOrCollapsing === true ? null : state;
     };
     const readAfterClick = async record => {
       let scrolled = false;
+      stage = 'wait_root';
       await wait(() => {
         const state = confirmedTree();
         if (!state || root.isExpanded() !== true) return false;
@@ -156,30 +168,40 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
         }
         return false;
       }, 'publication label cell');
+      stage = 'observe_root';
       return observe(await wait(confirmedTree, 'selection and toolbar state'));
     };
     const after_method = await readAfterClick(method);
     const after_root = await readAfterClick(root);
-    const [selected] = registry()?.selection.getSelection() ?? [];
+    const [selected] = confirmedTree()?.selection.getSelection() ?? [];
     if (after_root.selection.length !== 1 || selected !== root || selected.data.leaf !== false) {
       fail('WEB_PUBLICATION_ROOT_NOT_SELECTED');
     }
     if (expandedByOperation) {
+      stage = 'collapse';
       root.collapse();
+      stage = 'wait_collapse';
       await wait(() => confirmedTree() && root.isExpanded() === false, 'restored tree expansion');
-      expandedByOperation = null;
     }
+    stage = 'final_tree';
     const finalTree = registry();
-    if (!finalTree || snapshot(finalTree) !== baseline) fail('WEB_PUBLICATION_REGISTRY_CHANGED');
+    if (!finalTree || finalTree.tree !== originalTree || !finalTree.roots.includes(root) ||
+        !root.childNodes.includes(method) || root.isExpandingOrCollapsing === true ||
+        snapshot(finalTree) !== baseline) {
+      fail('WEB_PUBLICATION_REGISTRY_CHANGED');
+    }
+    expandedByOperation = null;
     result = {status: 'SUCCEEDED', output: {...parameters, after_method, after_root,
       registry_unchanged: true, workflow_restored: true}};
-  } catch (error) {
-    result = {status: 'NOT_APPLIED', code: error.code ?? 'WEB_METHOD_SELECTION_NOT_CONFIRMED'};
+  } catch {
+    const code = refusalCode ?? 'WEB_METHOD_SELECTION_NOT_CONFIRMED';
+    result = {status: 'NOT_APPLIED', code, message: messageAt(code, stage)};
   }
 
   const receipt = {operationId: task.operationId, result, binding, ownedRegistryTab: null};
   if (entryAttempted) {
     let canVerifyReturn = false;
+    let cleanupStage;
     try {
       guard();
       // Capture the tab even if entry was still loading when the operation stopped.
@@ -189,10 +211,27 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
       }
       need(activeTab() === card || activeTab() === registryTab, 'An unexpected Studio tab is active');
       await wait(clear, 'unblocked Studio workspace', 0);
-      if (expandedByOperation?.isExpanded()) {
-        need(registry()?.roots.includes(expandedByOperation), 'Publication root changed before cleanup');
-        expandedByOperation.collapse();
-        await wait(() => registry() && expandedByOperation.isExpanded() === false, 'restored tree expansion', 0);
+      if (expandedByOperation) {
+        const settledRoot = () => {
+          const state = registry();
+          if (!state) return null;
+          need(state.tree === originalTree && state.roots.includes(expandedByOperation) &&
+            pathOf(expandedByOperation.data.FileName) === parameters.file_name, 'Publication root changed during cleanup');
+          return expandedByOperation.isExpandingOrCollapsing === true ? null : expandedByOperation;
+        };
+        cleanupStage = stage === 'wait_collapse' ? stage : 'wait_root';
+        await wait(() => {
+          const root = settledRoot();
+          if (!root) return false;
+          if (root.isExpanded() !== false) {
+            cleanupStage = 'collapse';
+            root.collapse();
+          }
+          return true;
+        }, 'publication root before cleanup', 0);
+        cleanupStage = 'wait_collapse';
+        await wait(() => settledRoot()?.isExpanded() === false, 'restored tree expansion', 0);
+        cleanupStage = null;
       }
       if (activeTab() !== card) workspace.setActiveTab(card);
       await wait(() => activeTab() === card, 'original Studio tab', 0);
@@ -212,7 +251,7 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
       }, 'unblocked original Studio tab', 0);
     } catch {
       if (canVerifyReturn) prep.webMethodSelectionReceipt = receipt;
-      return unknown('WEB_METHOD_SCENARIO_RETURN_UNCONFIRMED');
+      return unknown('WEB_METHOD_SCENARIO_RETURN_UNCONFIRMED', cleanupStage);
     }
   }
   prep.webMethodSelectionReceipt = receipt;

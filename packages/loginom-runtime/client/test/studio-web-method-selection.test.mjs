@@ -23,8 +23,40 @@ function useFixtureClock(fixture) {
   };
 }
 
+function animatePublication(f, {afterExpand, collapseDuration = 160} = {}) {
+  const {root, events} = f;
+  const {expand, collapse} = root;
+  let transition;
+  let endsAt;
+  Object.defineProperty(root, 'isExpandingOrCollapsing', {get() {
+    if (!transition) return false;
+    if (f.globals.Date.now() < endsAt) return true;
+    events.push(transition + '_finished');
+    transition = null;
+    return false;
+  }});
+  root.expand = () => {
+    events.push('expand');
+    expand.call(root);
+    transition = 'expand';
+    endsAt = f.globals.Date.now() + 160;
+    afterExpand?.();
+  };
+  root.collapse = () => {
+    if (root.isExpandingOrCollapsing) {
+      events.push('ignored_collapse');
+      return;
+    }
+    events.push('collapse');
+    collapse.call(root);
+    transition = 'collapse';
+    endsAt = f.globals.Date.now() + collapseDuration;
+  };
+}
+
 function registryFixture({selectMethod = false, expanded = true, existingTab = false,
-  changeRegistry = false, selectWrongRoot = false, onMaskedReturn, materializeRow} = {}) {
+  changeRegistry = false, selectWrongRoot = false, onMaskedReturn, materializeRow,
+  clearMethodSelection = false, onMethodClick} = {}) {
   const f = createStudioFixture({readOnly: true});
   f.globals.setTimeout = setTimeout;
   f.page.evaluate = async expression => structuredClone(await runInNewContext(expression, f.globals));
@@ -100,10 +132,11 @@ function registryFixture({selectMethod = false, expanded = true, existingTab = f
     },
   }});
   const tree = f.addElement(grid, 'div', {tid: form + ';trpPublishedPackagesList;tree', ext: {
-    getStore: () => ({isLoading: () => false, getRoot: () => ({childNodes: roots})}),
+    getStore: () => store,
     getSelectionModel: () => ({getSelection: () => selected}),
     getNode: record => rows.get(record)?.isConnected ? rows.get(record) : null,
   }});
+  const store = {isLoading: () => false, getRoot: () => ({childNodes: roots})};
   tree.rect = {x: 250, y: 100, width: 220, height: 160};
   function row(record, tid, y, onClick) {
     const item = f.addElement(tree, 'div');
@@ -123,7 +156,9 @@ function registryFixture({selectMethod = false, expanded = true, existingTab = f
   const leafRow = row(method, 'colLabel_Root>1>1', 200, () => {
     events.push('method');
     if (selectMethod) selected = [method];
+    if (clearMethodSelection) selected = [];
     if (changeRegistry) other.data.Comment = 'Changed externally';
+    onMethodClick?.(store);
   });
   if (!expanded) leafRow.style.display = 'none';
   if (materializeRow) {
@@ -198,6 +233,77 @@ test('materializes the offscreen method and root before clicking each target', a
   assert.deepEqual(f.events, ['scroll_method', 'method', 'scroll_root', 'root', 'close_registry']);
 });
 
+test('waits for expand before either click and collapse before returning, with empty method selection', async () => {
+  const f = registryFixture({expanded: false, clearMethodSelection: true});
+  useFixtureClock(f);
+  animatePublication(f);
+  const result = await run(f);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.after_method.selection, []);
+  assert.deepEqual(result.output.after_root.selection, selectionOfRoot);
+  assert.equal(f.root.isExpanded(), false);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+  assert.deepEqual(f.events, [
+    'expand', 'expand_finished', 'method', 'root', 'collapse', 'collapse_finished', 'close_registry',
+  ]);
+});
+
+test('refuses a method replaced during expansion and waits to restore the original publication', async () => {
+  const f = registryFixture({expanded: false});
+  useFixtureClock(f);
+  animatePublication(f, {afterExpand() {
+    f.root.childNodes[1] = {...f.method};
+  }});
+  const result = await run(f);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'WEB_PUBLICATION_REGISTRY_CHANGED');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.root.isExpanded(), false);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+  assert.deepEqual(f.events, ['expand', 'expand_finished', 'collapse', 'collapse_finished', 'close_registry']);
+});
+
+test('reports incomplete cleanup when restoring the publication gets stuck in collapse', async () => {
+  const f = registryFixture({expanded: false, selectWrongRoot: true});
+  useFixtureClock(f);
+  animatePublication(f, {collapseDuration: Infinity});
+  const result = await run(f);
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(result.error.code, 'WEB_METHOD_SCENARIO_RETURN_UNCONFIRMED');
+  assert.match(result.error.message, /\bwait_collapse\b/);
+  assert.equal(f.root.isExpanded(), false);
+  assert.equal(f.workspace.getActiveTab(), f.registry);
+  assert.equal((await run(f, true)).status, 'AMBIGUOUS');
+  assert.deepEqual(f.events, ['expand', 'expand_finished', 'method', 'root', 'collapse']);
+});
+
+test('reports wait_collapse when collapse settles only in the cleanup window', async () => {
+  const f = registryFixture({expanded: false});
+  useFixtureClock(f);
+  animatePublication(f, {collapseDuration: 3600});
+  const result = await run(f);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'WEB_METHOD_SELECTION_NOT_CONFIRMED');
+  assert.match(result.error.message, /\bwait_collapse\b/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+  assert.deepEqual(f.events, [
+    'expand', 'expand_finished', 'method', 'root', 'collapse', 'collapse_finished', 'close_registry',
+  ]);
+});
+
+test('reports observe_root if the tree stops being observable after the method click', async () => {
+  const f = registryFixture({onMethodClick(store) { store.isLoading = () => true; }});
+  useFixtureClock(f);
+  const result = await run(f);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'WEB_METHOD_SELECTION_NOT_CONFIRMED');
+  assert.match(result.error.message, /\bobserve_root\b/);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.events, ['method', 'close_registry']);
+});
+
 test('refuses to click an offscreen row after the tree changes or the row stays unavailable', async () => {
   const changed = registryFixture({materializeRow: (_record, roots) => {
     roots[0].data.Comment = 'Changed while scrolling';
@@ -213,6 +319,7 @@ test('refuses to click an offscreen row after the tree changes or the row stays 
   const timeout = await run(unavailable);
   assert.equal(timeout.status, 'NOT_APPLIED');
   assert.equal(timeout.error.code, 'WEB_METHOD_SELECTION_NOT_CONFIRMED');
+  assert.match(timeout.error.message, /\bwait_root\b/);
   assert.deepEqual(unavailable.events, ['scroll_method', 'method', 'scroll_root', 'close_registry']);
 });
 
