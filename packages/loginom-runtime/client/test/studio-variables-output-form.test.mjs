@@ -158,6 +158,79 @@ test('accept_observed_state releases the original inspection only after late can
   assert.equal((await run('next-inspection')).status, 'SUCCEEDED');
 });
 
+test('accept_observed_state waits for the wizard cancellation after a different cookie finishes', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const end = Promise.withResolvers();
+  const foreign = Promise.withResolvers();
+  const ui = outputFixture({
+    endOperation: end.promise,
+    foreignEndOperation: foreign.promise,
+    beforeWizardCancellation: () => ui.cancelForeignOperation(),
+  });
+  const { runtime, run, recover } = outputRuntime(ui, t);
+  assertUnconfirmedCleanup(ui, await run());
+
+  foreign.resolve();
+  await assert.rejects(recover(), /does not prove/);
+  assert.equal(runtime.hasUnsettledWork(), true);
+  await assert.rejects(run('next-inspection'), /pending Dock operation/);
+
+  end.resolve();
+  const proof = await recover();
+  assert.equal(proof.status, 'SUCCEEDED', JSON.stringify(proof));
+  assert.equal(proof.cleanup_complete, true);
+  assert.equal(runtime.hasUnsettledWork(), false);
+  assert.deepEqual(ui.gestures, inspectGestures);
+  assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+});
+
+for (const [scenario, timing, loseReply] of [
+  ['1A: before Close confirmation', 'afterClose', false],
+  ['1B: before Close confirmation with a lost reply', 'afterClose', true],
+  ['after confirmation on the original graph', 'beforeWizardCancellation', false],
+]) {
+  test('Dock keeps cleanup pending when a foreign cancellation finishes ' + scenario, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const end = Promise.withResolvers();
+    const ui = outputFixture({
+      endOperation: end.promise,
+      [timing]() {
+        ui.cancelForeignOperation();
+        assert.notEqual(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+      },
+    });
+    const { runtime, run, recover } = outputRuntime(ui, t, { loseReply });
+    assertUnconfirmedCleanup(ui, await run());
+    if (loseReply) {
+      const inspected = await runtime.inspect({ operationId: request.operation_id });
+      assert.equal(inspected.output.outcome.status, 'AMBIGUOUS');
+    }
+    assert.equal(runtime.hasUnsettledWork(), true);
+    await assert.rejects(recover(), /does not prove/);
+
+    end.resolve();
+    assert.equal((await recover()).status, 'SUCCEEDED');
+    assert.equal(runtime.hasUnsettledWork(), false);
+    assert.deepEqual(ui.gestures, inspectGestures);
+  });
+}
+
+test('1C: Dock ignores a cancellation notification in a different model', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const ui = outputFixture({
+    beforeWizardCancellation() {
+      const graphModel = ui.controller.FController;
+      ui.controller.FController = {};
+      queueMicrotask(() => { ui.controller.FController = graphModel; });
+    },
+  });
+  const { runtime, run, recover } = outputRuntime(ui, t);
+  assertUnconfirmedCleanup(ui, await run());
+  await assert.rejects(recover(), /does not prove/);
+  assert.equal(runtime.hasUnsettledWork(), true);
+  assert.deepEqual(ui.gestures, inspectGestures);
+});
+
 test('accept_observed_state settles cleanup without promoting an unread form to success', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const end = Promise.withResolvers();
@@ -483,6 +556,7 @@ async function runOperation(ui) {
 function outputFixture({
   afterCancel = () => {}, wizardTid = formTid, endOperation = Promise.resolve(), invokeEndOperation = true,
   staleAddTotal = false, afterClose = () => {}, readableForm = true,
+  foreignEndOperation = Promise.resolve(), beforeWizardCancellation = () => {},
 } = {}) {
   const ui = createStudioFixture();
   ui.globals.Date = Date;
@@ -491,10 +565,19 @@ function outputFixture({
   const bg = ui.globals.bg;
   const app = bg.app;
   const nativeResult = Object.assign(endOperation, { done() { endOperation.catch(() => {}); } });
+  let wizardCookie;
   const originalEndOperation = bg.EndOperationExNotify = function (assist, cookie, delegate, cancel) {
     assert.equal(this, bg);
-    assert.deepEqual([assist, cookie, delegate, cancel], ['assist', 'cookie', 'delegate', true]);
-    return nativeResult;
+    assert.deepEqual([assist, delegate, cancel], ['assist', 'delegate', true]);
+    const result = cookie === wizardCookie ? nativeResult : foreignEndOperation;
+    cookie.value = null;
+    return result;
+  };
+  const cancelForeignOperation = () => {
+    const cookie = { value: {} };
+    const completion = bg.EndOperationExNotify('assist', cookie, 'delegate', true);
+    assert.equal(completion, foreignEndOperation);
+    assert.equal(cookie.value, null);
   };
   const model = controller.FController;
   const canvas = ui.addElement(document.body, 'div', { tid: 'MF;TF-1;ModelForm;cmpDiagram' });
@@ -570,8 +653,9 @@ function outputFixture({
       controller.FController = model;
       canvas.style.display = '';
       node.FLocked = false;
+      beforeWizardCancellation();
       if (invokeEndOperation) {
-        const completion = bg.EndOperationExNotify('assist', 'cookie', 'delegate', true);
+        const completion = bg.EndOperationExNotify('assist', wizardCookie, 'delegate', true);
         assert.equal(completion, nativeResult);
         completion.done();
       }
@@ -585,7 +669,11 @@ function outputFixture({
     const nodeTree = { ParentNode: workflow, FGuid: node.FGuid, FModelNode: node.data };
     const portTree = { ParentNode: { ParentNode: nodeTree }, FModelNodePort: port.data };
     controller.Node.data.node = Object.assign(new app.WizardTreeNode(), { ParentNode: portTree });
-    class WizardModelComponentForm {}
+    wizardCookie = { value: {} };
+    const configureCookie = wizardCookie.value;
+    class WizardModelComponentForm {
+      get ConfigureCookie() { return configureCookie; }
+    }
     controller.FController = Object.assign(new WizardModelComponentForm(), {
       FView: { el: { dom: root } }, FModelSocket: {},
     });
@@ -621,5 +709,5 @@ function outputFixture({
     assert.ok(gadgets.has(target), 'Unexpected Studio click');
     gadgets.get(target)();
   } };
-  return { ...ui, gestures, records, store, node, originalEndOperation };
+  return { ...ui, gestures, records, store, node, originalEndOperation, cancelForeignOperation };
 }

@@ -132,8 +132,7 @@ async function inspectOutputForm(studio, {
     if (prep?.document === document && owner?.operationId === operationId) {
       const cancellation = owner.cancellation;
       cancellation?.restore?.();
-      if (owner.definitionsUnchanged === true && cancellation?.owned
-        && ['pending', 'completed'].includes(cancellation.status)) {
+      if (owner.definitionsUnchanged === true && ['pending', 'completed'].includes(cancellation?.status)) {
         // The in-flight native promise can still settle after the hook is removed.
         owner.recovery = { commands: readCommands, form: readForm, failure };
         return true;
@@ -423,7 +422,9 @@ async function inspectOutputForm(studio, {
 
   function observeWizardCancellation(bg) {
     const original = bg.EndOperationExNotify;
-    if (typeof original !== 'function') return { status: 'failed' };
+    // TabForm passes Out.value to CreateWizardAsync. The end helper clears Out.value before the RPC settles.
+    const cookie = owner.wizard.ConfigureCookie;
+    if (cookie == null || typeof original !== 'function') return { status: 'failed' };
     const cancellation = {
       status: 'unobserved',
       restore() {
@@ -431,16 +432,9 @@ async function inspectOutputForm(studio, {
       },
     };
     function observe(...args) {
-      if (args[3] !== true) return Reflect.apply(original, this, args);
+      if (!isWizardCancellation(args)) return Reflect.apply(original, this, args);
+      // Only this call can advance the cancellation state used by cleanup and recovery.
       cancellation.restore();
-      try {
-        const current = studio.requireSession({ allowNested: true });
-        cancellation.owned = owner.confirmed === true && current.prepare === prepare
-          && current.conn.Session === owner.nativeSession
-          && (current.model === owner.wizard || (current.model === owner.model && current.active === workflow));
-      } catch {
-        cancellation.owned = false;
-      }
       let result;
       try {
         result = Reflect.apply(original, this, args);
@@ -462,6 +456,17 @@ async function inspectOutputForm(studio, {
         cancellation.status = 'failed';
       }
       return result;
+    }
+    function isWizardCancellation(args) {
+      if (args[3] !== true || owner.confirmed !== true) return false;
+      try {
+        if (args[1]?.value !== cookie) return false;
+        const current = studio.requireSession({ allowNested: true });
+        return current.prepare === prepare && current.conn.Session === owner.nativeSession
+          && (current.model === owner.wizard || (current.model === owner.model && current.active === workflow));
+      } catch {
+        return false;
+      }
     }
     // Studio destroys the view without awaiting the cancellation request.
     bg.EndOperationExNotify = observe;
