@@ -14,6 +14,19 @@ const formTid = base + ';DerivedVariablesOutputSocketWizard';
 const gridTid = formTid + ';grdTargetColumns';
 const inspectGestures = ['port menu', 'configure', 'add', 'cancel', 'close', 'confirm close'];
 
+test('Dock description directs the model to confirm success without reopening the wizard', () => {
+  const { description } = findStudioOp('dock_variables_output_form').tool;
+  assert.match(description, /SUCCEEDED receipt already confirms/i);
+  assert.match(description, /report from the receipt/i);
+  assert.match(description, /\bdefinitions_unchanged:\s*true\b/);
+  assert.match(description, /\breturned_to_graph:\s*true\b/);
+  assert.match(description, /\bpackage_saved:\s*false\b/);
+  assert.match(description, /after SUCCEEDED, do not reopen the wizard via dock_variables_mapping/i);
+  assert.match(description, /kind:\s*derived_output and change:\s*inspect/i);
+  assert.match(description, /only beforehand if the exact row name is unknown/i);
+  assert.match(description, /or for a separate mapping request/i);
+});
+
 test('Dock reads the selected output row commands and Add form, then cancels and returns to the graph', async () => {
   const ui = outputFixture();
   const result = await runOperation(ui);

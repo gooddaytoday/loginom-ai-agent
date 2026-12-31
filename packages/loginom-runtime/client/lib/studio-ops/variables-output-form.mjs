@@ -18,7 +18,11 @@ export const variablesOutputFormOp = {
   mutates_package: false,
   tool: {
     name: 'dock_variables_output_form',
-    description: 'Inspect the Add variable form on a derived variable output and cancel it. Supply the native output index and GUID, and the exact Name of the existing row whose Edit, Clone and Move commands should be inspected.',
+    description: 'Inspect and cancel the derived output Add form. Supply native output index, GUID, and exact row Name for Edit, Clone and Move. ' +
+      'The SUCCEEDED receipt already confirms definitions_unchanged: true, returned_to_graph: true, package_saved: false. ' +
+      'Report from the receipt. ' +
+      'After SUCCEEDED, do not reopen the wizard via dock_variables_mapping to check for changes. ' +
+      'Use it with kind: derived_output and change: inspect only beforehand if the exact row name is unknown, or for a separate mapping request.',
     inputSchema: studioObjectSchema({ operation_id: id, ...identity }),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
