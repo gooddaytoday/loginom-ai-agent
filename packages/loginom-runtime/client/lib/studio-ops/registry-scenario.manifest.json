@@ -96,6 +96,12 @@
     "action_key": "studio.canvas.ports.read"
   },
   {
+    "module": "./derived-inspect.mjs",
+    "symbol": "derivedInspectOp",
+    "tool": "dock_derived_inspect",
+    "action_key": "studio.derived.inspect"
+  },
+  {
     "module": "./nodes-palette-item.mjs",
     "symbol": "nodesPaletteItemOp",
     "tool": "dock_canvas_nodes_palette_item",
