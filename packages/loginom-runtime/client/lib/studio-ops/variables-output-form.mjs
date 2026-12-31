@@ -204,7 +204,7 @@ async function inspectOutputForm(studio, {
     const port = one(node.FPorts.flatMap(group => group.FCollection).filter(item =>
       item.FType === 1 && item.FSubType === 3 && (item.FPortIndex === index || item.FGuid === port_guid)),
     'variable output port');
-    need(port?.FGuid === port_guid && port.FPortIndex === index && port.data && port.parent === node
+    need(port?.FGuid === port_guid && matchesPortIndex(node, port) && port.data && port.parent === node
       && port.FCell?.parent === node.FCell, 'The output port does not match the observed index and GUID');
     const nodeShape = graph.view.getState(node.FCell)?.shape?.node;
     const nodeTid = nodeShape?.getAttribute('data-tid');
@@ -218,6 +218,7 @@ async function inspectOutputForm(studio, {
     prep[key] = {
       operationId, prepare, nativeSession: conn.Session, model, graph, node, port,
       nodeData: node.data, portData: port.data,
+      portIndexExplicit: port.FPortIndex != null,
     };
     return point;
   }
@@ -239,6 +240,7 @@ async function inspectOutputForm(studio, {
       'A different Studio context menu is open');
       if (stage === 'configure') {
         await requireInactiveNode(owner.node);
+        need(sameOutput(), 'The original output changed');
         const current = overlays();
         need(current.menus.length === 1 && current.menus[0] === menu && !current.dialogs.length
           && !current.blockingMasks.length && model.FCurrentPortMenu === owner.port, 'The output menu changed');
@@ -415,10 +417,23 @@ async function inspectOutputForm(studio, {
       && owner.prepare === current.prepare && owner.nativeSession === current.conn?.Session;
   }
 
+  function matchesPortIndex(node, port) {
+    if (port.FPortIndex != null) {
+      return port.FPortIndex === index && node.FPorts?.some(group => group.FCollection.includes(port));
+    }
+    // A reopened package can omit the native index. Use its original output group.
+    const outputs = node.FPorts?.[1]?.FCollection;
+    if (!Array.isArray(outputs) || outputs[index] !== port || outputs.indexOf(port) !== index) return false;
+    if (!node.FPorts.every(group => Array.isArray(group?.FCollection))) return false;
+    const ports = node.FPorts.flatMap(group => group.FCollection);
+    return ports.filter(item => item === port || item?.FGuid === port_guid).length === 1
+      && !ports.some(item => item !== port && item?.FPortIndex === index);
+  }
+
   function sameOutput() {
     return owner.node.data === owner.nodeData && owner.node.FGuid === node_id && owner.port.data === owner.portData
-      && owner.port.FGuid === port_guid && owner.port.FPortIndex === index
-      && owner.port.FType === 1 && owner.port.FSubType === 3;
+      && owner.port.FGuid === port_guid && owner.port.FType === 1 && owner.port.FSubType === 3
+      && owner.portIndexExplicit === (owner.port.FPortIndex != null) && matchesPortIndex(owner.node, owner.port);
   }
 
   function quietPreWizard(current) {
@@ -433,8 +448,7 @@ async function inspectOutputForm(studio, {
     return Boolean(canvas) && canvas === owner.graph.container && !ui.hasBlockingOverlay
       && owner.node.FLocked === false
       && owner.node.FRunning !== true && owner.model.FDiagram.FNodes.FCollection.includes(owner.node)
-      && owner.port.parent === owner.node && owner.port.FCell?.parent === owner.node.FCell
-      && owner.node.FPorts.some(group => group.FCollection.includes(owner.port));
+      && owner.port.parent === owner.node && owner.port.FCell?.parent === owner.node.FCell;
   }
 
   function isTargetTableMask(mask) {

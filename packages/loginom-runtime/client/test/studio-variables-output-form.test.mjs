@@ -35,6 +35,25 @@ test('Dock reads the selected output row commands and Add form, then cancels and
   assert.deepEqual(ui.records.map(row => row.data.Name), ['Result', 'Other']);
 });
 
+for (const missingIndex of [undefined, null]) {
+  test(`Dock inspects a reopened output with FPortIndex=${missingIndex} and cancels without changes`, async () => {
+    const ui = reopenedOutputFixture();
+    if (missingIndex === null) ui.port.FPortIndex = null;
+    const definitions = structuredClone(ui.records.map(row => row.data));
+
+    const result = await runOperation(ui);
+
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(result.output.definitions_unchanged, true);
+    assert.equal(result.output.returned_to_graph, true);
+    assert.equal(result.output.package_saved, false);
+    assert.deepEqual(ui.gestures, inspectGestures);
+    assert.equal(ui.controller.Node.data.node, ui.workflow);
+    assert.deepEqual(ui.records.map(row => row.data), definitions);
+  });
+}
+
 for (const [reloads, scenario] of [[0, 'without a reload'], [1, 'after one reload']]) {
   test(`Dock verifies all three definitions with the stale Add total ${scenario}`, async () => {
     const ui = outputFixture({
@@ -186,6 +205,28 @@ test('accept_observed_state releases cleanup after Configure leaves the original
 
   open = true;
   assert.equal((await run('next-inspection')).status, 'SUCCEEDED');
+});
+
+test('pre-wizard verification rechecks the reopened output after reading status', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const ui = reopenedOutputFixture({ configureOutput() {} });
+  const { runtime, run, recover } = outputRuntime(ui, t);
+
+  const result = await run();
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+
+  Object.defineProperty(ui.node.data, 'Status', {
+    get() {
+      return Promise.resolve().then(() => {
+        ui.outputs.unshift({ FType: 1, FSubType: 0 });
+        return 2;
+      });
+    },
+  });
+  await assert.rejects(recover(), /does not prove/);
+  assert.equal(runtime.hasUnsettledWork(), true);
+  assert.deepEqual(ui.gestures, ['port menu', 'configure']);
 });
 
 test('a cleanup error before the deadline does not enable pre-wizard recovery', async t => {
@@ -417,6 +458,66 @@ for (const [reason, fixtureOptions, change, reject] of [
   });
 }
 
+test('accept_observed_state settles late cancellation for a reopened output', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const end = Promise.withResolvers();
+  const ui = reopenedOutputFixture({ endOperation: end.promise });
+  const { runtime, run, recover } = outputRuntime(ui, t);
+  assertUnconfirmedCleanup(ui, await run());
+
+  end.resolve();
+  const proof = await recover();
+
+  assert.equal(proof.status, 'SUCCEEDED', JSON.stringify(proof));
+  assert.equal(proof.cleanup_complete, true);
+  assert.equal(proof.output.definitions_unchanged, true);
+  assert.equal(runtime.hasUnsettledWork(), false);
+  assert.deepEqual(ui.gestures, inspectGestures);
+});
+
+for (const [reason, change, originallyExplicit = false] of [
+  ['moves in the output group', ui => { ui.outputs.unshift({ FType: 1, FSubType: 0 }); }],
+  ['is replaced by a lookalike', ui => { ui.outputs[0] = { ...ui.port }; }],
+  ['gains an explicit index', ui => { ui.port.FPortIndex = 0; }],
+  ['loses its explicit index', ui => { delete ui.port.FPortIndex; }, true],
+]) {
+  test('Dock leaves the inspection unsettled when the reopened output ' + reason, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const ui = reopenedOutputFixture({
+      configureOutput(openWizard) {
+        openWizard();
+        change(ui);
+      },
+    });
+    if (originallyExplicit) ui.port.FPortIndex = 0;
+    const { runtime, run } = outputRuntime(ui, t);
+
+    const result = await run();
+
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, false);
+    assert.equal(runtime.hasUnsettledWork(), true);
+    assert.deepEqual(ui.gestures, ['port menu', 'configure']);
+  });
+
+  test('accept_observed_state keeps Dock blocked when the reopened output ' + reason, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const end = Promise.withResolvers();
+    const ui = reopenedOutputFixture({ endOperation: end.promise });
+    if (originallyExplicit) ui.port.FPortIndex = 0;
+    const { runtime, run, recover } = outputRuntime(ui, t);
+    assertUnconfirmedCleanup(ui, await run());
+
+    change(ui);
+    end.resolve();
+
+    await assert.rejects(recover(), /does not prove/);
+    assert.equal(runtime.hasUnsettledWork(), true);
+    await assert.rejects(run('next-inspection'), /pending Dock operation/);
+    assert.deepEqual(ui.gestures, inspectGestures);
+  });
+}
+
 test('inspection reconciles a lost reply after on-time cancellation', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const ui = outputFixture();
@@ -478,6 +579,55 @@ function assertUnconfirmedCleanup(ui, result) {
   assert.deepEqual(ui.gestures, inspectGestures);
   assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
 }
+
+for (const [reason, change] of [
+  ['a different explicit index', ui => { ui.port.FPortIndex = 1; }],
+  ['a string index', ui => { ui.port.FPortIndex = '0'; }],
+  ['a different position in the unfiltered output group', ui => { ui.outputs.unshift({ FType: 1, FSubType: 0 }); }],
+  ['the same object in another group', ui => { ui.node.FPorts[0].FCollection.push(ui.port); }],
+  ['the same GUID on a non-output port', ui => {
+    ui.node.FPorts[0].FCollection.push({ FType: 0, FGuid: ui.port.FGuid });
+  }],
+  ['a different port claiming the index', ui => {
+    ui.node.FPorts[0].FCollection.push({ FType: 0, FGuid: 'other-port', FPortIndex: 0 });
+  }],
+]) {
+  test('Dock refuses a reopened output before any click with ' + reason, async () => {
+    const ui = reopenedOutputFixture();
+    change(ui);
+
+    const result = await runOperation(ui);
+
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'VARIABLES_OUTPUT_FORM_UNAVAILABLE');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(ui.gestures, []);
+  });
+}
+
+test('Dock refuses Configure if the reopened output moves during the status read', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const ui = reopenedOutputFixture();
+  let statusReads = 0;
+  Object.defineProperty(ui.node.data, 'Status', {
+    get() {
+      const readingMenuStatus = ++statusReads === 2;
+      return Promise.resolve().then(() => {
+        if (readingMenuStatus) ui.outputs.unshift({ FType: 1, FSubType: 0 });
+        return 2;
+      });
+    },
+  });
+  const { runtime, run } = outputRuntime(ui, t);
+
+  const result = await run();
+
+  assert.deepEqual(ui.gestures, ['port menu']);
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(runtime.hasUnsettledWork(), true);
+});
 
 test('Dock refuses an active node before opening its port menu', async () => {
   const ui = outputFixture();
@@ -689,6 +839,15 @@ async function runOperation(ui) {
   const result = await Function('page', 'return ' + code)(ui.page);
   op.validateReceipt(prepared, result);
   return result;
+}
+
+function reopenedOutputFixture(options) {
+  const ui = outputFixture(options);
+  const [outputs] = ui.node.FPorts;
+  const [port] = outputs.FCollection;
+  delete port.FPortIndex;
+  ui.node.FPorts = [{ FCollection: [] }, outputs];
+  return { ...ui, outputs: outputs.FCollection, port };
 }
 
 function outputFixture({
