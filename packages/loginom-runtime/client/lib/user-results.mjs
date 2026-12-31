@@ -1,3 +1,4 @@
+import {publicWarehouseExportReadback} from './exports-warehouse-readback.mjs';
 import {publicWarehouseReadback} from './imports-warehouse-readback.mjs';
 import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs';
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
@@ -8,6 +9,7 @@ const publicVariableCell = cell => cell.native?.encoding==='utf8'
   ? {...cell,native:pick(cell.native,['tag','encoding'])}:cell;
 function publicNodeConfiguration(configuration) {
   const readback=configuration?.readback;
+  if(readback?.kind==='warehouse_export')return {...configuration,readback:publicWarehouseExportReadback(readback)};
   if(readback?.kind==='warehouse_import')return {...configuration,readback:publicWarehouseReadback(readback)};
   if(readback?.kind!=='user_variables'||!Array.isArray(readback.variables))return configuration;
   const variables=readback.variables.map(variable=>({...variable,cell:publicVariableCell(variable.cell)}));
@@ -229,7 +231,8 @@ export function compactKnowledgeBundle(description) {
   return {
     version: 'user-v1', session_manifest: description.session_manifest,
     actions: description.actions.map(action => pick(action, ['action_key', 'revision', 'description', 'input_schema', 'effect'])),
+    // DW source, destination and side-effect rules are delivered on the selected node card.
     node_types: description.node_types.map(node => pick(node, ['type', 'candidate_node_apply_available',
-      'semantics', 'modes', 'limitations', 'knowledge_sha256', 'validated_for'])),
+      ...(['imports.warehouse','exports.warehouse'].includes(node.type) ? [] : ['semantics']), 'modes', 'limitations', 'knowledge_sha256', 'validated_for'])),
   };
 }

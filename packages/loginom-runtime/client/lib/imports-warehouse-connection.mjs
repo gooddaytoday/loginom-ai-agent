@@ -19,9 +19,10 @@ export function selectWarehouseConnection(rows,requestedId,linkedId,normalize=no
  return {provider:'warehouse',connection_id:id};
 }
 
-export function warehouseConnectionReference(graph,targetId,connectionId){
+export function warehouseConnectionReference(graph,targetId,connectionId,targetType){
  const input=targetId&&graph.nodes.find(node=>node.id===targetId);
- if(targetId&&(input?.type!=='bg-vendor-icon-ddwimport'||!input.input||input.locked))throw Error('Warehouse import connection input is unavailable');
+ if(targetId&&(!['bg-vendor-icon-ddwimport','bg-vendor-icon-ddwexport'].includes(input?.type)
+  ||(targetType!==undefined&&input.type!==targetType)||!input.input||input.locked))throw Error('Warehouse connection input is unavailable');
  const edges=targetId?graph.edges.filter(edge=>edge.target===targetId&&edge.input==='Input_Connection-0'):[];
  if(edges.length>1)throw Error('Connection input has ambiguous edges');
  const [edge]=edges;
@@ -69,6 +70,7 @@ function bindConnectionSession(t,runtime,cards,graph,guid,select){
 }
 
 export async function warehouseConnectionCapability(page,t,bind,runtime,cards,graph,guid,select,reference,poll){
+ const subject=t.target_type==='bg-vendor-icon-ddwexport'?'Warehouse export':'Warehouse import';
  let handle,before,changed=false,navigating=false,palette=false,stage='prepared workflow',refusal;
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  const wait=(label,fn)=>poll(page,Math.min(t.deadline,Date.now()+8000),fn,{label});
@@ -89,7 +91,7 @@ export async function warehouseConnectionCapability(page,t,bind,runtime,cards,gr
   before=await read('graph');
   stage='connection input ownership';
   const target=t.node?.node_id??t.existing_target?.node_id;
-  const {linked,reusable}=reference(before,target,t.connection_id);
+  const {linked,reusable}=reference(before,target,t.connection_id,t.target_type??'bg-vendor-icon-ddwimport');
   if(t.connection_id){
    if(reusable)return {verified:true,cleanup_complete:true,effect_possible:false,reference_node_id:reusable.node_id};
    stage='connection palette';
@@ -139,14 +141,15 @@ export async function warehouseConnectionCapability(page,t,bind,runtime,cards,gr
  }catch(error){
   if(stage==='connection input ownership')refusal=error.message;
   return {verified:false,cleanup_complete:!navigating&&!palette&&!changed,effect_possible:navigating||palette||changed,
-   error:'Warehouse import: '+(refusal??'could not verify '+stage)};
+   error:subject+': '+(refusal??'could not verify '+stage)};
  }finally{await handle?.dispose().catch(()=>{});}
 }
 
 export function makeWarehouseLinkCode(task){
+ const error=JSON.stringify((task.target_type==='bg-vendor-icon-ddwexport'?'Warehouse export':'Warehouse import')+': native connection link was not verified');
  // Native drag validation is shared with REST. Keep raw browser diagnostics private.
  return `async page=>{try{
   const result=await (${makeRestLinkCode({...task,connection:{reference_node_id:task.reference_node_id}})})(page);
-  return {...result,...(result.error?{error:'Warehouse import: native connection link was not verified'}:{})};
- }catch{return {verified:false,cleanup_complete:false,effect_possible:true,error:'Warehouse import: native connection link was not verified'};}}`;
+  return {...result,...(result.error?{error:${error}}:{})};
+ }catch{return {verified:false,cleanup_complete:false,effect_possible:true,error:${error}};}}`;
 }
