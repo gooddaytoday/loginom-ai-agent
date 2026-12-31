@@ -7,6 +7,7 @@ import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
 import {canvasPortsReadOp} from './canvas-ports-read.mjs';
 import {derivedInspectOp} from './derived-inspect.mjs';
+import {portsInspectOp} from './ports-inspect.mjs';
 import {scenarioInsertAutolinkOp} from './scenario-insert-autolink.mjs';
 import {scenarioExecutionOp} from './scenario-execution.mjs';
 import { scenarioNotesOp } from './scenario-notes.mjs';
@@ -41,6 +42,7 @@ export const SCENARIO_STUDIO_OPS = Object.freeze([
   scenarioPortsOrderOp,
   canvasPortsReadOp,
   derivedInspectOp,
+  portsInspectOp,
   scenarioInsertAutolinkOp,
   scenarioExecutionOp,
   scenarioNotesOp,
