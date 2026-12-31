@@ -1,10 +1,10 @@
 import {
-  STUDIO_ID_SCHEMA, makeStudioBrowserCode, makeStudioReceipt, prepareStudioScenario, studioObjectSchema,
+  STUDIO_ID_SCHEMA, makeStudioBrowserCode, makeStudioReceipt, makeStudioVerifyCode, prepareStudioScenario, studioObjectSchema,
 } from './shared-browser.mjs';
 
 const actionKey = 'studio.variables.output_form';
 const uncertainCode = 'VARIABLES_OUTPUT_FORM_UNCONFIRMED';
-const inspectInstruction = 'Inspect the original operation_id and confirm the scenario is back on its original graph.';
+const inspectInstruction = 'Inspect the original operation_id, then observe the original graph and use accept_observed_state to verify cancellation.';
 const id = STUDIO_ID_SCHEMA;
 const bool = { type: 'boolean' };
 const name = { type: 'string', minLength: 1, maxLength: 128 };
@@ -38,6 +38,7 @@ export const variablesOutputFormOp = {
   connectionGuard: 'in-receipt',
   prepare: (request, context) => prepareStudioScenario(request, context, { extraTask: { actionKey, uncertainCode } }),
   browserCode: task => makeStudioBrowserCode(runOutputForm, task, inspectOutputForm, makeStudioReceipt),
+  verifyCode: task => makeStudioVerifyCode(runOutputForm, task, inspectOutputForm, makeStudioReceipt),
   validateReceipt({ parameters }, { status, output }) {
     if (status === 'SUCCEEDED' && Object.keys(identity).some(key => output[key] !== parameters[key]))
       throw Error('The inspected output form differs from the admitted request');
@@ -56,10 +57,29 @@ export const variablesOutputFormOp = {
 async function runOutputForm(page, task, runtime, poll, evaluate, surface, receipt) {
   const reserve = Math.min(6000, Math.floor((task.deadline - Date.now()) / 2));
   const formDeadline = task.deadline - reserve;
-  const inspect = stage => evaluate(page, task, runtime, surface, {
+  const inspect = (stage, details) => evaluate(page, task, runtime, surface, {
     stage, parameters: task.parameters, operationId: task.operationId,
-    waitForStore: stage === 'cleanup' && Date.now() < formDeadline,
+    waitForStore: stage === 'cleanup' && Date.now() < formDeadline, ...details,
   });
+  const success = ({ commands, form }) => receipt(task, {
+    actionKey: task.actionKey, status: 'SUCCEEDED', output: {
+      ...task.parameters, commands, form, definitions_unchanged: true, returned_to_graph: true,
+    },
+  });
+  const unavailable = (message, cleanupComplete = true) => receipt(task, {
+    actionKey: task.actionKey, status: 'NOT_APPLIED', code: 'VARIABLES_OUTPUT_FORM_UNAVAILABLE',
+    message, cleanupComplete,
+  });
+  const unconfirmed = () => receipt(task, {
+    actionKey: task.actionKey, status: 'AMBIGUOUS', cleanupComplete: false,
+    code: task.uncertainCode, message: 'Return to the original graph could not be confirmed',
+  });
+  if (task.verifyOnly) {
+    const proof = await inspect('verify').catch(() => null);
+    if (!proof) return unconfirmed();
+    if (task.verifyCleanupOnly) return proof.form ? unconfirmed() : unavailable(proof.failure);
+    return proof.form && proof.commands ? success(proof) : unconfirmed();
+  }
   const wait = (stage, deadline = formDeadline) =>
     poll(page, deadline, () => inspect(stage), { label: stage });
   const click = ({ x, y }, options) => page.mouse.click(x, y, options);
@@ -84,32 +104,24 @@ async function runOutputForm(page, task, runtime, poll, evaluate, surface, recei
       for (;;) {
         const next = await wait('cleanup', task.deadline);
         if (next.closed) {
-          if (form && next.definitionsUnchanged) {
-            return receipt(task, {
-              actionKey: task.actionKey, status: 'SUCCEEDED', output: {
-                ...task.parameters, commands, form, definitions_unchanged: true, returned_to_graph: true,
-              },
-            });
-          }
+          if (form && next.definitionsUnchanged) return success({ commands, form });
           failure ??= 'The output definitions could not be verified after Cancel';
           break;
         }
         await click(next.point);
       }
     } catch {
-      await inspect('release').catch(() => {});
-      return receipt(task, {
-        actionKey: task.actionKey, status: 'AMBIGUOUS', cleanupComplete: false,
-        code: task.uncertainCode, message: 'Return to the original graph could not be confirmed',
-      });
+      const recoverable = await inspect('release', { commands, form, failure }).catch(() => false);
+      if (recoverable && !form) return unavailable(failure, false);
+      return unconfirmed();
     }
   }
-  return receipt(task, {
-    actionKey: task.actionKey, status: 'NOT_APPLIED', code: 'VARIABLES_OUTPUT_FORM_UNAVAILABLE', message: failure,
-  });
+  return unavailable(failure);
 }
 
-async function inspectOutputForm(studio, { stage, parameters, operationId, waitForStore }) {
+async function inspectOutputForm(studio, {
+  stage, parameters, operationId, waitForStore, commands: readCommands, form: readForm, failure,
+}) {
   const { node_id, port: index, port_guid, name } = parameters;
   const { need, all, exact, one, inside, native, control, hitPoint, text, visible } = studio;
   const key = Symbol.for('loginom-dock.variables-output-form.v1');
@@ -118,12 +130,19 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
     const prep = globalThis.__loginomDockPreparationV1;
     const owner = prep?.[key];
     if (prep?.document === document && owner?.operationId === operationId) {
-      owner.cancellation?.restore?.();
+      const cancellation = owner.cancellation;
+      cancellation?.restore?.();
+      if (owner.definitionsUnchanged === true && cancellation?.owned
+        && ['pending', 'completed'].includes(cancellation.status)) {
+        // The in-flight native promise can still settle after the hook is removed.
+        owner.recovery = { commands: readCommands, form: readForm, failure };
+        return true;
+      }
       delete owner.cancellation;
     }
-    return;
+    return false;
   }
-  const { app, prep, workflow, active, model, prefix } = studio.requireSession({ allowNested: true });
+  const { app, prep, prepare, conn, workflow, active, model, prefix } = studio.requireSession({ allowNested: true });
   const owner = prep[key];
   const base = prefix + ';WizrdMCF';
   const formTid = base + ';DerivedVariablesOutputSocketWizard';
@@ -142,7 +161,10 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
   };
 
   if (stage === 'port') {
-    need(!owner && !wrapper && !ui.hasBlockingOverlay && graph && canvas === graph.container,
+    // The executor admits a new operation only after the pending receipt has settled.
+    const previousSettled = owner?.recovery && owner.cancellation.status === 'completed'
+      && owner.operationId !== operationId;
+    need((!owner || previousSettled) && !wrapper && !ui.hasBlockingOverlay && graph && canvas === graph.container,
       'A quiet prepared scenario graph is required');
     const node = one(model.FDiagram.FNodes.FCollection.filter(item => item.FGuid === node_id), 'output node');
     need(node?.FLocked === false && node.FRunning !== true && node.data, 'An unlocked output node is required');
@@ -163,15 +185,26 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
     const box = canvas.getBoundingClientRect();
     need(graph.getCellAt(point.x - box.x + canvas.scrollLeft, point.y - box.y + canvas.scrollTop) === port.FCell,
       'The output drawing belongs to another port');
-    prep[key] = { operationId, model, graph, node, port, nodeData: node.data, portData: port.data };
+    prep[key] = {
+      operationId, prepare, nativeSession: conn.Session, model, graph, node, port,
+      nodeData: node.data, portData: port.data,
+    };
     return point;
   }
 
-  need(owner?.operationId === operationId, 'The original output inspection was lost');
-  need(owner.node.data === owner.nodeData && owner.port.data === owner.portData && owner.port.FGuid === port_guid,
+  need(owner?.operationId === operationId && owner.prepare === prepare && owner.nativeSession === conn.Session,
+    'The original output inspection was lost');
+  need(owner.node.data === owner.nodeData && owner.node.FGuid === node_id && owner.port.data === owner.portData
+    && owner.port.FGuid === port_guid && owner.port.FPortIndex === index
+    && owner.port.FType === 1 && owner.port.FSubType === 3,
     'The original output changed');
   if (graph && !wrapper) {
     need(graph === owner.graph && model === owner.model, 'The original scenario graph changed');
+    if (stage === 'verify') {
+      if (!owner.recovery || owner.cancellation.status !== 'completed' || owner.wizardRoot?.isConnected !== false
+        || !quietOriginalGraph()) return null;
+      return owner.recovery;
+    }
     if (ui.menus.length) {
       const menu = one(ui.menus, 'port context menu');
       const component = native(menu);
@@ -199,19 +232,19 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
       if (point) owner.declined = true;
       return point && { point };
     }
-    if (stage !== 'cleanup' || ui.hasBlockingOverlay || canvas !== graph.container
-      || (owner.configure && !owner.closing && !owner.declined) || owner.node.FLocked !== false) return null;
-    need(model.FDiagram.FNodes.FCollection.includes(owner.node) && owner.port.parent === owner.node
-      && owner.node.FPorts.some(group => group.FCollection.includes(owner.port)), 'The output target changed after Close');
+    if (stage !== 'cleanup' || !quietOriginalGraph()
+      || (owner.configure && !owner.closing && !owner.declined)) return null;
     if (owner.closing) {
       need(owner.cancellation.status !== 'failed', 'Studio failed to finish cancelling the output wizard');
       if (owner.cancellation.status !== 'completed') return null;
     }
-    delete prep[key];
+    // A lost browser reply makes the executor verify even an on-time success.
+    if (owner.definitionsUnchanged && owner.form) owner.recovery = { commands: owner.commands, form: owner.form };
+    else delete prep[key];
     return { closed: true, definitionsUnchanged: owner.definitionsUnchanged };
   }
 
-  if (!wrapper || graph) return null;
+  if (stage === 'verify' || !wrapper || graph) return null;
   const portTree = active?.ParentNode;
   const nodeTree = portTree?.ParentNode?.ParentNode;
   need(owner.configure && active instanceof app.WizardTreeNode && model?.constructor?.name === 'WizardModelComponentForm'
@@ -252,6 +285,7 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
       if (/^EditVariableForm;pgcValue(?:;|$)/.test(tid)) result.value_present = true;
       if (/^EditVariableForm;cbxNullValue(?:;|$)/.test(tid)) result.null_present = true;
     }
+    owner.form = result;
     return result;
   }
   if (stage !== 'cleanup' && ui.hasBlockingOverlay) return null;
@@ -307,6 +341,7 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
         }
         owner.definitionsUnchanged = rows?.complete === true && definitions(rows.items) === before.signature;
       }
+      owner.wizardRoot = wrapper;
       owner.cancellation = observeWizardCancellation(globalThis.bg);
       owner.closingWithTableMask = tableMasked;
       owner.closing = true;
@@ -345,7 +380,15 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
     total: store.getTotalCount?.(), signature: definitions(rows.items),
   };
   owner.add = true;
+  owner.commands = commands;
   return { point, commands };
+
+  function quietOriginalGraph() {
+    return !ui.hasBlockingOverlay && canvas === graph.container && owner.node.FLocked === false
+      && owner.node.FRunning !== true && model.FDiagram.FNodes.FCollection.includes(owner.node)
+      && owner.port.parent === owner.node && owner.port.FCell?.parent === owner.node.FCell
+      && owner.node.FPorts.some(group => group.FCollection.includes(owner.port));
+  }
 
   function isTargetTableMask(mask) {
     const component = native(mask);
@@ -382,7 +425,7 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
     const original = bg.EndOperationExNotify;
     if (typeof original !== 'function') return { status: 'failed' };
     const cancellation = {
-      status: 'pending',
+      status: 'unobserved',
       restore() {
         if (bg.EndOperationExNotify === observe) bg.EndOperationExNotify = original;
       },
@@ -390,6 +433,14 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
     function observe(...args) {
       if (args[3] !== true) return Reflect.apply(original, this, args);
       cancellation.restore();
+      try {
+        const current = studio.requireSession({ allowNested: true });
+        cancellation.owned = owner.confirmed === true && current.prepare === prepare
+          && current.conn.Session === owner.nativeSession
+          && (current.model === owner.wizard || (current.model === owner.model && current.active === workflow));
+      } catch {
+        cancellation.owned = false;
+      }
       let result;
       try {
         result = Reflect.apply(original, this, args);
@@ -399,6 +450,7 @@ async function inspectOutputForm(studio, { stage, parameters, operationId, waitF
       }
       try {
         if (typeof result?.then === 'function') {
+          cancellation.status = 'pending';
           Promise.resolve(result).then(
             () => { cancellation.status = 'completed'; },
             () => { cancellation.status = 'failed'; },

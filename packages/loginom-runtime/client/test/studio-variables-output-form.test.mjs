@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { createActionRuntime } from '../lib/executor.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
 
@@ -124,6 +125,139 @@ for (const invokeEndOperation of [true, false]) {
     await end.promise;
     assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
   });
+}
+
+test('accept_observed_state releases the original inspection only after late cancellation', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const end = Promise.withResolvers();
+  const ui = outputFixture({ endOperation: end.promise });
+  const { runtime, run, recover } = outputRuntime(ui, t);
+  const result = await run();
+  assertUnconfirmedCleanup(ui, result);
+  assert.equal(runtime.hasUnsettledWork(), true);
+  await assert.rejects(run('next-inspection'), /pending Dock operation/);
+
+  await assert.rejects(recover('foreign-operation'), /pending operation of this session/);
+  await assert.rejects(recover(), /does not prove/);
+  assert.deepEqual(ui.gestures, inspectGestures);
+
+  end.resolve();
+  const proof = await recover();
+  assert.equal(proof.status, 'SUCCEEDED', JSON.stringify(proof));
+  assert.equal(proof.operation_id, request.operation_id);
+  assert.equal(proof.effect_possible, false);
+  assert.equal(proof.cleanup_complete, true);
+  assert.deepEqual(proof.output.commands, { edit: true, clone: true, move_up: false, move_down: true });
+  assert.equal(proof.output.form.name, 'VAR1');
+  assert.equal(proof.output.definitions_unchanged, true);
+  assert.equal(proof.output.returned_to_graph, true);
+  assert.equal(proof.output.package_saved, false);
+  assert.deepEqual(ui.gestures, inspectGestures);
+  assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+  assert.equal(runtime.hasUnsettledWork(), false);
+  assert.equal((await run('next-inspection')).status, 'SUCCEEDED');
+});
+
+test('accept_observed_state settles cleanup without promoting an unread form to success', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const end = Promise.withResolvers();
+  const ui = outputFixture({ endOperation: end.promise, readableForm: false });
+  const { runtime, run, recover } = outputRuntime(ui, t);
+  const result = await run();
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, false);
+  await assert.rejects(recover(), /does not prove/);
+
+  end.resolve();
+  const proof = await recover();
+  assert.equal(proof.status, 'NOT_APPLIED', JSON.stringify(proof));
+  assert.equal(proof.effect_possible, false);
+  assert.equal(proof.cleanup_complete, true);
+  assert.deepEqual(proof.error, result.error);
+  assert.equal(runtime.hasUnsettledWork(), false);
+  assert.deepEqual(ui.gestures, inspectGestures);
+  assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+});
+
+for (const [reason, fixtureOptions, change, reject] of [
+  ['Studio rejects cancellation', {}, () => {}, true],
+  ['no native cancellation was observed', { invokeEndOperation: false }, () => {}],
+  ['the definitions changed', { afterCancel: records => { records[0].data.DisplayName = 'Changed'; } }, () => {}],
+  ['the output target changed', {}, ui => { ui.node.FPorts[0].FCollection[0].FPortIndex++; }],
+  ['the native session changed', {}, ui => { ui.main.FMapTree.FServerConnection.Session = {}; }],
+  ['the graph changed', {}, ui => { ui.controller.FController.FDiagram.FmxGraph = {}; }],
+]) {
+  test('accept_observed_state keeps Dock blocked when ' + reason, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const end = Promise.withResolvers();
+    const ui = outputFixture({ endOperation: end.promise, ...fixtureOptions });
+    const { runtime, run, recover } = outputRuntime(ui, t);
+    assertUnconfirmedCleanup(ui, await run());
+
+    change(ui);
+    if (reject) end.reject(Error('Studio rejected cancellation'));
+    else end.resolve();
+    await assert.rejects(recover(), /does not prove/);
+    assert.equal(runtime.hasUnsettledWork(), true);
+    await assert.rejects(run('next-inspection'), /pending Dock operation/);
+    assert.deepEqual(ui.gestures, inspectGestures);
+    assert.equal(ui.globals.bg.EndOperationExNotify, ui.originalEndOperation);
+  });
+}
+
+test('inspection reconciles a lost reply after on-time cancellation', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const ui = outputFixture();
+  const { runtime, run } = outputRuntime(ui, t, { loseReply: true });
+  assertUnconfirmedCleanup(ui, await run());
+
+  const inspected = await runtime.inspect({ operationId: request.operation_id });
+  const proof = inspected.output.outcome;
+  assert.equal(proof.status, 'SUCCEEDED', JSON.stringify(proof));
+  assert.equal(proof.cleanup_complete, true);
+  assert.equal(proof.output.form.name, 'VAR1');
+  assert.equal(runtime.hasUnsettledWork(), false);
+  assert.deepEqual(ui.gestures, inspectGestures);
+});
+
+function outputRuntime(ui, t, { loseReply = false } = {}) {
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const { studioWorkspace } = ui.workspaceContext;
+  const runtime = createActionRuntime({
+    studioWorkspace, now: Date.now, pinned: { actions: new Map(), selectors: new Map() },
+    async execute(code, { studioConnection } = {}) {
+      if (code.includes('function workspaceUiCapability(')) {
+        return {
+          status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1',
+          phase: 'observed', effect_possible: false, error: null, trace: [],
+          output: {
+            authenticated: true, origin: ui.globals.location.origin, loginom_build: ui.globals.bg.app.Version,
+            workflow_ref: studioWorkspace.metadata.workflowRef, ui: { elements: [] },
+          },
+        };
+      }
+      const result = await Function('return ' + code)()(ui.page);
+      if (loseReply && studioConnection === 'in-receipt') {
+        loseReply = false;
+        throw Error('Lost browser reply');
+      }
+      return result;
+    },
+  });
+  return {
+    runtime,
+    run(operationId = request.operation_id) {
+      return runtime.runStudioOp(findStudioOp('dock_variables_output_form'), { ...request, operation_id: operationId });
+    },
+    async recover(operationId = request.operation_id) {
+      const observed = await runtime.observe({ scope: 'all' });
+      return runtime.recover(operationId, {
+        strategy: 'accept_observed_state', recoveryOperationId: 'recover-output-form',
+        observationId: observed.output.observation_id,
+      });
+    },
+  };
 }
 
 function assertUnconfirmedCleanup(ui, result) {
@@ -348,7 +482,7 @@ async function runOperation(ui) {
 
 function outputFixture({
   afterCancel = () => {}, wizardTid = formTid, endOperation = Promise.resolve(), invokeEndOperation = true,
-  staleAddTotal = false, afterClose = () => {},
+  staleAddTotal = false, afterClose = () => {}, readableForm = true,
 } = {}) {
   const ui = createStudioFixture();
   ui.globals.Date = Date;
@@ -413,7 +547,7 @@ function outputFixture({
       tid: 'EditVariableForm', className: 'x-window', ext: { $className: 'bg.wizards.variables.view.EditVariableForm' },
     });
     for (const [field, value] of Object.entries({
-      edtName: 'VAR1', edtDisplayName: 'VAR1', cbxDataType: 5, cbxUsageType: 0, edtDescription: '',
+      edtName: readableForm ? 'VAR1' : null, edtDisplayName: 'VAR1', cbxDataType: 5, cbxUsageType: 0, edtDescription: '',
     })) ui.addElement(editor, 'div', { tid: 'EditVariableForm;' + field, ext: { getValue: () => value } });
     button(editor, 'EditVariableForm;btnCancel', 'cancel', () => {
       editor.remove();
