@@ -132,9 +132,14 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
     originalTree = before.tree;
     const {root, method} = target(before);
     const baseline = snapshot(before);
-    expandedByOperation = root.isExpanded() ? null : root;
+    if (!root.isExpanded()) {
+      need(root.isExpandingOrCollapsing !== true && typeof before.tree.expand === 'function' &&
+        typeof before.tree.collapse === 'function', 'Publication tree transition unavailable');
+      expandedByOperation = root;
+    }
     const gestureBaseline = snapshot(before, expandedByOperation);
-    if (expandedByOperation) root.expand();
+    // Ext.tree.View sets the transition flag before dispatching to the record.
+    if (expandedByOperation) before.tree.expand(root);
     const confirmedTree = () => {
       const state = registry();
       if (!state) return null;
@@ -179,7 +184,7 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
     }
     if (expandedByOperation) {
       stage = 'collapse';
-      root.collapse();
+      before.tree.collapse(root);
       stage = 'wait_collapse';
       await wait(() => confirmedTree() && root.isExpanded() === false, 'restored tree expansion');
     }
@@ -225,7 +230,7 @@ export async function selectWebMethodInStudio(ui, task, poll, commands) {
           if (!root) return false;
           if (root.isExpanded() !== false) {
             cleanupStage = 'collapse';
-            root.collapse();
+            originalTree.collapse(root);
           }
           return true;
         }, 'publication root before cleanup', 0);

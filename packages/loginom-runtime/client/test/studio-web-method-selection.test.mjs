@@ -24,17 +24,20 @@ function useFixtureClock(fixture) {
 }
 
 function animatePublication(f, {afterExpand, collapseDuration = 160} = {}) {
-  const {root, events} = f;
+  const {root, events, treeView} = f;
   const {expand, collapse} = root;
   let transition;
   let endsAt;
-  Object.defineProperty(root, 'isExpandingOrCollapsing', {get() {
+  let signaled = false;
+  function transitioning() {
     if (!transition) return false;
     if (f.globals.Date.now() < endsAt) return true;
     events.push(transition + '_finished');
     transition = null;
+    signaled = false;
     return false;
-  }});
+  }
+  Object.defineProperty(root, 'isExpandingOrCollapsing', {get: () => transitioning() && signaled});
   root.expand = () => {
     events.push('expand');
     expand.call(root);
@@ -43,7 +46,7 @@ function animatePublication(f, {afterExpand, collapseDuration = 160} = {}) {
     afterExpand?.();
   };
   root.collapse = () => {
-    if (root.isExpandingOrCollapsing) {
+    if (transitioning()) {
       events.push('ignored_collapse');
       return;
     }
@@ -52,6 +55,15 @@ function animatePublication(f, {afterExpand, collapseDuration = 160} = {}) {
     transition = 'collapse';
     endsAt = f.globals.Date.now() + collapseDuration;
   };
+  // The view signals a transition before dispatching it to the record.
+  for (const action of ['expand', 'collapse']) {
+    const dispatch = treeView[action];
+    treeView[action] = record => {
+      if (record.isExpandingOrCollapsing) return;
+      signaled = true;
+      dispatch(record);
+    };
+  }
 }
 
 function registryFixture({selectMethod = false, expanded = true, existingTab = false,
@@ -132,10 +144,19 @@ function registryFixture({selectMethod = false, expanded = true, existingTab = f
     },
   }});
   const tree = f.addElement(grid, 'div', {tid: form + ';trpPublishedPackagesList;tree', ext: {
+    expand(record) {
+      assert.equal(record, root);
+      record.expand();
+    },
+    collapse(record) {
+      assert.equal(record, root);
+      record.collapse();
+    },
     getStore: () => store,
     getSelectionModel: () => ({getSelection: () => selected}),
     getNode: record => rows.get(record)?.isConnected ? rows.get(record) : null,
   }});
+  const treeView = f.components.get(tree.id);
   const store = {isLoading: () => false, getRoot: () => ({childNodes: roots})};
   tree.rect = {x: 250, y: 100, width: 220, height: 160};
   function row(record, tid, y, onClick) {
@@ -165,7 +186,7 @@ function registryFixture({selectMethod = false, expanded = true, existingTab = f
     leafRow.remove();
     rows.get(root).remove();
   }
-  return {...f, registry, workspace, root, method, roots, buttons, events};
+  return {...f, registry, workspace, treeView, root, method, roots, buttons, events};
 }
 
 async function run(fixture, verifyOnly = false, operationId = 'ws-88') {
@@ -238,14 +259,27 @@ test('waits for expand before either click and collapse before returning, with e
   useFixtureClock(f);
   animatePublication(f);
   const result = await run(f);
+  assert.deepEqual(f.events, [
+    'expand', 'expand_finished', 'method', 'root', 'collapse', 'collapse_finished', 'close_registry',
+  ]);
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.deepEqual(result.output.after_method.selection, []);
   assert.deepEqual(result.output.after_root.selection, selectionOfRoot);
   assert.equal(f.root.isExpanded(), false);
   assert.equal(f.workspace.getActiveTab(), f.card);
-  assert.deepEqual(f.events, [
-    'expand', 'expand_finished', 'method', 'root', 'collapse', 'collapse_finished', 'close_registry',
-  ]);
+});
+
+test('refuses to open a collapsed publication when the tree view cannot restore it', async () => {
+  const f = registryFixture({expanded: false});
+  delete f.treeView.collapse;
+  const result = await run(f);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'WEB_METHOD_SELECTION_NOT_CONFIRMED');
+  assert.match(result.error.message, /\bwait_root\b/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.root.isExpanded(), false);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+  assert.deepEqual(f.events, ['close_registry']);
 });
 
 test('refuses a method replaced during expansion and waits to restore the original publication', async () => {
