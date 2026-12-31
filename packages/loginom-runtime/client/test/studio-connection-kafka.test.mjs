@@ -99,15 +99,65 @@ test('drag verifies the new card and returns after the list mask from confirming
   assert.equal(fixture.inScenario(), true);
 });
 
+test('double-click creation returns after a list mask appears during the module navigation trial', async () => {
+  const fixture = kafkaFixture({}, { empty: true, returnTrialMaskMs: 320 });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assert.equal(fixture.cards.length, 1);
+  assert.equal(fixture.vendorDoubleClicks(), 1);
+  assert.deepEqual(fixture.submissions, ['apply']);
+  const navigation = fixture.returnNavigation();
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify({ receipt, navigation }));
+  assert.deepEqual(navigation, { trials: 2, clicks: 1 });
+  assert.equal(receipt.cleanup_complete, true);
+  const [created] = fixture.cards;
+  assert.partialDeepStrictEqual(receipt.output, {
+    connection_id: created.data.Data.Guid, status: 'untested', settings_applied: true, package_saved: false,
+    settings: { protocol: 'PLAINTEXT', label_mode: 'manual', brokers_set: true },
+  });
+  assert.equal(created.data.Title, creationSettings.title);
+  assert.equal(created.data.ConnectionPath, creationSettings.brokers);
+  assert.equal(fixture.openSurfaces(), 0);
+  assert.equal(fixture.inScenario(), true);
+});
+
 test('a permanently masked list leaves cleanup unconfirmed', async () => {
   const fixture = kafkaFixture({}, { empty: true, listEntryMaskMs: Infinity });
   const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
   assert.equal(receipt.status, 'AMBIGUOUS', JSON.stringify(receipt));
+  assert.equal(receipt.error.code, 'KAFKA_EDIT_UNAVAILABLE');
   assert.equal(receipt.effect_possible, true);
   assert.equal(receipt.cleanup_complete, false);
   assert.equal(fixture.cards.length, 0);
   assert.equal(fixture.vendorDoubleClicks(), 0);
   assert.equal(fixture.inScenario(), false);
+  assert.deepEqual(receipt.trace, [
+    { event: 'kafka_primary_failure', stage: 'open_catalog' },
+    { event: 'kafka_module_failure', stage: 'module_route' },
+    { event: 'kafka_recovery_failure', stage: 'return_to_module' },
+  ]);
+});
+
+test('module return refuses a permanent mask or a replacement after the trial', async () => {
+  for (const returnFault of [undefined, 'selector', 'element', 'screen']) {
+    const fixture = kafkaFixture({}, { empty: true, returnFault, returnTrialMaskMs: returnFault ? 320 : Infinity });
+    const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+    assertFailedModuleReturn(fixture, receipt, { trials: 1, clicks: 0 }, 'module_click');
+  }
+});
+
+test('a submitted module click is never repeated after an unknown outcome or missing confirmation', async () => {
+  for (const [returnFault, step] of [['unknown', 'module_click'], ['unconfirmed', 'module_confirm']]) {
+    const fixture = kafkaFixture({}, { empty: true, returnFault });
+    const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+    assertFailedModuleReturn(fixture, receipt, { trials: 1, clicks: 1 }, step);
+  }
+});
+
+test('module return reports a missing navigator row after opening the navigator once', async () => {
+  const fixture = kafkaFixture({}, { empty: true, returnFault: 'navigator-row' });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assertFailedModuleReturn(fixture, receipt, { trials: 0, clicks: 0 }, 'module_navigator_row');
+  assert.equal(fixture.navigatorClicks(), 1);
 });
 
 test('drag cannot succeed if the reopened card shows a different security protocol', async () => {
@@ -140,13 +190,25 @@ test('a session or tab owner change during a navigation trial stops subsequent g
   for (const replaceOwner of ['session', 'tab']) {
     const fixture = kafkaFixture({}, { empty: true, replaceOwner });
     const receipt = await fixture.run('create', { create_via: 'drag', settings: creationSettings });
-    assert.equal(receipt.status, 'AMBIGUOUS', JSON.stringify(receipt));
-    assert.equal(receipt.cleanup_complete, false);
-    assert.equal(fixture.navigationTrialsAfterCreate(), 1);
+    assertFailedModuleReturn(fixture, receipt, { trials: 1, clicks: 0 }, 'module_click');
     assert.equal(fixture.gesturesAfterOwnerChange(), 0);
-    assert.equal(fixture.inScenario(), false);
   }
 });
+
+function assertFailedModuleReturn(fixture, receipt, navigation, step) {
+  assert.equal(receipt.status, 'AMBIGUOUS', JSON.stringify(receipt));
+  assert.equal(receipt.error.code, 'KAFKA_UNCONFIRMED');
+  assert.equal(receipt.cleanup_complete, false);
+  assert.deepEqual(receipt.trace, [
+    { event: 'kafka_module_failure', stage: step },
+    { event: 'kafka_recovery_failure', stage: 'return_to_module' },
+  ]);
+  assert.deepEqual(fixture.returnNavigation(), navigation);
+  assert.deepEqual(fixture.submissions, ['apply']);
+  assert.equal(fixture.cards.length, 1);
+  assert.equal(fixture.openSurfaces(), 0);
+  assert.equal(fixture.inScenario(), false);
+}
 
 test('create waits for the control that opens a closed vendor catalog', async () => {
   const fixture = kafkaFixture({}, { empty: true, delayCatalog: true });
@@ -441,7 +503,7 @@ test('wizard test waits for its own reply and discards the temporary edit', asyn
 
 function kafkaFixture(initial = {}, {
   active = false, closeConfirm = false, closeMaskMs = 0, delayCatalog = false, empty = false, listEntryMaskMs = 0,
-  interruptVendorTrial = false, loseCloseAnswer = false, reopenProtocol, replaceOwner,
+  interruptVendorTrial = false, loseCloseAnswer = false, reopenProtocol, replaceOwner, returnFault, returnTrialMaskMs = 0,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
@@ -472,7 +534,8 @@ function kafkaFixture(initial = {}, {
   class ConnectionsViewWizard {}
   let tick = Date.now(), opId = 0, selected, wizard, draft, pending, listMaskUntil = 0, vendorDoubleClicks = 0;
   let closeYesClicks = 0, wizardOpens = 0;
-  let navigationTrialsAfterCreate = 0, ownerChanged = false, gesturesAfterOwnerChange = 0;
+  let ownerChanged = false, gesturesAfterOwnerChange = 0;
+  let returnTrials = 0, returnClicks = 0, navigatorClicks = 0;
   const cards = [];
   function newCard(guid, settings = {}, status = 0) {
     const stored = {
@@ -528,16 +591,22 @@ function kafkaFixture(initial = {}, {
     controller.FController = model;
     moduleRoot.style.display = node === module ? '' : 'none';
     listRoot.style.display = node === connections ? '' : 'none';
+    if (returnFault === 'navigator-row') crumb.style.display = node === connections ? 'none' : '';
   }
   const enterModule = () => move(module, view(moduleRoot));
-  const crumb = control(document.body, prefix + ';cnrNaviMode;b.s_module', 'Module', enterModule,
-    { _node: { data: { node: module } } });
+  const crumbTid = prefix + ';cnrNaviMode;b.s_module';
+  const addCrumb = id => control(document.body, crumbTid, 'Module', enterModule,
+    { id, _node: { data: { node: module } } });
+  const crumb = addCrumb();
   control(document.body, 'MF;cntMain;tlbMainToolbar;btnNavigator', 'Navigator', () => {
+    navigatorClicks++;
     let item;
     const tree = add(document.body, 'MF;MapTreeForm;tree', { ext: {
       getRecord: () => ({ data: { node: module } }), findItemByChild: () => item,
     } });
-    item = control(tree, 'MF;MapTreeForm;Module;TreeText', 'Module', () => { tree.remove(); enterModule(); });
+    if (returnFault !== 'navigator-row') {
+      item = control(tree, 'MF;MapTreeForm;Module;TreeText', 'Module', () => { tree.remove(); enterModule(); });
+    }
   });
   function maskListFor(ms) {
     listRoot.classList.add('bg-mask-message');
@@ -787,6 +856,29 @@ function kafkaFixture(initial = {}, {
       const el = selector.startsWith('#') ? components.get(selector.slice(1))?.el.dom : document.querySelectorAll(selector)[0];
       assert.ok(el?.checkVisibility(), selector);
       const click = async options => {
+        if (el.getAttribute('data-tid') === crumbTid && controller.Node.data.node === connections) {
+          if (options.trial) {
+            returnTrials++;
+            if (returnTrialMaskMs && returnTrials === 1) {
+              maskListFor(returnTrialMaskMs);
+              pending = () => {
+                if (returnFault === 'screen') enterModule();
+                if (returnFault === 'element' || returnFault === 'selector') {
+                  crumb.remove();
+                  addCrumb(returnFault === 'element' ? crumb.id : undefined);
+                }
+              };
+            }
+          } else {
+            returnClicks++;
+            assert.ok(!listMaskUntil, 'The connections list must be ready before a real return click');
+            if (returnFault === 'unknown') {
+              enterModule();
+              throw Error('synthetic browser exception after click');
+            }
+            if (returnFault === 'unconfirmed') return;
+          }
+        }
         if (options.trial) {
           if (el === vendor && interruptVendorTrial) {
             move(connections, view(listRoot));
@@ -794,7 +886,6 @@ function kafkaFixture(initial = {}, {
             throw Error('synthetic browser exception');
           }
           if (el === crumb && replaceOwner && controller.Node.data.node === connections) {
-            navigationTrialsAfterCreate++;
             if (replaceOwner === 'session') main.FMapTree.FServerConnection.Session = {};
             else main.Items.Workspace.getActiveTab = () => ({});
             ownerChanged = true;
@@ -809,6 +900,8 @@ function kafkaFixture(initial = {}, {
         await click(options);
       };
       return { click, dblclick, fill: async value => inputs.get(el)(value), async press(key) { keyHandlers.get(el)?.(key); }, element: el,
+        async elementHandle() { return { click, element: el, async dispose() {} }; },
+        async evaluate(fn, handle) { return fn(page.locator(selector).element, handle.element); },
         async dragTo(destination) {
           assert.equal(el, vendor);
           assert.equal(destination.element, drop);
@@ -827,8 +920,9 @@ function kafkaFixture(initial = {}, {
     wizardOpens: () => wizardOpens,
     vendorDoubleClicks: () => vendorDoubleClicks,
     closeYesClicks: () => closeYesClicks,
-    navigationTrialsAfterCreate: () => navigationTrialsAfterCreate,
     gesturesAfterOwnerChange: () => gesturesAfterOwnerChange,
+    returnNavigation: () => ({ trials: returnTrials, clicks: returnClicks }),
+    navigatorClicks: () => navigatorClicks,
     openSurfaces: () => document.querySelectorAll('[data-tid="' + wizardTid + '"],.x-window,.x-message-box').length,
     inScenario: () => controller.Node.data.node === workflow,
     run(action, args = {}) {

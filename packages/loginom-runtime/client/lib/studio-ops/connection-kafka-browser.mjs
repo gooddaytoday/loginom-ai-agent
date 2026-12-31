@@ -37,16 +37,58 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     } else await locator[method](method === 'click' || method === 'dblclick' ? clickOptions : options);
   }
 
+  async function clickModuleReturn(command, selector) {
+    const deadline = Math.min(Date.now() + 3000, task.deadline);
+    const options = () => ({ timeout: Math.max(1, deadline - Date.now()) });
+    const locator = page.locator(selector);
+    const element = await locator.elementHandle(options());
+    try {
+      const ready = async () => {
+        if (await read('where') !== 'list') throw Error('KAFKA_CONTROL_CHANGED');
+        const current = await read(command);
+        if (!current) return false;
+        if (current !== selector ||
+            !await locator.evaluate((node, pinned) => node === pinned, element, options())) {
+          throw Error('KAFKA_CONTROL_CHANGED');
+        }
+        return true;
+      };
+      await poll(page, deadline, async () => {
+        if (!await ready()) return false;
+        await element.click({ ...options(), trial: true });
+        return ready();
+      });
+      if (Date.now() >= deadline) throw Error('KAFKA_CONTROL_CHANGED');
+      await element.click(options());
+    } finally {
+      try { await element.dispose(); } catch {}
+    }
+  }
+
   async function toModule() {
-    const route = await wait(async () => {
-      for (const command of ['crumb', 'navigatorRow', 'navigator']) {
-        if (await read(command)) return command;
+    let step = 'module_route';
+    try {
+      const [route, selector] = await wait(async () => {
+        for (const command of ['crumb', 'navigatorRow', 'navigator']) {
+          const selector = await read(command);
+          if (selector) return [command, selector];
+        }
+        return null;
+      });
+      step = route === 'navigatorRow' ? 'module_navigator_row' : 'module_click';
+      if (restoring) await clickModuleReturn(route, selector);
+      else await gesture(route);
+      if (route === 'navigator') {
+        step = 'module_navigator_row';
+        if (restoring) await clickModuleReturn('navigatorRow', await until('navigatorRow'));
+        else await gesture('navigatorRow');
       }
-      return null;
-    });
-    await gesture(route);
-    if (route === 'navigator') await gesture('navigatorRow');
-    await workspace('module');
+      step = 'module_confirm';
+      await workspace('module');
+    } catch (error) {
+      trace.push({ event: 'kafka_module_failure', stage: step });
+      throw error;
+    }
   }
 
   async function open() {
