@@ -1,5 +1,11 @@
 [
   {
+    "module": "./interactive-mode-inspect.mjs",
+    "symbol": "interactiveModeInspectOp",
+    "tool": "dock_interactive_mode_inspect",
+    "action_key": "interactive_mode.inspect"
+  },
+  {
     "module": "./preview-form-selection.mjs",
     "symbol": "previewFormSelectionOp",
     "tool": "dock_preview_form_selection",
