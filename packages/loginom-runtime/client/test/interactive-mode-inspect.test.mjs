@@ -453,12 +453,20 @@ test('ignores a foreign port under the same label prefix and refuses duplicate o
   const misplaced = target.icon('Output_Data-1', 'output_table_error', 170);
   const foreignPort = foreign.icon('Output_Data-1', 'output_table_error', 170);
   const foreignTag = foreignPort.group.getAttribute('data-tid');
+  const nativeTag = misplaced.group.getAttribute('data-tid');
   misplaced.group.setAttribute('data-tid', foreignTag);
 
   const result = await f.run({node_id:'node-b'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.deepEqual(result.output.target, {node_id:'node-b', border:'selected', execution:'inactive',
     stop_visible:false, status_icon_visible:false, outputs:[{port:'Output_Data-0', state:'inactive'}]});
+
+  const diagram = f.controller.FController.FDiagram;
+  diagram.TestIdentifier = {GetId:cell => cell === misplaced.port.FCell ? nativeTag : null};
+  const conflict = await f.run({node_id:'node-b'});
+  assert.equal(conflict.status, 'SUCCEEDED', JSON.stringify(conflict.error));
+  assert.deepEqual(conflict.output.target, {...result.output.target, execution:'unknown'});
+  delete diagram.TestIdentifier;
 
   misplaced.group.setAttribute('data-tid', own.group.getAttribute('data-tid'));
   const duplicate = await f.run({node_id:'node-b'});
@@ -544,19 +552,21 @@ test('scopes matching compound tags to the prepared active tab', async () => {
 });
 
 test('excludes the JavaScript AddPort control from outputs and execution state', async t => {
-  for (const source of ['untagged', 'DOM tag', 'native tag']) {
+  for (const source of ['untagged', 'DOM tag', 'native tag', 'disagreeing tags']) {
     await t.test(source, async () => {
       const f = fixture();
       const target = f.addNode('node-b', 'JavaScript', 260, '#71b1e4');
       f.select([target.node.FCell]);
       target.icon('Output_Data-0', 'output_table_inactive');
 
-      const tag = target.drawing.getAttribute('data-tid') + ';Output_Add';
-      const drawing = f.addElement(f.canvas, 'g', source === 'DOM tag' ? {tid:tag} : {});
+      const prefix = target.drawing.getAttribute('data-tid') + ';';
+      const drawing = f.addElement(f.canvas, 'g');
+      if (source === 'DOM tag' || source === 'disagreeing tags') drawing.setAttribute('data-tid', prefix + 'Output_Add');
       drawing.rect = {x:328, y:170, width:12, height:12};
       const cell = {parent:target.node.FCell, drawing, visible:true};
       target.node.FPorts[1].FCollection.push({FType:1, FSubType:10, parent:target.node, FCell:cell});
-      if (source === 'native tag') {
+      if (source === 'native tag' || source === 'disagreeing tags') {
+        const tag = prefix + (source === 'native tag' ? 'Output_Add' : 'Output_Data-1');
         f.controller.FController.FDiagram.TestIdentifier = {GetId:portCell => portCell === cell ? tag : null};
       }
 
@@ -822,6 +832,80 @@ test('discards output tags that disagree with the node, port index or native tag
   assert.equal((await f.run({node_id:'node-b'})).error?.code, 'INTERACTIVE_MODE_CONTROLS_UNCONFIRMED');
   delete active.group.attrs['data-tid'];
   assert.deepEqual(await read(), [{port:'Output_Data-0', state:'active'}]);
+});
+
+test('preserves uncertainty when a visible owned output has conflicting tags', async t => {
+  for (const [name, domPort, nativePort] of [
+    ['wrong DOM index', 'Output_Data-2', null],
+    ['wrong DOM kind', 'Output_Var-0', null],
+    ['DOM and native disagree', 'Output_Data-0', 'Output_Data-2'],
+    ['wrong native index without a DOM tag', null, 'Output_Data-1'],
+  ]) {
+    await t.test(name, async () => {
+      const f = fixture();
+      const target = f.addNode('node-b', 'JavaScript', 260, '#71b1e4');
+      const active = target.icon('Output_Data-0', 'output_table_active');
+      target.icon('Output_Data-1', 'output_table_inactive', 170);
+      const selection = [target.node.FCell];
+      f.select(selection);
+      f.document.activeElement = f.canvas;
+      const params = {node_id:'node-b'};
+
+      const control = await f.run(params);
+      assert.equal(control.status, 'SUCCEEDED', JSON.stringify(control.error));
+      assert.equal(control.output.target.execution, 'active');
+
+      const prefix = target.drawing.getAttribute('data-tid') + ';';
+      if (domPort) active.group.setAttribute('data-tid', prefix + domPort);
+      else delete active.group.attrs['data-tid'];
+      if (nativePort) {
+        f.controller.FController.FDiagram.TestIdentifier = {
+          GetId:cell => cell === active.port.FCell ? prefix + nativePort : null,
+        };
+      }
+
+      const result = await f.run(params);
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(result.output.target, {node_id:'node-b', border:'selected', execution:'unknown',
+        stop_visible:false, status_icon_visible:false, outputs:[{port:'Output_Data-1', state:'inactive'}]});
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.output.package_saved, false);
+      assert.equal(f.graph.getSelectionCells(), selection);
+      assert.equal(f.document.activeElement, f.canvas);
+    });
+  }
+});
+
+test('retains confirmed execution signals when an owned output tag conflicts', async () => {
+  const f = fixture();
+  const target = f.addNode('node-b', 'JavaScript', 260, '#71b1e4');
+  const disputed = target.icon('Output_Data-0', 'output_table_inactive');
+  const confirmed = target.icon('Output_Data-1', 'output_table_inactive', 170);
+  f.select([target.node.FCell]);
+  const read = async () => {
+    const result = await f.run({node_id:'node-b'});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    return result.output.target.execution;
+  };
+
+  assert.equal(await read(), 'inactive');
+  disputed.group.setAttribute('data-tid', target.drawing.getAttribute('data-tid') + ';Output_Data-2');
+  disputed.group.style.display = 'none';
+  assert.equal(await read(), 'inactive');
+  disputed.group.style.display = '';
+
+  target.border.setAttribute('stroke', '#39b54a');
+  assert.equal(await read(), 'unknown');
+  target.border.setAttribute('stroke', '#9a9faf');
+  assert.equal(await read(), 'unknown');
+  confirmed.icon.setAttribute('href', '/assets/output_table_active.svg');
+  assert.equal(await read(), 'unknown');
+  target.border.setAttribute('stroke', '#71b1e4');
+  assert.equal(await read(), 'active');
+  confirmed.icon.setAttribute('href', '/assets/output_table_error.svg');
+  assert.equal(await read(), 'error');
+  target.icon('ControlStop', 'stop', 188);
+  assert.equal(await read(), 'running');
 });
 
 test('reads a selected node through its own Vertex, NodesControls and button layers', async () => {

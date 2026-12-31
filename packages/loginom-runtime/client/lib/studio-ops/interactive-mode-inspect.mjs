@@ -200,6 +200,7 @@ function inspectNode(rt, task, state, nodes) {
   }
 
   const outputs = new Map();
+  let outputTagConflict = false;
   const nativeOutputs = nodeOutputs(node);
   for (const socket of nativeOutputs) {
     const cell = socket.FCell;
@@ -209,14 +210,22 @@ function inspectNode(rt, task, state, nodes) {
 
     const domTid = element.getAttribute('data-tid');
     const nativeTid = nativeTag(cell);
-    if (domTid && nativeTid && domTid !== nativeTid) continue;
     const marker = domTid || nativeTid;
     const tag = marker && parseOutputTag(marker);
+    if (domTid && nativeTid && domTid !== nativeTid) {
+      const tags = [tag, parseOutputTag(nativeTid)].filter(Boolean);
+      if (tags.some(candidate => ownsTag(candidate[1])) &&
+          !tags.some(candidate => isAddPort(socket, candidate))) outputTagConflict = true;
+      continue;
+    }
     if (marker && (!tag || !ownsTag(tag[1]))) continue;
     const icon = iconName([element]);
     const signal = outputSignal(icon);
     const kind = outputKind(socket, signal);
-    if (!matchesPortTag(socket, tag, kind)) continue;
+    if (!matchesPortTag(socket, tag, kind)) {
+      if (!isAddPort(socket, tag)) outputTagConflict = true;
+      continue;
+    }
     const index = socket.FPortIndex;
     const port = tag ? marker.slice(tag[1].length + 1)
       : kind === 'Order' ? 'Output_Order'
@@ -257,7 +266,7 @@ function inspectNode(rt, task, state, nodes) {
     : border === 'error' || statuses.includes('error') ? 'error'
     : conflicting ? 'unknown'
     : border === 'active' || activeOutput ? 'active'
-    : border === 'inactive' || inactiveOutputs ? 'inactive'
+    : !outputTagConflict && (border === 'inactive' || inactiveOutputs) ? 'inactive'
     : 'unknown';
   return {node_id, border, execution, stop_visible:stop.length > 0,
     status_icon_visible:iconName(status) === 'status.svg', outputs:result};
@@ -268,9 +277,13 @@ function inspectNode(rt, task, state, nodes) {
     return ports;
   }
 
+  function isAddPort(socket, tag) {
+    return socket.FSubType === 10 && (!tag ||
+      (socket.FGuid == null && tag[2] === 'Output_Add' && tag[3] === undefined));
+  }
+
   function matchesPortTag(socket, tag, kind) {
-    if (socket.FSubType === 10 && (!tag ||
-        (socket.FGuid == null && tag[2] === 'Output_Add' && tag[3] === undefined))) return false;
+    if (isAddPort(socket, tag)) return false;
     return !tag || ((!kind || (tag[2] === 'Output_' + kind && (kind === 'Order') === (tag[3] === undefined))) &&
       (tag[3] === undefined || socket.FPortIndex === undefined || Number(tag[3]) === socket.FPortIndex));
   }
