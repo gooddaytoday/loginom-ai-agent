@@ -79,9 +79,11 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
     "LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT",
     "LOGINOM_REST_SECRETS_DIR",
     "LOGINOM_DW_SECRETS_DIR",
+    "LOGINOM_MYSQL_SECRETS_DIR",
   ]
   const restSecret = /^LOGINOM_REST_SECRET_[A-Z0-9_]+$/
   const warehouseSecret = /^LOGINOM_DW_SECRET_[A-Z0-9_]+$/
+  const mysqlSecret = /^LOGINOM_MYSQL_SECRET_[A-Z0-9_]+$/
   if (platform === "linux")
     keys.push(
       "DISPLAY",
@@ -101,7 +103,12 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
       .sort()
       .forEach((key) => {
         const name = key.toUpperCase()
-        if ((allowed.has(name) || restSecret.test(name) || warehouseSecret.test(name)) && environment[key] && !(name in env)) env[name] = environment[key]
+        if (
+          (allowed.has(name) || restSecret.test(name) || warehouseSecret.test(name) || mysqlSecret.test(name)) &&
+          environment[key] &&
+          !(name in env)
+        )
+          env[name] = environment[key]
       })
     return env
   }
@@ -109,7 +116,7 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
     if (environment[key]) env[key] = environment[key]
   })
   for (const [key, value] of Object.entries(environment)) {
-    if (value && (restSecret.test(key) || warehouseSecret.test(key))) env[key] = value
+    if (value && (restSecret.test(key) || warehouseSecret.test(key) || mysqlSecret.test(key))) env[key] = value
   }
   return env
 }
