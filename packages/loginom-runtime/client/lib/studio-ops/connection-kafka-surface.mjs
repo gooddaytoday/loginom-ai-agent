@@ -374,10 +374,11 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
       if (command === 'gridCount') return form.params?.length;
       if (command === 'gridBefore') {
         gridBefore = form.params;
-        gridRecords = form.records;
+        gridRecords = form.records?.slice();
         return Array.isArray(gridBefore);
       }
-      if (command === 'gridCheck' && gridBefore && form.params) {
+      if (command === 'gridCheck') {
+        if (!gridBefore || !form.params) return null;
         if (value.action === 'clear') return form.params.length === 0;
         const expected = gridBefore.slice();
         if (value.action === 'add') {
@@ -389,7 +390,9 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
         if (value.action === 'edit' && !value.discard) expected[value.index] = [value.name, value.value];
         if (value.action === 'delete') expected.splice(value.index, 1);
         if (value.action === 'delete_selected') {
-          return samePairs(expected.filter((_, i) => !value.indices.includes(i)), form.params);
+          const retained = (_, i) => !value.indices.includes(i);
+          return samePairs(expected.filter(retained), form.params) &&
+            gridRecords.filter(retained).every((record, i) => record === form.records[i]);
         }
         if (value.action === 'move') {
           const destination = value.index + (value.direction === 'up' ? -1 : 1);
@@ -404,7 +407,9 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
         if (indexes?.length > 1) throw Error('KAFKA_PROPERTY_BLOCKED');
         return indexes ? { index: indexes[0] ?? null } : null;
       }
-      if (command.startsWith('grid')) return form.control([command, ...(value ?? [])]);
+      if (['gridAdd', 'gridDelete', 'gridCell', 'gridRow', 'gridDeleteSelected', 'gridMove', 'gridClear'].includes(command)) {
+        return form.control([command, ...(value ?? [])]);
+      }
       return null;
     }
 

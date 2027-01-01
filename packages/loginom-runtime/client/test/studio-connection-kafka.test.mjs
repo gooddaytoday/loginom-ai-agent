@@ -981,6 +981,153 @@ test('table deletion applies to the selected rows through both toolbar and conte
   assert.deepEqual(fixture.stored().properties, [{ Name: 'client.id', Value: '3' }]);
 });
 
+const kafkaProperties = [
+  { Name: 'client.id', Value: 'fixture-client' },
+  { Name: 'socket.timeout.ms', Value: '2000' },
+  { Name: 'request.timeout.ms', Value: '8000' },
+];
+const deleteOuterProperties = {
+  properties: [{ action: 'delete_selected', selection: 'control', indices: [0, 2], via: 'toolbar' }],
+};
+const deleteOuterPropertyGestures = [
+  { row: 0, modifiers: [] }, { row: 2, modifiers: ['ControlOrMeta'] }, { button: 'delete', indices: [0, 2] },
+];
+
+test('KAFKA-33 waits for a complete property grid after one toolbar deletion', async () => {
+  let loadChecks = 0;
+  const fixture = kafkaFixture({ properties: kafkaProperties }, {
+    afterPropertyDelete: () => ({ isLoading: () => ++loadChecks === 1 }),
+  });
+  const result = await fixture.run('update', deleteOuterProperties);
+  assert.deepEqual(fixture.propertyGestures, deleteOuterPropertyGestures);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.ok(loadChecks > 1);
+  assert.deepEqual(fixture.stored().properties, [kafkaProperties[1]]);
+  assert.deepEqual(fixture.submissions, ['apply']);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+test('KAFKA-33 waits for a missing selection model and never confirms an unknown selection', async () => {
+  let selectionChecks = 0;
+  const fixture = kafkaFixture({ properties: kafkaProperties }, {
+    propertySelectionModel: () => { selectionChecks++; return null; },
+  });
+  const result = await fixture.run('update', deleteOuterProperties);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'KAFKA_EDIT_UNAVAILABLE');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.ok(selectionChecks > 1, 'a missing model must time out instead of throwing on the first read');
+  assert.deepEqual(fixture.propertyGestures, deleteOuterPropertyGestures.slice(0, 2));
+  assert.deepEqual(fixture.submissions, []);
+  assert.deepEqual(fixture.stored().properties, kafkaProperties);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+const stalePropertyTotal = {
+  getProxy: () => ({ $className: 'bg.ext.CollectionProxy', enablePaging: false }),
+  getTotalCount: () => 3,
+};
+
+test('KAFKA-33 accepts an unchanged middle pair when the local total stays at three', async () => {
+  const counts = [];
+  const fixture = kafkaFixture({ properties: kafkaProperties }, {
+    afterPropertyDelete: rows => ({
+      ...stalePropertyTotal,
+      getTotalCount: () => {
+        counts.push(rows.length);
+        return 3;
+      },
+    }),
+  });
+  const result = await fixture.run('update', deleteOuterProperties);
+  assert.deepEqual(fixture.propertyGestures, deleteOuterPropertyGestures);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.ok(counts.length > 1 && counts.every(count => count === 1));
+  assert.deepEqual(fixture.stored().properties, [kafkaProperties[1]]);
+  assert.deepEqual(fixture.submissions, ['apply']);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+async function assertPropertyDeletionRefused(fixture) {
+  const result = await fixture.run('update', deleteOuterProperties);
+  assert.deepEqual(fixture.propertyGestures, deleteOuterPropertyGestures);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'KAFKA_EDIT_UNAVAILABLE');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(fixture.submissions, []);
+  assert.deepEqual(fixture.stored().properties, kafkaProperties);
+  assert.equal(fixture.saveClicks(), 0);
+}
+
+test('KAFKA-33 refuses a replacement record even when its pair matches', async () => {
+  await assertPropertyDeletionRefused(kafkaFixture({ properties: kafkaProperties }, {
+    afterPropertyDelete: rows => {
+      rows[0] = { ...rows[0] };
+      return stalePropertyTotal;
+    },
+  }));
+});
+
+test('KAFKA-33 accepts an unfiltered Memory store without a source collection', async () => {
+  const fixture = kafkaFixture({ properties: kafkaProperties }, {
+    afterPropertyDelete: rows => ({
+      ...stalePropertyTotal,
+      getProxy: () => ({ $className: 'Ext.data.proxy.Memory' }),
+      getData: () => ({ items: rows }),
+    }),
+  });
+  const result = await fixture.run('update', deleteOuterProperties);
+  assert.deepEqual(fixture.propertyGestures, deleteOuterPropertyGestures);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(fixture.stored().properties, [kafkaProperties[1]]);
+  assert.deepEqual(fixture.submissions, ['apply']);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+test('KAFKA-33 refuses a changed value on the original middle record', async () => {
+  await assertPropertyDeletionRefused(kafkaFixture({ properties: kafkaProperties }, {
+    afterPropertyDelete: rows => {
+      rows[0].pair.Value = 'unexpected-fixture-value';
+      return stalePropertyTotal;
+    },
+  }));
+});
+
+test('KAFKA-33 refuses a stale 3/1 total without a complete local collection', async t => {
+  const cases = {
+    'still loading': () => ({ isLoading: () => true }),
+    'not loaded': () => ({ isLoaded: () => false }),
+    'incomplete': () => ({ complete: false }),
+    'no recorded load': () => ({ loadCount: 0 }),
+    'remote filter': () => ({ getRemoteFilter: () => true }),
+    'paging': () => ({ getProxy: () => ({ $className: 'bg.ext.CollectionProxy', enablePaging: true }) }),
+    'buffered': () => ({ isBufferedStore: true }),
+    'unknown proxy': () => ({ getProxy: () => ({}) }),
+    'missing CollectionProxy source': rows => ({ getData: () => ({ items: rows }) }),
+    'filtered Memory without a source': rows => ({
+      getProxy: () => ({ $className: 'Ext.data.proxy.Memory' }),
+      getData: () => ({ items: rows }),
+      isFiltered: () => true,
+    }),
+    'filtered collection with a larger source': rows => ({
+      getData: () => ({ items: rows, getSource: () => ({ items: [...rows, {}] }) }),
+      isFiltered: () => true,
+    }),
+    'different source record with the same pair': rows => ({
+      getData: () => ({ items: rows, getSource: () => ({ items: [{ ...rows[0] }] }) }),
+    }),
+  };
+  for (const [name, overrides] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      await assertPropertyDeletionRefused(kafkaFixture({ properties: kafkaProperties }, {
+        afterPropertyDelete: rows => ({ ...stalePropertyTotal, ...overrides(rows) }),
+      }));
+    });
+  }
+});
+
 test('each SSL picker commits its own file and supports trial cancellation', async () => {
   const fixture = kafkaFixture({ protocol: 2, key_path: '/test-fixtures/previous.key' });
   const result = await fixture.run('update', { settings: {
@@ -1049,7 +1196,8 @@ function kafkaFixture(initial = {}, {
   active = false, closeConfirm = false, closeMaskMs = 0, delayCatalog = false, empty = false, listEntryMaskMs = 0,
   interruptVendorTrial = false, loseCloseAnswer = false, navigatorClose, navigatorFault, hiddenNavigatorFault,
   navigatorTrialMask, reopenProtocol, replaceOwner, returnFault, returnTrialMaskMs = 0,
-  doneDisabled = () => false,
+  doneDisabled = () => false, afterPropertyDelete,
+  propertySelectionModel = getSelection => ({ getSelection }),
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
@@ -1064,7 +1212,7 @@ function kafkaFixture(initial = {}, {
   workflow.ParentNode = module;
 
   const handlers = new Map(), inputs = new Map(), keyHandlers = new Map(), submissions = [], journal = [];
-  const fieldEdits = [], disabledDoneProtocols = new Set();
+  const fieldEdits = [], disabledDoneProtocols = new Set(), propertyGestures = [];
   const add = (root, tid, options = {}) => f.addElement(root, 'div', { tid, ...options });
   const control = (root, tid, text, click, ext = {}) => {
     const el = add(root, tid, { text, ext });
@@ -1427,20 +1575,30 @@ function kafkaFixture(initial = {}, {
     const gridTid = innerTid + ';ParametersList';
     const records = draft.properties.map(pair => ({ get: name => pair[name], pair }));
     const nodes = new Map();
+    const store = {
+      ...f.makeStore(records),
+      getCount: () => records.length,
+      getTotalCount: () => records.length,
+      getData: () => ({ items: records, getSource: () => ({ items: records }) }),
+    };
     let selectedProperties = [];
     const grid = add(inner, gridTid + ';grdParams', {
       ext: {
-        getStore: () => f.makeStore(records),
+        getStore: () => store,
         getView: () => ({
           getNode: record => nodes.get(record),
           getRecord: el => records.find(record => nodes.get(record) === el),
         }),
-        getSelectionModel: () => ({ getSelection: () => selectedProperties }),
+        getSelectionModel: () => propertySelectionModel(() => selectedProperties),
       },
     });
-    function deleteSelected() {
+    function deleteSelected(toolbar = false) {
+      if (toolbar) {
+        propertyGestures.push({ button: 'delete', indices: selectedProperties.map(record => records.indexOf(record)) });
+      }
       records.splice(0, records.length, ...records.filter(record => !selectedProperties.includes(record)));
       selectedProperties = [];
+      if (toolbar) Object.assign(store, afterPropertyDelete?.(records));
       updateGrid();
     }
     function updateGrid() {
@@ -1453,8 +1611,12 @@ function kafkaFixture(initial = {}, {
             assert.ok(selectedProperties.includes(record));
             const menu = add(document.body, 'mn', { className: 'x-menu' });
             control(menu, 'mn;btnDelete', 'Удалить', () => { menu.remove(); deleteSelected(); });
-          } else if (options?.modifiers?.includes('ControlOrMeta')) selectedProperties.push(record);
-          else selectedProperties = [record];
+          } else {
+            const modifiers = [...(options?.modifiers ?? [])];
+            propertyGestures.push({ row: index, modifiers });
+            if (modifiers.includes('ControlOrMeta')) selectedProperties.push(record);
+            else selectedProperties = [record];
+          }
         });
         nodes.set(record, row);
         for (const column of ['Name', 'Value']) {
@@ -1485,7 +1647,7 @@ function kafkaFixture(initial = {}, {
       records.splice(index - 1, 0, ...records.splice(index, 1));
       updateGrid();
     });
-    control(inner, gridTid + ';btnDelete', 'Удалить', deleteSelected);
+    control(inner, gridTid + ';btnDelete', 'Удалить', () => deleteSelected(true));
     control(inner, gridTid + ';btnDeleteAll', 'Удалить все...', () => {
       const { dialog, mask, yesButton } = f.showCloseConfirm(wizard,
         { message: 'Вы действительно хотите удалить все параметры?' });
@@ -1683,7 +1845,7 @@ function kafkaFixture(initial = {}, {
     now: () => tick, redactor: createRedactor(), onRecord: record => journal.push(record),
     execute: code => runInNewContext(code, { Date: globals.Date })(page),
   });
-  return { submissions, journal, cards, fieldEdits, disabledDoneProtocols, stored: () => existing.stored,
+  return { submissions, journal, cards, fieldEdits, disabledDoneProtocols, propertyGestures, stored: () => existing.stored,
     wizardOpens: () => wizardOpens,
     vendorDoubleClicks: () => vendorDoubleClicks,
     closeYesClicks: () => closeYesClicks,

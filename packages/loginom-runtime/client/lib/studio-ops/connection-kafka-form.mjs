@@ -33,15 +33,39 @@ export function bindKafkaForm(ui, spec, select, allowedProperty) {
     const grid = ui.native(find('ParametersList;grdParams'));
     const store = grid?.getStore?.();
     const inspected = ui.readCompleteStoreRows(store);
-    const range = store?.getRange?.();
+    let records = inspected.complete ? inspected.items : null;
+    if (inspected.reason === 'store_count_or_limit') {
+      const data = store.getData?.();
+      const rows = data?.items;
+      const full = data?.getSource?.()?.items;
+      const total = store.getTotalCount?.();
+      const proxy = store.getProxy?.();
+      // A local deletion can leave the last loaded total ahead of the complete current collection.
+      const staleLocalTotal = Number.isSafeInteger(total) && total > rows?.length &&
+        (proxy?.$className === 'bg.ext.CollectionProxy' && proxy.enablePaging === false &&
+          store.isLoaded?.() === true && store.complete === true && store.loadCount >= 1 && Array.isArray(full) ||
+         proxy?.$className === 'Ext.data.proxy.Memory' && proxy.enablePaging !== true);
+      if (staleLocalTotal && !store.isBufferedStore && store.isLoading?.() !== true &&
+          store.getRemoteFilter?.() !== true && Array.isArray(rows) &&
+          rows.length === store.getCount?.() && rows.length <= 200 &&
+          (full === undefined ? store.isFiltered?.() !== true :
+            Array.isArray(full) && full.length === rows.length && new Set(full).size === rows.length &&
+              full.every(record => rows.includes(record)))) {
+        records = rows.slice();
+      }
+    }
     // ParametersList is a bounded local store even when ExtJS has no load receipt.
-    const records = inspected.complete ? inspected.items : inspected.reason === 'store_not_loaded' &&
-      store?.isLoaded === undefined && store?.loadCount === undefined && store?.complete === undefined &&
-      Array.isArray(range) && range.length === store?.getCount?.() && range.length <= 200 &&
-      !(store.getTotalCount?.() > range.length) && !store.isFiltered?.() ? range : null;
+    if (inspected.reason === 'store_not_loaded') {
+      const range = store?.getRange?.();
+      if (store?.isLoaded === undefined && store?.loadCount === undefined && store?.complete === undefined &&
+          Array.isArray(range) && range.length === store?.getCount?.() && range.length <= 200 &&
+          !(store.getTotalCount?.() > range.length) && !store.isFiltered?.()) {
+        records = range;
+      }
+    }
     const params = records?.map(record => [record.get('Name'), record.get('Value')]);
     const gridView = grid?.getView?.();
-    const selected = () => grid?.getSelectionModel?.().getSelection?.();
+    const selected = () => grid?.getSelectionModel?.()?.getSelection?.();
     const selectedIndexes = indices => {
       const current = selected();
       return current?.length === indices.length && indices.every(index => current.includes(records?.[index]));
