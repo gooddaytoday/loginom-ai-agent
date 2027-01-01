@@ -161,7 +161,8 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     'Fresh owned execution required for reread');
    const ports=[];
    for(const port of read.ports){
-    const schema=unchanged?null:request.parameters.schemas.find(s=>s.port===port)?.schema;
+    const retained=unchanged?null:request.parameters.schemas.find(s=>s.port===port);
+    const schema=unchanged?null:retained?.schema;
     need(schema||schema===null&&(unchanged||request.parameters.observed_schema===true),'Retained output schema missing');
     const result=await channel.readOutputPort({port,execution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
     const output=result.output;
@@ -169,6 +170,12 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
      need(port===0&&output.execution_id===sourceExecutionId,'Released table-to-tree output execution or port differs');
      if(output.port_kind!=='tree'||output.tree?.complete!==true||output.sample_complete!==true||!isDeepStrictEqual(output.tree.schema,schema))
       throw Object.assign(Error('Retained table-to-tree schema changed or tree is incomplete'),{code:'NODE_READ_SCHEMA_CHANGED'});
+     ports.push(output);continue;
+    }
+    if(request.target.type==='trees.union'){
+     need(output.port_kind==='tree'&&output.sample_complete===true&&output.tree?.complete===true
+      &&output.port_guid===retained.port_guid&&output.execution_id===retained.source_execution_id
+      &&JSON.stringify(output.tree.schema)===JSON.stringify(schema),'UnionTree retained execution, port or schema changed');
      ports.push(output);continue;
     }
     if(output.port_kind==='tree'){

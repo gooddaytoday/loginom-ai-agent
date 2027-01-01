@@ -6,10 +6,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createExecutionJournal,journalCopy} from '../lib/execution-journal.mjs';
-const ref = id => ({ document_id: 'doc', workflow_id: 'wf', node_id: id });
-const workflow = { workflow_id: 'wf', tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', prefix: 'MF;TF-1', navigation_path: [{tid:'path',label:'Scenario'}] };
-const source = { ref: ref('source'), type: 'imports.text', label: 'Source', position: {x:8,y:8}, inputs: [], outputs: [0] };
-const request = () => ({ document_id:'doc', workflow_ref:workflow, target:{kind:'new',type:'transform.union_data',label:'Target',position:{x:160,y:160}}, inputs:[{source:ref('source'),output:0,input:0},{source:ref('source'),output:0,input:1},{source:ref('source'),output:0,input:2}] });
+import { fixture, ref, request, source, workflow } from './support/node-target-fixture.mjs';
 for(const [kind,change] of [['rename',{label:'Renamed'}],['move',{position:{x:80,y:80}}]])
  test(kind+' preserves unrelated warehouse service edges',()=>{
   const edge={tid:'warehouse-edge',source:'connection',target:'warehouse',output:'connection:0',input:'connection:0'};
@@ -112,22 +109,6 @@ for(const kind of ['variables','control'])test('W1 '+kind+' links retain table o
 for(const change of [r=>{r.variable_inputs[0].source.workflow_id='foreign';},r=>{r.variable_inputs.push({...r.variable_inputs[0]});},r=>{r.variable_inputs[0].kind='table';},r=>{r.variable_inputs[0].kind='control';r.variable_inputs[0].input=1;}])test('W1 rejects invalid variable inputs before observation',()=>{
  const r={...request(),variable_inputs:[{source:ref('source'),output:4,input:0,kind:'variables'}]};change(r);assert.throws(()=>validateNodeTargetRequest(r));
 });
-function fixture() {
- let graph={complete:true,document_id:'doc',workflow_ref:workflow,nodes:[structuredClone(source)],links:[]};
- const calls=[],events=[],operation={id:'op',deadline:Date.now()+10000};
- const adapter={observe:async()=>structuredClone(graph),preflight:async()=>{},positionMatches:(n,p)=>JSON.stringify(n.position)===JSON.stringify(p),
-  reconcile:async()=>({verified:false}),mutate:async(effect)=>{
-   calls.push(effect.kind);const p=effect.parameters;
-   if(effect.kind==='create')graph.nodes.push({ref:ref('target'),type:p.type,label:'Union',position:p.position,inputs:[0,1],outputs:[0]});
-   if(effect.kind==='rename')graph.nodes[1].label=p.label;
-   if(effect.kind==='move')graph.nodes[1].position=p.position;
-   if(effect.kind==='connect')graph.links.push(p.edge);
-   if(effect.kind==='add_input')graph.nodes[1].inputs.push(p.input);
-   if(effect.kind==='remove_link')graph.links=graph.links.filter(e=>JSON.stringify(e)!==JSON.stringify(p.edge));
-   return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
-  }};
- return {adapter,operation,calls,events,get graph(){return graph;},run:(r=request())=>prepareNodeTarget({request:r,operation,adapter,record:async e=>{events.push(e);return e;}})};
-}
 test('a later node target journals the safe origin of an OData reference caption',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'dock-node-target-odata-'));
  t.after(()=>rm(directory,{recursive:true,force:true}));

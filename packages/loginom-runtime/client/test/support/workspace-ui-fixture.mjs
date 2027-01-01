@@ -234,6 +234,14 @@ export class Page {
 }
 
 
+export function wizardStepFixture(page,direction='next') {
+  const base='MF;TF-1;WizrdMCF',form=page.add('div',base);
+  const marker=page.add('div',base+';ImportTextFileParamsWizard;edtValueNull','',undefined,form);
+  const button=page.add('button',base+(direction==='next'?';btnNext':';btnPrev'),'Step',undefined,form);
+  const advance=()=>{marker.remove();page.add('div',base+';TuneDataSourceInputPortWizard;btnAddMappingColumn','',undefined,form);};
+  return {base,form,marker,button,advance};
+}
+
 export function scriptGraphFixture(label='JS:_Value',icon='bg-vendor-icon-javascript'){
   const page=new Page(),tid='MF;TF-1;Graph;'+label;
   const body=page.add('g',tid,'',{x:100,y:100,width:100,height:60});

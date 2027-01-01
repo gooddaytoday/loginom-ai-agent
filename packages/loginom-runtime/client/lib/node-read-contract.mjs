@@ -162,9 +162,15 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
    budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
  }
  const javascript=request.target.type==='programming.javascript';
+ const unionTree=request.target.type==='trees.union';
  const readback=node.configuration?.readback;
  if(javascript)need(readback?.kind==='javascript', 'JavaScript output reread requires source-bound admission');
- const previews=node.output?.ports?.map(p=>({port:p.port,schema:p.port_kind==='tree'?p.tree.schema:p.schema}))??[];
+ if(unionTree)need(args.execution!=='execute'&&readback?.kind==='union_tree'
+  &&node.output?.ports?.length===1&&node.output.ports[0].port_kind==='tree'&&node.output.ports[0].sample_complete===true
+  &&node.output.ports[0].port_guid===readback.output_port_guid&&node.output.ports[0].execution_id===node.execution.execution_id,
+  'UnionTree rereads the verified existing tree; use dock_node_apply in concatenate mode for a fresh execution');
+ const previews=node.output?.ports?.map(p=>({port:p.port,schema:p.port_kind==='tree'?p.tree.schema:p.schema,
+  ...(unionTree?{port_guid:p.port_guid,source_execution_id:p.execution_id}:{})}))??[];
  // A verified local configuration retains the full mapping even when the
  // original operation requested no preview. Native freshness and table-schema
  // comparison remain mandatory in the read driver; callers cannot supply this.
@@ -245,6 +251,15 @@ export function nodeReadHandler(handler){
      utf8_bytes:parameters.javascript_source?.source_utf8_bytes,lf_lines:parameters.javascript_source?.source_lf_lines});
     need(Object.keys(parameters.javascript_source).sort().join(',')==='source_lf_lines,source_sha256,source_utf8_bytes'
      &&parameters.schemas.length===1&&parameters.schemas[0].port===0,'Source-bound JavaScript output 0 required');
+   }
+   if(request.target.type==='trees.union'){
+    const port=parameters.schemas[0],root=port?.schema?.[0];
+    need(!observed&&parameters.execution_policy==='existing'&&request.read.ports.length===1&&request.read.ports[0]===0
+     &&port?.port===0&&typeof port.port_guid==='string'&&port.port_guid.length>0&&typeof port.source_execution_id==='string'
+     &&Array.isArray(port.schema)
+     &&root?.path===''&&root.is_container===true&&root.is_array===true
+     &&new Set(port.schema.map(node=>node.path)).size===port.schema.length,'UnionTree reread requires its complete retained root array schema and native port');
+    return;
    }
    if(observed){
     need(!javascript&&request.read.ports.every(port=>parameters.schemas.filter(s=>s.port===port&&s.schema===null).length===1),

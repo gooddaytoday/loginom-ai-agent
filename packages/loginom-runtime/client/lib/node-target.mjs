@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {journalCopy} from './execution-journal.mjs';
 import { NODE_ADD_ONLY_MODE, NODE_TYPES, validateNodeTargetRequest } from './node-contracts.mjs';
+import {unionTreeEdge,unionTreeLayout,unionTreePort,unionTreePreflightChanged,verifyUnionTreeLinkEffect} from './trees-uniontree-target.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
 import {variablesColumnUnionTargetRequest} from './variables-coluniondatavar-parameters.mjs';
 
@@ -85,6 +86,7 @@ export function verifyNodeTargetEffect(effect, after, positionMatches) {
     if(effect.receipt?.create_mismatch)return null;
     const added=after.nodes.filter(n=>!before.nodes.some(b=>b.ref.node_id===n.ref.node_id));
     if(added.length!==1 || added[0].type!==p.type)return null;
+    if(p.type==='trees.union'&&(!unionTreeLayout(added[0],same)||added[0].inputs.length!==2))return null;
     const id=added[0].ref.node_id,auto=after.links.filter(e=>!before.links.some(b=>edgeKey(b)===edgeKey(e)));
     const autoVariables=(after.variable_links??[]).filter(e=>!(before.variable_links??[]).some(b=>edgeKey(b)===edgeKey(e)));
     // Loginom 7.4.2 also connects a nearby REST reference on a manual drop.
@@ -166,10 +168,18 @@ export function verifyNodeTargetEffect(effect, after, positionMatches) {
     let current,original;try{current=node(after,p.ref.node_id);original=node(before,p.ref.node_id);}catch{return null;}
     const field=kind==='rename'?'label':kind==='move'?'position':'inputs';
     const correct=kind==='rename'?current.label===p.label:kind==='move'?positionMatches(current,p.position,effect):same(current.inputs,[...original.inputs,p.input]);
+    if(kind==='add_input'&&original.type==='trees.union'){
+      const restored={...current,inputs:original.inputs,input_kinds:original.input_kinds,tree_input_ports:original.tree_input_ports};
+      return correct&&p.input===2&&unionTreeLayout(original,same)&&unionTreeLayout(current,same)
+        &&same(current.tree_input_ports.slice(0,2),original.tree_input_ports)
+        &&same(domainNode(restored),domainNode(original))&&same(keep(before,[p.ref.node_id]),keep(after,[p.ref.node_id]))?{}:null;
+    }
     return correct && same(domainNode({...current,[field]:original[field]}),domainNode(original)) && same(keep(before,[p.ref.node_id]),keep(after,[p.ref.node_id]))?{}:null;
   }
   if(kind==='connect'||kind==='remove_link'){
-    const key=edgeKey(p.edge),present=(p.edge.kind?after.variable_links??[]:after.links).some(e=>edgeKey(e)===key);
+    const key=edgeKey(p.edge),matched=(p.edge.kind?after.variable_links??[]:after.links).find(e=>edgeKey(e)===key);
+    if(!verifyUnionTreeLinkEffect(before,p.edge,kind,matched,edgeKey,same))return null;
+    const present=!!matched;
     return present===(kind==='connect') && same(keep(before,[],[key]),keep(after,[],[key]))?{}:null;
   }
   return null;
@@ -271,6 +281,7 @@ async function reconcileTargetEffect(adapter,effect,graph,deadline,signal){
 export async function prepareNodeTarget({ request, operation, adapter, record, signal, now = Date.now, beforeTarget }) {
   validateNodeTargetRequest(request);
   const addOnly=operation.parameters?.mode===NODE_ADD_ONLY_MODE;
+  const unionTree=request.target.type==='trees.union';
   if(request.target.type==='variables.column_union'&&request.target.kind==='new'&&request.target.label===undefined){
     signal?.throwIfAborted();
     request=variablesColumnUnionTargetRequest(request,operation.targetPhase?.baseline??await adapter.observe(request,operation.deadline,signal));
@@ -320,6 +331,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       budget();
       const before=refresh===0?original:await observe();
       if(!same(before,original))throw new Error('Graph target changed before local refresh');
+      if(unionTree&&!sameDomainGraph(state.last_graph??state.baseline,before))throw Error('UnionTree graph changed before an owned effect');
       if(addOnly&&kind==='remove_link'&&![...before.links,...before.variable_links??[],...before.rest_connection_links??[]]
         .some(edge=>same(edge,parameters.edge)))throw Error('Owned add-only link identity changed before deletion');
       if(['remove_link','connect'].includes(kind)&&state.replacements?.some(r=>r.created.target===parameters.edge.target&&r.created.input===parameters.edge.input)){
@@ -459,13 +471,18 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       if(refresh)graph=await observe();
       // Validate all source ports, target type/license and input topology BEFORE
       // creating anything. Schema/mapping validation belongs to the type handler.
+      if(unionTree&&unionTreePreflightChanged(graph,request,operation.treeUnionPreflight,node))
+        throw Error('UnionTree source ownership changed after preflight');
       for (const input of request.inputs) {
         const source = node(graph, input.source.node_id);
         if (!source.outputs.includes(input.output)) throw new Error('Source tabular output does not exist');
         const targetKind=NODE_TYPES[request.target.type].input_kinds?.[input.input]??'data';
         const sourceKind=source.output_kinds?.[input.output]??'data';
         if(!['data','tree'].includes(sourceKind)||sourceKind!==targetKind)throw Error('Incompatible source and target port kinds');
-        if(request.target.kind==='existing'&&(node(graph,request.target.ref.node_id).input_kinds?.[input.input]??'data')!==targetKind)
+        if(unionTree&&(source.locked===true||!unionTreePort(source.tree_output_ports,input.output)))
+          throw Error('UnionTree requires an identified unlocked native tree source port');
+        const existing=request.target.kind==='existing'?node(graph,request.target.ref.node_id):null;
+        if(existing&&!(unionTree&&input.input===2&&existing.inputs.length===2)&&(existing.input_kinds?.[input.input]??'data')!==targetKind)
           throw Error('Observed target port kind differs from its contract');
       }
       for(const input of request.variable_inputs??[]){
@@ -482,6 +499,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       if (request.target.kind === 'existing') {
         const existing = node(graph, request.target.ref.node_id);
         if (existing.type !== request.target.type) throw new Error('Existing node has a different component type');
+        if(unionTree&&(existing.locked===true||!unionTreeLayout(existing,same)))throw Error('UnionTree native port layout changed or is locked');
         if(operation.restQueryInput&&(!restInputReplacement(graph)||!graph.links.some(e=>edgeKey(e)===edgeKey(operation.restQueryInput.edge))))
           throw Error('REST encoder input authorization differs from the existing graph');
         for(const input of request.inputs){
@@ -500,6 +518,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       }
 let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular_inputs+(NODE_TYPES[request.target.type].tree_inputs??0):node(graph,state.targetId).inputs.length;
       for(const input of request.inputs.map(i=>i.input).filter(i=>i>=capacity).sort((a,b)=>a-b)){
+        if(unionTree&&capacity===2&&input===2){capacity++;continue;}
         if(!NODE_TYPES[request.target.type].additional_tabular_inputs||input!==capacity)throw new Error('Additional tabular inputs must be contiguous');
         capacity++;
       }
@@ -518,8 +537,12 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       }
       state.replacements=request.target.kind!=='existing'?[]:request.inputs.filter(i=>i.replace_existing===true).flatMap(i=>{
         const removed=graph.links.find(e=>e.target===state.targetId&&e.input===i.input);
-        const created={source:i.source.node_id,output:i.output,target:state.targetId,input:i.input};
-        return removed&&edgeKey(removed)!==edgeKey(created)?[{removed:structuredClone(removed),created}]:[];
+        const edge={source:i.source.node_id,output:i.output,target:state.targetId,input:i.input};
+        if(!removed||edgeKey(removed)===edgeKey(edge))return [];
+        const created=unionTree?unionTreeEdge(graph,edge):edge;
+        if(unionTree&&(!created||!removed.native_link_guid||!same(unionTreeEdge(graph,removed),removed)))
+          throw Error('UnionTree replacement requires exact native link and port identities');
+        return [{removed:structuredClone(removed),created}];
       });
       state.baseline = structuredClone(graph); await commit();
       break;
@@ -576,14 +599,19 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       if (graph.links.some(e => edgeKey(e) === edgeKey(edge))) continue;
       target = node(graph, state.targetId);
       if (!target.inputs.includes(edge.input)) {
-        if (!NODE_TYPES[target.type].additional_tabular_inputs || edge.input !== Math.max(-1, ...target.inputs) + 1) throw new Error('Additional input must be the next observed tabular input');
+        if(unionTree){
+          if(edge.input!==2||target.inputs.length!==2)throw Error('UnionTree can add only the third tree input');
+        }else if (!NODE_TYPES[target.type].additional_tabular_inputs || edge.input !== Math.max(-1, ...target.inputs) + 1) throw new Error('Additional input must be the next observed tabular input');
         graph = await change('add_input', { ref: target.ref, input: edge.input }, (before, after) => {
+          if(unionTree)return true;
           const current = node(after, state.targetId), original = node(before, state.targetId);
           return same(current.inputs, [...original.inputs, edge.input]) && same(domainNode({ ...current, inputs: original.inputs }), domainNode(original))
             && unchangedExcept(before, after, [state.targetId]);
         });
       }
-      graph = await change('connect', { edge });
+      const bound=unionTree?unionTreeEdge(graph,edge):edge;
+      if(!bound)throw Error('UnionTree connection requires exact native port identities');
+      graph = await change('connect', { edge:bound });
     }
     const variableDesired=(request.variable_inputs??[]).map(i=>({source:i.source.node_id,output:i.output,target:state.targetId,input:i.input,kind:i.kind}));
     if(request.target.type==='variables.column_union'){
@@ -727,7 +755,9 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
     if(receipt?.create_mismatch)throw Error(receipt.error+'; inspect the unexpected node in the original workflow before continuing');
     throw Error('Original target effect remains unresolved');
   }
-  const first=await adapter.observe(value,deadline,signal);
+  // Match the native port and link identity scope of the settled checkpoint.
+  const graphRequest=request.target.type==='trees.union'?{...value,target:request.target}:value;
+  const first=await adapter.observe(graphRequest,deadline,signal);
   check();
   const quiet=g=>g?.complete===true&&g.interaction_ready===true&&g.document_id===request.document_id&&same(g.workflow_ref,request.workflow_ref)
     &&g.nodes.every(n=>n.locked===false&&n.ref.document_id===request.document_id&&n.ref.workflow_id===request.workflow_ref.workflow_id)
@@ -743,7 +773,7 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   // No target phase/effect means this procedure never created its new target.
   // Any known partial target is retained, never removed or recreated.
   if(!id&&(target?.effect_possible||target?.receipts?.length))throw Error('Created target identity is not proved');
-  const second=await adapter.observe(value,deadline,signal);
+  const second=await adapter.observe(graphRequest,deadline,signal);
   check();
   if(!quiet(second)||!same(first,second))throw Error('Graph changed during pre-target release');
   return {verified:true,cleanup_complete:true,node:matches[0]?.ref??null,graph:second,...(childCleanup?{child_cleanup:childCleanup}:{}),

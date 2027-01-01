@@ -31,6 +31,7 @@ const definitions = [
   ['preprocessing.binning','Квантование','binning',1,2,false,['internal','apply'],'processors/preprocessing/binning.md'],
   ['trees.from_json','JSON в дерево','jsontotree',1,0,false,['auto_structure'],'processors/data-trees/json-to-tree.md'],
   ['trees.to_table','Дерево в таблицу','treetodata',0,1,false,['selected_nodes'],'processors/data-trees/tree-to-table.md'],
+  ['trees.union','Объединение (дерево)','uniontree',0,0,false,['concatenate'],'processors/data-trees/union-tree.md'],
   ['preprocessing.sampling','Сэмплинг','sampling',1,1,false,['sequential','random','stratified','biased','uniform'],'processors/preprocessing/sampling.md'],
   ['preprocessing.data_partition','Разбиение на множества','partition',1,3,false,['sequential','random','stratified','biased','uniform'],'processors/preprocessing/partitioning.md'],
   ['preprocessing.elim_outlier','Редактирование выбросов','elimoutlier',1,3,false,['detect','edit'],'processors/preprocessing/eliminate-outliers.md'],
@@ -69,6 +70,7 @@ export const NODE_TYPES = freeze(Object.fromEntries(definitions.map(([type, titl
   type, title, palette_group: type==='control.condition' ? 'Управление' : ['variables.replace','variables.column_union','variables.calculator'].includes(type) ? 'Переменные' : type==='variables.to_table' ? 'Переменные' : type.startsWith('trees.') ? 'Дерево_данных' : type === 'integration.rest_request' ? 'Интеграция' : ['datamining.assn_rules','datamining.log_regression','datamining.clustering','datamining.lin_regression'].includes(type) ? 'Data_Mining' : ['programming.javascript','programming.python'].includes(type) ? 'Программирование' : ['exports.text','exports.excel','exports.lgd'].includes(type) ? 'Экспорт' : ['research.factor_analysis','research.quality','research.auto_correlation','research.duplicates','research.corr_analysis'].includes(type) ? 'Исследование' : ['preprocessing.coarse_classes','preprocessing.smoothing','preprocessing.binning','preprocessing.elim_outlier','preprocessing.data_recovery','preprocessing.sampling','preprocessing.data_partition'].includes(type) ? 'Предобработка' : ['imports.text','imports.excel','imports.lgd','imports.database','imports.warehouse'].includes(type) ? 'Импорт' : 'Трансформация', icon_class: 'bg-vendor-icon-' + icon, contract_revision: NODE_CONTRACT_REVISION,
   tabular_inputs: inputs, tabular_outputs: outputs, ...(['trees.from_json','trees.from_table'].includes(type)?{tree_outputs:1,output_kinds:['tree']}:['trees.to_table','trees.to_json'].includes(type)?{tree_inputs:1,input_kinds:['tree']}:{}), additional_tabular_inputs: additional, modes,
   ...(type==='variables.column_union'?{variable_inputs:2,variable_outputs:1}:{}),
+  ...(type==='trees.union'?{tree_inputs:2,tree_outputs:1,input_kinds:['tree','tree','tree'],output_kinds:['tree']}:{}),
   ...(type==='variables.to_table'?{variable_inputs:1,input_kinds:['variables'],output_kinds:['table']}:{}),
   ...(type==='variables.user'?{target_modes:['existing'],variable_outputs:5}:['variables.replace','variables.calculator'].includes(type)?{variable_inputs:1,variable_outputs:1}:{}),
   ...(type==='control.supernode_output'?{target_modes:['existing']}:{}),
@@ -86,6 +88,7 @@ export const NODE_TYPES = freeze(Object.fromEntries(definitions.map(([type, titl
     : type === 'transform.join_data' ? 'Join two tables by keys; not positional Соединение.'
     : type === 'transform.union_data' ? 'Append rows, preserving duplicates; not UNION DISTINCT.' : type === 'research.duplicates' ? 'Mark all copies and contradictions; retain all rows. Filtering Duplicate=false removes every member of a duplicate group. Unassigned fields are preserved and ignored. No automatic deduplication or conflict resolution.' : title,
   ...(type==='control.loop'?{palette_group:'Управление',semantics:'group_rows'}:{}),
+  ...(type==='trees.union'?{semantics:'Concatenate tree inputs in port order, preserving native schema and repeated records. Inputs 0 and 1 are required; input 2 is the additional tree. Read native tree output 0. No first-active mode or mapping edits.'}:{}),
   graph_handler: 'node_target_v1', graph_handler_status: 'internal_candidate', configuration_handler: null,
   configuration_status: type==='programming.javascript'?'planned_in_subplan_javascript':type==='exports.text'?'candidate_in_subplan_17':'planned_in_subplans_03_to_10',
   sources: { e2e: ['bg/helpers/workflow/node.ts', 'bg/helpers/workflow/ports.ts', 'bg/helpers/workflow/links.ts'],
@@ -152,12 +155,14 @@ export function validateNodeTargetRequest(request) {
   for (const input of request.inputs) {
     object(input, ['source', 'output', 'input', 'replace_existing'], ['source', 'output', 'input']); validateNodeReference(input.source); index(input.output); index(input.input);
     if(input.replace_existing!==undefined&&typeof input.replace_existing!=='boolean')throw Error('replace_existing must be a boolean');
-    if(input.replace_existing===true&&(target.kind!=='existing'||(NODE_TYPES[target.type].input_kinds?.[input.input]??'data')!=='data'))
+    if(input.replace_existing===true&&(target.kind!=='existing'||target.type!=='trees.union'&&(NODE_TYPES[target.type].input_kinds?.[input.input]??'data')!=='data'))
       throw Error('replace_existing requires a named tabular input on an existing target');
     if (input.source.document_id !== request.document_id || input.source.workflow_id !== request.workflow_ref.workflow_id) throw new Error('Input belongs to another workflow');
     if (targets.has(input.input)) throw new Error('More than one source for a target input');
     targets.add(input.input);
-    if (!NODE_TYPES[target.type].additional_tabular_inputs && input.input >= NODE_TYPES[target.type].tabular_inputs+(NODE_TYPES[target.type].tree_inputs??0)) throw new Error('Target tabular input does not exist');
+    if (target.type==='trees.union') {
+      if(input.input>2)throw Error('UnionTree supports tree inputs 0, 1 and 2');
+    }else if (!NODE_TYPES[target.type].additional_tabular_inputs && input.input >= NODE_TYPES[target.type].tabular_inputs+(NODE_TYPES[target.type].tree_inputs??0)) throw new Error('Target tabular input does not exist');
     if (target.kind === 'existing' && input.source.node_id === target.ref.node_id) throw new Error('Self-link is not allowed');
   }
   return request;

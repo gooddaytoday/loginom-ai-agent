@@ -1,5 +1,6 @@
 import {readPreparedNodeContext,validatePreparedNodeContext} from './node-context.mjs';
 import {readOutputContext,readVariableRecords} from './node-output-context.mjs';
+import {makeUnionTreeMetadataReader,readUnionRootBinding} from './trees-uniontree-readback.mjs';
 import {createNativeVariantReader} from './variant-native-read.mjs';
 import {decodeVariantFrame} from './variant-native-decode.mjs';
 import {adaptCell} from './variant-native-values.mjs';
@@ -184,7 +185,7 @@ export async function readNativeVariableCells(port,metadata,{deadline,stable},ca
 
 // The native reader indexes the ordered list passed to GetReader; array row
 // ranges are bound to their parent row, rather than inferred from leaf counts.
-export async function readTreePortSource(source,call,track,decode,native,schemaOnly=false,allowPreview=false) {
+export async function readTreePortSource(source,call,track,decode,native,schemaOnly=false,allowPreview=false,allowAbsentContainers=false,readMetadata) {
  const need=(ok,reason)=>{if(!ok)throw Error(reason);};
  const schema=[],definitions=[];
  const rpc=async(name,fn,parameters={})=>call(async()=>{try{return await fn();}catch(error){
@@ -208,6 +209,7 @@ export async function readTreePortSource(source,call,track,decode,native,schemaO
   const type=container?'object':types[await rpc('schema_type',()=>def.get_DataType())];
   need(type,'tree_scalar_type');
   const item={index,parent,path,name,label,type,is_container:container,is_array:array,children:[]};
+  if(readMetadata)await readMetadata(def,item);
   schema.push(item);definitions.push(def);
   if(container){
    const children=await acquire('schema_children',()=>def.get_SubNodes()),count=await rpc('schema_count',()=>children.get_Count());
@@ -224,6 +226,7 @@ export async function readTreePortSource(source,call,track,decode,native,schemaO
  };
  const root=await acquire('root',()=>source.get_RootNodeDef());await visit(root,null,'',0);
  if(schemaOnly)return {schema};
+ if(allowAbsentContainers==='union_root')allowAbsentContainers=schema[0].is_container&&schema[0].is_array;
  const reader=await acquire('reader',()=>source.GetReader(definitions));
  const variants=schema.some(n=>n.type==='variant');
  need(!variants||typeof native==='function','tree_variant_reader_required');
@@ -256,9 +259,18 @@ export async function readTreePortSource(source,call,track,decode,native,schemaO
   return true;
  };
  const instance=async(index,row,path,depth,parent,arrayItem=false)=>{
-  if(instances.length===limits.max_nodes)return bounded('tree_instance_limit');
+  const def=schema[index],nestedContainer=def.is_container&&index!==0&&!def.is_array;
+  const full=instances.length===limits.max_nodes;
+  if(full&&!(allowAbsentContainers&&nestedContainer))return bounded('tree_instance_limit');
   need(depth<=limits.max_depth,'tree_depth_limit');
-  const def=schema[index],base={index:instances.length,parent,schema_index:index,path};
+  // Root records and array elements exist by their native row ranges.
+  if(nestedContainer){
+   const exists=await rpc('container',()=>reader.GetContainerExists(index,row),{schema_index:index,row});
+   if(allowAbsentContainers&&exists===false)return true;
+   need(exists===true,'tree_absent_container');
+   if(full)return bounded('tree_instance_limit');
+  }
+  const base={index:instances.length,parent,schema_index:index,path};
   if(def.is_array&&!arrayItem){
    // The root has no parent row: GetRowCount is its complete native range.
    const start={$:0},size={$:rows};
@@ -272,9 +284,6 @@ export async function readTreePortSource(source,call,track,decode,native,schemaO
    return true;
   }
   if(def.is_container){
-   // Array records exist by GetRowRange. Only ordinary object containers
-   // require GetContainerExists.
-   if(index!==0&&!def.is_array)need(await rpc('container',()=>reader.GetContainerExists(index,row),{schema_index:index,row})===true,'tree_absent_container');
    if(!append({...base,type:'object',children:[]},depth))return false;
    for(const child of def.children)
     if(!await instance(child,row,path+'/'+pointer(schema[child].name),depth+1,base.index))return false;
@@ -365,7 +374,7 @@ export function makeNodePortOutputCode(binding,request,options,quality=null) {
   ||!options||Object.keys(options).sort().join(',')!=='build,deadline,origin'
   ||typeof options.origin!=='string'||typeof options.build!=='string'||!Number.isSafeInteger(options.deadline))throw Error('Exact bounded completed port read required');
  if(quality&&(request.port!==4||typeof quality.binding_id!=='string'||typeof quality.read!=='function'||typeof quality.decode!=='function'))throw Error('Private Quality Moda capability required');
- return `async page=>(${readNodePortOutput.toString()})(page,${JSON.stringify(binding)},${JSON.stringify(request)},${JSON.stringify(options)},${readPreparedNodeContext.toString()},${readOutputContext.toString()},${decodePortCell.toString()},${readTreePortSource.toString()},${quality?JSON.stringify({binding_id:quality.binding_id,read:quality.read.toString(),decode:quality.decode.toString()}):'null'},${JSON.stringify(variantCapability)})`;
+ return `async page=>(${readNodePortOutput.toString()})(page,${JSON.stringify(binding)},${JSON.stringify(request)},${JSON.stringify({...options,unionRootProof:readUnionRootBinding.toString(),unionMetadataReader:makeUnionTreeMetadataReader.toString()})},${readPreparedNodeContext.toString()},${readOutputContext.toString()},${decodePortCell.toString()},${readTreePortSource.toString()},${quality?JSON.stringify({binding_id:quality.binding_id,read:quality.read.toString(),decode:quality.decode.toString()}):'null'},${JSON.stringify(variantCapability)})`;
 }
 
 // One dispatch retains native identity and owns only the proxies acquired here.
@@ -379,11 +388,13 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
  if((request.treeSchemaOnly||request.treePreview)&&target.kind!=='tree')return {verified:false,cleanup_complete:true,reason:'not_a_tree_output'};
  const result=await page.evaluate(async ({binding:b,request:q,options:o,before,target,decoder,treeReader,quality,variant})=>{
   const decode=eval(' ('+decoder+')'),readTree=eval(' ('+treeReader+')');
+  const readUnionRoot=o.unionRootProof&&eval('('+o.unionRootProof+')');
   const need=(ok,code)=>{if(!ok){reason=code;throw Error('Port read refused');}},value=(obj,key)=>Object.getOwnPropertyDescriptor(obj??{},key)?.value;
   const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
   const live=()=>need(Date.now()<o.deadline,'deadline');
   let baseline,sourceBaseline,cacheBaseline,output,dataSource,columns,result,readDiagnostic,nativeReader,reason='read_failed',released=true,qualityNativeUncertain=false;
   const items=[];
+  let unionMetadata;
   const snapshot=()=>{
    const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
    need(prep?.document===document&&prep.id===b.document_id&&location.origin===o.origin&&app?.Version===o.build,'document_changed');
@@ -425,12 +436,15 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
     &&String(children[0].data.id).startsWith(parts[1]+'.')&&!own.some(r=>BigInt(String(r.data.id).split('.')[0])>BigInt(parts[1])),'stale_execution');
    let ancestor=parents.get(children[0]);while(ancestor&&ancestor!==groups[0])ancestor=parents.get(ancestor);need(ancestor===groups[0],'execution_owner');
    const relevant=[groups[0],...own];
-   return {prep,receipt,tab:tabs[0],workflow,packageNode,model,diagram,node,nodeData:node.data,nodeCell:node.FCell,port,portData:port.data,portCell:port.FCell,portGuid:port.FGuid,
+   const unionTreeOutput=node.FIconCls==='bg-vendor-icon-uniontree'&&target.kind==='tree'&&q.port===0&&target.native_index===0&&port.FSubType===2;
+   const unionRoot=readUnionRoot&&target.kind==='tree'&&!q.treeSchemaOnly&&q.port===0&&target.native_index===0
+    &&node.FIconCls==='bg-vendor-icon-jsontotree'?readUnionRoot(diagram,roots[0],nodes,node,port,before.tid,exact):[];
+   return {prep,receipt,tab:tabs[0],workflow,packageNode,model,diagram,node,nodeData:node.data,nodeCell:node.FCell,port,portData:port.data,portCell:port.FCell,portGuid:port.FGuid,allowAbsentContainers:unionTreeOutput||(unionRoot.length>0&&'union_root'),unionRoot,
     portSubtype:port.FSubType,nodeSession:value(node.data,'$S'),nodeIdentity:value(node.data,'$'),nodeOwner:value(value(node.data,'$'),'$OW'),nodeObject:value(value(node.data,'$'),'$O'),
     portSession:value(port.data,'$S'),portIdentity:value(port.data,'$'),portOwner:value(value(port.data,'$'),'$OW'),portObject:value(value(port.data,'$'),'$O'),
     store,root,records:relevant.map(r=>r),fingerprint:JSON.stringify(relevant.map(r=>[r.internalId,r.data.id,r.data.Status,r.data.ErrorDetails,r.data.loaded,r.data.ModelNode===node.data]))};
   };
-  const same=(a,b)=>Object.keys(a).every(k=>k==='records'?a.records.length===b.records.length&&a.records.every((r,i)=>r===b.records[i]):a[k]===b[k]);
+  const same=(a,b)=>Object.keys(a).every(k=>k==='records'||k==='unionRoot'?a[k].length===b[k].length&&a[k].every((entry,i)=>entry===b[k][i]):a[k]===b[k]);
   const source=()=>{
    const helper=value(dataSource,'$FHelper'),identity=value(dataSource,'$'),outputIdentity=value(output,'$');
    const interfaceId=value(identity,'$I'),treeInterface=target.kind==='tree'?bg.IBGDataTree:null,treeInterfaceId=value(treeInterface,'__riid');
@@ -451,6 +465,9 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
    if(target.kind==='tree'){
     need(q.rowOffset===undefined,'tree_row_offset');
     const call=async read=>{live();stable();const result=await read();live();stable();return result;};
+    unionMetadata=o.unionMetadataReader&&eval('('+o.unionMetadataReader+')')({
+     baseline,target,request:q,tid:before.tid,exact,call,readBinding:readUnionRoot,
+    });
     const tree=await readTree(dataSource,call,proxy=>{items.push(proxy);return proxy;},decode,async reader=>{
      const getter=dataSource.GetReader;
      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(Function.prototype.toString.call(getter))))).map(n=>n.toString(16).padStart(2,'0')).join('');
@@ -458,7 +475,8 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
      const nativeDecode=eval('('+variant.decode+')'),adapt=eval('('+variant.adapt+')');
      nativeReader=await eval('('+variant.read+')')(reader,{deadline:o.deadline,treeValue:true,stable:()=>{live();stable();need(dataSource.GetReader===getter,'tree_reader_changed');}},nativeDecode,eval('('+variant.collect+')'),variant.pins,variant.treePins);
      return async(row,index)=>{const raw=await nativeReader.read(row,index);return adapt(raw,{type:'variant'},{dateProfile:'loginom-7.4.2-native-oadate',civilTime:raw.civilTime},nativeDecode);};
-    },q.treeSchemaOnly,q.treePreview);
+    },q.treeSchemaOnly,q.treePreview,baseline.allowAbsentContainers,unionMetadata?.read);
+    unionMetadata?.assertEdge();
     result={port:q.port,port_guid:baseline.portGuid,port_kind:'tree',fresh:true,execution_id:q.execution.execution_id,
      freshness_basis:'completed_execution_port_source',tree,sample_complete:tree.complete===true};
    }else{
@@ -584,12 +602,12 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
    // handles until the owning browser is closed; never claim native cancel.
    if(!nativeReader?.unsettled)for(const proxy of [...items.reverse(),columns,dataSource,output])if(proxy)try{await proxy.dispose();}catch{released=false;}
   }
-  let context=false;try{context=!!baseline&&same(baseline,snapshot());}catch{}
+  let context=false;try{unionMetadata?.assertEdge();context=!!baseline&&same(baseline,snapshot());}catch{}
   if(nativeReader?.unsettled)return {verified:false,cleanup_complete:false,reason:'variant_native_pending'};
   if(qualityNativeUncertain)return {verified:false,cleanup_complete:false,reason:'quality_native_pending'};
   if(!released||!context)return {verified:false,cleanup_complete:false,reason:released?'context_changed':'dispose_failed'};
   if(!result)return {verified:false,cleanup_complete:true,reason,...(readDiagnostic?{read_diagnostic:readDiagnostic}:{})};
-  return {verified:true,cleanup_complete:true,output:result};
+  return {verified:true,cleanup_complete:true,output:result,...(unionMetadata&&{union_tree_metadata:unionMetadata.evidence})};
  },{binding,request,options,before,target,decoder:decodeCell.toString(),treeReader:treeReader.toString(),quality,variant});
  const after=await readNode(page,binding);
  if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,cleanup_complete:false,reason:'node_context_changed'};
