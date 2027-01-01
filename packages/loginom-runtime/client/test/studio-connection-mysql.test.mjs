@@ -48,7 +48,8 @@ const peds = {
 const ped = name => 'ped' + name + ';ValueControl';
 
 function fixture({ status = 0, mode = 'success', policy = false, stuck = false, busyDisabled = false,
-  race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [], stuckClose = false,
+  race = false, empty = false, duplicate = false, stalePath = false, pathApplyMismatch = false,
+  delayedFields = [], stuckClose = false,
   deletable = true, quickUntested = false, consumers = [], submodels = [],
   visibility = 0, delayedSummary = false, delayedLockTimeout = undefined, fieldAccess = {}, propertyRows, recordExecution } = {}) {
   const f = createStudioFixture(), { document, globals, pkg, workflow, controller, components } = f;
@@ -253,7 +254,7 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
         editor(pathWindow, 'cbxPathServer', path, 'server');
         editor(pathWindow, 'txtPathTable', path, 'db');
         button(pathWindow, 'btnApply', () => {
-          values.connection_string = path.db ? (path.server || 'null') + ':' + path.db : path.server;
+          values.connection_string = path.db && !pathApplyMismatch ? (path.server || 'null') + ':' + path.db : path.server;
           pathWindow.remove();
         });
         button(pathWindow, 'btnCancel', () => pathWindow.remove(), 'Отмена');
@@ -553,6 +554,49 @@ test('selects MySQL label mode with a read-only combo input and types a numeric 
   assert.equal(result.output.settings.lock_timeout, 9);
 });
 
+test('refuses to copy a stored unsafe address into the MySQL title before switching to auto', async () => {
+  const address = 'db.example.test:sales?client_secret=' + 'fixture-only';
+  for (const [options, status, code, effect, clean, wizardAddress = address] of [
+    [{}, 'NOT_APPLIED', 'MYSQL_UNSAFE_ADDRESS', false, true],
+    [{}, 'NOT_APPLIED', 'MYSQL_UNSAFE_ADDRESS', false, true, 123],
+    [{ status: 1 }, 'FAILED', 'MYSQL_UNSAFE_ADDRESS', true, true],
+    [{ stuckClose: true }, 'AMBIGUOUS', 'MYSQL_UNCONFIRMED', true, false],
+  ]) {
+    const f = fixture(options);
+    f.base.data.ConnectionPath = address;
+    f.base.state.connection_string = wizardAddress;
+    const result = await f.run('update', {
+      label: 'Example MySQL', allow_deactivate: true, settings: { label_mode: 'auto' },
+    });
+    assert.ok(f.base.data.Title === 'Example MySQL', 'the visible label stayed unchanged');
+    assert.equal(f.base.state.label_mode, false);
+    assert.ok(!f.clicks.some(tid => /cbxConnectionTitleMode;.*item-true$|;btnDone$/.test(tid)));
+    assert.equal(result.status, status);
+    assert.equal(result.error?.code, code);
+    assert.equal(result.effect_possible, effect);
+    assert.equal(result.cleanup_complete, clean);
+    assert.equal(result.output.deactivated_for_edit, options.status === 1 ? true : undefined);
+    assert.equal(f.base.data.ConnectionStatus, options.status === 1 ? 2 : 0);
+  }
+});
+
+test('allows MySQL auto title after a safe address replaces an unsafe stored one', async () => {
+  const safe = 'next.example.test:sales';
+  for (const patch of [
+    { settings: { label_mode: 'auto', connection_string: safe } },
+    { settings: { label_mode: 'auto' },
+      connection_dialog: { action: 'apply', server: 'next.example.test', database: 'sales' } },
+  ]) {
+    const f = fixture();
+    f.base.state.connection_string = f.base.data.ConnectionPath = 'db.example.test:sales?pwd=' + 'fixture-only';
+    const result = await f.run('update', { label: 'Example MySQL', ...patch });
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(f.base.state.label_mode, true);
+    assert.equal(f.base.data.Title, safe);
+    assert.equal(result.output.settings.title, safe);
+  }
+});
+
 test('selects MySQL certificate check mode with a read-only combo input', async () => {
   const f = fixture();
   const result = await f.run('update', {
@@ -578,7 +622,7 @@ test('refuses selection on disabled or read-only MySQL components and typing int
 
 test('applies all MySQL settings including Direct, wait_timeout_transaction, clear_pool, and 3-mode SSL', async () => {
   const f = fixture({ empty: true });
-  const caPath = 'ssl/team=qa/db_password=ca.pem';
+  const caPath = 'ssl/team=qa/db_password.pem';
   const settings = {
     label_mode: 'custom', title: 'Edited MySQL (tier=dev)', comment: 'line 1\nretry_count=3',
     connection_string: 'db.example.test:3306:next',
@@ -768,6 +812,28 @@ test('connection_dialog inspects 3-part address, verifies cancel, applies with b
   assert.equal(replaced.status, 'SUCCEEDED', JSON.stringify(replaced));
   assert.equal(replaced.output.connection_dialog_state.initial_database, 'stale');
   assert.equal(replaced.output.settings.connection_string, 'next.example.test:analytics');
+});
+
+test('reports confirmed MySQL deactivation when a mismatched applied address is discarded', async () => {
+  for (const stuckClose of [false, true]) {
+    const f = fixture({ status: 1, pathApplyMismatch: true, stuckClose });
+    const result = await f.run('update', {
+      label: 'Example MySQL', allow_deactivate: true,
+      connection_dialog: { action: 'apply', server: 'next.example.test', database: 'sales' },
+    });
+    assert.equal(result.status, stuckClose ? 'AMBIGUOUS' : 'FAILED');
+    assert.equal(result.error?.code, stuckClose ? 'MYSQL_UNCONFIRMED' : 'MYSQL_PATH_UNCONFIRMED');
+    assert.equal(result.effect_possible, true);
+    assert.equal(result.cleanup_complete, !stuckClose);
+    assert.equal(result.output.deactivated_for_edit, stuckClose ? undefined : true);
+    assert.equal(f.base.data.ConnectionStatus, 2);
+    assert.equal(f.base.data.ConnectionPath, defaults.connection_string);
+    assert.equal(f.base.data.Title, 'Example MySQL');
+    assert.ok(f.clicks.includes('msgbox;tlb;yes'));
+    assert.ok(f.clicks.some(tid => tid.endsWith(';DatabasePathForm;btnApply')));
+    assert.ok(f.clicks.some(tid => tid.endsWith(';btnClose')));
+    assert.ok(!f.clicks.some(tid => /;(btnExecute|btnDone)$/.test(tid)));
+  }
 });
 
 test('preserves single space in MySQL address and automatic title (MYSQL-17)', async () => {
@@ -1066,6 +1132,35 @@ test('rejects assignments in MySQL connection addresses and keeps ordinary SSL p
   const settings = { connection_string: 'db.example.test:3306:sales', ssl: { ca_cert_path: 'ssl/team=qa/db_password.pem' } };
   const draft = op().prepare({ ...request, action: 'create', settings }, workspaceContext);
   assert.deepEqual(draft.browserTask.parameters.settings, settings);
+});
+
+test('blocks secret assignments in MySQL SSL paths at admission and in replies', async t => {
+  const paths = {
+    ca_cert_path: 'ssl/db_password' + '=ca.pem',
+    client_cert_path: 'ssl/client_secret' + '=fixture-cert.pem',
+    client_key_path: 'ssl/access_token' + '=fixture-key.pem',
+  };
+  await t.test('rejects assignments in each of the three path fields', () => {
+    const { workspaceContext } = createStudioFixture();
+    for (const [field, path] of Object.entries(paths)) {
+      assert.throws(() => op().prepare({
+        ...request, action: 'create', settings: { ssl: { [field]: path } },
+      }, workspaceContext), /without embedded credentials or control characters/);
+    }
+  });
+  await t.test('redacts legacy values in the SSL paths and summary', async () => {
+    const f = fixture();
+    Object.assign(f.base.ssl, { use_ssl: true, ...paths });
+    const result = await f.run('test', { label: 'Example MySQL' });
+    assert.equal(result.status, 'SUCCEEDED');
+    for (const settings of [result.output.settings, result.output.tested_settings]) {
+      for (const field of [...Object.keys(paths), 'summary']) {
+        assert.ok(settings.ssl[field] === '[redacted]', field + ' was redacted');
+      }
+    }
+    const recorded = JSON.stringify([result, op().redactForLog(result), f.journal]);
+    assert.ok(Object.values(paths).every(path => !recorded.includes(path.split('=')[1])));
+  });
 });
 
 test('reports sanitized MySQL test error categories without echoing raw diagnostics', async () => {

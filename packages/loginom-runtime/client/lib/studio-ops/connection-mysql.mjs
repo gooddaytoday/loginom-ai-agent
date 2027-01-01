@@ -130,11 +130,8 @@ function safeAddress(value, allowEquals = false) {
   return typeof value === 'string' && !/[\p{Cc}@]/u.test(value) && (allowEquals || !value.includes('='));
 }
 
-function hasCredentialAssignment(value, includeCompound = true) {
-  for (const [, prefix] of value.matchAll(/\b(\w*_)?(?:password|passwd|pwd|token|secret|authorization)\s*=/giu)) {
-    if (includeCompound || !prefix) return true;
-  }
-  return false;
+function hasCredentialAssignment(value) {
+  return /\b(?:\w*_)?(?:password|passwd|pwd|token|secret|authorization)\s*=/iu.test(value);
 }
 
 const resolvedSecrets = new Map();
@@ -264,7 +261,7 @@ export const connectionMySqlOp = {
     const addresses = [settings?.connection_string, dialog?.server, dialog?.database];
     const sslPaths = [settings?.ssl?.ca_cert_path, settings?.ssl?.client_cert_path, settings?.ssl?.client_key_path];
     if (addresses.some(value => value !== undefined && !safeAddress(value)) ||
-        sslPaths.some(value => value !== undefined && (!safeAddress(value, true) || hasCredentialAssignment(value, false)))) {
+        sslPaths.some(value => value !== undefined && (!safeAddress(value, true) || hasCredentialAssignment(value)))) {
       throw Error('Use connection addresses and SSL paths without embedded credentials or control characters');
     }
     const prepared = prepareStudioScenario({
