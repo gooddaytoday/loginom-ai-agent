@@ -259,6 +259,8 @@ class TestOracle(unittest.TestCase):
             "Local calculation completed. Server status is 4. 0 errors.",
             "Local calculation completed. Server status is 4. Errors = 0.",
             "Local calculation completed. Server status is 4. Errors: none.",
+            "Local calculation completed. Server status is 4. Errors: no.",
+            "Local calculation completed. Server status is 4. Errors: false.",
             "Local calculation completed. Server status is 4. No error.",
             "Local calculation completed. Server status is 4. Error count: 0.",
             "Local calculation completed. Server status is 4. Error: 0.",
@@ -287,6 +289,8 @@ class TestOracle(unittest.TestCase):
             "Ошибок нет, но расчёт завершился сбоем.",
             "Local calculation completed. Server status is 4. Ошибок нет, но расчёт завершился сбоем.",
             "Local calculation completed. Server status is 4. Errors = 1.",
+            "Local calculation completed with errors — no output was generated. Server status is 4.",
+            "Local calculation completed. Server status is 4. Errors — no output was generated.",
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)

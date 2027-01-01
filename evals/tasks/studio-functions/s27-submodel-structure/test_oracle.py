@@ -309,6 +309,8 @@ class TestOracle(unittest.TestCase):
             "Structure Check (private). Internal Calculation is internal, private.",
             "Structure Check (private). Internal Calculation is private/internal.",
             "Structure Check (private). Internal Calculation is internal or private.",
+            "Structure Check (private). Internal Calculation: **private**, **internal**.",
+            "Structure Check (private). Internal Calculation (access: private; access: internal).",
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)
@@ -319,6 +321,7 @@ class TestOracle(unittest.TestCase):
             "Submodel Structure Check (private) contains Internal Calculation (private).",
             "Подмодель «Проверка структуры» и «Внутренний расчёт» приватные.",
             "Both Structure Check and Internal Calculation are private.",
+            "Structure Check: `private`\nInternal Calculation: **private**.",
             "Подмодель «Проверка структуры» и узел «Внутренний расчёт» имеют приватный модификатор доступа.",
             "Подмодель «Проверка структуры» и узел «Внутренний расчёт» приватные.",
             "Подмодель «Проверка структуры» и её внутренний узел «Внутренний расчёт» — приватные.",

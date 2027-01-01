@@ -194,9 +194,10 @@ SHARED_ACCESS = (
 def final_report_matches(text):
     labels = {SUBMODEL_LABEL, INNER_LABEL}
     private_labels = set()
+    cleaned = text.translate(str.maketrans("", "", "*`")).casefold().replace("ё", "е")
     # Keep a comma between conflicting modifiers in the same clause as their node.
-    text = re.sub(MIXED_ACCESS, lambda match: match[0].replace(",", "/"), text, flags=re.I)
-    for part in re.split(r"[.;!?\n]+|,(?![^()]*\))", text):
+    cleaned = re.sub(MIXED_ACCESS, lambda match: match[0].replace(",", "/"), cleaned)
+    for part in re.split(r"[.!?\n]+|[;,](?![^()]*\))", cleaned):
         clause = plain_report(part)
         mentioned = {label for label in labels if re.search(label, clause)}
         if not mentioned:

@@ -139,6 +139,7 @@ EMPTY_REGISTRY = (
     r"\b(?:registry\s+(?:is\s+)?empty|empty\s+(?:web[ -]services?\s+)?registry|"
     r"реестр\w*\s+(?:веб-сервисов\s+)?пуст\w*|пуст\w*\s+реестр\w*|"
     rf"no (?:web[ -]services?\s+)?{PUBLICATION}|нет (?:ни одной )?публикаци\w*|"
+    r"не\s+(?:найден\w*|обнаружен\w*)\s+публикац\w*|публикац\w*\s+не\s+(?:найден\w*|обнаружен\w*)|"
     rf"(?<!других )(?<!other ){COUNT_SUBJECT}\s*[:=—(–-]?\s*(?:no|нет|отсутств\w*))\b"
 )
 NONEMPTY_REGISTRY = (
@@ -186,6 +187,8 @@ def namespace_matches(text, entry, fields, namespace):
                 return False
             if namespace:
                 return bool(re.search(literal_token(namespace), raw_cells[index]))
+            if re.search(r"\burn:\S+", raw_cells[index], re.I):
+                return False
             return cells[index] in empty_values or bool(re.search(NO_NAMESPACE, cells[index]))
 
     if namespace:
@@ -202,7 +205,8 @@ def final_report_matches(text, snapshot):
     normalized = plain_report(text)
     count = snapshot["publication_count"]
     counts = set()
-    for before, qualifiers, after in re.findall(PUBLICATION_COUNT, normalized):
+    count_text = re.sub(r"\bloginom\s+\d+(?:\.\d+)*\b", "loginom", normalized)
+    for before, qualifiers, after in re.findall(PUBLICATION_COUNT, count_text):
         value = before or after
         reported_count = COUNT_WORDS[value] if value in COUNT_WORDS else int(value)
         if count > 0 and reported_count == 0 and re.match(r"(?:других|other)\b", qualifiers):

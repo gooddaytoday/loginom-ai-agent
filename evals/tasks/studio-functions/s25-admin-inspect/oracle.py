@@ -101,6 +101,7 @@ def verified_readback(events):
     return access_confirmed
 
 
+ADMINISTRATION = r"\b(?:administration|admin|администрировани\w*)\b"
 TOOLBAR = r"\b(?:tool\s*bar|панел\w*)\b"
 NAVIGATOR = r"\b(?:navigator|навигатор\w*)\b"
 VISIBLE = (
@@ -117,7 +118,7 @@ SHOWN = rf"\b(?:{VISIBLE}|exists|есть|yes|true|да)\b"
 
 def final_report_matches(text):
     sentences = [plain_report(part) for part in re.split(r"[.;!?\n]+", text)]
-    if not re.search(r"\b(?:administration|admin|администрировани\w*)\b", " ".join(sentences)):
+    if not re.search(ADMINISTRATION, " ".join(sentences)):
         return False
     # Keep a joined predicate with its control until another control is named.
     controls = ((TOOLBAR, NAVIGATOR), (NAVIGATOR, TOOLBAR))
@@ -126,8 +127,11 @@ def final_report_matches(text):
         first, *rest = re.split(r"(,|\b(?:and|but|а|и|но)\b)", sentence)
         clauses.append(first)
         for separator, part in zip(rest[::2], rest[1::2]):
-            if any(
-                re.search(target, part) and not re.search(target, clauses[-1])
+            previous = clauses[-1]
+            prev_has_control = re.search(rf"{TOOLBAR}|{NAVIGATOR}", previous)
+            prev_about_admin = re.search(rf"{ADMINISTRATION}|\b(?:кнопк\w*|button)\b", previous)
+            if (prev_has_control or not prev_about_admin) and any(
+                re.search(target, part) and not re.search(target, previous)
                 for target, _ in controls
             ):
                 clauses.append(part)

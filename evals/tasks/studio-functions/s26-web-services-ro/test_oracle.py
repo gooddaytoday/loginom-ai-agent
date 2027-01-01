@@ -274,6 +274,10 @@ class TestOracle(unittest.TestCase):
             "В 1 проверенном пакете нет публикаций. Реестр веб-сервисов пуст.",
             "Реестр пуст: 0 публикаций (в Loginom 7 не создано ни одной публикации).",
             "В Loginom 7 не найдено публикаций. Реестр веб-сервисов пуст.",
+            "В Loginom 7 не найдено публикаций.",
+            "Реестр веб-сервисов пуст. В Loginom 7 это означает отсутствие публикаций.",
+            "Реестр веб-сервисов пуст. В Loginom 7.4.2 это означает отсутствие публикаций.",
+            "Публикаций не обнаружено.",
             "По данным операции 1 в реестре нет публикаций.",
             "Step 1 checked the web services registry and found no publications.",
             "На шаге 1 проверен список публикаций. Публикаций нет.",
@@ -367,6 +371,19 @@ class TestOracle(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", events=events, final_text=text)
+
+    def test_final_report_rejects_urn_in_absent_namespace_cell(self):
+        path = "/qa_designer/packages/a.lgp"
+        table = "1 publication.\n| File | Namespace | Description |\n| --- | --- | --- |\n"
+        for namespace in (None, ""):
+            with self.subTest(namespace=namespace):
+                events = [open_package(), self.registry_event(rows=[{"file_name": path, "namespace": namespace}])]
+                self.assert_failed("final-report", events=events,
+                                   final_text=table + f"| {path} | urn:wrong (no namespace) | Example |")
+                report = self.evaluate(
+                    events, final_text=table + f"| {path} | no namespace | Example from urn:other |",
+                )
+                self.assertEqual(report["verdict"], "PASS", report)
 
     def test_prefers_full_registry_over_targeted_followup(self):
         path = "/qa_designer/packages/example.lgp"

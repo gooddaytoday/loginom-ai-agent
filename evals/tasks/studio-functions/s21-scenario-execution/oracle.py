@@ -94,8 +94,8 @@ NO_ERRORS = (
     r"\b(?:без\s+(?:ошибок|сбоев)(?:\s+и\s+(?:без\s+)?(?:ошибок|сбоев))?|"
     r"(?:no|without)\s+(?:errors?|failures?)(?:\s+(?:or|and)\s+(?:no\s+)?(?:errors?|failures?))?|"
     r"(?:0|zero)\s+(?:errors?|failures?|ошибок|сбоев)|"
-    r"(?:errors?|error\s+count|failures?|ошибок|сбоев)\s*(?:[:=—–-]\s*|\s+)"
-    r"(?:0|none|false|no|нет|не\s+было|отсутств\w*)|"
+    r"(?<!\bwith\s)(?:errors?|error\s+count|failures?|ошибок|сбоев)\s*(?:[:=—–-]\s*|\s+)"
+    r"(?:0|none|(?:false|no)(?=$|\s*[.,;!?)\]])|нет|не\s+было|отсутств\w*)|"
     r"(?:ошибки|сбои)\s+(?:отсутств\w*|не\s+(?:обнаружен\w*|найден\w*|выявлен\w*)))\b"
 )
 
