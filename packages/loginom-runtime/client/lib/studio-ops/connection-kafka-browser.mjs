@@ -156,8 +156,9 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
   async function configure(settings) {
     const protocol = patch.protocol ?? settings.protocol;
     if (!protocol.startsWith('SASL') && writesSaslFields) throw Error('KAFKA_SASL_PROTOCOL_REQUIRED');
+    const usernameSet = patch.username === undefined ? settings.username_set === true : Boolean(patch.username.trim());
     if (['update', 'test', 'connect'].includes(action) && protocol.startsWith('SASL') &&
-        !Object.hasOwn(secrets, 'password')) {
+        (!Object.hasOwn(secrets, 'password') || !usernameSet)) {
       throw Error(settings.blocked_properties ? 'KAFKA_PROPERTY_BLOCKED' : 'KAFKA_SASL_INCOMPLETE');
     }
     if (patch.brokers !== undefined) await edit('brokers', patch.brokers);

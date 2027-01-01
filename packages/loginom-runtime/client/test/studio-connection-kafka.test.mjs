@@ -412,6 +412,50 @@ test('KAFKA-40: an incomplete SSL to SASL update stops before editing the form',
   });
 });
 
+test('KAFKA-40: a fresh SASL password without a username stops before editing the form', async t => {
+  const env = 'LOGINOM_KAFKA_SECRET_COMMAND_FIXTURE';
+  const original = process.env[env];
+  process.env[env] = 'synthetic-command-fixture';
+  t.after(() => {
+    if (original === undefined) delete process.env[env];
+    else process.env[env] = original;
+  });
+
+  const fixture = kafkaFixture({ protocol: 2, username: '', password: '' });
+  const receipt = await fixture.run('update', {
+    settings: { protocol: 'SASL_PLAINTEXT', password_ref: { env } },
+  });
+  assert.deepEqual({
+    status: receipt.status, code: receipt.error?.code,
+    effectPossible: receipt.effect_possible, cleanupComplete: receipt.cleanup_complete,
+    fieldEdits: fixture.fieldEdits, disabledDoneProtocols: [...fixture.disabledDoneProtocols],
+    submissions: fixture.submissions, saveClicks: fixture.saveClicks(), inScenario: fixture.inScenario(),
+    storedProtocol: fixture.stored().protocol,
+  }, {
+    status: 'NOT_APPLIED', code: 'KAFKA_SASL_INCOMPLETE', effectPossible: false, cleanupComplete: true,
+    fieldEdits: [], disabledDoneProtocols: [], submissions: [], saveClicks: 0, inScenario: true, storedProtocol: 2,
+  });
+
+  const usernameCases = [['', {}], ['test-user', { username: '' }], ['test-user', { username: '  ' }]];
+  for (const protocol of [1, 3]) {
+    for (const action of ['update', 'test', 'connect']) {
+      for (const [initialUsername, patch] of usernameCases) {
+        const fixture = kafkaFixture({ protocol, username: initialUsername });
+        const receipt = await fixture.run(action, { settings: { ...patch, comment: 'trial', password_ref: { env } } });
+        assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt));
+        assert.equal(receipt.error.code, 'KAFKA_SASL_INCOMPLETE');
+        assert.equal(receipt.effect_possible, false);
+        assert.equal(receipt.cleanup_complete, true);
+        assert.deepEqual(fixture.fieldEdits, []);
+        assert.deepEqual(fixture.submissions, []);
+        assert.equal(fixture.saveClicks(), 0);
+        assert.equal(fixture.stored().username, initialUsername);
+        assert.equal(fixture.inScenario(), true);
+      }
+    }
+  }
+});
+
 test('both explicit and inherited SASL need a fresh password before update, test or connect', async () => {
   for (const [mode, protocol] of [[1, 'SASL_PLAINTEXT'], [3, 'SASL_SSL']]) {
     const inherited = kafkaFixture({ protocol: mode, username: 'test-user' });
@@ -485,7 +529,7 @@ test('each indirect password reaches its own enabled editor and stays out of rec
   assert.deepEqual(fixture.submissions, ['apply']);
 });
 
-test('a fresh SASL password allows the confirmed username to be used in each wizard command', async t => {
+test('a fresh SASL password works with a confirmed or explicit username in each wizard command', async t => {
   const env = 'LOGINOM_KAFKA_SECRET_COMMAND_FIXTURE';
   const original = process.env[env];
   process.env[env] = 'synthetic-command-fixture';
@@ -496,12 +540,15 @@ test('a fresh SASL password allows the confirmed username to be used in each wiz
 
   for (const protocol of [1, 3]) {
     for (const [action, command] of [['update', 'apply'], ['test', 'test'], ['connect', 'connect']]) {
-      const fixture = kafkaFixture({ protocol, username: 'test-user' });
-      const receipt = await fixture.run(action, { settings: { password_ref: { env } } });
-      assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
-      assert.deepEqual(fixture.fieldEdits, ['password']);
-      assert.deepEqual(fixture.submissions, [command]);
-      assert.equal(fixture.inScenario(), true);
+      for (const [initialUsername, patch] of [['test-user', {}], ['', { username: 'explicit-user' }]]) {
+        const fixture = kafkaFixture({ protocol, username: initialUsername });
+        const receipt = await fixture.run(action, { settings: { ...patch, password_ref: { env } } });
+        assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+        assert.deepEqual(fixture.fieldEdits, [...Object.keys(patch), 'password']);
+        assert.deepEqual(fixture.submissions, [command]);
+        assert.equal(fixture.saveClicks(), 0);
+        assert.equal(fixture.inScenario(), true);
+      }
     }
   }
 
