@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {treeLabelSeparators,treeToTableParametersSchema,validateTreeJsonScope,validateTreeParameters,validateJsonTreeSchema,validateSelectedTreePaths,treeColumnNames} from '../lib/tree-parameters.mjs';
 import {createTreeNodeSupport,treeConfigurationReadback} from '../lib/tree-node.mjs';
-import {NODE_TYPES,validateNodeTargetRequest} from '../lib/node-contracts.mjs';
+import {NODE_TYPES,describeNodeTypes,validateNodeTargetRequest} from '../lib/node-contracts.mjs';
 test('tree stage 1 admits the independent acceptance JSON with exact original integer lexemes',async()=>{
  const text=await readFile(new URL('../../../../docs/node-development/nodes/trees-jsontotree/fixtures/response.json',import.meta.url),'utf8');
  assert.equal(validateTreeJsonScope(text).verified,true);
@@ -36,6 +36,13 @@ test('tree new/existing parameters are distinct and unsupported options refuse b
  validateTreeParameters({json_field:'Document',root_mode:'auto'},'auto_structure',request);
  validateTreeParameters({},'auto_structure',{...request,target:{...request.target,kind:'existing'},inputs:[]});
  assert.throws(()=>validateTreeParameters({json_field:'Document',root_mode:'array'},'auto_structure',request));
+});
+test('JSON tree description advertises local DateTime and per-cell Variant subtypes',()=>{
+ const [{semantics}]=describeNodeTypes(['trees.from_json']);
+ assert.match(semantics,/\bDateTime\b[^.]*\bYYYY-MM-DDTHH:mm:ss\b[^.]*\blocal_datetime\b/i);
+ const variant=semantics.match(/\bVariant\b[^.]*\bcell_type\b[^.]*/i)?.[0]??'';
+ for(const subtype of ['integer','real','string','boolean','datetime','null'])
+  assert.match(variant,new RegExp(`\\b${subtype}\\b`,'i'));
 });
 test('tree registrations distinguish tree ports from table counts and install the owned handlers',()=>{
  assert.equal(NODE_TYPES['trees.from_json'].tabular_outputs,0);assert.equal(NODE_TYPES['trees.from_json'].tree_outputs,1);
