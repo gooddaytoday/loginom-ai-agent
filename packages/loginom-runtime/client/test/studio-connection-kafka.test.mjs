@@ -969,6 +969,7 @@ test('Escape discards the edited property cell and the confirmed clear removes a
   const cleared = await fixture.run('update', { properties: [{ action: 'clear', confirm: true }] });
   assert.equal(cleared.status, 'SUCCEEDED', JSON.stringify(cleared));
   assert.equal(cleared.output.settings.property_count, 0);
+  assert.deepEqual(fixture.propertyGestures, ['clear-yes']);
 });
 
 test('table deletion applies to the selected rows through both toolbar and context menu', async () => {
@@ -986,6 +987,41 @@ const kafkaProperties = [
   { Name: 'socket.timeout.ms', Value: '2000' },
   { Name: 'request.timeout.ms', Value: '8000' },
 ];
+test('KAFKA-151 clears one or three properties through the row menu and «Удалить»', async t => {
+  for (const count of [1, 3]) {
+    await t.test(count + ' → 0', async () => {
+      const fixture = kafkaFixture({ properties: kafkaProperties.slice(0, count) }, {
+        propertyClearViaMenu: true, propertyClearCaption: 'Удалить',
+      });
+      const result = await fixture.run('update', { properties: [{ action: 'clear', confirm: true }] });
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.output.settings.property_count, 0);
+      assert.deepEqual(fixture.stored().properties, []);
+      assert.deepEqual(fixture.propertyGestures, [{ row: 0, button: 'right' }, 'menu-clear', 'clear-yes']);
+      assert.deepEqual(fixture.submissions, ['apply']);
+      assert.equal(fixture.saveClicks(), 0);
+    });
+  }
+});
+
+test('KAFKA-151 cancels the clear dialog when the yes button has a foreign caption', async t => {
+  for (const caption of ['OK', 'Нет']) {
+    await t.test(caption, async () => {
+      const properties = kafkaProperties.slice(0, 1);
+      const fixture = kafkaFixture({ properties }, { propertyClearViaMenu: true, propertyClearCaption: caption });
+      const result = await fixture.run('update', { properties: [{ action: 'clear', confirm: true }] });
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.error.code, 'KAFKA_EDIT_UNAVAILABLE');
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.deepEqual(fixture.stored().properties, properties);
+      assert.deepEqual(fixture.propertyGestures, [{ row: 0, button: 'right' }, 'menu-clear', 'clear-no']);
+      assert.deepEqual(fixture.submissions, []);
+      assert.equal(fixture.saveClicks(), 0);
+    });
+  }
+});
+
 const deleteOuterProperties = {
   properties: [{ action: 'delete_selected', selection: 'control', indices: [0, 2], via: 'toolbar' }],
 };
@@ -1266,6 +1302,7 @@ function kafkaFixture(initial = {}, {
   interruptVendorTrial = false, loseCloseAnswer = false, navigatorClose, navigatorFault, hiddenNavigatorFault,
   navigatorTrialMask, reopenProtocol, replaceOwner, returnFault, returnTrialMaskMs = 0,
   doneDisabled = () => false, afterPropertyDelete,
+  propertyClearViaMenu = false, propertyClearCaption = 'Да',
   propertySelectionModel = getSelection => ({ getSelection }),
 } = {}) {
   const f = createStudioFixture();
@@ -1680,8 +1717,17 @@ function kafkaFixture(initial = {}, {
       for (const [index, record] of records.entries()) {
         const row = control(grid, gridTid + ';row_' + index, '', options => {
           if (options?.button === 'right') {
-            assert.ok(selectedProperties.includes(record));
             const menu = add(document.body, 'mn', { className: 'x-menu' });
+            if (propertyClearViaMenu) {
+              propertyGestures.push({ row: index, button: 'right' });
+              control(menu, 'mn;btnDeleteAll', 'Удалить все...', () => {
+                propertyGestures.push('menu-clear');
+                menu.remove();
+                showClearConfirm();
+              });
+              return;
+            }
+            assert.ok(selectedProperties.includes(record));
             control(menu, 'mn;btnDelete', 'Удалить', () => { menu.remove(); deleteSelected(); });
           } else {
             const modifiers = [...(options?.modifiers ?? [])];
@@ -1720,21 +1766,32 @@ function kafkaFixture(initial = {}, {
       updateGrid();
     });
     control(inner, gridTid + ';btnDelete', 'Удалить', () => deleteSelected(true));
-    control(inner, gridTid + ';btnDeleteAll', 'Удалить все...', () => {
+    function showClearConfirm() {
       const { dialog, mask, yesButton } = f.showCloseConfirm(wizard,
-        { message: 'Вы действительно хотите удалить все параметры?' });
+        { dualMask: false, message: 'Вы действительно хотите удалить все параметры?' });
       const box = cmp(dialog);
       box.cfg = { title: 'Удаление' };
       globals.Ext.Msg = box;
-      handlers.set(yesButton, () => {
+      yesButton.textContent = propertyClearCaption;
+      function dismiss() {
         dialog.remove();
         mask.remove();
         WindowManager.front = null;
+      }
+      handlers.set(yesButton, () => {
+        propertyGestures.push('clear-yes');
+        dismiss();
         records.length = 0;
         selectedProperties = [];
         updateGrid();
       });
-    });
+      control(dialog, 'msgbox;tlb;no', 'Нет', () => {
+        propertyGestures.push('clear-no');
+        dismiss();
+      });
+    }
+    const clear = control(inner, gridTid + ';btnDeleteAll', 'Удалить все...', showClearConfirm);
+    if (propertyClearViaMenu) clear.style.display = 'none';
     updateGrid();
     const done = control(wizard, wizardTid + ';btnDone', 'Готово', () => submit('apply'));
     Object.defineProperty(cmp(done), 'disabled', {

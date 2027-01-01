@@ -16,7 +16,7 @@ export async function runKafkaScenario(page, task, runtime, poll, _evaluate, bin
   const request = task.parameters;
   let handle, changed = false, clean = false, result, failure, restoring = false, closing = false;
   const read = command => handle.evaluate((dispatch, phase) => dispatch(phase), command);
-  const wait = fn => poll(page, Math.min(Date.now() + 4500, task.deadline - (restoring ? 0 : 6500)), fn);
+  const wait = (fn, options) => poll(page, Math.min(Date.now() + 4500, task.deadline - (restoring ? 0 : 6500)), fn, options);
   const until = command => wait(() => read(command));
   async function click(command) {
     const selector = await until(command);
@@ -41,9 +41,25 @@ export async function runKafkaScenario(page, task, runtime, poll, _evaluate, bin
     await click('setup');
     const pageState = await wait(async () => await read('address') ?? (await read('next') ? 'next' : null));
     if (pageState === 'next') await click('next');
-    const observed = await until('address');
+    let observed;
+    if (verify) {
+      const label = 'Kafka connection address';
+      let addressRead = false;
+      try {
+        observed = await wait(async () => {
+          const state = await read('address');
+          if (!state) return null;
+          addressRead = true;
+          return state.matches ? state : null;
+        }, { label });
+      } catch (error) {
+        if (addressRead && error.message === `Timed out waiting for ${label}`) throw Error('KAFKA_ADDRESS_MISMATCH');
+        throw error;
+      }
+    } else {
+      observed = await until('address');
+    }
     await close();
-    if (verify && !observed.matches) throw Error('KAFKA_ADDRESS_MISMATCH');
     if (!verify && !observed.empty) throw Error('KAFKA_INPUT_OCCUPIED');
     return observed;
   }
@@ -69,6 +85,9 @@ export async function runKafkaScenario(page, task, runtime, poll, _evaluate, bin
     } finally {
       try {
         if (!release && !await read('cancelDrag')) changed = true;
+      } catch (error) {
+        changed = true;
+        throw error;
       } finally {
         await page.mouse.up();
       }
@@ -256,7 +275,9 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
       const id = current[0].FGuid;
       const proven = baselineLink ? id === baselineLink && same(snapshot, original)
         : same(snapshot[0], original[0]) && same(snapshot[1].filter(row => row[0] !== id), original[1]);
-      return proven && { link_id: id };
+      if (!proven) return null;
+      need(await readSource() === connectionId(request.connection_id), 'KAFKA_SOURCE_UNAVAILABLE');
+      return { link_id: id };
     }
     if (!valid() || !same(snapshot, original)) return null;
     if (command === 'points' && idle() && !incoming(links).length && links.length < 400) {

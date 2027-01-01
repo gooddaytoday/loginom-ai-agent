@@ -42,13 +42,55 @@ test('export inspection advances to the parameter page and verifies the address 
   assert.doesNotMatch(JSON.stringify(result), /kafka\.example\.invalid/);
 });
 
-test('export with the expected graph edge and a different wizard address fails verification', async () => {
-  const fixture = scenarioFixture({ address: 'different.example.invalid:9092' });
+test('export inspection waits for a linked address to populate', async () => {
+  const fixture = scenarioFixture({
+    address: elapsed => elapsed < 160 ? 'Нет подключения' : 'kafka.example.invalid:9092',
+  });
+  const result = await fixture.run();
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.address_verified, true);
+  assert.equal(result.output.activation_available, true);
+  assert.equal(fixture.discarded(), 1);
+});
+
+test('export refuses a different address throughout the verification window', async () => {
+  let lastRead = 0;
+  const fixture = scenarioFixture({
+    address: elapsed => {
+      lastRead = elapsed;
+      return 'different.example.invalid:9092';
+    },
+  });
   const result = await fixture.run();
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
   assert.equal(result.error.code, 'KAFKA_ADDRESS_MISMATCH');
   assert.equal(result.cleanup_complete, true);
+  assert.ok(lastRead >= 4500 - 80 && lastRead < 4500, String(lastRead));
   assert.equal(fixture.discarded(), 1);
+});
+
+test('a linked address read exception interrupts verification and discards the wizard', async () => {
+  const fixture = scenarioFixture({
+    address: elapsed => {
+      if (elapsed) throw Error('synthetic address read failure');
+      return '';
+    },
+  });
+  const result = await fixture.run();
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'KAFKA_SCENARIO_UNCONFIRMED');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.discarded(), 1);
+});
+
+test('inspection rejects a changed connection GUID after closing the wizard', async () => {
+  const fixture = scenarioFixture({ changeGuidOnClose: true });
+  const result = await fixture.run();
+  assert.equal(fixture.discarded(), 1);
+  assert.deepEqual(fixture.links(), ['edge-data', 'edge-kafka']);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'KAFKA_SOURCE_UNAVAILABLE');
+  assert.equal(result.cleanup_complete, true);
 });
 
 test('linking validates and drops one Kafka edge, then verifies export readback', async () => {
@@ -69,6 +111,16 @@ test('native rejection cancels the link gesture and preserves the data edge', as
   assert.deepEqual(fixture.links(), ['edge-data']);
 });
 
+test('a failed drag cancellation releases the mouse once and reports a possible effect', async () => {
+  const fixture = scenarioFixture({ existing: false, allowed: false, cancelDragFails: true });
+  const result = await fixture.run('link');
+  assert.equal(fixture.mouseUps(), 1);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.error.code, 'KAFKA_SCENARIO_UNCONFIRMED');
+});
+
 test('a placeholder output cannot be treated as an available Kafka port', async () => {
   const fixture = scenarioFixture({ broken: true });
   const result = await fixture.run('link');
@@ -77,7 +129,10 @@ test('a placeholder output cannot be treated as an available Kafka port', async 
   assert.equal(fixture.discarded(), 0);
 });
 
-function scenarioFixture({ address = 'kafka.example.invalid:9092', existing = true, allowed = true, broken = false } = {}) {
+function scenarioFixture({
+  address = 'kafka.example.invalid:9092', existing = true, allowed = true, broken = false,
+  cancelDragFails = false, changeGuidOnClose = false,
+} = {}) {
   const f = createStudioFixture();
   const { controller, workflow, globals, document, components } = f;
   const model = controller.FController;
@@ -87,7 +142,7 @@ function scenarioFixture({ address = 'kafka.example.invalid:9092', existing = tr
   const definition = '11111111-1111-4111-8111-111111111111';
   const canvas = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
   const shapes = new Map(), clicks = new Map();
-  let tick = Date.now(), discarded = 0, selected = null, wizard, menu;
+  let tick = Date.now(), discarded = 0, mouseUps = 0, selected = null, wizard, menu;
   const labels = {
     export: { type: 'export' },
     ref: { Component: { Engine: { ReferencedNode: { Guid: definition } } } },
@@ -121,7 +176,12 @@ function scenarioFixture({ address = 'kafka.example.invalid:9092', existing = tr
   });
   const links = [edge('edge-data', data, input)];
   if (existing) links.push(edge('edge-kafka', from, to));
-  const handler = { reset() { this.first = null; } };
+  const handler = {
+    reset() {
+      if (cancelDragFails) throw Error('synthetic drag reset failure');
+      this.first = null;
+    },
+  };
   const graph = {
     container: canvas, connectionHandler: handler,
     view: { getState: cell => ({ shape: { node: shapes.get(cell) } }) },
@@ -163,8 +223,13 @@ function scenarioFixture({ address = 'kafka.example.invalid:9092', existing = tr
       next.remove();
       columns.remove();
       const inner = f.addElement(wizard, 'div', { tid: innerTid });
+      const openedAt = tick;
+      const getValue = () => {
+        if (links.length < 2) return 'Нет подключения';
+        return typeof address === 'function' ? address(tick - openedAt) : address;
+      };
       f.addElement(inner, 'div', { tid: innerTid + ';edtConnection;ValueControl',
-        ext: { getValue: () => links.length > 1 ? address : 'Нет подключения', readOnly: true, disabled: true } });
+        ext: { getValue, readOnly: true, disabled: true } });
       button(inner, innerTid + ';btnConnect', () => assert.fail('Unexpected activation'));
     });
     button(wizard, base + ';btnClose', () => {
@@ -172,6 +237,7 @@ function scenarioFixture({ address = 'kafka.example.invalid:9092', existing = tr
       controller.Node.data.node = workflow;
       controller.FController = model;
       discarded++;
+      if (changeGuidOnClose) labels.ref.Component.Engine.ReferencedNode.Guid = '22222222-2222-4222-8222-222222222222';
     });
   }
   const page = {
@@ -184,6 +250,7 @@ function scenarioFixture({ address = 'kafka.example.invalid:9092', existing = tr
         handler.marker = { validState: { cell: to.FCell } };
       },
       async up() {
+        mouseUps++;
         if (handler.first && allowed) links.push(edge('edge-kafka', from, to));
         handler.first = null;
         graph.isMouseDown = false;
@@ -211,7 +278,7 @@ function scenarioFixture({ address = 'kafka.example.invalid:9092', existing = tr
     ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page),
   });
-  return { discarded: () => discarded, links: () => links.map(link => link.FGuid),
+  return { discarded: () => discarded, mouseUps: () => mouseUps, links: () => links.map(link => link.FGuid),
     run: (action = 'inspect') => runtime.runStudioOp(findStudioOp('dock_connection_kafka_scenario'), {
       operation_id: 'inspect-export', document_id: 'doc-1', workflow_id: 'wf-1', action, consumer: 'export',
       source_node_id: 'reference', target_node_id: 'consumer', connection_id: definition, brokers: 'kafka.example.invalid:9092',

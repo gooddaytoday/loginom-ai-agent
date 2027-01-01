@@ -279,7 +279,7 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
     if (pending === 'gridClear' && freshNormal && form &&
         (box.cfg?.title ?? box.title) === 'Удаление' &&
         message() === 'Вы действительно хотите удалить все параметры?') {
-      if (command === 'gridClearYes') return button('yes', 'Да');
+      if (command === 'gridClearYes') return button('yes', 'Удалить') || button('yes', 'Да');
       if (command === 'gridClearNo') return button('no', 'Нет');
     }
     const gridMenu = overlay.menus[0];
