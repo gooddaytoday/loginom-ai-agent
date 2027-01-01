@@ -96,7 +96,8 @@ class ExternalClient {
         value.document_id=this.f.documentId??'own-doc';
         value.package_ref={path:packagePath,persisted:true,read_only:false};
         const tab=packagePath===path?'own-tab':'other-tab';
-        value.workflow_ref={...value.workflow_ref,tab_tid:tab,workflow_id:tab};
+        value.workflow_ref={...value.workflow_ref,tab_tid:tab,workflow_id:tab,
+          navigation_path:[{tid:'own-scenario',label:'Scenario'}]};
       }
       if(this.f.preparedEntry){
         value.operation_id='prepare';
@@ -1300,13 +1301,19 @@ for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefu
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
 
-for(const [transition,openAgain] of [[null,false],['reload',false],['draft replacement',false],['reload',true],['draft replacement',true]])
-test(openAgain?'normal shutdown tracks both Open bindings after '+transition+' and another Open':
+for(const [transition,openAgain,history] of [
+  [null,false],['reload',false],['draft replacement',false],['reload',true],['draft replacement',true],
+  [null,false,'edit before second Open'],[null,false,'edit after second Open'],
+  ['reload',true,'edit before second Open'],[null,false,'confirmed Save'],[null,false,'admitted Save'],
+])
+test(history?'normal shutdown requires native clean state after '+history+(transition?' and '+transition:''):
+  openAgain?'normal shutdown tracks both Open bindings after '+transition+' and another Open':
   transition?'normal shutdown drops stale Open bindings after '+transition:
-    'normal shutdown uses both confirmed Open bindings and accepts the aggregate cleanup receipt',async t=>{
+    'normal shutdown uses both confirmed Open bindings and discards native dirty state with zero mutations',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-multi-open-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
-  const f=current={scenario:'opened-multi',events:[],busy:false,saves:0,path:secondPath,receipts:new Map(),catalog};
+  const f=current={scenario:'opened-multi',events:[],busy:false,saves:0,path:secondPath,receipts:new Map(),catalog,
+    modifiedBeforeClose:!transition||!!history};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
     metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
     artifactStore:{list:()=>[],async releaseUploads(){}}};
@@ -1318,9 +1325,21 @@ test(openAgain?'normal shutdown tracks both Open bindings after '+transition+' a
   const client=new AgentClient({name:'multi-open-cleanup',version:'1'});
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
-    for (const [operation_id, package_path] of [['open-first',path],['open-second',secondPath],['reprepare-second',secondPath]]) {
+    const opens = [['open-first',path],['open-second',secondPath]];
+    if (transition && !history) opens.push(['reprepare-second',secondPath]);
+    for (const [operation_id, package_path] of opens) {
       const reply=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',operation_id,package_path}});
       assert.equal(JSON.parse(reply.content[0].text).workspace?.status,'READY',reply.content[0].text);
+      if (history === 'edit before second Open' && operation_id === 'open-first')
+        await deletePreparedNode(client,session,f.failureMessages);
+    }
+    if (history === 'edit after second Open') await deletePreparedNode(client,session,f.failureMessages);
+    const saved = history === 'confirmed Save', saveAdmitted = history === 'admitted Save';
+    if (saved || saveAdmitted) {
+      if (saveAdmitted) f.loseId='own-save';
+      const reply=await client.callTool({name:'dock_action_run',arguments:{operation_id:'own-save',
+        action_key:'package.save_checkpoint',parameters:{path:secondPath}}});
+      assert.equal(JSON.parse(reply.content[0].text).status,saved?'SUCCEEDED':'AMBIGUOUS',reply.content[0].text);
     }
     let replaced;
     if(transition){
@@ -1353,13 +1372,19 @@ test(openAgain?'normal shutdown tracks both Open bindings after '+transition+' a
       {operationId:'open-first',tabTid:'own-tab',packagePath:path,readOnly:false},
       {operationId:'open-second',tabTid:'other-tab',packagePath:secondPath,readOnly:false},
     ]);
-    assert.equal(package_cleanup.status,'SUCCEEDED',package_cleanup.reason);
+    assert.equal(f.cleanupOptions.cliDiscard,history?'require_clean':'no_mutations');
+    assert.equal(package_cleanup.status,history?'BLOCKED':'SUCCEEDED',package_cleanup.reason);
+    assert.equal(package_cleanup.reason,history?'UNSAVED_CHANGES':null);
+    assert.equal(package_cleanup.save_operation_id,saved?'own-save':null);
+    assert.equal(package_cleanup.logged_out,!history);
+    assert.equal(package_cleanup.unsaved_changes_discarded,!history&&!transition);
+    assert.equal(package_cleanup.unsaved_mutations_discarded,false);
     if(transition&&!openAgain){
       assert.equal(f.cleanupOptions.packagePath,secondPath);
       assert.equal(f.cleanupOptions.documentId,f.documentId??'own-doc');
       assert.equal(f.cleanupOptions.tabTid,transition==='reload'?'other-tab':'replacement-tab');
     }
-    assert.equal(f.saves,0);
+    assert.equal(f.saves,Number(saved || saveAdmitted));
     assert.equal(f.events.filter(event=>event==='package-cleanup').length,1);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });

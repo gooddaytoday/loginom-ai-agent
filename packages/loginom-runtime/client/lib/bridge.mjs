@@ -1467,8 +1467,11 @@ export async function createBridge(config, session, { browserTransport: managedB
                     edited?'unsaved_mutations':'no_mutations';
                 }
                 if (multipleOpens) {
-                  // Mutation evidence is scoped to the document, so it cannot authorize discard on a specific package.
-                  cleanupOptions.cliDiscard='require_clean';
+                  // A multi-package discard needs a clean history across the whole session.
+                  const cleanSession = normalCleanup && cleanupState.status === 'READY'
+                    && !lastSavedPackage && !reopenedSave && savedPackages.size === 0 && saveAdmissions.size === 0
+                    && mutationOrder.size === 0 && mutationReceipts.size === 0 && uncertainOperations.size === 0;
+                  cleanupOptions.cliDiscard = cleanSession ? 'no_mutations' : 'require_clean';
                   cleanupOptions.ownedPackages=opens.map(open => ({
                     operationId:open.operation_id, packagePath:open.package_ref.path,
                     tabTid:open.package_tab_tid ?? open.workflow_ref.tab_tid, readOnly:open.package_ref.read_only === true,
