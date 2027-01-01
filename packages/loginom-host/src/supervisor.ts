@@ -84,6 +84,7 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
   const restSecret = /^LOGINOM_REST_SECRET_[A-Z0-9_]+$/
   const warehouseSecret = /^LOGINOM_DW_SECRET_[A-Z0-9_]+$/
   const mysqlSecret = /^LOGINOM_MYSQL_SECRET_[A-Z0-9_]+$/
+  const kafkaSecret = /^LOGINOM_KAFKA_SECRET_[A-Z0-9_]+$/
   if (platform === "linux")
     keys.push(
       "DISPLAY",
@@ -97,6 +98,7 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
     )
   if (platform === "win32") {
     const allowed = new Set(keys.map((key) => key.toUpperCase()))
+    const windowsKafkaSecret = new RegExp(kafkaSecret.source, "i")
     // Match Windows case-insensitive names, including plain IPC/environment
     // objects. Emit one spelling per key; sorted precedence matches Node spawn.
     Object.keys(environment)
@@ -104,7 +106,8 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
       .forEach((key) => {
         const name = key.toUpperCase()
         if (
-          (allowed.has(name) || restSecret.test(name) || warehouseSecret.test(name) || mysqlSecret.test(name)) &&
+          (allowed.has(name) || restSecret.test(name) || warehouseSecret.test(name) || mysqlSecret.test(name) ||
+            windowsKafkaSecret.test(key)) &&
           environment[key] &&
           !(name in env)
         )
@@ -116,7 +119,8 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
     if (environment[key]) env[key] = environment[key]
   })
   for (const [key, value] of Object.entries(environment)) {
-    if (value && (restSecret.test(key) || warehouseSecret.test(key) || mysqlSecret.test(key))) env[key] = value
+    if (value && (restSecret.test(key) || warehouseSecret.test(key) || mysqlSecret.test(key) || kafkaSecret.test(key)))
+      env[key] = value
   }
   return env
 }

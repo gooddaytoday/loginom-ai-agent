@@ -14,15 +14,17 @@ export function kafkaAddressProof(field, expected) {
 
 export async function runKafkaScenario(page, task, runtime, poll, _evaluate, bind, receipt, key, addressProof, portProof) {
   const request = task.parameters;
-  let handle, changed = false, clean = false, result, failure, restoring = false, closing = false;
+  let handle, changed = false, clean = false, result, failure, restoring = false;
+  let closing = false, closeAnswered = false;
   const read = command => handle.evaluate((dispatch, phase) => dispatch(phase), command);
   const wait = (fn, options) => poll(page, Math.min(Date.now() + 4500, task.deadline - (restoring ? 0 : 6500)), fn, options);
   const until = command => wait(() => read(command));
-  async function click(command) {
+  async function click(command, before) {
     const selector = await until(command);
     const locator = page.locator(selector);
     await locator.click({ trial: true, timeout: 2000 });
-    if (selector !== await read(command)) throw Error('KAFKA_SCENARIO_UNCONFIRMED');
+    if (selector !== await read(command === 'close' ? 'armClose' : command)) throw Error('KAFKA_SCENARIO_UNCONFIRMED');
+    before?.();
     await locator.click({ timeout: 2000 });
   }
   async function close() {
@@ -30,10 +32,12 @@ export async function runKafkaScenario(page, task, runtime, poll, _evaluate, bin
       closing = true;
       await click('close');
     }
-    const stage = await wait(async () => await read('root') ? 'root' : await read('closeYes') ? 'confirm' : null);
-    if (stage === 'confirm') await click('closeYes');
+    if (!closeAnswered) {
+      const stage = await wait(async () => await read('root') ? 'root' : await read('closeYes') ? 'confirm' : null);
+      if (stage === 'confirm') await click('closeYes', () => { closeAnswered = true; });
+    }
     await until('root');
-    closing = false;
+    closing = closeAnswered = false;
   }
   async function wizard(verify) {
     const point = await until('target');
@@ -135,7 +139,8 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
   const request = task.parameters;
   const sessionOptions = { allowNested: true };
   const initial = ui.requireSession(sessionOptions);
-  const { active, model, prep, prepare, prefix, app } = initial;
+  const { active, model, prep, prepare, prefix, app, conn } = initial;
+  const nativeSession = conn.Session;
   const diagram = model?.FDiagram, graph = diagram?.FmxGraph;
   const canvas = graph?.container;
   const rootTid = prefix + ';WizrdMCF';
@@ -143,7 +148,7 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
   const tid = el => el?.getAttribute('data-tid');
   const menuTag = ';mniSetupNode';
   const need = ui.need;
-  let source, target, from, to, targetModel, original, baselineLink, wizard, draggedTo;
+  let source, target, from, to, targetModel, original, baselineLink, wizard, closeArm, draggedTo;
   need(model instanceof app.ModelForm && ui.visible(canvas) && tid(canvas) === prefix + ';ModelForm;cmpDiagram' &&
     model.ReadOnly !== true, 'KAFKA_SCENARIO_UNCONFIRMED');
   const selection = graph.getSelectionCells?.();
@@ -191,12 +196,54 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
     return connectionId(typeof binding === 'string' ? binding : await binding?.Guid ?? await binding?.FConnectionNode?.Guid);
   }
 
-  return async command => {
+  function requireOwnedSession() {
     const session = ui.requireSession(sessionOptions);
-    need(session.prepare === prepare && session.pkg === initial.pkg && session.owner === initial.owner &&
+    need(session.prep === prep && session.prepare === prepare && session.pkg === initial.pkg &&
+      session.owner === initial.owner && session.conn === conn && conn.Session === nativeSession &&
       session.card === initial.card && session.model?.ReadOnly !== true && model.FDiagram === diagram &&
-      diagram.FmxGraph === graph, 'KAFKA_SCENARIO_UNCONFIRMED');
-    const root = session.active === active && session.model === model && ui.visible(canvas);
+      diagram.FmxGraph === graph && graph.container === canvas, 'KAFKA_SCENARIO_UNCONFIRMED');
+    return session;
+  }
+  const onCanvas = session => session.active === active && session.model === model && ui.visible(canvas);
+  function requireQuietCanvas() {
+    need(onCanvas(requireOwnedSession()) && !ui.classifyOverlays().hasBlockingOverlay && idle(),
+      'KAFKA_SCENARIO_UNCONFIRMED');
+  }
+  const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+  const sourceReady = nodes => nodes.includes(source) && nodes.includes(target) && !source.FLocked && !target.FLocked;
+  const exportReady = links => {
+    if (request.consumer !== 'export') return true;
+    const data = port(target, 'Input_Data-1');
+    return data && incomingFor(data, links);
+  };
+  const linkedEdge = ({ nodes, links }) => {
+    const current = incoming(links);
+    return sourceReady(nodes) && valid() && current.length === 1 &&
+      portProof(source, target, from, to, tid(drawing(from)), tid(drawing(to)), current[0]) ? current[0] : null;
+  };
+
+  function closeConfirmation(overlay, passiveMask) {
+    if (closeArm?.wizard !== wizard || overlay.dialogs.length !== 1) return null;
+    const [dialog] = overlay.dialogs;
+    const box = ui.native(dialog);
+    const manager = box?.zIndexManager ?? globalThis.Ext.WindowManager;
+    const front = manager?.getActive?.();
+    const modal = ui.classifyOverlays({ prep, ownedWizard: wizard, expectedModal: dialog });
+    if (!box || box !== globalThis.Ext.Msg || box.cfg === closeArm.cfg || (front && front !== box) ||
+        modal.hasBlockingOverlay || overlay.blockingMasks.some(mask => !passiveMask(mask) &&
+          !(mask === manager?.mask?.dom && mask.matches('.x-mask:not(.x-mask-msg)') && !ui.text(mask)))) return null;
+    const controls = ui.all('[data-tid]', dialog);
+    const yes = ui.one(controls.filter(el => /^msgbox(?:-\d+)?;tlb;yes$/.test(tid(el))));
+    const prefix = tid(yes)?.split(';')[0];
+    const message = ui.text(box.msg?.el?.dom ?? exact(prefix + ';cnt;cnt;cmp', dialog)
+      ?? exact(prefix + ';cnt;cnt', dialog) ?? dialog);
+    return ui.text(yes) === 'Да' && message.includes('Вы действительно хотите закрыть мастер настройки?')
+      ? selector(yes) : null;
+  }
+
+  return async command => {
+    const session = requireOwnedSession();
+    const root = onCanvas(session);
     const nested = session.active?.ParentNode?.ParentNode === active &&
       session.model?.constructor?.name === 'WizardModelComponentForm' && nativeEquals(session.model.FModelNode, targetModel);
     const wizardRoot = nested && (exact(rootTid) ?? exact('WizrdMCF'));
@@ -204,15 +251,22 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
       need(!wizard || wizard === wizardRoot, 'KAFKA_SCENARIO_UNCONFIRMED');
       wizard = wizardRoot;
     }
-    if (root) wizard = null;
+    if (root) wizard = closeArm = null;
     const overlay = ui.classifyOverlays({ ownedWizard: wizard });
-    const quiet = !overlay.hasBlockingOverlay;
+    const passiveMask = el => wizard && wizard === wizardRoot && el === wizard &&
+      el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
+    const quiet = !overlay.foreignDialogs.length && !overlay.menus.length &&
+      overlay.blockingMasks.every(passiveMask);
     if (command === 'root') return root && quiet && idle();
     if (wizard && wizard === wizardRoot) {
       const prefix = tid(wizard);
-      if (command === 'closeYes') return selector(ui.findCloseConfirmDialog({ prep, ownedWizard: wizard })?.yesButton);
+      if (command === 'closeYes') return closeConfirmation(overlay, passiveMask);
       if (!quiet) return null;
-      if (command === 'close') return selector(exact(prefix + ';btnClose', wizard));
+      if (command === 'close' || command === 'armClose') {
+        const control = selector(exact(prefix + ';btnClose', wizard));
+        if (control && command === 'armClose') closeArm = { wizard, cfg: globalThis.Ext.Msg?.cfg };
+        return control;
+      }
       const inner = exact(prefix + ';' + wizardName, wizard);
       if (command === 'next' && request.consumer === 'export' && !inner &&
           exact(prefix + ';TuneDataSourceInputPortWizard', wizard)) {
@@ -244,7 +298,8 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
       if (selection) graph.setSelectionCells?.(selection);
       return true;
     }
-    const { nodes, links, snapshot } = state();
+    const currentState = state();
+    const { nodes, links, snapshot } = currentState;
     if (command === 'baseline') {
       source = nodes.find(node => node.FGuid === request.source_node_id);
       target = nodes.find(node => node.FGuid === request.target_node_id);
@@ -257,10 +312,7 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
       from = port(source, 'Output_Connection-0');
       to = port(target, 'Input_Connection-0');
       need(valid(), 'KAFKA_PORT_UNAVAILABLE');
-      if (request.consumer === 'export') {
-        const data = port(target, 'Input_Data-1');
-        need(data && incomingFor(data, links), 'KAFKA_PORT_UNAVAILABLE');
-      }
+      need(exportReady(links), 'KAFKA_PORT_UNAVAILABLE');
       const current = incoming(links);
       need(!current.length || current.length === 1 && current[0].FSourcePort === from, 'KAFKA_INPUT_OCCUPIED');
       baselineLink = current[0]?.FGuid;
@@ -268,22 +320,31 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
       return { link_id: baselineLink ?? null };
     }
     if (command === 'target') return nodes.includes(target) && point(target);
-    const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
     if (command === 'linkProof') {
-      const current = incoming(links);
-      if (!idle() || !valid() || current.length !== 1 || !portProof(source, target, from, to, tid(drawing(from)), tid(drawing(to)), current[0])) return null;
-      const id = current[0].FGuid;
+      const edge = linkedEdge(currentState);
+      if (!idle() || !edge) return null;
+      const id = edge.FGuid;
       const proven = baselineLink ? id === baselineLink && same(snapshot, original)
         : same(snapshot[0], original[0]) && same(snapshot[1].filter(row => row[0] !== id), original[1]);
       if (!proven) return null;
       need(await readSource() === connectionId(request.connection_id), 'KAFKA_SOURCE_UNAVAILABLE');
+      requireQuietCanvas();
+      const fresh = state();
+      need(same(fresh.snapshot, snapshot) && linkedEdge(fresh) === edge, 'KAFKA_SCENARIO_UNCONFIRMED');
       return { link_id: id };
     }
-    if (!valid() || !same(snapshot, original)) return null;
-    if (command === 'points' && idle() && !incoming(links).length && links.length < 400) {
+    if (command === 'points') {
+      need(await readSource() === connectionId(request.connection_id), 'KAFKA_SOURCE_UNAVAILABLE');
+      requireQuietCanvas();
+      const fresh = state();
+      need(sourceReady(fresh.nodes), 'KAFKA_SOURCE_UNAVAILABLE');
+      need(same(fresh.snapshot, original), 'KAFKA_SCENARIO_UNCONFIRMED');
+      need(valid() && exportReady(fresh.links) && fresh.links.length < 400, 'KAFKA_PORT_UNAVAILABLE');
+      need(!incoming(fresh.links).length, 'KAFKA_INPUT_OCCUPIED');
       const target = point(to), source = point(from);
       return target && source && { target, source };
     }
+    if (!sourceReady(nodes) || !valid() || !same(snapshot, original)) return null;
     if (command === 'dropReady' && handler?.previous?.cell === from.FCell && handler.first && graph.isMouseDown) {
       const allowed = diagram.FValidatedConnectionsCache?.FCache?.[from.FCell.id]?.[to.FCell.id];
       need(allowed !== false, 'KAFKA_PORT_REJECTED');

@@ -10,31 +10,36 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
   const trace = [];
   let stage = 'prepare_scenario';
   const read = (command, value) => browser.evaluate((dispatch, args) => dispatch(...args), [command, value]);
-  const wait = (fn, long = false) => poll(page, Math.min(
-    Date.now() + (long ? 45_000 : 4500), task.deadline - (restoring ? 0 : 8000)), fn);
+  const waitDeadline = long => Math.min(
+    Date.now() + (long ? 45_000 : 4500), task.deadline - (restoring ? 0 : 8000));
+  const wait = (fn, long = false, deadline = waitDeadline(long)) => poll(page, deadline, fn);
   const until = (command, value) => wait(() => read(command, value));
-  const workspace = stage => wait(async () => await read('where') === stage && await read('quiet'));
+  const workspace = (stage, long = false, deadline) =>
+    wait(async () => await read('where') === stage && await read('quiet'), long, deadline);
   const current = () => wait(async () => (await read('rows'))?.rows.find(row => row.connection_id === target.connection_id));
 
-  async function gesture(command, value, { method = 'click', fill, key = 'Tab', arm, mutation = false, button, modifiers, before } = {}) {
-    const selector = await until(command, value);
+  async function gesture(command, value, {
+    method = 'click', fill, key = 'Tab', arm, mutation = false, button, modifiers, before, deadline,
+  } = {}) {
+    const selector = await wait(() => read(command, value), false, deadline);
     const locator = page.locator(selector);
-    const options = { timeout: Math.max(1, Math.min(3000, task.deadline - Date.now())) };
-    const clickOptions = { ...options, button, modifiers };
-    if (method === 'click' || method === 'dblclick') await locator[method]({ ...clickOptions, trial: true });
+    const options = () => ({ timeout: Math.max(1, Math.min(3000, (deadline ?? task.deadline) - Date.now())) });
+    const clickOptions = () => ({ ...options(), button, modifiers });
+    if (method === 'click' || method === 'dblclick') await locator[method]({ ...clickOptions(), trial: true });
     if (await read(command, value) !== selector) throw Error('KAFKA_CONTROL_CHANGED');
     if (arm && !await read('arm', arm)) throw Error('KAFKA_CONTROL_CHANGED');
+    if (deadline !== undefined && Date.now() >= deadline) throw Error('KAFKA_CONTROL_CHANGED');
     if (mutation) effect = true;
     if (arm && ['apply', 'test', 'connect', 'disconnect'].includes(arm)) submitting = true;
     before?.();
     if (method === 'fill') {
       try {
-        await locator.fill(fill, options);
-        await locator.press(key, options);
+        await locator.fill(fill, options());
+        await locator.press(key, options());
       } catch {
         throw Error('KAFKA_EDIT_UNAVAILABLE');
       }
-    } else await locator[method](method === 'click' || method === 'dblclick' ? clickOptions : options);
+    } else await locator[method](method === 'click' || method === 'dblclick' ? clickOptions() : options());
   }
 
   function sendNavigatorControl(command, selector, screen, deadline) {
@@ -253,30 +258,46 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     return until('snapshot', 'draft');
   }
 
-  async function acknowledgeResult() {
-    await gesture('resultOK');
-    resultAnswered = true;
+  async function acknowledgeResult(deadline) {
+    await gesture('resultOK', undefined, { deadline, before() { resultAnswered = true; } });
   }
 
   async function network(control, expected) {
     const before = (await currentIfList())?.status ?? (deactivated ? 'off' : target.status);
-    let busy = false;
+    const wizardConnect = control === 'connect';
+    const match = wizardConnect ? 'draft' : request.scope === 'list' && action !== 'disconnect' ? 'list' : undefined;
+    let busy = false, rejectedSince;
     resultAnswered = false;
     await gesture(control, undefined, { arm: action, mutation: true });
+    const deadline = waitDeadline(true);
     const answer = await wait(async () => {
       const response = await read('result');
       if (response) return response;
       if (!await read('quiet')) {
         busy ||= await read('busy');
+        rejectedSince = undefined;
         return null;
       }
-      const row = await currentIfList();
-      return row && (row.status !== before || busy) && expected.includes(row.status) ? row : null;
-    }, true);
-    if (answer.diagnostic || answer.test_passed) await acknowledgeResult();
-    await workspace(control === 'test' ? 'wizard' : 'list');
+      const row = await read('networkRow', match);
+      if (!row || !expected.includes(row.status) || (!wizardConnect && row.status === before && !busy)) {
+        rejectedSince = undefined;
+        return null;
+      }
+      if (wizardConnect && row.status === 'error') {
+        // Give a fresh ErrorMsg time to appear after the wizard returns to the list.
+        rejectedSince ??= Date.now();
+        if (Date.now() - rejectedSince < 300) return null;
+      }
+      return { status: row.status, diagnostic: row.status === 'error' ? 'KAFKA_STUDIO_REJECTED' : undefined };
+    }, true, deadline);
+    if (!answer.status) await acknowledgeResult(deadline);
+    const status = answer.status ?? (answer.diagnostic ? 'error' : 'off');
+    await workspace(control === 'test' ? 'wizard' : 'list', true, deadline);
+    if (control !== 'test' && action !== 'disconnect') {
+      await wait(async () => (await read('networkRow', match))?.status === status, true, deadline);
+    }
     submitting = false;
-    return answer.diagnostic;
+    return { status, diagnostic: answer.diagnostic };
   }
 
   async function currentIfList() {
@@ -332,9 +353,10 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     if (request.create_via !== 'drag') await until('target', target.connection_id);
 
     if (action === 'disconnect') {
+      stage = 'disconnect';
       if (target.status === 'on') {
         await gesture('row');
-        const diagnostic = await network('listConnect', ['off', 'untested']);
+        const { diagnostic } = await network('listConnect', ['off', 'untested']);
         if (diagnostic || (await current()).status === 'on') throw Error('KAFKA_UNCONFIRMED');
       }
       output = { settings_applied: false };
@@ -359,9 +381,9 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
       await close();
       await until('rowMatches', 'list');
       await gesture('row');
-      const diagnostic = await network(action === 'test' ? 'listTest' : 'listConnect',
-        action === 'test' ? ['off'] : ['on']);
-      await wait(async () => (await currentIfList())?.status === (diagnostic ? 'error' : action === 'test' ? 'off' : 'on'), true);
+      stage = action === 'test' ? 'list_test' : 'list_connect';
+      const { diagnostic } = await network(action === 'test' ? 'listTest' : 'listConnect',
+        action === 'test' ? [] : ['on', 'error']);
       output = { settings_applied: false, ...(action === 'test' ? { test_passed: !diagnostic } : {}),
         ...(diagnostic ? { diagnostic } : {}) };
       return;
@@ -381,10 +403,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
       submitting = false;
     }
     if (action === 'connect') {
-      const diagnostic = await network('connect', ['on']);
-      const status = diagnostic ? 'error' : 'on';
-      await wait(async () => (await currentIfList())?.status === status, true);
-      await until('rowMatches');
+      const { status, diagnostic } = await network('connect', ['on', 'error']);
       if (status !== 'on') {
         await open();
         await until('snapshot', 'applied');
@@ -394,7 +413,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
       return;
     }
 
-    const diagnostic = action === 'test' ? await network('test', []) : null;
+    const { diagnostic } = action === 'test' ? await network('test', []) : {};
     const keptOpen = !applying && await close(request.close_decision === 'keep_then_discard');
     if (request.close_decision && !keptOpen) throw Error('KAFKA_UNCONFIRMED');
     if (applying) await until('rowMatches');
@@ -421,7 +440,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     await execute();
     stage = 'verify_card';
     row = await current();
-    if (deactivated && action !== 'connect' && row.status === 'on') throw Error('KAFKA_UNCONFIRMED');
+    if ((action === 'disconnect' || deactivated && action !== 'connect') && row.status === 'on') throw Error('KAFKA_UNCONFIRMED');
   } catch (error) {
     trace.push({ event: 'kafka_primary_failure', stage });
     const codes = ['KAFKA_CAPACITY', 'KAFKA_NOT_FOUND', 'KAFKA_ACTIVE_CARD', 'KAFKA_SASL_INCOMPLETE', 'KAFKA_SASL_PROTOCOL_REQUIRED',

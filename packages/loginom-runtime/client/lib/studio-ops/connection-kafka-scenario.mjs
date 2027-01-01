@@ -34,7 +34,8 @@ export const connectionKafkaScenarioOp = {
     if (request.source_node_id === request.target_node_id ||
         !/^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(request.connection_id) ||
         request.connection_id.startsWith('{') !== request.connection_id.endsWith('}') ||
-        !request.brokers.trim() || !/^[\p{L}\p{N}\[\]:.,_% -]+$/u.test(request.brokers)) {
+        !request.brokers.trim() || request.brokers.trim() === 'Нет подключения' ||
+        !/^[\p{L}\p{N}\[\]:.,_% -]+$/u.test(request.brokers)) {
       throw Error('KAFKA_SCENARIO_INVALID_ARGUMENTS');
     }
     const prepared = prepareStudioScenario(request, context);

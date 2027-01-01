@@ -1329,6 +1329,21 @@ test('existing conflicting properties prevent test even with PLAINTEXT in the ed
   assert.deepEqual(fixture.submissions, []);
 });
 
+test('wizard connect confirms a quiet return to the same rejected Kafka card', async () => {
+  const fixture = kafkaFixture({}, { initialStatus: 3, wizardConnectResult: 'silent' });
+  const receipt = await fixture.run('connect', { settings: { comment: 'Kafka trial' } });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.partialDeepStrictEqual(receipt.output, {
+    status: 'error', settings_applied: true, connected: false, diagnostic: 'KAFKA_STUDIO_REJECTED',
+    package_saved: false,
+  });
+  assert.equal(fixture.stored().comment, 'Kafka trial');
+  assert.equal(fixture.wizardOpens(), 2);
+  assert.deepEqual(fixture.submissions, ['connect']);
+  assert.equal(fixture.inScenario(), true);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
 test('connection attempt reports applied fields and a current transport failure separately', async () => {
   const fixture = kafkaFixture();
   const receipt = await fixture.run('connect', { settings: { comment: 'Kafka trial' } });
@@ -1339,6 +1354,101 @@ test('connection attempt reports applied fields and a current transport failure 
   });
   assert.equal(fixture.stored().comment, 'Kafka trial');
   assert.deepEqual(fixture.submissions, ['connect']);
+});
+
+test('wizard connect prefers fresh ErrorMsg over an early error row', async () => {
+  const fixture = kafkaFixture({}, { initialStatus: 3, wizardConnectResult: 'late-dialog' });
+  const result = await fixture.run('connect', { settings: { comment: 'Kafka trial' } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.diagnostic, 'KAFKA_TRANSPORT_ERROR');
+  assert.equal(fixture.resultOkClicks(), 1);
+});
+
+test('the result and subsequent quiet list share one network deadline', async () => {
+  for (const [resultDelay, status] of [[240, 'SUCCEEDED'], [42_000, 'AMBIGUOUS']]) {
+    const fixture = kafkaFixture({}, { wizardConnectResult: 'late-dialog', resultDelay, resultMaskMs: 6000 });
+    const result = await fixture.run('connect', { settings: { comment: 'Kafka trial' } });
+    assert.equal(result.status, status, JSON.stringify(result));
+    assert.equal(fixture.resultOkClicks(), 1);
+    if (status === 'AMBIGUOUS') {
+      assert.equal(result.cleanup_complete, false);
+      assert.equal(fixture.networkElapsed(), 45_000);
+    }
+  }
+});
+
+test('wizard connect accepts a matching active row and refuses unproven error rows', async t => {
+  for (const outcome of ['on', 'foreign-dialog', 'unmatched']) await t.test(outcome, async () => {
+    const fixture = kafkaFixture({}, { wizardConnectResult: outcome });
+    const result = await fixture.run('connect', { settings: { comment: 'Kafka trial' } });
+    assert.equal(result.status, outcome === 'on' ? 'SUCCEEDED' : 'AMBIGUOUS', JSON.stringify(result));
+    if (outcome === 'on') {
+      assert.equal(result.output.connected, true);
+      assert.equal(result.output.diagnostic, undefined);
+    } else {
+      assert.equal(result.error.code, 'KAFKA_UNCONFIRMED');
+      assert.equal(fixture.wizardOpens(), 1);
+    }
+    assert.equal(fixture.resultOkClicks(), 0);
+    assert.deepEqual(fixture.submissions, ['connect']);
+    assert.equal(fixture.saveClicks(), 0);
+  });
+});
+
+test('unknown outcome of a Kafka result OK never sends a second answer', async () => {
+  const fixture = kafkaFixture({}, { loseResultAnswer: true });
+  const result = await fixture.run('connect');
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(fixture.resultOkClicks(), 1);
+  assert.deepEqual(fixture.submissions, ['connect']);
+});
+
+test('list network commands distinguish new results from unchanged status', async t => {
+  const cases = [
+    { action: 'connect', initialStatus: 2, finalStatus: 1, status: 'on' },
+    { action: 'connect', initialStatus: 2, finalStatus: 3, status: 'error', diagnostic: 'KAFKA_STUDIO_REJECTED' },
+    { action: 'connect', initialStatus: 3, finalStatus: 3, busy: true, status: 'error', diagnostic: 'KAFKA_STUDIO_REJECTED' },
+    { action: 'connect', initialStatus: 3, finalStatus: 3, dialog: true, status: 'error', diagnostic: 'KAFKA_TRANSPORT_ERROR' },
+    { action: 'connect', initialStatus: 3, finalStatus: 3 },
+    { action: 'connect', initialStatus: 3, finalStatus: 3, busy: true, foreign: true },
+    { action: 'test', initialStatus: 2, finalStatus: 2, busy: true },
+    { action: 'test', initialStatus: 2, finalStatus: 2, dialog: 'pass', status: 'off' },
+    { action: 'test', initialStatus: 2, finalStatus: 3, dialog: true, status: 'error', diagnostic: 'KAFKA_TRANSPORT_ERROR' },
+  ];
+  for (const scenario of cases) await t.test(JSON.stringify(scenario), async () => {
+    const { action, initialStatus, status, diagnostic, dialog } = scenario;
+    const fixture = kafkaFixture({}, { initialStatus, listNetworkResult: scenario });
+    const result = await fixture.run(action, { scope: 'list' });
+    assert.equal(result.status, status ? 'SUCCEEDED' : 'AMBIGUOUS', JSON.stringify(result));
+    if (status) {
+      assert.equal(result.output.status, status);
+      assert.equal(result.output.diagnostic, diagnostic);
+      assert.equal(result.output.settings_applied, false);
+      if (action === 'test') assert.equal(result.output.test_passed, !diagnostic);
+    } else {
+      assert.equal(result.trace[0].stage, 'list_' + action);
+    }
+    assert.equal(fixture.resultOkClicks(), dialog ? 1 : 0);
+    assert.deepEqual(fixture.submissions, ['list-' + action]);
+    assert.equal(fixture.saveClicks(), 0);
+  });
+});
+
+test('disconnect refuses an active row that reappears after list confirmation', async () => {
+  for (const reactivates of [false, true]) {
+    const fixture = kafkaFixture({}, { initialStatus: 1, listNetworkResult: { finalStatus: 2, reactivates } });
+    const result = await fixture.run('disconnect');
+    assert.equal(result.status, reactivates ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result));
+    if (!reactivates) assert.equal(result.output.connected, false);
+    assert.deepEqual(fixture.submissions, ['list-connect']);
+    assert.equal(fixture.saveClicks(), 0);
+  }
+  assert.throws(() => kafka().validateReceipt(
+    { browserTask: { parameters: { ...request, action: 'disconnect' } } },
+    { status: 'SUCCEEDED', output: { ...request, connection_id: request.connection_id.slice(1, -1),
+      action: 'disconnect', status: 'on', connected: true, settings_applied: false } },
+  ), /differs from admitted action/);
 });
 
 test('declining close keeps the settings draft before an explicit discard', async () => {
@@ -1371,6 +1481,8 @@ function kafkaFixture(initial = {}, {
   propertyClearViaMenu = false, propertyClearCaption = 'Да',
   propertySelectionModel = getSelection => ({ getSelection }),
   propertyCellSuffixesAfterMove, propertyCellsWithoutId = false, propertyRowFault,
+  initialStatus = active ? 1 : 0, wizardConnectResult, listNetworkResult, loseResultAnswer = false,
+  resultDelay = 240, resultMaskMs = 0,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
@@ -1400,7 +1512,8 @@ function kafkaFixture(initial = {}, {
   scenario.FDiagram = {};
   class ConnectionsViewWizard {}
   let tick = Date.now(), opId = 0, selected, wizard, draft, pending, listMaskUntil = 0, vendorDoubleClicks = 0;
-  let closeYesClicks = 0, wizardOpens = 0;
+  let closeYesClicks = 0, wizardOpens = 0, resultOkClicks = 0, readsAfterListNetwork = 0;
+  let resultDue, resultMask, releaseResultAt, networkStarted;
   let ownerChanged = false, gesturesAfterOwnerChange = 0;
   let returnTrials = 0, returnClicks = 0, navigatorClicks = 0, returnMaskObserved = false;
   let dismissNavigator, navigatorOpenTrials = 0, navigatorCloses = 0, navigatorCloseTrials = 0;
@@ -1429,7 +1542,7 @@ function kafkaFixture(initial = {}, {
   const drop = add(listRoot, listTid + ';cntTile;ListView');
   const existing = !empty && newCard(request.connection_id, {
     brokers: 'kafka.example.invalid:9092', label_mode: false, title: 'Kafka trial', ...initial,
-  }, active ? 1 : 0);
+  }, initialStatus);
   const vendor = control(listRoot,
     listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>Kafka;TreeText',
     'Kafka', () => { selected = newCard('22222222-2222-4222-8222-222222222222'); });
@@ -1652,6 +1765,54 @@ function kafkaFixture(initial = {}, {
     });
   });
 
+  function showResult(mask, passed = false) {
+    const dialog = f.showErrorDialog(passed ? 'Тестирование соединения прошло успешно'
+      : 'Не удалось подключится к кластеру Kafka. private-surface-fixture');
+    const box = cmp(dialog);
+    box.cfg = passed ? { title: 'Тестирование соединения' } : {};
+    if (passed) {
+      globals.Ext.Msg = box;
+      box.msg = { el: { dom: add(dialog, 'msgbox;cnt;cnt', { text: 'Тестирование соединения прошло успешно' }) } };
+    } else {
+      error.FMessageBox = box;
+    }
+    WindowManager.front = box;
+    control(dialog, 'msgbox;tlb;ok', 'OK', () => {
+      resultOkClicks++;
+      if (loseResultAnswer) throw Error('synthetic result click failure');
+      dialog.remove();
+      if (resultMaskMs) {
+        resultMask = mask ?? add(document.body, null, { className: 'x-mask-msg' });
+        releaseResultAt = tick + resultMaskMs;
+      } else {
+        mask?.remove();
+      }
+      WindowManager.front = null;
+    });
+  }
+
+  function listNetwork(action) {
+    submissions.push('list-' + action);
+    const { finalStatus, busy, dialog, foreign } = listNetworkResult;
+    const finish = mask => {
+      selected.data.ConnectionStatus = finalStatus;
+      if (dialog) showResult(mask, dialog === 'pass');
+      else mask?.remove();
+    };
+    if (busy) {
+      const mask = add(document.body, null, { className: 'x-mask-msg' });
+      const unrelated = foreign && f.showErrorDialog();
+      pending = () => {
+        if (unrelated) unrelated.remove();
+        finish(mask);
+      };
+    } else {
+      finish();
+    }
+  }
+  control(listRoot, listTid + ';tbrActions;btnConnect', 'Подключить', () => listNetwork('connect'));
+  control(listRoot, listTid + ';tbrActions;btnTestConnection', 'Тестировать', () => listNetwork('test'));
+
   function close() {
     wizard.remove();
     wizard = null;
@@ -1666,19 +1827,24 @@ function kafkaFixture(initial = {}, {
       close();
     }
     if (action === 'apply') return;
+    if (action === 'connect' && wizardConnectResult) {
+      selected.data.ConnectionStatus = wizardConnectResult === 'on' ? 1 : 3;
+      if (wizardConnectResult === 'unmatched') selected.data.LongDesc = 'different';
+      if (wizardConnectResult === 'foreign-dialog') {
+        const dialog = f.showErrorDialog('Не удалось подключится к кластеру Kafka');
+        control(dialog, 'msgbox;tlb;ok', 'OK', () => { resultOkClicks++; });
+      }
+      if (wizardConnectResult === 'late-dialog') {
+        networkStarted = tick;
+        resultDue = tick + resultDelay;
+        if (resultDelay >= 300) selected.data.ConnectionStatus = 0;
+      }
+      return;
+    }
     const mask = add(document.body, null, { className: 'x-mask-msg' });
     pending = () => {
       if (action === 'connect') selected.data.ConnectionStatus = 3;
-      const dialog = f.showErrorDialog('Не удалось подключится к кластеру Kafka. private-surface-fixture');
-      const box = cmp(dialog);
-      box.cfg = {};
-      error.FMessageBox = box;
-      WindowManager.front = box;
-      control(dialog, 'msgbox;tlb;ok', 'OK', () => {
-        dialog.remove();
-        mask.remove();
-        WindowManager.front = null;
-      });
+      showResult(mask);
     };
   }
   function open() {
@@ -1912,6 +2078,10 @@ function kafkaFixture(initial = {}, {
             controller.Node.data.node === connections && submissions.includes('apply') &&
             (arg[0] === 'crumb' || arg[0] === 'moduleRoute');
           if (firstMaskedRoute) listRoot.classList.add('bg-mask-message');
+          if (listNetworkResult?.reactivates && submissions.includes('list-connect') &&
+              ['rows', 'networkRow'].includes(arg[0]) && ++readsAfterListNetwork === 3) {
+            selected.data.ConnectionStatus = 1;
+          }
           const result = await fn(dispatch, arg);
           if (firstMaskedRoute) {
             listRoot.classList.remove('bg-mask-message');
@@ -1935,6 +2105,15 @@ function kafkaFixture(initial = {}, {
     },
     async waitForTimeout(ms) {
       tick += ms;
+      if (resultDue && tick >= resultDue) {
+        resultDue = undefined;
+        selected.data.ConnectionStatus = 3;
+        showResult();
+      }
+      if (resultMask && tick >= releaseResultAt) {
+        resultMask.remove();
+        resultMask = undefined;
+      }
       if (listMaskUntil && tick >= listMaskUntil) {
         listRoot.classList.remove('bg-mask-message');
         listMaskUntil = 0;
@@ -2066,6 +2245,8 @@ function kafkaFixture(initial = {}, {
     wizardOpens: () => wizardOpens,
     vendorDoubleClicks: () => vendorDoubleClicks,
     closeYesClicks: () => closeYesClicks,
+    resultOkClicks: () => resultOkClicks,
+    networkElapsed: () => tick - networkStarted,
     gesturesAfterOwnerChange: () => gesturesAfterOwnerChange,
     returnNavigation: () => ({ trials: returnTrials, clicks: returnClicks }),
     navigatorClicks: () => navigatorClicks,

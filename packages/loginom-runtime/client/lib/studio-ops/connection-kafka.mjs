@@ -183,6 +183,7 @@ export const connectionKafkaOp = {
     if (o.document_id !== p.document_id || o.workflow_id !== p.workflow_id || o.action !== p.action ||
         (p.connection_id && o.connection_id !== guid(p.connection_id)) ||
         o.connected !== (o.status === 'on') ||
+        (p.action === 'disconnect' && o.connected !== false) ||
         (p.action === 'test') !== (typeof o.test_passed === 'boolean') ||
         (p.action === 'test' && o.test_passed === Boolean(o.diagnostic)) ||
         (o.deactivated_for_edit && !p.allow_deactivate) ||

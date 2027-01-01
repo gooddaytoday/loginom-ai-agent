@@ -102,6 +102,78 @@ test('linking validates and drops one Kafka edge, then verifies export readback'
   assert.deepEqual(fixture.links(), ['edge-data', 'edge-kafka']);
 });
 
+test('linking rechecks the original connection and graph after closing the empty wizard', async t => {
+  for (const changeAfterClose of ['guid', 'locked', 'graph', 'data-port']) await t.test(changeAfterClose, async () => {
+    const fixture = scenarioFixture({ existing: false, changeAfterClose });
+    const result = await fixture.run('link');
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(fixture.discarded(), 1);
+    assert.equal(fixture.mouseUps(), 0);
+    assert.deepEqual(fixture.links(), ['edge-data']);
+  });
+});
+
+test('link proof rejects a graph, edge, session or owner change during the asynchronous source read', async t => {
+  for (const changeDuringRead of ['graph', 'edge', 'session', 'owner']) await t.test(changeDuringRead, async () => {
+    const fixture = scenarioFixture({ changeDuringRead });
+    const result = await fixture.run();
+    assert.notEqual(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(fixture.discarded(), 1);
+    assert.equal(fixture.mouseUps(), 0);
+  });
+});
+
+test('the disconnected placeholder is not a valid expected Kafka address', () => {
+  const operation = findStudioOp('dock_connection_kafka_scenario');
+  const { workspaceContext } = createStudioFixture();
+  for (const brokers of ['Нет подключения', '  Нет подключения  ']) {
+    assert.throws(() => operation.prepare({
+      operation_id: 'verify-link', document_id: 'doc-1', workflow_id: 'wf-1', action: 'inspect',
+      source_node_id: 'source', target_node_id: 'target', consumer: 'export',
+      connection_id: '11111111-1111-4111-8111-111111111111', brokers,
+    }, workspaceContext), /KAFKA_SCENARIO_INVALID_ARGUMENTS/);
+  }
+});
+
+test('the owned wizard accepts its passive mask and either close confirmation ID', async t => {
+  for (const confirm of ['msgbox', 'msgbox-1']) await t.test(confirm, async () => {
+    const fixture = scenarioFixture({ wizardMask: 'bg-mask-message', confirm });
+    const result = await fixture.run();
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(fixture.closeAnswers(), 1);
+    assert.equal(fixture.discarded(), 1);
+  });
+});
+
+test('an uncertain close confirmation is sent once', async () => {
+  const fixture = scenarioFixture({ confirm: 'msgbox', closeFault: 'unknown' });
+  const result = await fixture.run();
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(fixture.closeAnswers(), 1);
+});
+
+test('wizard and close confirmation refuse foreign overlays and substituted controls', async t => {
+  for (const wizardMask of ['x-mask', 'x-mask-msg', 'bg-mask-message x-mask', 'foreign-mask', 'foreign-window', 'foreign-menu']) {
+    await t.test(wizardMask, async () => {
+      const fixture = scenarioFixture({ wizardMask });
+      const result = await fixture.run();
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(fixture.discarded(), 0);
+    });
+  }
+  for (const closeFault of ['wrong-id', 'wrong-message', 'foreign-dialog', 'foreign-mask', 'foreign-owner']) {
+    await t.test(closeFault, async () => {
+      const fixture = scenarioFixture({ confirm: 'msgbox-1', closeFault });
+      const result = await fixture.run();
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(fixture.closeAnswers(), 0);
+      assert.equal(fixture.discarded(), 0);
+    });
+  }
+});
+
 test('native rejection cancels the link gesture and preserves the data edge', async () => {
   const fixture = scenarioFixture({ existing: false, allowed: false });
   const result = await fixture.run('link');
@@ -131,10 +203,10 @@ test('a placeholder output cannot be treated as an available Kafka port', async 
 
 function scenarioFixture({
   address = 'kafka.example.invalid:9092', existing = true, allowed = true, broken = false,
-  cancelDragFails = false, changeGuidOnClose = false,
+  cancelDragFails = false, changeGuidOnClose = false, changeAfterClose, changeDuringRead, wizardMask, confirm, closeFault,
 } = {}) {
   const f = createStudioFixture();
-  const { controller, workflow, globals, document, components } = f;
+  const { controller, workflow, globals, document, components, WindowManager } = f;
   const model = controller.FController;
   const prefix = 'MF;TF-1';
   const base = prefix + ';WizrdMCF';
@@ -143,6 +215,7 @@ function scenarioFixture({
   const canvas = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
   const shapes = new Map(), clicks = new Map();
   let tick = Date.now(), discarded = 0, mouseUps = 0, selected = null, wizard, menu;
+  let closeAnswers = 0, sourceReads = 0;
   const labels = {
     export: { type: 'export' },
     ref: { Component: { Engine: { ReferencedNode: { Guid: definition } } } },
@@ -176,6 +249,20 @@ function scenarioFixture({
   });
   const links = [edge('edge-data', data, input)];
   if (existing) links.push(edge('edge-kafka', from, to));
+  const prep = globals.__loginomDockPreparationV1.receipts.values().next().value;
+  source.GetData = async () => {
+    if (++sourceReads === 3 && changeDuringRead) {
+      await Promise.resolve();
+      if (changeDuringRead === 'graph') dataset.FCell.geometry.x++;
+      if (changeDuringRead === 'edge') links[1].FCell.target = data.FCell;
+      if (changeDuringRead === 'session') {
+        prep.stepSession.connection.Session = {};
+        prep.stepSession.nativeSession = prep.stepSession.connection.Session;
+      }
+      if (changeDuringRead === 'owner') prep.stepSession = { ...prep.stepSession };
+    }
+    return labels.ref;
+  };
   const handler = {
     reset() {
       if (cancelDragFails) throw Error('synthetic drag reset failure');
@@ -213,6 +300,9 @@ function scenarioFixture({
   function open() {
     menu.remove();
     wizard = f.addWizard(base);
+    const foreign = { 'foreign-mask': 'bg-mask-message', 'foreign-window': 'x-window', 'foreign-menu': 'x-menu' }[wizardMask];
+    if (foreign) f.addElement(document.body, 'div', { className: foreign });
+    else if (wizardMask) wizard.className += ' ' + wizardMask;
     const columns = f.addElement(wizard, 'div', { tid: base + ';TuneDataSourceInputPortWizard' });
     controller.Node.data.node = { ParentNode: { ParentNode: workflow } };
     controller.FController = Object.assign(new WizardModelComponentForm(), {
@@ -232,12 +322,38 @@ function scenarioFixture({
         ext: { getValue, readOnly: true, disabled: true } });
       button(inner, innerTid + ';btnConnect', () => assert.fail('Unexpected activation'));
     });
-    button(wizard, base + ';btnClose', () => {
+    const discard = () => {
       wizard.remove();
       controller.Node.data.node = workflow;
       controller.FController = model;
       discarded++;
-      if (changeGuidOnClose) labels.ref.Component.Engine.ReferencedNode.Guid = '22222222-2222-4222-8222-222222222222';
+      if (changeGuidOnClose || changeAfterClose === 'guid') {
+        labels.ref.Component.Engine.ReferencedNode.Guid = '22222222-2222-4222-8222-222222222222';
+      }
+      if (changeAfterClose === 'locked') target.FLocked = true;
+      if (changeAfterClose === 'graph') dataset.FCell.geometry.x++;
+      if (changeAfterClose === 'data-port') links[0].FCell.target = to.FCell;
+    };
+    button(wizard, base + ';btnClose', () => {
+      if (!confirm) return discard();
+      const options = closeFault === 'wrong-message' ? { message: 'Вы действительно хотите удалить узел?' } : {};
+      const { dialog, mask, yesButton } = f.showCloseConfirm(wizard, options);
+      const box = components.get(dialog.id);
+      box.cfg = {};
+      globals.Ext.Msg = box;
+      dialog.querySelectorAll('[data-tid="msgbox;cnt;cnt"]')[0].setAttribute('data-tid', confirm + ';cnt;cnt');
+      yesButton.setAttribute('data-tid', (closeFault === 'wrong-id' ? 'wrong-' + confirm : confirm) + ';tlb;yes');
+      if (closeFault === 'foreign-dialog') f.showErrorDialog();
+      if (closeFault === 'foreign-mask') f.addElement(document.body, 'div', { className: 'x-mask' });
+      if (closeFault === 'foreign-owner') controller.FController.FModelNode = {};
+      clicks.set(yesButton, () => {
+        closeAnswers++;
+        if (closeFault === 'unknown') throw Error('synthetic close confirmation failure');
+        dialog.remove();
+        mask.remove();
+        WindowManager.front = null;
+        discard();
+      });
     });
   }
   const page = {
@@ -278,7 +394,7 @@ function scenarioFixture({
     ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page),
   });
-  return { discarded: () => discarded, mouseUps: () => mouseUps, links: () => links.map(link => link.FGuid),
+  return { closeAnswers: () => closeAnswers, discarded: () => discarded, mouseUps: () => mouseUps, links: () => links.map(link => link.FGuid),
     run: (action = 'inspect') => runtime.runStudioOp(findStudioOp('dock_connection_kafka_scenario'), {
       operation_id: 'inspect-export', document_id: 'doc-1', workflow_id: 'wf-1', action, consumer: 'export',
       source_node_id: 'reference', target_node_id: 'consumer', connection_id: definition, brokers: 'kafka.example.invalid:9092',

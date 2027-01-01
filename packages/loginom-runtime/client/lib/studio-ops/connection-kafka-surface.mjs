@@ -233,7 +233,10 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
     if (command === 'where') return where;
     if (command === 'quiet') return quiet;
     if (command === 'dragCard' && form && quiet && dragBaseline) return target;
-    if (command === 'busy') return overlay.blockingMasks.some(el => el.matches('.x-mask-msg'));
+    if (command === 'busy') {
+      return !overlay.dialogs.length && !overlay.menus.length &&
+        overlay.blockingMasks.some(el => el.matches('.x-mask-msg'));
+    }
     if (command === 'target' && where === 'list' && quiet) {
       target = value;
       return true;
@@ -458,9 +461,11 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
     if (!record) return null;
     const data = record.data;
     const expected = value === 'list' ? listDraft?.state : savedDraft;
-    if (command === 'rowMatches') {
-      return expected && data.ConnectionPath === expected.values.brokers && data.Title === expected.values.title &&
+    if (command === 'rowMatches' || command === 'networkRow') {
+      const matches = expected && data.ConnectionPath === expected.values.brokers && data.Title === expected.values.title &&
         data.GeneratedTitle === (expected.values.label_mode === 'auto') && (data.LongDesc ?? '') === expected.values.comment;
+      if (command === 'rowMatches') return matches;
+      return !fresh.dialogs.length && (!value || matches) ? rows[index] : null;
     }
     const list = view.ListView, render = list?.getView?.() ?? list, element = render?.getNode?.(record);
     if (command === 'row') return root.contains(element) && render.getRecord?.(element) === record && select(element);

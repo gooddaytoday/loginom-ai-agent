@@ -120,3 +120,30 @@ test("MySQL secret references only inherit exact allowlisted names", () => {
   expect(runtimeEnvironment(values, "darwin")).toEqual(exact)
   expect(runtimeEnvironment(values, "win32")).toEqual({ ...exact, LOGINOM_MYSQL_SECRET_MIXED: "win-fixture" })
 })
+
+test("Kafka password and key password references inherit only allowlisted names", () => {
+  const values = {
+    LOGINOM_KAFKA_SECRET_PASSWORD_2: "synthetic-password-fixture",
+    LOGINOM_KAFKA_SECRET_KEY_PASSWORD: "synthetic-key-fixture",
+    loginom_kafka_secret_mixed: "win-fixture",
+    LOGINOM_KAFKA_SECRET_MIXED: "win-preferred-fixture",
+    loginom_kafka_secret_windows: "win-only-fixture",
+    LOGINOM_KAFKA_SECRET_EMPTY: "",
+    LOGINOM_KAFKA_SECRETS_DIR: "/fixtures",
+    LOGINOM_KAFKA_SECRET_: "excluded",
+    "LOGINOM_KAFKA_SECRET_A-B": "excluded",
+    "LOGINOM_KAFKA_SECRET_Aß": "excluded",
+    "LOGINOM_KAFKA_SECRET_A\n": "excluded",
+    XLOGINOM_KAFKA_SECRET_A: "excluded",
+    LOGINOM_KAFKA_OTHER_SECRET: "excluded",
+    OPENAI_API_KEY: "excluded",
+  }
+  const exact = {
+    LOGINOM_KAFKA_SECRET_PASSWORD_2: "synthetic-password-fixture",
+    LOGINOM_KAFKA_SECRET_KEY_PASSWORD: "synthetic-key-fixture",
+    LOGINOM_KAFKA_SECRET_MIXED: "win-preferred-fixture",
+  }
+  expect(runtimeEnvironment(values, "linux")).toEqual(exact)
+  expect(runtimeEnvironment(values, "darwin")).toEqual(exact)
+  expect(runtimeEnvironment(values, "win32")).toEqual({ ...exact, LOGINOM_KAFKA_SECRET_WINDOWS: "win-only-fixture" })
+})
