@@ -294,9 +294,28 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   }
   f.recordAction=options.onRecord;
   const studioRuntime=f.share||f.refusedNavigation||f.preparedEntry?executor.createActionRuntime(options):null;
-  return {tools:[...executor.executorTools,...nodeApiTools.filter(tool=>tool.name==='dock_node_delete'),...(f.storageReturn?serverDownloadTools:[])],
+  const recordUiAct=async(operation_id,{status='SUCCEEDED',cleanup_complete=true}={})=>{
+    const outcome={action_key:'ui.act',operation_id,status,effect_possible:true,cleanup_complete,output:{}};
+    await options.onRecord({action_key:'ui.act',operation_id,phase:'completed',outcome});
+    return outcome;
+  };
+  return {tools:[...executor.executorTools,...nodeApiTools.filter(tool=>tool.name==='dock_node_delete'),
+    ...(f.storageReturn||f.storageNavigation?serverDownloadTools:[])],
     runStudioOp:studioRuntime?.runStudioOp,
-    serverDownload:async(_args,_name,{onWorkflowReturn})=>{onWorkflowReturn?.(f.storageReturn);return f.storageReceipt;},
+    uiAct:async(_action,{operationId})=>recordUiAct(operationId),
+    async serverDownload(args,name,{onWorkflowReturn}){
+      if(f.storageNavigation){
+        f.storageEntered?.resolve();
+        await f.finishStorage?.promise;
+        const {steps,status,cleanup_complete}=f.storageNavigation;
+        for(let step=1;step<=steps;step++)
+          await recordUiAct(args.operation_id+':nav'+step,{status,cleanup_complete});
+        return {action_key:name==='dock_storage_list'?'storage.list':'storage.source',operation_id:args.operation_id,
+          status,effect_possible:false,cleanup_complete,output:{}};
+      }
+      onWorkflowReturn?.(f.storageReturn);
+      return f.storageReceipt;
+    },
     describe:()=>({available_node_types:[],actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){if(f.busy)throw Error('busy');},hasUnsettledWork:()=>f.unsettled || (f.scenario==='product-gate-unsettled' && ++f.workChecks>1),async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     requestFailure:error=>{
       f.failureMessages??=[];f.failureMessages.push(error.message);
@@ -1301,12 +1320,16 @@ for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefu
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
 
-for(const [transition,openAgain,history] of [
+for(const [transition,openAgain,history,view] of [
   [null,false],['reload',false],['draft replacement',false],['reload',true],['draft replacement',true],
   [null,false,'edit before second Open'],[null,false,'edit after second Open'],
   ['reload',true,'edit before second Open'],[null,false,'confirmed Save'],[null,false,'admitted Save'],
+  [null,false,null,'storage list'],[null,false,null,'storage source'],
+  [null,false,null,'direct UI action'],[null,false,null,'direct UI action with a storage navigation ID'],
+  [null,false,null,'ambiguous storage navigation'],[null,false,null,'incomplete storage navigation'],
 ])
-test(history?'normal shutdown requires native clean state after '+history+(transition?' and '+transition:''):
+test(view?'normal shutdown with two open packages after '+view:
+  history?'normal shutdown requires native clean state after '+history+(transition?' and '+transition:''):
   openAgain?'normal shutdown tracks both Open bindings after '+transition+' and another Open':
   transition?'normal shutdown drops stale Open bindings after '+transition:
     'normal shutdown uses both confirmed Open bindings and discards native dirty state with zero mutations',async t=>{
@@ -1314,11 +1337,22 @@ test(history?'normal shutdown requires native clean state after '+history+(trans
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const f=current={scenario:'opened-multi',events:[],busy:false,saves:0,path:secondPath,receipts:new Map(),catalog,
     modifiedBeforeClose:!transition||!!history};
+  const directUiAction=view?.startsWith('direct UI action');
+  const spoofedUiAction=view==='direct UI action with a storage navigation ID';
+  const uncertainStorage=view==='ambiguous storage navigation'||view==='incomplete storage navigation';
+  if(view&&(!directUiAction||spoofedUiAction)){
+    f.storageNavigation={steps:uncertainStorage?1:4,status:view==='ambiguous storage navigation'?'AMBIGUOUS':'SUCCEEDED',
+      cleanup_complete:!uncertainStorage};
+  }
+  if(spoofedUiAction){
+    f.storageEntered=Promise.withResolvers();
+    f.finishStorage=Promise.withResolvers();
+  }
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
     metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
     artifactStore:{list:()=>[],async releaseUploads(){}}};
   const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
-    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    mode:'executor-replay',resultProfile:directUiAction?undefined:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true,
     ...(transition==='reload'?{storageDirectories:{packages:'/test-2',inputs:'/test-2',exports:'/test-2'}}:{})},
     session,{reauthenticateReload:async()=>true});
@@ -1326,7 +1360,7 @@ test(history?'normal shutdown requires native clean state after '+history+(trans
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
     const opens = [['open-first',path],['open-second',secondPath]];
-    if (transition && !history) opens.push(['reprepare-second',secondPath]);
+    if (!history) opens.push(['reprepare-second',secondPath]);
     for (const [operation_id, package_path] of opens) {
       const reply=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',operation_id,package_path}});
       assert.equal(JSON.parse(reply.content[0].text).workspace?.status,'READY',reply.content[0].text);
@@ -1364,7 +1398,36 @@ test(history?'normal shutdown requires native clean state after '+history+(trans
       f.path=path;
       f.packageCount=2;
     }
+    const storageId='files-view';
+    const uiAction=operation_id=>client.callTool({name:'dock_ui_action',arguments:{
+      operation_id,observation_id:'own-observation',action:{verb:'click',ref:'own-control'},
+    }});
+    if(f.storageNavigation){
+      const source=view==='storage source';
+      const request=client.callTool({name:source?'dock_storage_source':'dock_storage_list',arguments:{
+        operation_id:storageId,path:source?'/test-2/table.csv':'/test-2',
+      }});
+      if(spoofedUiAction){
+        try{
+          assert.equal(await Promise.race([f.storageEntered.promise.then(()=>true),request.then(()=>false)]),true);
+          const reply=await uiAction(storageId+':nav1');
+          assert.equal(JSON.parse(reply.content[0].text).status,'SUCCEEDED',reply.content[0].text);
+        }finally{f.finishStorage.resolve();}
+      }
+      const reply=await request;
+      assert.equal(reply.structuredContent?.status,f.storageNavigation.status,reply.content[0].text);
+    }else if(directUiAction){
+      const reply=await uiAction('direct-ui');
+      assert.equal(JSON.parse(reply.content[0].text).status,'SUCCEEDED',reply.content[0].text);
+    }
     const {package_cleanup}=await bridge.close();
+    if(uncertainStorage){
+      assert.equal(package_cleanup.status,'BLOCKED');
+      assert.equal(package_cleanup.reason,'AMBIGUOUS_OPERATION');
+      assert.equal(f.events.includes('package-cleanup'),false);
+      assert.equal(f.saves,0);
+      return;
+    }
     assert.deepEqual(f.cleanupOptions.ownedPackages,openAgain?[
       {operationId:replaced.operation_id,tabTid:transition==='reload'?'other-tab':'replacement-tab',packagePath:secondPath,readOnly:false},
       {operationId:'open-again',tabTid:'own-tab',packagePath:path,readOnly:false},
@@ -1372,13 +1435,19 @@ test(history?'normal shutdown requires native clean state after '+history+(trans
       {operationId:'open-first',tabTid:'own-tab',packagePath:path,readOnly:false},
       {operationId:'open-second',tabTid:'other-tab',packagePath:secondPath,readOnly:false},
     ]);
-    assert.equal(f.cleanupOptions.cliDiscard,history?'require_clean':'no_mutations');
-    assert.equal(package_cleanup.status,history?'BLOCKED':'SUCCEEDED',package_cleanup.reason);
-    assert.equal(package_cleanup.reason,history?'UNSAVED_CHANGES':null);
+    const requiresClean=history||directUiAction;
+    assert.equal(f.cleanupOptions.cliDiscard,requiresClean?'require_clean':'no_mutations');
+    assert.equal(package_cleanup.status,requiresClean?'BLOCKED':'SUCCEEDED',package_cleanup.reason);
+    assert.equal(package_cleanup.reason,requiresClean?'UNSAVED_CHANGES':null);
     assert.equal(package_cleanup.save_operation_id,saved?'own-save':null);
-    assert.equal(package_cleanup.logged_out,!history);
-    assert.equal(package_cleanup.unsaved_changes_discarded,!history&&!transition);
+    assert.equal(package_cleanup.logged_out,!requiresClean);
+    assert.equal(package_cleanup.unsaved_changes_discarded,!requiresClean&&!transition);
     assert.equal(package_cleanup.unsaved_mutations_discarded,false);
+    if(view&&!requiresClean){
+      assert.equal(package_cleanup.packages_before,2);
+      assert.equal(package_cleanup.packages_after,0);
+      assert.equal(package_cleanup.package_closed,true);
+    }
     if(transition&&!openAgain){
       assert.equal(f.cleanupOptions.packagePath,secondPath);
       assert.equal(f.cleanupOptions.documentId,f.documentId??'own-doc');
