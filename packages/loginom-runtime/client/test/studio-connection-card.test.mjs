@@ -1608,6 +1608,40 @@ test('CONN-08 prefers a string GUID and refuses duplicate palette labels before 
   assert.equal(byId.nodes[0].data.SourceNode,sqliteId);
 });
 
+for (const [field, model] of [
+  ['modelNode', id=>({Guid:Promise.resolve(id)})],
+  ['Node', id=>({FConnectionNode:{Guid:Promise.resolve('{'+id+'}')}})],
+]) {
+  test(`CONN-08 selects the second of two equally titled rows by ${field}`,async()=>{
+    const f=fixture({initial:[
+      {id:restId,IconCls:restIcon,value:'other_db',paletteData:{id:1,text:'Cache',[field]:model(restId)}},
+      {paletteData:{id:2,text:'Cache',[field]:model(sqliteId)}},
+    ]});
+    const result=await f.run({action:'add_reference',connection_id:sqliteId});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(f.nodes.map(node=>node.data.SourceNode),[sqliteId]);
+  });
+}
+
+for (const [label, nativeFields] of [
+  ['only numeric IDs', {}],
+  ['the same target GUID', {modelNode:{Guid:Promise.resolve(sqliteId)}}],
+]) {
+  test(`CONN-08 refuses equally titled rows with ${label} before adding a reference`,async()=>{
+    const f=fixture({initial:[
+      {id:restId,IconCls:restIcon,value:'other_db',paletteData:{id:1,text:'Cache',...nativeFields}},
+      {paletteData:{id:2,text:'Cache',...nativeFields}},
+    ]});
+    const result=await f.run({action:'add_reference',connection_id:sqliteId});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.error.code,'CONNECTION_CARD_PREFLIGHT');
+    assert.match(result.error.message,/\[stage=palette_row\]/u);
+    assert.deepEqual(f.nodes,[]);
+    assert.ok(!f.gestures.includes('add reference'));
+  });
+}
+
 test('CONN-08 restores the palette after the row wait exhausts the action deadline before any graph change',async()=>{
   const f=fixture({initial:[{}],activeVendors:true,paletteRowTimeout:true,neighbor:true});
   const originalPalette=f.palette(), originalGraph=[...f.nodes];

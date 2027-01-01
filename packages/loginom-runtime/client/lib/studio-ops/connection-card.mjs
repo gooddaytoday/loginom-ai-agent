@@ -1229,7 +1229,8 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
     const ids=await Promise.all(candidates.map(async ({data})=>
       await cardGuid(data.node)??await cardGuid(data.Data)??await cardGuid(data)
       ??[data.node,data.Data,data.guid,data.FGuid,data.connectionGuid,data.ConnectionGuid,
-        data.objectGuid,data.nodeGuid,data.id].map(guid).find(Boolean)));
+        data.objectGuid,data.nodeGuid,data.id].map(guid).find(Boolean)
+      ??await cardGuid(await data.modelNode)??await cardGuid(await data.Node)));
     requireOwnership();
     if (tree.getStore()?.getRoot?.()!==treeRoot || store.isLoading?.()) return {detail:'palette_store_loading'};
     const treeText='[data-tid$=";TreeText"]';

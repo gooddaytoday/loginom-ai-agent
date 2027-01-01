@@ -24,8 +24,8 @@ const provider = 'ClickHouse', icon = 'bg-vendor-icon-clickhouseconnection';
 
 function workbenchFixture({ readOnly = false, initial = [], filters = {}, remoteFilter = false, propertyRows, restoreFilterFails = false, nativeRename = false,
   restoreFiltersOnEntry = false, asyncInspector = false, inspectorOpen = false, ignoreSort = false, collapsedRender = 'placeholder',
-  batchedFilters = false } = {}) {
-  const f = createStudioFixture({ readOnly });
+  batchedFilters = false, packagePath } = {}) {
+  const f = createStudioFixture({ readOnly, packagePath });
   const { document, globals, pkg, workflow, controller, components } = f;
   const model = controller.FController;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -750,11 +750,11 @@ test('renames a blank card through a numbered message box without a root data-ti
 });
 
 function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, sourceId,
-  foreignWizard = false, removeLinkOnReadback = false, derivedSource = id(1), wizardGroup = 'Текущий модуль',
+  foreignWizard = false, onRepairReadback, derivedSource = id(1), wizardGroup = 'Текущий модуль',
   nodeMenuTid = 'mn', genericPorts = false, invalidPaletteGuid, confirmWizardClose = false,
   referencePort = true, ordinaryReference = false, wrongWizardClass = false, changeRepairPort = false,
-  wizardDuplicate } = {}) {
-  const f = workbenchFixture();
+  wizardDuplicate, reopened = false, persistedDerived = false, controlVarLink = false, orderLink = false } = {}) {
+  const f = workbenchFixture({ packagePath: reopened ? '/fixture/Scenario.lgp' : null });
   const { model, workflow, globals, document, el, cmp, control, navigate } = f;
   const prefix = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix, body = document.body;
   const diagram = model.FDiagram, nodes = diagram.FNodes.FCollection, links = diagram.FLinks.FCollection;
@@ -777,10 +777,18 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
   class GenericInputNode {}
   class GenericOutputNode {}
   globals.mx = { node: { GenericInputNode, GenericOutputNode } };
+  function addPort(node, direction, subtype, name, index = 0) {
+    const cell = { parent: node.FCell };
+    if (name) shapes.set(cell, el(canvas, prefix + ';Graph;' + node.FGuid + ';' + name));
+    const port = { parent: node, FCell: cell, FType: direction, FSubType: subtype };
+    if (!reopened) port.FPortIndex = index;
+    node.FPorts[direction].FCollection.push(port);
+    return port;
+  }
   const addNode = (number, { ref = false, ordinary = false, derived = false, type } = {}) => {
     const component = ref || ordinary ? { reference: true, connectionReference: ref, Engine: { get ReferencedNode() {
-      if (!finished || !removeLinkOnReadback) return refSource;
-      return Promise.resolve().then(() => { links.splice(0); return refSource; });
+      if (!finished || !onRepairReadback) return refSource;
+      return Promise.resolve().then(() => { onRepairReadback(links); return refSource; });
     } } } : {};
     const data = { Component: component, Vendor: derived && !type ? { vendor: true, Guid: derivedSource } : undefined }, cell = { geometry: { x: 64, y: 64, width: 40, height: 20 } };
     const node = Object.assign(type ? new type() : {}, { FGuid: id(number), FCell: cell, GetData: () => data, FModelNode: data });
@@ -793,24 +801,42 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
       control(menu, nodeMenuTid + ';mniSetupNode', 'Настроить', () => { menu.remove(); openWizard(node); });
     });
     shapes.set(cell, shape);
-    const portNames = derived ? ['Output_Connection-0', 'Input_Var-0']
-      : ordinary || ref && referencePort ? ['Output_Connection-0'] : [];
-    node.FPorts = [{ FCollection: portNames
-      .map(port => {
-        const cell = { parent: node.FCell };
-        shapes.set(cell, el(canvas, prefix + ';Graph;node-' + number + ';' + port));
-        const isVariable = port === 'Input_Var-0';
-        return { parent: node, FCell: cell, FType: isVariable ? 0 : 1, FSubType: isVariable ? 1 : 6, FPortIndex: 0 };
-      }) }];
+    node.FPorts = [{ FCollection: [] }, { FCollection: [] }];
+    if (derived || ordinary || ref && referencePort) {
+      addPort(node, 1, 6, derived && reopened ? null : 'Output_Connection-0');
+    }
+    if (derived) addPort(node, 0, 3, 'Input_Var-0');
     nodes.push(node);
     return node;
   };
   model.GetOneSelectedNode = () => selectedNode;
   const ref = addNode(50, { ref: true }), consumer = addNode(51);
+  const addLink = (number, source, target) => {
+    links.push({ FGuid: id(number), FSourcePort: source, FTargetPort: target,
+      FCell: { source: source.FCell, target: target.FCell } });
+  };
   if (referencePort) {
-    links.push({ FGuid: id(52), FSourcePort: { parent: ref, FPortIndex: 0 }, FTargetPort: { parent: consumer, FPortIndex: 1 } });
+    addPort(consumer, 0, 3, 'Input_Var-0');
+    addPort(consumer, 0, 6, 'Input_Connection-0');
+    const target = addPort(consumer, 0, 6, 'Input_Connection-1', 1);
+    const [source] = ref.FPorts[1].FCollection;
+    addLink(52, source, target);
+  }
+  if (controlVarLink) {
+    const source = addPort(addNode(57), 1, 3, 'Output_Var-0');
+    const target = addPort(addNode(58), 0, 4, 'Input_ControlVar', 2);
+    addLink(59, source, target);
+  }
+  if (orderLink) {
+    const successor = addNode(57);
+    const source = addPort(consumer, 1, 9, 'Output_Order');
+    const target = addPort(successor, 0, 9, 'Input_Order');
+    consumer.FOrderOutputPort = consumer.FPorts[1].FCollection.pop();
+    successor.FOrderInputPort = successor.FPorts[0].FCollection.pop();
+    addLink(60, source, target);
   }
   if (ordinaryReference) addNode(56, { ordinary: true });
+  if (persistedDerived) addNode(53, { derived: true });
 
   if (genericPorts) {
     addNode(54, { derived: true, type: GenericInputNode });
@@ -917,9 +943,8 @@ function scenarioFixture({ duplicate = false, derivedPosition, onePage = false, 
       const [checked] = tree.getChecked();
       assert.equal(tree.getChecked().length, 1);
       refSource = connectionSource(checked.data.node.Guid);
-      const ports = node.FPorts[0].FCollection;
-      if (!referencePort) ports.push({ parent: node, FCell: { parent: node.FCell }, FType: 1, FSubType: 6, FPortIndex: 0 });
-      if (changeRepairPort) ports.push({ parent: node, FCell: { parent: node.FCell }, FType: 0, FSubType: 4, FPortIndex: 0 });
+      if (!referencePort) addPort(node, 1, 6, 'Output_Connection-0');
+      if (changeRepairPort) addPort(node, 0, 4, 'Input_ControlVar');
       finished = true;
       close();
     }, { disabled: confirmWizardClose });
@@ -940,7 +965,7 @@ test('targets the current module when adding a derived node and restores the pal
   const added = await f.run('add_derived', { label: 'Demo connection' });
   assert.equal(added.status, 'SUCCEEDED', JSON.stringify(added));
   assert.partialDeepStrictEqual(added.output, { source_connection_id: id(1), node_id: id(53),
-    ports: ['Output_Connection-0', 'Input_Var-0'] });
+    ports: ['Input_Var-0', 'Output_Connection-0'] });
   const after = await f.run('inspect_scenario_connections');
   assert.equal(after.status, 'SUCCEEDED', JSON.stringify(after));
   assert.deepEqual(after.output.derived_nodes, [{ node_id: added.output.node_id, ports: added.output.ports }]);
@@ -972,6 +997,188 @@ test('repairs an existing reference in a single-page wizard', async () => {
   await assertReferenceRepair(scenarioFixture({ duplicate: true, onePage: true, sourceId: id(1) }));
 });
 
+test('inventories and repairs a reference beside an explicitly indexed control-variable line', async () => {
+  const f = scenarioFixture({ duplicate: true, sourceId: id(1), controlVarLink: true });
+  const { FLinks, FNodes } = f.model.FDiagram;
+  const lines = FLinks.FCollection.map(edge => ({ edge, ...edge }));
+  const [reference, consumer] = FNodes.FCollection;
+  const before = await f.run('inspect_scenario_connections');
+  assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before));
+  assert.equal(before.cleanup_complete, true);
+  assert.equal(before.output.package_saved, false);
+  assert.equal(before.effect_possible, false);
+  assert.deepEqual(before.output.references, [{
+    node_id: id(50), source_connection_id: id(1), broken: false,
+    consumers: [{ link_id: id(52), node_id: id(51), input_index: 1 }],
+  }]);
+  assert.deepEqual(f.clicks, []);
+
+  await assertReferenceRepair(f, 4);
+  assert.equal(FNodes.FCollection[0], reference);
+  assert.equal(FNodes.FCollection[1], consumer);
+  assert.equal(FLinks.FCollection.length, 2);
+  for (const [i, edge] of FLinks.FCollection.entries()) {
+    assert.equal(edge, lines[i].edge);
+    assert.equal(edge.FGuid, lines[i].FGuid);
+    assert.equal(edge.FSourcePort, lines[i].FSourcePort);
+    assert.equal(edge.FTargetPort, lines[i].FTargetPort);
+    assert.equal(edge.FCell, lines[i].FCell);
+    assert.equal(edge.FCell.source, edge.FSourcePort.FCell);
+    assert.equal(edge.FCell.target, edge.FTargetPort.FCell);
+  }
+  assert.equal(FLinks.FCollection[1].FTargetPort.FPortIndex, 2);
+  assert.ok(!f.clicks.some(tid => /btnSave/.test(tid)));
+});
+
+test('inventories a reopened reference beside a native order line indexed at zero', async () => {
+  const f = scenarioFixture({ reopened: true, sourceId: id(1), orderLink: true });
+  const links = f.model.FDiagram.FLinks.FCollection;
+  const [, order] = links;
+  order.FSourcePort.FPortIndex = order.FTargetPort.FPortIndex = 0;
+  const result = await f.run('inspect_scenario_connections');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(result.output.references, [{
+    node_id: id(50), source_connection_id: id(1), broken: false,
+    consumers: [{ link_id: id(52), node_id: id(51), input_index: 1 }],
+  }]);
+  assert.deepEqual(links.map(line => line.FGuid), [id(52), id(60)]);
+  assert.deepEqual(f.clicks, []);
+});
+
+test('repairs a reopened reference beside a native order line without stored indexes', async () => {
+  const f = scenarioFixture({ duplicate: true, reopened: true, sourceId: id(1), orderLink: true });
+  const { FLinks, FNodes } = f.model.FDiagram;
+  const originals = FLinks.FCollection.map(edge => ({ edge, ...edge }));
+  const nodes = FNodes.FCollection.slice();
+  const [, order] = FLinks.FCollection;
+  order.FSourcePort.FPortIndex = null;
+
+  await assertReferenceRepair(f, 3);
+
+  assert.equal(FLinks.FCollection.length, 2);
+  for (const [i, edge] of FLinks.FCollection.entries()) {
+    assert.equal(edge, originals[i].edge);
+    assert.equal(edge.FGuid, originals[i].FGuid);
+    assert.equal(edge.FSourcePort, originals[i].FSourcePort);
+    assert.equal(edge.FTargetPort, originals[i].FTargetPort);
+    assert.equal(edge.FCell, originals[i].FCell);
+    assert.equal(edge.FCell.source, edge.FSourcePort.FCell);
+    assert.equal(edge.FCell.target, edge.FTargetPort.FCell);
+  }
+  for (const [i, node] of FNodes.FCollection.entries()) assert.equal(node, nodes[i]);
+  assert.equal(order.FSourcePort.FPortIndex, null);
+  assert.ok(!Object.hasOwn(order.FTargetPort, 'FPortIndex'));
+  assert.ok(!f.clicks.some(tid => /btnSave/.test(tid)));
+});
+
+test('refuses repair before opening a wizard when native order endpoints cannot be proved', async t => {
+  const invalid = {
+    'different port object': order => { order.FSourcePort = { ...order.FSourcePort }; },
+    'different owner with the same GUID': ({ FSourcePort: port }) => { port.parent = { ...port.parent }; },
+    'cell with a different owner': ({ FSourcePort: port, FTargetPort: target }) => {
+      port.FCell = { parent: target.parent.FCell };
+    },
+    'missing cell': ({ FSourcePort: port }) => { delete port.FCell; },
+    'wrong direction': ({ FSourcePort: port }) => { port.FType = 0; },
+    'wrong subtype': ({ FSourcePort: port }) => { port.FSubType = 6; },
+    'nonzero index': ({ FSourcePort: port }) => { port.FPortIndex = 1; },
+    'string zero index': ({ FSourcePort: port }) => { port.FPortIndex = '0'; },
+    'port listed only in FPorts': ({ FSourcePort: port }) => {
+      delete port.parent.FOrderOutputPort;
+      port.parent.FPorts[1].FCollection.push(port);
+    },
+    'same port in FPorts': ({ FSourcePort: port }) => { port.parent.FPorts[1].FCollection.push(port); },
+    'same cell in the opposite FPorts group': ({ FSourcePort: port }) => {
+      port.parent.FPorts[0].FCollection[0].FCell = port.FCell;
+    },
+    'same port in the opposite order slot': ({ FSourcePort: port }) => { port.parent.FOrderInputPort = port; },
+    'same cell in the opposite order slot': ({ FSourcePort: port }) => {
+      port.parent.FOrderInputPort = { parent: port.parent, FType: 0, FSubType: 9, FCell: port.FCell };
+    },
+    'invalid FPorts group': ({ FSourcePort: port }) => { port.parent.FPorts[0].FCollection = null; },
+  };
+  for (const [description, corrupt] of Object.entries(invalid)) {
+    await t.test(description, async () => {
+      const f = scenarioFixture({ duplicate: true, reopened: true, sourceId: id(1), orderLink: true });
+      const links = f.model.FDiagram.FLinks.FCollection;
+      const [reference, order] = links;
+      order.FSourcePort.FPortIndex = order.FTargetPort.FPortIndex = 0;
+      corrupt(order);
+
+      const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
+
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.error.code, 'CONNECTION_UI_UNCONFIRMED');
+      assert.match(result.error.message, /stage=repairBaseline/);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(result.effect_possible, false);
+      assert.deepEqual(f.clicks, []);
+      assert.deepEqual(links.map(line => line.FGuid), [id(52), id(60)]);
+      assert.equal(links[0], reference);
+      assert.equal(links[1], order);
+      assert.equal((await reference.FSourcePort.parent.GetData().Component.Engine.ReferencedNode).Guid, id(1));
+    });
+  }
+});
+
+test('repairs a reopened reference in place with unindexed line endpoints', async () => {
+  const f = scenarioFixture({ duplicate: true, reopened: true, sourceId: id(1) });
+  const links = f.model.FDiagram.FLinks.FCollection;
+  const [edge] = links;
+  const { FSourcePort: source, FTargetPort: target } = edge;
+  await assertReferenceRepair(f);
+  assert.equal(links.length, 1);
+  assert.equal(links[0], edge);
+  assert.equal(edge.FSourcePort, source);
+  assert.equal(edge.FTargetPort, target);
+  assert.ok([source, target].every(port => !Object.hasOwn(port, 'FPortIndex')));
+  assert.ok(!f.clicks.some(tid => /btnSave/.test(tid)));
+});
+
+test('refuses repair before opening a wizard when line endpoints cannot be proved', async t => {
+  const invalid = {
+    'foreign node with the same GUID': edge => {
+      const port = edge.FTargetPort;
+      port.parent = { ...port.parent };
+    },
+    'different port object': edge => { edge.FTargetPort = { ...edge.FTargetPort }; },
+    'wrong cell parent': edge => { edge.FTargetPort.FCell.parent = edge.FSourcePort.parent.FCell; },
+    'missing cell': edge => { delete edge.FTargetPort.FCell; },
+    'missing collection membership': edge => { edge.FTargetPort.parent.FPorts[0].FCollection.pop(); },
+    'ambiguous collection membership': edge => {
+      edge.FTargetPort.parent.FPorts[0].FCollection.push(edge.FTargetPort);
+    },
+    'wrong direction': edge => { edge.FTargetPort.FType = 1; },
+    'invalid subtype': edge => { edge.FTargetPort.FSubType = -1; },
+    'contradictory index': edge => { edge.FTargetPort.FPortIndex = 2; },
+    'negative index': edge => { edge.FTargetPort.FPortIndex = -1; },
+    'control port in the wrong direction collection': (_edge, control) => {
+      const { FTargetPort: port } = control;
+      port.parent.FPorts[1].FCollection.push(port.parent.FPorts[0].FCollection.pop());
+    },
+    'fractional explicit control index': (_edge, control) => { control.FTargetPort.FPortIndex = 1.5; },
+  };
+  for (const [description, corrupt] of Object.entries(invalid)) {
+    await t.test(description, async () => {
+      const f = scenarioFixture({ duplicate: true, sourceId: id(1), controlVarLink: true });
+      const links = f.model.FDiagram.FLinks.FCollection;
+      const [edge, control] = links;
+      corrupt(edge, control);
+      const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.error.code, 'CONNECTION_UI_UNCONFIRMED');
+      assert.match(result.error.message, /stage=repairBaseline/);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(result.effect_possible, false);
+      assert.deepEqual(f.clicks, []);
+      assert.equal(links[0], edge);
+      assert.equal((await edge.FSourcePort.parent.GetData().Component.Engine.ReferencedNode).Guid, id(1));
+    });
+  }
+});
+
 test('repairs a reference without expanding the wizard package branch that duplicates the target', async () => {
   const f = scenarioFixture({ duplicate: true, sourceId: id(1), wizardDuplicate: 'package', wizardGroup: 'Модуль сценария' });
   await assertReferenceRepair(f);
@@ -1001,12 +1208,42 @@ test('inventories native connection references with or without ports and exclude
   }
 });
 
+test('inventories a reopened line using the consumer index within its port subtype', async () => {
+  const f = scenarioFixture({ reopened: true, sourceId: id(1) });
+  const [edge] = f.model.FDiagram.FLinks.FCollection;
+  edge.FTargetPort.FPortIndex = null;
+  const result = await f.run('inspect_scenario_connections');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(result.output.references, [{
+    node_id: id(50), source_connection_id: id(1), broken: false,
+    consumers: [{ link_id: id(52), node_id: id(51), input_index: 1 }],
+  }]);
+  assert.equal(edge.FTargetPort.FPortIndex, null);
+  assert.ok(!Object.hasOwn(edge.FSourcePort, 'FPortIndex'));
+  assert.deepEqual(f.clicks, []);
+});
+
+test('identifies a reopened derived connection by the native output without a drawing tag', async () => {
+  const f = scenarioFixture({ reopened: true, sourceId: id(1), persistedDerived: true });
+  const derived = f.model.FDiagram.FNodes.FCollection.find(node => node.FGuid === id(53));
+  const [output] = derived.FPorts[1].FCollection;
+  output.FPortIndex = null;
+  const result = await f.run('inspect_scenario_connections');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.derived_nodes, [{ node_id: id(53), ports: ['Input_Var-0', 'Output_Connection-0'] }]);
+  assert.equal(output.FPortIndex, null);
+  assert.deepEqual(f.clicks, []);
+});
+
 test('repairs a broken reference whose connection port appears after Done', async () => {
   const f = scenarioFixture({ duplicate: true, referencePort: false });
   const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.partialDeepStrictEqual(result.output, { node_id: id(50), target_connection_id: id(2), consumers_preserved: true });
-  assert.equal(f.model.FDiagram.FNodes.FCollection[0].FPorts[0].FCollection.length, 1);
+  assert.equal(f.model.FDiagram.FNodes.FCollection[0].FPorts[1].FCollection.length, 1);
   assert.deepEqual((await f.run('inspect_scenario_connections')).output.references, [{
     node_id: id(50), source_connection_id: id(2), broken: false, consumers: [],
   }]);
@@ -1052,10 +1289,36 @@ test('does not click a foreign reference wizard with an identical tree', async (
 });
 
 test('refuses to confirm consumers if a link is removed during reference readback', async () => {
-  const f = scenarioFixture({ duplicate: true, removeLinkOnReadback: true, sourceId: id(1) });
+  const f = scenarioFixture({ duplicate: true, onRepairReadback: links => links.splice(0), sourceId: id(1) });
   const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
   assert.equal(result.status, 'AMBIGUOUS');
   assert.equal(result.output.consumers_preserved, undefined);
+});
+
+test('refuses to confirm repair if the order line disappears during readback', async () => {
+  const f = scenarioFixture({
+    duplicate: true, reopened: true, sourceId: id(1), orderLink: true,
+    onRepairReadback: links => { links.splice(1, 1); },
+  });
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'CONNECTION_CONSUMERS_CHANGED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.output.consumers_preserved, undefined);
+  assert.ok(!f.clicks.some(tid => /btnSave/.test(tid)));
+});
+
+test('refuses to confirm repair if the adjacent control port index changes during readback', async () => {
+  const f = scenarioFixture({
+    duplicate: true, sourceId: id(1), controlVarLink: true,
+    onRepairReadback: ([, control]) => { control.FTargetPort.FPortIndex = 3; },
+  });
+  const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'CONNECTION_CONSUMERS_CHANGED');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.output.consumers_preserved, undefined);
+  assert.ok(!f.clicks.some(tid => /btnSave/.test(tid)));
 });
 
 test('does not move the newly added node when the native vendor GUID differs', async () => {
@@ -1090,13 +1353,17 @@ test('fails inventory when palette leaves have duplicate or unavailable GUIDs', 
   }
 });
 
-async function assertReferenceRepair(f) {
+async function assertReferenceRepair(f, nodeCount = 2) {
   const result = await f.run('repair_reference', { node_id: id(50), target_connection_id: id(2) });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.partialDeepStrictEqual(result.output, { node_id: id(50), target_connection_id: id(2), consumers_preserved: true });
-  assert.equal(f.nodeCount(), 2);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, true);
+  assert.partialDeepStrictEqual(result.output, {
+    node_id: id(50), target_connection_id: id(2), consumers_preserved: true, package_saved: false,
+  });
+  assert.equal(f.nodeCount(), nodeCount);
   const after = await f.run('inspect_scenario_connections');
-  assert.partialDeepStrictEqual(after.output.references[0], { source_connection_id: id(2), broken: false,
+  assert.partialDeepStrictEqual(after.output.references[0], { node_id: id(50), source_connection_id: id(2), broken: false,
     consumers: [{ link_id: id(52), node_id: id(51), input_index: 1 }] });
   assert.equal(f.currentClosed(), true);
 }

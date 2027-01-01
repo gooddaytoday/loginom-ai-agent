@@ -1,4 +1,5 @@
 import {connectionCardOp} from './connection-card.mjs';
+import {connectionOdbcOp, connectionOdbcReadOp} from './connection-odbc.mjs';
 import {connectionManageOp} from './connection-manage.mjs';
 import {connectionUiOp} from './connection-ui.mjs';
 import {connectionSelectionOp} from './connection-selection.mjs';
@@ -15,6 +16,8 @@ import {connectionFirebirdOp} from './connection-firebird.mjs';
 export const CONNECTIONS_DB_STUDIO_OPS = Object.freeze([
   connectionCardOp,
   connectionManageOp,
+  connectionOdbcOp,
+  connectionOdbcReadOp,
   connectionUiOp,
   connectionSelectionOp,
   connectionDialogOp,

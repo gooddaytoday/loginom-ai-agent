@@ -583,14 +583,46 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
   const jsonEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const sortMatches = (actual, expected) => expected === 'reset' ? actual === null
     : actual?.field === expected.field && actual?.direction === expected.direction;
+  const portIndex = (nodes, node, port, direction) => {
+    if (!node?.FCell || !nodes.includes(node) || port?.parent !== node || port.FCell?.parent !== node.FCell
+      || port.FType !== direction || !Number.isInteger(port.FSubType) || port.FSubType < 0) return;
+    const groups = node.FPorts;
+    if (!Array.isArray(groups) || !groups.every(group => Array.isArray(group?.FCollection))) return;
+    const sameEndpoint = candidate => candidate === port || candidate?.FCell === port.FCell;
+    if (port.FSubType === 9) {
+      // Studio keeps native order ports outside FPorts.
+      const orderPort = direction === 0 ? node.FOrderInputPort : node.FOrderOutputPort;
+      const oppositePort = direction === 0 ? node.FOrderOutputPort : node.FOrderInputPort;
+      if (port !== orderPort || sameEndpoint(oppositePort)
+        || groups.some(group => group.FCollection.some(sameEndpoint))) return;
+      const nativeIndex = port.FPortIndex;
+      return nativeIndex == null || nativeIndex === 0 ? 0 : undefined;
+    }
+    const collection = groups[direction]?.FCollection;
+    if (!collection?.includes(port)
+      || groups.flatMap(group => group.FCollection).filter(sameEndpoint).length !== 1) return;
+    const nativeIndex = port.FPortIndex;
+    // Other port types can have explicit indexes that differ from their subtype ordinals.
+    if (nativeIndex != null && port.FSubType !== 6) {
+      return Number.isInteger(nativeIndex) && nativeIndex >= 0 ? nativeIndex : undefined;
+    }
+    const peers = collection.filter(candidate => candidate?.FType === direction && candidate.FSubType === port.FSubType);
+    const index = peers.indexOf(port);
+    if (index >= 0 && (nativeIndex == null || nativeIndex === index)) return index;
+  };
   const portNames = node => {
     const graph = model.FDiagram.FmxGraph;
     return (node.FPorts ?? []).flatMap(group => group.FCollection ?? []).map(port => {
       if (port.parent !== node || port.FCell?.parent !== node.FCell) return null;
       const drawing = graph?.view.getState(port.FCell)?.shape?.node;
       if (port.FType === 0 && port.FSubType === 4) return 'Input_ControlVar';
-      if (port.FType === 1 && port.FSubType === 6 && port.FPortIndex === 0) return 'Output_Connection-0';
       const name = tid(drawing)?.split(';').at(-1);
+      if (port.FType === 1 && port.FSubType === 6) {
+        const index = portIndex(diagram.FNodes.FCollection, node, port, 1);
+        ui.need(Number.isInteger(index), 'Scenario graph identities unavailable');
+        if (index === 0) return 'Output_Connection-0';
+        if (name !== 'Output_Connection-' + index) return null;
+      }
       return graph?.container?.contains(drawing) && /^(?:(?:Input|Output)_[a-z]+-\d+|Input_ControlVar)$/i.test(name ?? '')
         ? name : null;
     }).filter(Boolean);
@@ -604,7 +636,8 @@ export function bindConnectionUi(task, runtime, guid, sensitive, fields, safePro
     const ids = nodes.map(node => guid(node.FGuid)).sort();
     const edges = links.map(edge => ({
       link_id: guid(edge.FGuid), source: guid(edge.FSourcePort?.parent?.FGuid), node_id: guid(edge.FTargetPort?.parent?.FGuid),
-      output_index: edge.FSourcePort?.FPortIndex, input_index: edge.FTargetPort?.FPortIndex,
+      output_index: portIndex(nodes, edge.FSourcePort?.parent, edge.FSourcePort, 1),
+      input_index: portIndex(nodes, edge.FTargetPort?.parent, edge.FTargetPort, 0),
       output_type: edge.FSourcePort?.FType, output_subtype: edge.FSourcePort?.FSubType,
       input_type: edge.FTargetPort?.FType, input_subtype: edge.FTargetPort?.FSubType,
     })).sort((a, b) => (a.link_id ?? '').localeCompare(b.link_id ?? ''));
