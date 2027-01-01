@@ -37,21 +37,28 @@ export function bindKafkaForm(ui, spec, select, allowedProperty) {
     if (inspected.reason === 'store_count_or_limit') {
       const data = store.getData?.();
       const rows = data?.items;
-      const full = data?.getSource?.()?.items;
+      const source = data?.getSource?.();
+      const full = source?.items;
       const total = store.getTotalCount?.();
       const proxy = store.getProxy?.();
       // A local deletion can leave the last loaded total ahead of the complete current collection.
-      const staleLocalTotal = Number.isSafeInteger(total) && total > rows?.length &&
-        (proxy?.$className === 'bg.ext.CollectionProxy' && proxy.enablePaging === false &&
-          store.isLoaded?.() === true && store.complete === true && store.loadCount >= 1 && Array.isArray(full) ||
-         proxy?.$className === 'Ext.data.proxy.Memory' && proxy.enablePaging !== true);
-      if (staleLocalTotal && !store.isBufferedStore && store.isLoading?.() !== true &&
-          store.getRemoteFilter?.() !== true && Array.isArray(rows) &&
-          rows.length === store.getCount?.() && rows.length <= 200 &&
-          (full === undefined ? store.isFiltered?.() !== true :
-            Array.isArray(full) && full.length === rows.length && new Set(full).size === rows.length &&
-              full.every(record => rows.includes(record)))) {
-        records = rows.slice();
+      if (Number.isSafeInteger(total) && Array.isArray(rows) && total > rows.length &&
+          !store.isBufferedStore && store.isLoading?.() !== true && store.getRemoteFilter?.() !== true &&
+          rows.length === store.getCount?.() && rows.length <= 200) {
+        const sourceMatchesRows = Array.isArray(full) && full.length === rows.length &&
+          new Set(full).size === rows.length && full.every(record => rows.includes(record));
+        if (proxy?.$className === 'bg.ext.CollectionProxy') {
+          const range = store.getRange?.();
+          if (store.$className === 'Ext.data.Store' && proxy.enablePaging === false &&
+              store.isLoaded?.() === true && store.complete === true && store.loadCount >= 1 &&
+              Array.isArray(range) && range.length === rows.length && rows.every((record, i) => range[i] === record) &&
+              (source == null ? store.isFiltered?.() === false : sourceMatchesRows)) {
+            records = rows.slice();
+          }
+        } else if (proxy?.$className === 'Ext.data.proxy.Memory' && proxy.enablePaging !== true &&
+            (full === undefined ? store.isFiltered?.() !== true : sourceMatchesRows)) {
+          records = rows.slice();
+        }
       }
     }
     // ParametersList is a bounded local store even when ExtJS has no load receipt.
