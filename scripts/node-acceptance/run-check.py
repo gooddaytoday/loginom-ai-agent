@@ -30,6 +30,11 @@ SCENARIOS = {
     'C1': dict(model_timeout=2700),
     '5-REST': dict(model_timeout=2700),
 }
+TREE_STAGE1 = {
+    'trees-joindatatree': ('trees.join', ['main.csv', 'attached.csv']),
+    'trees-uniontree': ('trees.union', ['sources.json', 'left.csv', 'right.csv', 'third.csv', 'empty.csv', 'repeat.csv']),
+    'trees-calculatortree': ('trees.calculator', ['items.csv', 'order.json']),
+}
 DW_SCENARIOS = ('imports-warehouse', 'exports-warehouse')
 DW_SECRET_ENV = 'LOGINOM_DW_SECRET_STAND'
 # Model under test. Default is the established shared-OAuth model; RUN_CHECK_AUTH
@@ -826,6 +831,11 @@ def scenario(name, case_root=None, *, cases=None):
                     input_files=['rows.csv', 'input.json'], seed_files=['lab1685-types.csv'],
                     source_package=node / 'fixtures/modes/typed-source.lgp', prepared_table_source='TypedSource', base=None, external=True,
                     expected_name='expected-typed-run.json', oracle=src / 'oracle.py')
+    if name in TREE_STAGE1:
+        src = REPO / 'docs/node-development/nodes' / name / 'acceptance/stage1'
+        return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
+                    input_files=TREE_STAGE1[name][1], external=True, tree_only=True,
+                    tree_stage1=name, oracle=src / 'oracle.py')
     if name in ['tree-dates', 'tree-scalar-arrays', 'tree-variant']:
         node = REPO / 'docs/node-development/nodes/trees-jsontotree'
         src = node / 'acceptance/typed'
@@ -1772,7 +1782,125 @@ def rest_query_expected(case, package, initial=False):
     return expected
 
 
+def stage1_tree_contract(fields, document):
+    """Project a frozen tree onto the native reader's ordered schema and instances."""
+    schema, instances = [], []
+
+    def node(field, parent, path):
+        index = len(schema)
+        kind = 'object' if field['type'] == 'container' else field['type']
+        item = dict(index=index, parent=parent, path=path, name=field['name'], type=kind,
+                    is_container=kind == 'object', is_array=field.get('array', False))
+        item.update({k: field[k] for k in ('label', 'data_kind', 'purpose') if k in field})
+        schema.append(item)
+        item['children'] = [node(child, index, path + '/' + child['name'].replace('~', '~0').replace('/', '~1'))
+                            for child in field.get('children', [])]
+        return index
+
+    def occurrence(index, value, parent, path, array_item=False):
+        field = schema[index]
+        item = dict(index=len(instances), parent=parent, schema_index=index, path=path)
+        instances.append(item)
+        if field['is_array'] and not array_item:
+            item.update(type='array', children=[occurrence(index, v, item['index'], path + '/' + str(i), True)
+                                               for i, v in enumerate(value)])
+        elif field['is_container']:
+            item.update(type='object', children=[
+                occurrence(child, value[schema[child]['name']], item['index'], path + '/' + schema[child]['path'].rsplit('/', 1)[-1])
+                for child in field['children'] if schema[child]['name'] in value])
+            assert len(item['children']) == len(value), 'STAGE1_TREE_FIXTURE_FIELD'
+        else:
+            kind = field['type']
+            item.update(type=kind, is_null=value is None, value=str(value) if kind == 'integer' and value is not None else value)
+            if value is None:
+                item['precision'] = 'exact_null'
+            elif kind == 'integer':
+                item.update(precision='exact_integer', representation='decimal_integer')
+        return item['index']
+
+    node(fields, None, '')
+    occurrence(0, document, None, '')
+    return dict(schema=schema, instances=instances)
+
+
+def stage1_flat_tree(fields, document):
+    nodes = {}
+    for entry in fields:
+        path = entry['path']
+        parent, _, name = path.rpartition('/')
+        kind = entry['type']
+        array = kind.endswith(('[]', '_array'))
+        kind = kind.removesuffix('[]').removesuffix('_array')
+        node = {**entry, 'name': name, 'type': kind, 'array': array, 'children': []}
+        nodes[path] = node
+        if parent:
+            nodes[parent]['children'].append(node)
+    root = next(iter(nodes))
+    return stage1_tree_contract(nodes[root], document[root.rsplit('/', 1)[1]])
+
+
+def stage1_join_tree(tree):
+    # Join's oracle stores ordered absolute paths, including schema-only nodes.
+    document = {}
+    containers = {'': document}
+    for path, value in tree['values']:
+        parent, _, name = path.rpartition('/')
+        containers[parent][name] = containers[path] = copy.deepcopy(value)
+    return stage1_flat_tree(tree['schema'], document)
+
+
+def stage1_source_package(case, pair):
+    if case.get('tree_stage1') != 'trees-calculatortree':
+        return None
+    seed = Path(pair) / 'trees-calculatortree.lgp'
+    if not seed.is_file():
+        raise ValueError('STAGE1_TREE_CALCULATOR_SEED_REQUIRED: trees-calculatortree.lgp in the pair directory')
+    return seed
+
+
+def expected_stage1_tree(case, package):
+    name = case['tree_stage1']
+    frozen = read(case['source'] / 'expected.json')
+    target_type = TREE_STAGE1[name][0]
+
+    def phase(name, tree, inputs):
+        return dict(name=name, tree=tree, inputs=inputs)
+
+    if name == 'trees-joindatatree':
+        cases = frozen['cases']
+        phases = [phase(key, stage1_join_tree(cases[key]['output']), list(cases[key]['inputs'].values()))
+                  for key in ('r01-keep-root', 'r01-skip-root')]
+        oracle = runpy.run_path(str(case['oracle']))
+        manifest = read(case['source'].parents[1] / 'fixtures/manifest.json')
+        sources = {}
+        for file in case['input_files']:
+            schema, values = oracle['read_tree'](file, manifest)
+            sources[file] = stage1_join_tree(dict(schema=[dict(path=path, **field) for path, field in schema.items()],
+                                                   values=list(values.items())))
+    elif name == 'trees-uniontree':
+        phases = [phase(key, stage1_tree_contract(run['schema'], run['values']),
+                        [source['source'] for source in run['inputs']])
+                  for key, run in frozen['runs'].items()]
+        inputs = read(case['data'] / 'sources.json')
+        oracle = runpy.run_path(str(case['oracle']))
+        sources = {}
+        for alias, source in inputs['sources'].items():
+            schema = inputs['schemas'][source['schema']]
+            values = oracle['read_source'](source, schema)
+            sources[alias] = stage1_tree_contract(schema, values if schema.get('array') else values[0])
+    else:
+        source, result = frozen['source'], frozen['result']
+        sources = {'source': stage1_flat_tree(source['schema'], source['document'])}
+        phases = [phase(key, stage1_flat_tree(result['schema'], result['documents'][doc]), ['source'])
+                  for key, doc in [('initial', 'initial'), ('after-edit', 'initial'), ('replacement', 'replacement')]]
+    return dict(package_path=package, nodes=[dict(type=target_type)], outputs=[],
+                tree_stage1=dict(scenario=name, phases=phases, sources=sources),
+                tree_outputs=[dict(output_node_type=target_type, output_port=0, stage1_tree=phases[-1]['tree'])])
+
+
 def expected_for(case, package, cold=False):
+    if case.get('tree_stage1'):
+        return expected_stage1_tree(case, package)
     src = case['source']
     if case.get('rest_query_initial'):
         return rest_query_expected(case, package)
@@ -2598,11 +2726,675 @@ def check_lgd_checksum_switch(replies, filename):
     assert first[1]['sample'] == second[1]['sample'] and first[1]['schema'] == second[1]['schema'], 'LGD_CHECKSUM_SWITCH_VALUES_CHANGED'
 
 
-def check_tree(port, expected):
+def stage1_tree_inputs(graph, target, target_type, count):
+    """Resolve the actual tree edges in logical port order inside one workflow."""
+    owner = dict(document_id=graph.get('document_id'), workflow_id=graph.get('workflow_ref', {}).get('workflow_id'))
+    assert graph.get('complete') is True and all(isinstance(v, str) and v for v in owner.values()), 'STAGE1_TREE_GRAPH'
+    nodes = graph['nodes']
+    targets = [node for node in nodes if node['type'] == target_type]
+    assert len(targets) == 1 and targets[0]['ref'] == target, 'STAGE1_TREE_TARGET'
+    assert all(target[k] == v for k, v in owner.items()), 'STAGE1_TREE_GRAPH_OWNER'
+    assert targets[0]['outputs'] == [0] and targets[0].get('output_kinds') == ['tree'], 'STAGE1_TREE_PORT_KIND'
+    incoming = [edge for edge in graph['links'] if edge['target'] == target['node_id']]
+    incoming.sort(key=lambda edge: edge['input'])
+    assert [edge['input'] for edge in incoming] == list(range(count)), 'STAGE1_TREE_INPUTS'
+    assert targets[0].get('input_kinds') == ['tree'] * count, 'STAGE1_TREE_PORT_KIND'
+    sources = []
+    for edge in incoming:
+        matches = [node for node in nodes if node['ref']['node_id'] == edge['source']]
+        assert len(matches) == 1 and edge['source'] != target['node_id'], 'STAGE1_TREE_SOURCE'
+        source = matches[0]
+        assert (source['outputs'].count(0) == 1 and source['output_kinds'][source['outputs'].index(0)] == 'tree'
+                and edge['output'] == 0), 'STAGE1_TREE_SOURCE_PORT'
+        assert all(source['ref'][k] == v for k, v in owner.items()), 'STAGE1_TREE_GRAPH_OWNER'
+        sources.append(source['ref'])
+    return sources
+
+
+def stage1_tree_port(result):
+    execution = result.get('execution') or {}
+    node = result.get('node') or {}
+    ports = (result.get('output') or {}).get('ports', [])
+    if not any(port.get('port_kind') == 'tree' for port in ports):
+        return None
+    assert (result.get('status') == 'SUCCEEDED' and result.get('cleanup_complete') is True
+            and execution.get('status') == 'completed' and isinstance(execution.get('execution_id'), str)
+            and execution['execution_id'] and len(ports) == 1
+            and all(isinstance(node.get(k), str) and node[k] for k in ('document_id', 'workflow_id', 'node_id'))), 'STAGE1_TREE_READ_RECEIPT'
+    port = ports[0]
+    assert (type(port['port']) is int and port['port'] == 0 and isinstance(port.get('port_guid'), str) and port['port_guid']
+            and port.get('fresh') is True and port.get('freshness_basis') == 'completed_execution_port_source'
+            and port.get('execution_id') == execution['execution_id']), 'STAGE1_TREE_READ_OWNER'
+    return port
+
+
+def stage1_calculator_source(contract):
+    source = contract.get('source_identity', {})
+    assert all(isinstance(source.get(key), str) and source[key] for key in ('node_id', 'port_guid')), (
+        'STAGE1_TREE_CALCULATOR_SOURCE_UNVERIFIED: missing native identity from the prepared package')
+    return source
+
+
+def check_stage1_javascript_commit(admission, proof, session):
+    request = admission['request']
+    target = request['target']
+    target_proof = proof.get('target', {})
+    observed = target_proof.get('target', {}).get('node', {})
+    node = target_proof.get('node') or {}
+    done = proof.get('node_finish', {})
+    assert (isinstance(session, str) and session and admission.get('session_id') == session
+            and isinstance(admission.get('signature'), str) and admission['signature']
+            and request.get('operation_id') == admission['operation_id']
+            and observed.get('type') == target['type']
+            and all(isinstance(node.get(key), str) and node[key] for key in ('document_id', 'workflow_id', 'node_id'))
+            and observed.get('ref') == target.get('ref', node) == node
+            and node['document_id'] == request.get('document_id')
+            and node['workflow_id'] == request.get('workflow_ref', {}).get('workflow_id')
+            and done.get('mode') == 'done'
+            and done.get('explicit_execute_requested') is False and done.get('execution_id') is None
+            and done.get('execution_started') is None
+            and all(done.get(key) is True for key in ('settings_applied', 'wizard_commit_verified',
+                                                    'graph_owner_verified', 'source_readback_verified', 'owned_done_settled'))
+            ), 'STAGE1_TREE_PHASE_RECEIPT'
+    return node
+
+
+def check_stage1_javascript_execute(finish, execute, node):
+    group = finish.get('execution_group') or {}
+    execution_id = finish.get('execution_id')
+    group_id = group.get('group_id')
+    assert (finish.get('mode') == 'execute' and finish.get('execution_started') is True
+            and isinstance(execution_id, str) and execution_id and group.get('node') == node
+            and group.get('execution_id') == execute.get('execution_id') == execution_id
+            and isinstance(group_id, str) and group_id and execute.get('group_id') == group_id
+            and execute.get('owner_verified') is True and execute.get('status') == 'completed'), 'STAGE1_TREE_PHASE_RECEIPT'
+
+
+def check_stage1_javascript_stop(admission, terminal, node, session, materialization_id=None):
+    operation = admission['operation_id']
+    assert (terminal.get('session_id') == session
+            and terminal.get('action_key') == 'node.apply'), 'STAGE1_TREE_PHASE_RECEIPT'
+    if terminal['phase'] == 'node_operation_released':
+        receipt = terminal.get('receipt') or {}
+        release = receipt.get('proof') or {}
+        result = terminal['result']
+        assert (terminal.get('signature') == admission['signature']
+                and receipt.get('phase') == result.get('released_phase') == 'output_mapping'
+                and receipt.get('receipt_id') == operation + ':output_mapping'
+                and release.get('verified') is True and release.get('cleanup_complete') is True
+                and all((release.get('node_context') or {}).get(key) == value for key, value in node.items())
+                ), 'STAGE1_TREE_PHASE_RECEIPT'
+    else:
+        outcome = terminal.get('outcome') or {}
+        assert (outcome.get('action_key') == 'node.apply' and outcome.get('operation_id') == operation
+                and outcome.get('status') == 'FAILED' and outcome.get('cleanup_complete') is True
+                ), 'STAGE1_TREE_PHASE_RECEIPT'
+        result = outcome.get('output') or {}
+    execution = result.get('execution') or {}
+    status = 'not_requested' if materialization_id is None else 'completed'
+    assert (result.get('status') == 'FAILED' and result.get('cleanup_complete') is True
+            and result.get('operation_id') == operation and result.get('node') == node
+            and result.get('pending_phase') is None and execution.get('status') == status
+            and (materialization_id is None or 'pending_phase' in result)
+            and execution.get('execution_id') == materialization_id
+            and (result.get('output') or {}).get('ports') == []), 'STAGE1_TREE_PHASE_RECEIPT'
+
+
+def check_stage1_javascript_policy_refusal(admission, journal, boundary, terminal, node, phase):
+    verification = 'javascript_source_policy_closed'
+    assert [event['phase'] for event in boundary] == [
+        'node_phase_prepared', verification, 'node_phase_refused'
+    ], 'STAGE1_TREE_PHASE_RECEIPT'
+    prepared, closed, refused = boundary
+    operation = admission['operation_id']
+    receipt = refused.get('receipt') or {}
+    pending = prepared.get('receipt') or {}
+    proof = receipt.get('proof') or {}
+    closure = proof.get('closed') or {}
+    owner = closure.get('owner') or {}
+    assert (terminal['phase'] == 'completed'
+            and journal.index(prepared) < journal.index(closed) < journal.index(refused) < journal.index(terminal)
+            and not any(event.get('phase') == 'node_phase_completed'
+                        for event in journal[journal.index(prepared) + 1:])
+            and all(event.get('session_id') == admission['session_id'] for event in boundary)
+            and all(event.get('action_key') == 'node.apply' and event.get('signature') == admission['signature']
+                    for event in (prepared, refused))
+            and pending.get('phase') == receipt.get('phase') == proof.get('phase') == phase
+            and pending.get('receipt_id') == receipt.get('receipt_id') == operation + ':' + phase
+            and pending.get('before_node') == receipt.get('before_node') == proof.get('node') == node
+            and type(pending.get('deadline')) is int
+            and pending['deadline'] == receipt.get('deadline') == closure.get('deadline')
+            and closed.get('proof') == proof and proof.get('operation_id') == owner.get('operation_id') == operation
+            and all(owner.get(key) == value for key, value in node.items())
+            and receipt.get('verification') == verification and receipt.get('status') == 'FAILED'
+            and receipt.get('effect_possible') is True and pending.get('effect_possible') is True
+            and receipt.get('cleanup_complete') is True and receipt.get('settings_unchanged') is True
+            and closure.get('reason') in ('policy', 'stale_identity', 'stale_digest', 'effect_drift')
+            and closure.get('source_read_discard_verified') is True
+            and closure.get('check_callback_dispatched') is False), 'STAGE1_TREE_PHASE_RECEIPT'
+
+
+def stage1_union_tree_ports(graph, target, sources):
+    """Match native edge endpoints against the observed logical tree ports."""
+    nodes = {node['ref']['node_id']: node for node in graph['nodes']}
+    target_id = target['node_id']
+    incoming = sorted((edge for edge in graph['links'] if edge['target'] == target_id),
+                      key=lambda edge: edge['input'])
+    ids = [edge.get('native_link_guid') for edge in graph['links']]
+
+    def native_port(node, key, index):
+        descriptors = [port for port in nodes[node].get(key, []) if port.get('port') == index]
+        assert len(descriptors) == 1, 'STAGE1_TREE_NATIVE_PORT'
+        guid = descriptors[0].get('port_guid')
+        assert isinstance(guid, str) and guid, 'STAGE1_TREE_NATIVE_PORT'
+        return guid
+
+    for index, (edge, source) in enumerate(zip(incoming, sources)):
+        guid = edge.get('native_link_guid')
+        assert (isinstance(guid, str) and guid and ids.count(guid) == 1
+                and edge.get('source_port_guid') == native_port(source['node_id'], 'tree_output_ports', 0)
+                and edge.get('target_port_guid') == native_port(target_id, 'tree_input_ports', index)), (
+            'STAGE1_TREE_NATIVE_EDGE')
+    return native_port(target_id, 'tree_output_ports', 0), incoming
+
+
+def stage1_union_private_read(candidates, window, result, port, session, action, edge_guid):
+    matches = [event for index, event in candidates if window['execute'] < index < window['read']
+               and event.get('session_id') == session and event.get('operation_id') == result['operation_id']]
+    assert len(matches) == 1, 'STAGE1_TREE_PRIVATE_READ: expected one current read'
+    event = matches[0]
+    outcome = event.get('outcome') or {}
+    context = outcome.get('node_context') or {}
+    assert (event.get('action_key') == action and event.get('internal_provenance') == 'client_node_procedure_v1'
+            and outcome.get('verified') is True and outcome.get('cleanup_complete') is True
+            and context.get('verified') is True
+            and all(context.get(key) == result['node'][key] for key in ('document_id', 'workflow_id', 'node_id'))
+            and json.dumps(outcome.get('output'), sort_keys=True) == json.dumps(port, sort_keys=True)), (
+        'STAGE1_TREE_PRIVATE_READ: output or owner changed')
+    metadata = outcome.get('union_tree_metadata')
+    assert (isinstance(metadata, dict) and metadata.get('edge_guid') == edge_guid
+            and metadata.keys() == ({'fields'} if edge_guid is None else {'fields', 'edge_guid'})), (
+        'STAGE1_TREE_PRIVATE_READ: native edge changed or metadata missing')
+    return metadata
+
+
+def audit_stage1_trees(case, expected, events, replies):
+    contract = expected['tree_stage1']
+    target_type = expected['tree_outputs'][0]['output_node_type']
+    phases = contract['phases']
+    union = contract['scenario'] == 'trees-uniontree'
+    private_reads, proof_indices, warm_read_ids = {}, {}, set()
+    original_source = stage1_calculator_source(contract) if contract['scenario'] == 'trees-calculatortree' else None
+    prepared, steps, graphs, reads, launches = {}, {}, {}, [], []
+    executions = []
+    materialization_phases = ('materialization_start', 'materialization_execute')
+    skipped_materializations = {}
+    javascript_journals = {}
+    pending_launches = {}
+    for index, event in enumerate(events):
+        operation = event.get('operation_id')
+        kind = event.get('phase')
+        if kind == 'node_apply_prepared':
+            assert operation not in prepared, 'STAGE1_TREE_REPEAT_OPERATION'
+            prepared[operation] = event
+            steps[operation] = {}
+            if union:
+                proof_indices[operation] = {}
+        receipt = event.get('receipt', {})
+        skipped = kind == 'node_phase_completed' and receipt.get('status') == 'not_requested'
+        if operation not in prepared:
+            assert not skipped, 'STAGE1_TREE_PHASE_RECEIPT'
+            continue
+        admission = prepared[operation]
+        node_type = admission['request']['target']['type']
+        is_target = node_type == target_type
+        if node_type == 'programming.javascript':
+            javascript_journals.setdefault(operation, []).append(event)
+        if kind == 'node_target_checkpoint' and event.get('internal_provenance') == 'node_target_v1':
+            state = event['target_state']
+            if state.get('completed') is True and state.get('final_graph'):
+                assert event.get('session_id') == admission.get('session_id'), 'STAGE1_TREE_GRAPH_OWNER'
+                graphs[operation] = state
+        if is_target and kind in ('node_phase_prepared', 'node_phase_refused', 'node_phase_completed') and (
+                event.get('receipt', {}).get('phase') == 'finish'):
+            receipt = event['receipt']
+            assert (event.get('signature') == admission['signature'] and event.get('session_id') == admission.get('session_id')
+                    and receipt.get('receipt_id') == operation + ':finish'), 'STAGE1_TREE_RECEIPT_IDENTITY'
+            if kind == 'node_phase_prepared' and admission['request']['finish'] == 'execute':
+                pending_launches[operation] = index
+            if (kind == 'node_phase_refused' and receipt.get('effect_possible') is False
+                    and receipt.get('cleanup_complete') is True):
+                pending_launches.pop(operation, None)
+        if union and kind == 'node_port_output_read':
+            private_reads.setdefault(operation, []).append((index, event))
+        if kind not in ('node_phase_completed', 'node_checkpoint'):
+            continue
+        assert (event.get('signature') == admission['signature'] and event.get('session_id') == admission.get('session_id')), 'STAGE1_TREE_RECEIPT_IDENTITY'
+        if kind == 'node_phase_completed':
+            step = receipt['phase']
+            value = receipt.get('value')
+            assert (step not in steps[operation] and receipt.get('receipt_id') == operation + ':' + step
+                    and isinstance(value, dict) and value.get('verified') is True
+                    and value.get('cleanup_complete') is True), 'STAGE1_TREE_PHASE_RECEIPT'
+            if skipped:
+                request = admission['request']
+                target = request['target']
+                schema = request.get('parameters', {}).get('schema_mode')
+                assert (contract['scenario'] in ('trees-joindatatree', 'trees-uniontree')
+                        and target['type'] == 'programming.javascript' and request.get('mode') == 'script'
+                        and request.get('finish') == 'execute' and target.get('kind') in ('new', 'existing')
+                        and (schema == 'declared' or schema is None and target['kind'] == 'existing')
+                        and step in materialization_phases and receipt.get('effect_possible') is False
+                        and value.get('effect_possible') is False and value.get('materialization_required') is False
+                        and value.get('schema_mode') == 'declared'
+                        and value.get('execution_id') is None), 'STAGE1_TREE_PHASE_RECEIPT'
+                skipped_materializations.setdefault(operation, []).append(step)
+            else:
+                assert receipt.get('status') == 'verified', 'STAGE1_TREE_PHASE_RECEIPT'
+            steps[operation][step] = value
+            if union:
+                proof_indices[operation][step] = index
+            if step == 'finish' and value.get('execution_started') is True:
+                executions.append((index, operation))
+            if is_target and step == 'finish':
+                if value.get('execution_started') is True:
+                    assert operation in pending_launches, 'STAGE1_TREE_UNADMITTED_EXECUTION'
+                    launches.append((index, operation, pending_launches[operation]))
+                pending_launches.pop(operation, None)
+        else:
+            result = event['result']
+            port = stage1_tree_port(result)
+            if port is None:
+                continue
+            proof = steps[operation]
+            native = proof.get('execute', {})
+            read = proof.get('read', {})
+            assert (result.get('operation_id') == operation and proof.get('target', {}).get('node') == result['node']
+                    and native.get('owner_verified') is True and native.get('status') == 'completed'
+                    and native.get('execution_id') == port['execution_id']
+                    and proof.get('finish', {}).get('execution_id') == read.get('execution_id') == port['execution_id']
+                    and read.get('ports') == [port]
+                    and (not union or json.dumps(read['ports'][0], sort_keys=True) == json.dumps(port, sort_keys=True))), (
+                'STAGE1_TREE_NATIVE_READ')
+            reads.append((index, event.get('session_id'), result, port))
+
+    # A launch must have a distinct verified execution even when the complete
+    # port is obtained later through a read-only operation.
+    assert len(launches) == len(phases) and not pending_launches, 'STAGE1_TREE_EXECUTION_COUNT'
+    package = expected['package_path']
+    save_line = next((line for line, reply in replies if reply.get('cleanup_complete') is True
+                      and save_confirmed(case, reply, package)
+                      and (reply['output'].get('path') == package
+                           or (reply['output'].get('package_ref') or {}).get('path') == package)), None)
+    assert save_line is not None, 'STAGE1_TREE_SAVE_MISSING'
+    deliveries = []
+    for line, reply in replies:
+        if reply.get('action_key') == 'operation.inspect':
+            reply = reply.get('output', {}).get('outcome') or {}
+        for result, port in ports(reply):
+            if port.get('port_kind') == 'tree' and line < save_line:
+                deliveries.append((line, result, port))
+
+    def result_read(node, tree, session, start, end, execution_id=None, *, native_source=None, native_port=None, edge_guid=None):
+        last_error = None
+        if native_source:
+            # A source execution supersedes earlier port evidence even when no ports were requested.
+            latest = next(((index, steps[op]['finish']) for index, op in reversed(executions)
+                           if index < end and prepared[op].get('session_id') == session
+                           and steps[op].get('target', {}).get('node') == node), None)
+            if latest:
+                start, finish = latest
+                execution_id = finish.get('execution_id')
+                group = finish.get('execution_group') or {}
+                assert (isinstance(execution_id, str) and execution_id and group.get('node') == node
+                        and group.get('execution_id') == execution_id), f'STAGE1_TREE_EXECUTION_OWNER: {native_source}'
+        for index, read_session, receipt, port in reversed(reads) if native_source else reads:
+            if not (start < index < end and read_session == session and receipt['node'] == node):
+                continue
+            if execution_id is not None and port['execution_id'] != execution_id:
+                if native_source:
+                    raise AssertionError(f'STAGE1_TREE_FULL_READ: {native_source}: input read is from a different execution')
+                continue
+            try:
+                metadata = None
+                if union:
+                    op = receipt['operation_id']
+                    assert port['port_guid'] == native_port, 'STAGE1_TREE_SOURCE_CHANGED: native port'
+                    metadata = stage1_union_private_read(private_reads.get(op, []), proof_indices[op],
+                                                        receipt, port, session, prepared[op]['action_key'], edge_guid)
+                rank = check_tree(port, {'stage1_tree': tree}, union_metadata=metadata)
+                if union:
+                    warm_read_ids.add(port['execution_id'])
+            except AssertionError as error:
+                if native_source:
+                    raise AssertionError(f'STAGE1_TREE_FULL_READ: {native_source}: {error}') from error
+                if union:
+                    last_error = error
+                continue
+            binding = dict(node_id=node['node_id'], port_guid=port['port_guid'])
+            if native_source:
+                return None, binding, rank
+            for line, delivered, received in deliveries:
+                if (delivered.get('node') == node and delivered.get('operation_id') == receipt['operation_id']
+                        and stage1_tree_port(delivered) == received == port
+                        and (not union or json.dumps(received, sort_keys=True) == json.dumps(port, sort_keys=True))):
+                    return line, binding, rank
+        if native_source:
+            raise AssertionError(f'STAGE1_TREE_FULL_READ: {native_source}: no current native input read before execution')
+        if last_error is not None:
+            raise AssertionError(f'STAGE1_TREE_FULL_READ: UnionTree: {last_error}') from last_error
+        raise AssertionError('STAGE1_TREE_FULL_READ')
+
+    target, target_port, seen, bindings, before = None, None, set(), {}, 0
+    session = prepared[launches[0][1]].get('session_id')
+    materialized_stops = {}
+    failed_after_execute = set()
+    for operation, admission in prepared.items():
+        request = admission['request']
+        proof = steps[operation]
+        if not (contract['scenario'] in ('trees-joindatatree', 'trees-uniontree')
+                and request['target']['type'] == 'programming.javascript'
+                and request.get('mode') == 'script' and request.get('finish') == 'execute'):
+            continue
+        journal = javascript_journals[operation]
+        boundary = [event for event in journal if event.get('phase') == 'node_checkpoint'
+                    or (event.get('phase') in ('node_phase_prepared', 'node_phase_refused', 'node_phase_paused')
+                        and event.get('receipt', {}).get('phase') in (*materialization_phases, 'finish', 'execute', 'read'))
+                    or (event.get('phase') == 'javascript_source_policy_closed'
+                        and event.get('proof', {}).get('phase') in ('materialization_start', 'finish'))]
+        lifecycle = ('target', 'node_finish', *materialization_phases, 'finish', 'execute')
+        recorded = tuple(phase for phase in proof if phase in lifecycle)
+        if recorded in ((), ('target',)) and 'read' not in proof and not boundary:
+            continue
+        # Existing nodes can omit schema_mode from the request. The native
+        # commit must establish it and agree with any other mode evidence.
+        schema = proof.get('node_finish', {}).get('schema_mode')
+        assert schema in ('declared', 'code') and all(
+            evidence.get('schema_mode') in (None, schema) for evidence in (
+                request.get('parameters', {}), *(proof.get(phase, {}) for phase in ('open', *materialization_phases)))
+        ), 'STAGE1_TREE_PHASE_RECEIPT'
+        node = check_stage1_javascript_commit(admission, proof, session)
+        skipped = tuple(skipped_materializations.get(operation, ()))
+        terminal, terminal_count = {}, 0
+        for event in journal:
+            if event.get('phase') == 'node_phase_completed':
+                terminal = {}
+            elif event.get('phase') in ('completed', 'node_operation_released') and event.get('action_key') == 'node.apply':
+                terminal = event
+                terminal_count += 1
+        outcome = terminal.get('outcome') or {}
+        assert outcome.get('status') != 'AMBIGUOUS', 'STAGE1_TREE_PHASE_RECEIPT'
+        node_key = (node['document_id'], node['workflow_id'], node['node_id'])
+        completed_at = {event['receipt']['phase']: index for index, event in enumerate(journal)
+                        if event.get('phase') == 'node_phase_completed'}
+        materialization_id = None
+        if schema == 'code' and recorded in (lifecycle, lifecycle[:-2]):
+            materialization, materialized = (proof[phase] for phase in materialization_phases)
+            check_stage1_javascript_execute(materialization, materialized, node)
+            materialization_id = materialized['execution_id']
+        if recorded == lifecycle:
+            if schema == 'code':
+                # Materialization and final Execute are distinct native runs.
+                assert materialization_id != proof['finish'].get('execution_id'), 'STAGE1_TREE_PHASE_RECEIPT'
+            else:
+                assert skipped == materialization_phases and not any(
+                    event.get('receipt', {}).get('phase') in materialization_phases for event in boundary
+                ), 'STAGE1_TREE_PHASE_RECEIPT'
+            finish_boundary = [event for event in boundary
+                               if event.get('receipt', {}).get('phase') == 'finish'
+                               or event['phase'] == 'javascript_source_policy_closed']
+            assert [event['phase'] for event in finish_boundary] in (
+                [], ['node_phase_prepared']), 'STAGE1_TREE_PHASE_RECEIPT'
+            if finish_boundary:
+                pending = finish_boundary[0]
+                assert (pending.get('action_key') == 'node.apply'
+                        and pending.get('signature') == admission['signature'] and pending.get('session_id') == session
+                        and pending['receipt'].get('receipt_id') == operation + ':finish'
+                        and pending['receipt'].get('before_node') == node
+                        and completed_at['materialization_execute'] < journal.index(pending) < completed_at['finish']
+                        ), 'STAGE1_TREE_PHASE_RECEIPT'
+            check_stage1_javascript_execute(proof['finish'], proof['execute'], node)
+            assert node_key not in failed_after_execute, 'STAGE1_TREE_PHASE_RECEIPT'
+            if schema == 'code' and outcome.get('status') == 'FAILED':
+                failed_after_execute.add(node_key)
+            finalized_at = completed_at['execute']
+            assert finalized_at < completed_at.get('read', len(journal)), 'STAGE1_TREE_PHASE_RECEIPT'
+            for event in boundary:
+                if event['phase'] != 'node_checkpoint':
+                    continue
+                result = event['result']
+                execution = result.get('execution') or {}
+                assert (finalized_at < journal.index(event) and result.get('operation_id') == operation
+                        and result.get('node') == node and execution.get('status') == 'completed'
+                        and execution.get('execution_id') == proof['execute']['execution_id']
+                        ), 'STAGE1_TREE_PHASE_RECEIPT'
+            if node_key in materialized_stops:
+                stopped_at, stopped_execution = materialized_stops.pop(node_key)
+                result = outcome.get('output') or {}
+                execution = result.get('execution') or {}
+                assert (schema == 'code' and request['target']['kind'] == 'existing'
+                        and stopped_at < events.index(admission)
+                        and stopped_execution not in (materialization_id, proof['execute']['execution_id'])
+                        and terminal_count == 1 and terminal.get('phase') == 'completed'
+                        and terminal.get('session_id') == session and outcome.get('action_key') == 'node.apply'
+                        and outcome.get('operation_id') == result.get('operation_id') == operation
+                        and outcome.get('status') == result.get('status') == 'SUCCEEDED'
+                        and outcome.get('cleanup_complete') is True and result.get('cleanup_complete') is True
+                        and result.get('node') == node and result.get('pending_phase') is None
+                        and execution.get('status') == 'completed'
+                        and execution.get('execution_id') == proof['execute']['execution_id']
+                        ), 'STAGE1_TREE_PHASE_RECEIPT'
+            continue
+
+        if materialization_id is not None:
+            # At a refused finish the terminal execution still belongs to materialization.
+            assert (not skipped and 'read' not in proof and node_key not in materialized_stops
+                    and completed_at['materialization_execute'] < completed_at.get('output_mapping', -1)
+                    and terminal_count == 1), 'STAGE1_TREE_PHASE_RECEIPT'
+            materialization_boundary = [event for event in boundary
+                                        if event.get('receipt', {}).get('phase') in materialization_phases]
+            assert [(event['phase'], event['receipt']['phase']) for event in materialization_boundary] == [
+                ('node_phase_prepared', phase) for phase in materialization_phases
+            ], 'STAGE1_TREE_PHASE_RECEIPT'
+            previous_phase_at = completed_at['node_finish']
+            for event in materialization_boundary:
+                receipt = event['receipt']
+                phase = receipt['phase']
+                assert (previous_phase_at < journal.index(event) < completed_at[phase]
+                        and event.get('session_id') == session and event.get('action_key') == 'node.apply'
+                        and event.get('signature') == admission['signature'] and receipt.get('before_node') == node
+                        and receipt.get('receipt_id') == operation + ':' + phase
+                        ), 'STAGE1_TREE_PHASE_RECEIPT'
+                previous_phase_at = completed_at[phase]
+            check_stage1_javascript_stop(admission, terminal, node, session, materialization_id)
+            finish_boundary = [event for event in boundary if event not in materialization_boundary]
+            check_stage1_javascript_policy_refusal(admission, journal, finish_boundary, terminal, node, 'finish')
+            materialized_stops[node_key] = events.index(terminal), materialization_id
+            continue
+
+        # A terminal stop before Execute may leave a prefix of the skip receipts.
+        # Keep it out of the execution and read evidence for a later operation.
+        assert (recorded == ('target', 'node_finish', *skipped)
+                and skipped == materialization_phases[:len(skipped)]
+                and 'read' not in proof
+                ), 'STAGE1_TREE_PHASE_RECEIPT'
+        check_stage1_javascript_stop(admission, terminal, node, session)
+        # A reported source-policy refusal still needs its journal proof if
+        # all three boundary records are missing.
+        policy_refusal_reported = any(
+            str((report.get('error') or {}).get('message', '')).startswith('JavaScript source admission refused:')
+            for report in (outcome, outcome.get('output') or {})
+        )
+        if boundary or policy_refusal_reported:
+            if schema == 'code':
+                assert not skipped and 'output_mapping' not in proof, 'STAGE1_TREE_PHASE_RECEIPT'
+                phase = 'materialization_start'
+            else:
+                assert skipped == materialization_phases, 'STAGE1_TREE_PHASE_RECEIPT'
+                phase = 'finish'
+            check_stage1_javascript_policy_refusal(admission, journal, boundary, terminal, node, phase)
+    assert not materialized_stops, 'STAGE1_TREE_PHASE_RECEIPT'
+    for phase_index, (phase, (start, operation, launch)) in enumerate(zip(phases, launches)):
+        end = launches[phase_index + 1][0] if phase_index + 1 < len(launches) else len(events)
+        proof = steps[operation]
+        node = proof.get('target', {}).get('node')
+        finish, execution = proof['finish'], proof.get('execute', {})
+        execution_id = finish.get('execution_id')
+        assert (node and (target is None or node == target) and isinstance(execution_id, str)
+                and execution_id and execution_id not in seen and finish.get('execution_group', {}).get('node') == node
+                and finish['execution_group'].get('execution_id') == execution_id
+                and execution.get('status') == 'completed' and execution.get('owner_verified') is True
+                and execution.get('execution_id') == execution_id), 'STAGE1_TREE_EXECUTION_OWNER'
+        target = node
+        seen.add(execution_id)
+        state = graphs.get(operation, {})
+        assert state.get('targetId') == node['node_id'], 'STAGE1_TREE_GRAPH_MISSING'
+        source_refs = stage1_tree_inputs(state['final_graph'], node, target_type, len(phase['inputs']))
+        if original_source:
+            assert source_refs[0]['node_id'] == original_source['node_id'], 'STAGE1_TREE_CALCULATOR_SOURCE_CHANGED'
+        assert prepared[operation].get('session_id') == session, 'STAGE1_TREE_EXECUTION_OWNER'
+        native_port, edges = stage1_union_tree_ports(state['final_graph'], node, source_refs) if union else (None, [])
+        line, observed, output_rank = result_read(node, phase['tree'], session, start, end, execution_id,
+                                                  native_port=native_port)
+        assert before < line and (target_port is None or target_port == observed), 'STAGE1_TREE_PHASE_ORDER'
+        target_port, before = observed, line
+        for input_index, (alias, source_node) in enumerate(zip(phase['inputs'], source_refs)):
+            native_source = alias if contract['scenario'] in ('trees-joindatatree', 'trees-uniontree') else None
+            previous = bindings.get(alias)
+            if previous:
+                assert source_node == previous[0], 'STAGE1_TREE_SOURCE_CHANGED'
+                if not native_source:
+                    continue
+            edge = edges[input_index] if union else {}
+            source_line, binding, source_rank = result_read(source_node, contract['sources'][alias], session, -1,
+                                                            launch if native_source else start, native_source=native_source,
+                                                            native_port=edge.get('source_port_guid'),
+                                                            edge_guid=edge.get('native_link_guid'))
+            if union and input_index == 0:
+                assert alias == 'User' and source_rank is not None and output_rank == source_rank, (
+                    'STAGE1_TREE_UNION_RANK_INHERITANCE')
+            assert source_line is None or source_line < line, 'STAGE1_TREE_SOURCE_CHANGED'
+            if previous:
+                assert binding == previous[1], 'STAGE1_TREE_SOURCE_CHANGED'
+            else:
+                assert all(source_node != ref for ref, _ in bindings.values()), 'STAGE1_TREE_SOURCE_CHANGED'
+            if original_source:
+                assert binding == original_source, 'STAGE1_TREE_CALCULATOR_SOURCE_CHANGED'
+            bindings[alias] = (source_node, binding)
+
+    if contract['scenario'] == 'trees-calculatortree':
+        source, binding = bindings['source']
+        line, observed, _ = result_read(source, contract['sources']['source'], session, launches[-1][0], len(events))
+        assert before < line and binding == observed, 'STAGE1_TREE_CALCULATOR_SOURCE_CHANGED'
+        # Identical output cannot witness temporary edits. This runtime records
+        # neither owned CalcTreeWizard expression states nor clone/move/delete receipts.
+        raise AssertionError('STAGE1_TREE_CALCULATOR_EDITOR_UNVERIFIED: native ScratchTotal clone, move up and delete proof unavailable')
+    saved = dict(target=target_port, inputs=[bindings[alias][1] for alias in phases[-1]['inputs']])
+    if union:
+        saved.update(warm_document_id=target['document_id'], warm_workflow_id=target['workflow_id'],
+                     warm_execution_ids=sorted(warm_read_ids))
+    return saved
+
+
+def stage1_cold_tree_reads(graph, expected):
+    contract = expected['tree_stage1']
+    proof, phase = contract['saved'], contract['phases'][-1]
+    target_contract = expected['tree_outputs'][0]
+    targets = [node for node in graph['nodes'] if node['ref']['node_id'] == proof['target']['node_id']]
+    assert len(targets) == 1, 'STAGE1_TREE_SAVED_TARGET'
+    target = targets[0]['ref']
+    sources = stage1_tree_inputs(graph, target, target_contract['output_node_type'], len(phase['inputs']))
+    if contract['scenario'] == 'trees-calculatortree':
+        original_source = stage1_calculator_source(contract)
+        assert (proof['inputs'] == [original_source] and sources[0]['node_id'] == original_source['node_id']), (
+            'STAGE1_TREE_CALCULATOR_SOURCE_CHANGED')
+    assert [node['node_id'] for node in sources] == [binding['node_id'] for binding in proof['inputs']], 'STAGE1_TREE_SAVED_INPUTS'
+    reads = [dict(node=source, port_guid=binding['port_guid'], treeContract=dict(stage1_tree=contract['sources'][alias]))
+             for source, alias, binding in zip(sources, phase['inputs'], proof['inputs'])] + [
+                 dict(node=target, port_guid=proof['target']['port_guid'], treeContract=target_contract)]
+    if contract['scenario'] == 'trees-uniontree':
+        assert (target['document_id'] != proof['warm_document_id']
+                and target['workflow_id'] != proof['warm_workflow_id']), 'STAGE1_TREE_COLD_OWNER'
+        target_port, edges = stage1_union_tree_ports(graph, target, sources)
+        assert ([edge['source_port_guid'] for edge in edges] == [read['port_guid'] for read in reads[:-1]]
+                and target_port == reads[-1]['port_guid']), 'STAGE1_TREE_SAVED_PORTS'
+        for read, alias, edge in zip(reads, [*phase['inputs'], 'output'], [*edges, {}]):
+            read['unionTree'] = dict(alias=alias, edge_guid=edge.get('native_link_guid'),
+                                     warm_execution_ids=proof['warm_execution_ids'])
+    if contract['scenario'] == 'trees-joindatatree':
+        assert len({source['node_id'] for source in sources}) == 2, 'STAGE1_TREE_DISTINCT_INPUTS'
+        edge = next(link for link in graph['links'] if link['target'] == target['node_id'] and link['input'] == 0)
+        edge_guid = edge.get('native_link_guid')
+        native_guids = [link['native_link_guid'].lower() for link in graph['links']
+                        if isinstance(link.get('native_link_guid'), str)]
+        assert (isinstance(edge_guid, str) and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', edge_guid, re.I)
+                and native_guids.count(edge_guid.lower()) == 1), 'STAGE1_TREE_JOIN_MAIN_EDGE'
+        reads[0]['treeJoin'] = dict(node_id=target['node_id'], input=0, edge_guid=edge_guid, port_guid=reads[0]['port_guid'])
+        reads[-1]['treeJoin'] = 'output'
+    return reads
+
+
+def check_union_tree_metadata(schema, expected_schema, metadata):
+    fields = metadata.get('fields') if isinstance(metadata, dict) else None
+    assert isinstance(fields, list), 'STAGE1_TREE_SCHEMA: missing private UnionTree metadata'
+    by_path = {}
+    for field in fields:
+        path = field.get('path') if isinstance(field, dict) else None
+        assert (isinstance(path, str) and path not in by_path
+                and field.keys() <= {'path', 'DataKind', 'UsageType', 'DefaultUsageType'}), 'STAGE1_TREE_SCHEMA: native metadata path'
+        by_path[path] = field
+    rank = None
+    for record, want in zip(schema, expected_schema):
+        keys = want.keys() & {'data_kind', 'purpose'}
+        if not keys:
+            continue
+        path = want['path']
+        assert isinstance(record, dict) and record.get('path') == path, 'STAGE1_TREE_SCHEMA'
+        field = by_path.get(path, {})
+        if 'data_kind' in keys:
+            kind = field.get('DataKind')
+            # DataKind values documented in the bundled Loginom JavaScript Help (enum.md).
+            assert (type(kind) is int and kind in (1, 2)
+                    and {1: 'continuous', 2: 'discrete'}[kind] == want['data_kind']), (
+                f'STAGE1_TREE_SCHEMA: {path} native data_kind missing or mismatched')
+        if 'purpose' in keys:
+            assert (want['purpose'] == 'unspecified'
+                    and all(type(field.get(key)) is int and field[key] == 0
+                            for key in ('UsageType', 'DefaultUsageType'))), (
+                f'STAGE1_TREE_SCHEMA: {path} native purpose requires two explicit integer zeros')
+        if path == '/details/rank':
+            rank = dict(field, label=record.get('label'), type=record.get('type'))
+    return rank
+
+
+def check_tree(port, expected, *, union_metadata=None):
     tree = port.get('tree', {})
     assert port.get('port_kind') == 'tree' and port.get('sample_complete') is True and tree.get('complete') is True, 'TREE_INCOMPLETE'
     schema, instances = tree.get('schema', []), tree.get('instances', [])
     assert len(instances) == tree.get('node_count') and len(instances) <= 256 and tree.get('max_depth', 17) <= 16, 'TREE_LIMITS'
+    if 'stage1_tree' in expected:
+        wanted_schema = expected['stage1_tree']['schema']
+        rank = None
+        if union_metadata is not None:
+            rank = check_union_tree_metadata(schema, wanted_schema, union_metadata)
+            wanted_schema = [{k: v for k, v in field.items() if k not in ('data_kind', 'purpose')}
+                             for field in wanted_schema]
+        else:
+            for record, want in zip(schema, expected['stage1_tree']['schema']):
+                if isinstance(record, dict) and record.get('path') == want['path']:
+                    for key in ('data_kind', 'purpose'):
+                        if key in want:
+                            assert key in record, f"STAGE1_TREE_SCHEMA: {want['path']} missing native {key}"
+                            assert record[key] == want[key], f"STAGE1_TREE_SCHEMA: {want['path']} native {key} mismatch"
+        for actual, wanted, key in [(schema, wanted_schema, 'schema'),
+                                    (instances, expected['stage1_tree']['instances'], 'instances')]:
+            assert len(actual) == len(wanted) and all(
+                isinstance(record, dict) and want.keys() <= record.keys()
+                and json.dumps({k: record[k] for k in want}, sort_keys=True) == json.dumps(want, sort_keys=True)
+                for record, want in zip(actual, wanted)), 'STAGE1_TREE_' + key.upper()
+        assert all(not {'is_null', 'value'} & record.keys() if record['type'] in ('array', 'object')
+                   else 'children' not in record for record in instances), 'STAGE1_TREE_INSTANCES'
+        return rank
     assert schema and schema[0]['path'] == '' and schema[0]['is_container'] and not schema[0]['is_array'], 'TREE_ROOT'
     assert [schema[i]['name'] for i in schema[0]['children']] == expected['schema_field_order'], 'TREE_SCHEMA_ORDER'
     branch = next(n for n in schema if n['path'] == '/items')
@@ -3021,6 +3813,36 @@ class Runner:
         assert all(delivered['cleanup'].get(k) is True for k in ['package_closed', 'logged_out']), 'TEXT_MASK_INPUT_CLEANUP_MISSING'
         return books
 
+    def observe_calculator_seed(self, spec, folder, source_path, login, build):
+        source = read(spec['source'] / 'expected.json')['source']
+        seed_config = folder / 'seed-config.json'
+        seed_expected = folder / 'seed-expected.json'
+        output = folder / 'seed-read'
+        write(seed_config, {'loginom_url': login['url'], 'workflow_profile': {
+            'loginom_user': login['username'], 'password': login['password'],
+            'passwordless_login': login.get('passwordless_login', False),
+        }})
+        write(seed_expected, dict(package_path=source_path, nodes=[], outputs=[],
+                                  tree_stage1_seed=source['logical_node'],
+                                  tree_outputs=[dict(stage1_tree=stage1_flat_tree(source['schema'], source['document']))]))
+        try:
+            self.phase('calculator-seed', [build / 'resources/loginom/bin/node',
+                       REPO / 'scripts/node-acceptance/cold-check.mjs', '--config', seed_config,
+                       '--resources', build / 'resources/loginom', '--saved', source_path,
+                       '--expected', seed_expected, '--output', output], folder)
+        finally:
+            seed_config.unlink()
+        proof = read(output / 'result.json')
+        reads = proof.get('tree_outputs', [])
+        cleanup = proof.get('cleanup', {})
+        assert (proof.get('status') == 'PASS' and proof.get('path') == source_path
+                and cleanup.get('package_closed') is True and cleanup.get('logged_out') is True
+                and len(reads) == 1), 'STAGE1_TREE_CALCULATOR_SOURCE_UNVERIFIED'
+        # Document and workflow refs belong to the browser session. The native
+        # node and port GUIDs are the identities carried through Save As.
+        return stage1_calculator_source({'source_identity': dict(
+            node_id=reads[0]['node']['node_id'], port_guid=reads[0]['output']['port_guid'])})
+
     def model(self, case, folder, profile, workspace, package, login, build, session=None):
         dw_password = None
         if case in DW_SCENARIOS:
@@ -3054,6 +3876,8 @@ class Runner:
             spec['input_files'] = [owned.name]
             (folder.parent / 'fixtures').mkdir(exist_ok=True)
             write(folder.parent / 'fixtures/manifest.json', dict(bytes=owned.stat().st_size))
+        if spec.get('tree_stage1') == 'trees-calculatortree':
+            prompt += f'\nВходной пакет для этой попытки: {login["stage1_source_path"]}.'
         if spec.get('prepared_table_source'):
             prompt += f'\nПодготовка источника: новый собственный пакет уже создан для этой попытки по пути {package}. Открой его; исходная таблица {spec["prepared_table_source"]} содержит запрошенные When и Value с заданными native типами. Не заменяй её новым импортом rows.csv: CSV служит описанием исходных строк.'
         if spec.get('prepared_tree_source'):
@@ -3076,7 +3900,7 @@ class Runner:
         source_dir = self.source_dir(spec, login)
         if spec.get('text_folder_masks'): prompt = prompt.replace('{{SOURCE_DIR}}', source_dir)
         expected = bind_source_dir(expected_for(spec, package), source_dir)
-        if spec.get('excel_auto') or (case in DW_SCENARIOS and spec.get('oracle')):
+        if spec.get('tree_stage1') or spec.get('excel_auto') or (case in DW_SCENARIOS and spec.get('oracle')):
             self.phase('fixture-oracle', [sys.executable, '-B', spec['oracle'], '--check'], folder, timeout=60)
         if spec.get('lgd_empty_variant') or spec.get('lgd_export_compression'):
             for fmt in expected['lgd']['formats']:
@@ -3150,7 +3974,7 @@ class Runner:
             assert destinations == [login['package_directory'].rstrip('/') + '/' + prefix + name for name in exports], 'TEXT_FILE_VARIABLE_DESTINATIONS'
         if spec.get('text_mask'):
             prompt += '\nВыгрузи и скачай первоначальную таблицу в ' + destinations[0] + '. Новая выгрузка придёт следующим сообщением.'
-        if not spec.get('upload_only'):
+        if not spec.get('upload_only') and not spec.get('tree_stage1'):
             if spec.get('logreg_normalization'):
                 prompt += '\n' + logreg_normalization_exports(destinations)
             prompt += f'\nСохрани пакет как {package}.'
@@ -3205,6 +4029,9 @@ class Runner:
             expected['binding_inventory'] = [dict(node=dict(type='transform.group_data' if grouping else 'transform.sorting'),
                 parameter='/sort_result' if grouping else '/compare_with_locale', mode='variable',
                 variable=dict(kind='control', input=0, name='Flag', type='boolean', is_null=False), source=dict(type='variables.user', output=4))]
+        if spec.get('tree_stage1') == 'trees-calculatortree':
+            expected['tree_stage1']['source_identity'] = stage1_calculator_source(
+                {'source_identity': login.get('stage1_source_identity', {})})
         write(folder / 'expected.json', expected)
         model_id = getattr(self, 'model_id', MODEL)
         model_variant = getattr(self, 'model_variant', VARIANT)
@@ -3690,6 +4517,10 @@ class Runner:
             self.current.update(failure_class='PORT_READ_INVALID', detail='Port source or native binding/exactness/Preview cleanup absent or invalid', location=invalid, failure_load=list(os.getloadavg()))
             self.current['port-read'] = 'FAIL'
         self.current.setdefault('port-read', '— (external)' if skip_external_ports else '— (expected execution error)' if execution_error and not delivered else 'PASS')
+        if spec.get('tree_stage1'):
+            expected['tree_stage1']['saved'] = audit_stage1_trees(spec, expected, load_condition_events(profile), replies)
+            write(folder / 'expected.json', expected)
+            self.current['tree-read'] = 'PASS'
         if expected.get('proposed_tree_output'):
             trees = [(owner, port) for _, reply in replies for owner, port in ports(reply) if port.get('port_kind') == 'tree']
             assert trees, 'TREE_READ_MISSING'
@@ -4175,9 +5006,14 @@ class Runner:
                     spec = scenario(case, self.options.get('case_root'), cases=self.options.get('cases'))
                     if spec.get('fs_case') == 'paths':
                         r['package'] = self.fs_directory('paths', login) + '/original/paths.lgp'
-                    if spec.get('source_package'):
-                        write(folder / 'source-config.json', dict(login=login, package=r['package']))
-                        self.phase('source-package', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/variables-column-union.mjs', 'prepare', build / 'resources/loginom', folder / 'source-config.json', spec['source_package'], folder / 'source'], folder, timeout=300)
+                    private_seed = stage1_source_package(spec, self.options['pair'])
+                    source_path = r['package'][:-4] + '-source.lgp' if private_seed else r['package']
+                    source_package = private_seed or spec.get('source_package')
+                    if source_package:
+                        write(folder / 'source-config.json', dict(login=login, package=source_path))
+                        self.phase('source-package', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/variables-column-union.mjs', 'prepare', build / 'resources/loginom', folder / 'source-config.json', source_package, folder / 'source'], folder, timeout=300)
+                    if private_seed:
+                        seed_identity = self.observe_calculator_seed(spec, folder, source_path, login, build)
                     base = spec['base']
                     pre_external = load_pre_external_effects(spec, r['package'])
                     before_snap = None
@@ -4248,6 +5084,9 @@ class Runner:
                         stage = folder / (step.parent.name if isinstance(step, Path) else step)
                         stage.mkdir()
                         model_login = dw_login if step in DW_SCENARIOS else login
+                        if private_seed:
+                            model_login = dict(model_login, stage1_source_path=source_path,
+                                               stage1_source_identity=seed_identity)
                         session, expected, actual, delimiter = self.model(step, stage, profile, workspace, r['package'], model_login, build, session)
                     external_contract = expected.get('external_effects') if isinstance(expected.get('external_effects'), dict) else None
                     generated_audit = None
@@ -4507,6 +5346,10 @@ def main():
         assert spec['prompt'].is_file(), 'Scenario prompt missing'
         assert args.case_root or spec.get('oracle', spec['source'] / 'oracle.py').is_file(), 'Scenario oracle missing'
         expected_for(spec, '/preflight/package.lgp')
+        if spec.get('tree_stage1') and not args.prepare_only:
+            if not args.cold:
+                raise ValueError('STAGE1_TREE_COLD_REQUIRED: pass --cold')
+            stage1_source_package(spec, pair)
     build = args.build.expanduser().resolve() if args.build else None
     if build:
         meta = read(build / 'cli-manifest.json')['metadata']
