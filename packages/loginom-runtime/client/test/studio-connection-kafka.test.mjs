@@ -1004,10 +1004,42 @@ test('KAFKA-29 edits the moved property grid when cell suffixes repeat across ro
   assert.equal(fixture.saveClicks(), 0);
 });
 
-for (const propertyRowFault of ['duplicate name cell', 'foreign record']) {
-  test('KAFKA-29 refuses a property edit after moving rows with a ' + propertyRowFault, async () => {
+test('KAFKA-29 updates moved properties with repeated data-tid and no cell ids', async () => {
+  const properties = [kafkaProperties[0], kafkaProperties[1], { Name: 'ssl.ca.location', Value: 'fixture-ca.pem' }];
+  const fixture = kafkaFixture({ properties }, {
+    propertyCellSuffixesAfterMove: [0, 0, 2], propertyCellsWithoutId: true,
+  });
+  const result = await fixture.run('update', moveEditDeleteProperties);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(fixture.stored().properties, [
+    properties[1], { Name: 'request.timeout.ms', Value: '9000' },
+  ]);
+  assert.deepEqual(fixture.submissions, ['apply']);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+test('KAFKA-29 deletes only the target row when its delete cell shares a data-tid and has no id', async () => {
+  const fixture = kafkaFixture({ properties: kafkaProperties }, {
+    propertyCellSuffixesAfterMove: [0, 0, 2], propertyCellsWithoutId: true,
+  });
+  const result = await fixture.run('update', { properties: [
+    { action: 'move', index: 1, direction: 'up' },
+    { action: 'delete', index: 1, via: 'cell' },
+  ] });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(fixture.stored().properties, [kafkaProperties[1], kafkaProperties[2]]);
+  assert.deepEqual(fixture.submissions, ['apply']);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+for (const [propertyRowFault, propertyCellsWithoutId] of [
+  ['duplicate name cell', false], ['foreign record', false],
+  ['missing row id', true], ['duplicate name cell', true], ['foreign record', true],
+]) {
+  const cellIds = propertyCellsWithoutId ? 'without cell ids' : 'with cell ids';
+  test('KAFKA-29 refuses a property edit after moving rows: ' + propertyRowFault + ' ' + cellIds, async () => {
     const fixture = kafkaFixture({ properties: kafkaProperties }, {
-      propertyCellSuffixesAfterMove: [0, 0, 2], propertyRowFault,
+      propertyCellSuffixesAfterMove: [0, 0, 2], propertyCellsWithoutId, propertyRowFault,
     });
     const result = await fixture.run('update', moveEditDeleteProperties);
     assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
@@ -1338,7 +1370,7 @@ function kafkaFixture(initial = {}, {
   doneDisabled = () => false, afterPropertyDelete,
   propertyClearViaMenu = false, propertyClearCaption = 'Да',
   propertySelectionModel = getSelection => ({ getSelection }),
-  propertyCellSuffixesAfterMove, propertyRowFault,
+  propertyCellSuffixesAfterMove, propertyCellsWithoutId = false, propertyRowFault,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
@@ -1751,6 +1783,7 @@ function kafkaFixture(initial = {}, {
       nodes.clear();
       foreignPropertyRow = undefined;
       for (const [index, record] of records.entries()) {
+        const fault = cellSuffixes.length && index === 1 ? propertyRowFault : undefined;
         const row = control(grid, gridTid + ';row_' + index, '', options => {
           if (options?.button === 'right') {
             const menu = add(document.body, 'mn', { className: 'x-menu' });
@@ -1771,11 +1804,11 @@ function kafkaFixture(initial = {}, {
             if (modifiers.includes('ControlOrMeta')) selectedProperties.push(record);
             else selectedProperties = [record];
           }
-        });
+        }, fault === 'missing row id' ? null : {});
         nodes.set(record, row);
-        const fault = cellSuffixes.length && index === 1 ? propertyRowFault : undefined;
         if (fault === 'foreign record') foreignPropertyRow = row;
         const suffix = cellSuffixes[index] ?? index;
+        const cellExt = propertyCellsWithoutId ? null : {};
         for (const column of ['Name', 'Value']) {
           const cell = control(row, gridTid + ';col' + column + '_' + suffix, '', () => {
             const editor = add(inner, null, { className: 'x-grid-editor' });
@@ -1786,15 +1819,16 @@ function kafkaFixture(initial = {}, {
               if (key === 'Enter') record.pair[column] = value;
               editor.remove();
             });
-          });
+          }, cellExt);
           if (fault === 'duplicate name cell' && column === 'Name') {
-            control(row, gridTid + ';colName_1', '', handlers.get(cell));
+            const duplicateSuffix = propertyCellsWithoutId ? suffix : 1;
+            control(row, gridTid + ';colName_' + duplicateSuffix, '', handlers.get(cell), cellExt);
           }
         }
         control(row, gridTid + ';colDelete_' + suffix, '', () => {
           records.splice(index, 1);
           updateGrid();
-        });
+        }, cellExt);
       }
     }
     control(inner, gridTid + ';btnAdd', 'Добавить', () => {
@@ -1912,7 +1946,18 @@ function kafkaFixture(initial = {}, {
     },
     locator(selector) {
       selector = selector.replace(/:visible$/, '');
-      const el = selector.startsWith('#') ? components.get(selector.slice(1))?.el.dom : document.querySelectorAll(selector)[0];
+      const scoped = /^#(\S+) (\[data-tid=.+\])$/.exec(selector);
+      let el;
+      if (scoped) {
+        const [, id, cellSelector] = scoped;
+        const rows = document.querySelectorAll('[id=' + JSON.stringify(id) + ']');
+        assert.equal(rows.length, 1, selector);
+        const cells = rows[0].querySelectorAll(cellSelector).filter(cell => cell.checkVisibility());
+        assert.equal(cells.length, 1, selector);
+        [el] = cells;
+      } else {
+        el = selector.startsWith('#') ? components.get(selector.slice(1))?.el.dom : document.querySelectorAll(selector)[0];
+      }
       assert.ok(el?.checkVisibility(), selector);
       const click = async options => {
         const isNavigatorRow = navigatorRecords.has(el);

@@ -16,12 +16,15 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
   const exact = (tid, root = document) => ui.inside(root, tid);
   const suffix = (root, end) => root && ui.one(ui.all('[data-tid]', root)
     .filter(el => el.getAttribute('data-tid')?.endsWith(end)));
-  const select = (el, cmp = ui.native(el)) => {
+  const select = (el, cmp = ui.native(el), scope) => {
     if (!ui.visible(el) || el.disabled || el.readOnly || cmp?.readOnly || cmp?.disabled ||
         el.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]')) return null;
+    if (el.id) return '#' + CSS.escape(el.id) + ':visible';
     const tid = el.getAttribute('data-tid');
-    return el.id ? '#' + CSS.escape(el.id) + ':visible'
-      : tid && exact(tid) === el ? '[data-tid=' + JSON.stringify(tid) + ']:visible' : null;
+    const scopeId = scope?.id;
+    if (!tid || exact(tid, scopeId ? scope : document) !== el) return null;
+    const selector = '[data-tid=' + JSON.stringify(tid) + ']:visible';
+    return scopeId ? '#' + CSS.escape(scopeId) + ' ' + selector : selector;
   };
   const nav = binding(task, runtime, guid, () => true, { label: 'Title', path: 'ConnectionPath', group: 'Group' }, () => null);
   const diagram = original.model.FDiagram;
