@@ -312,8 +312,9 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       }
       const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
       // Studio can retain laid-out children of the native-hidden Open picker.
-      const blockingDialog = (selector, node) => [...document.querySelectorAll(selector)].some(e=>{
+      const blockingDialog = (selector, node, allowedDialog = null) => [...document.querySelectorAll(selector)].some(e=>{
         if(!visible(e))return false;
+        if(allowedDialog && e===allowedDialog)return false;
         if(!o.cliDiscard || !node && !o.ownedPackages)return true;
         const picker=e.closest?.('[data-tid="OpenDialogForm"]')??e;
         if(picker.getAttribute('data-tid')!=='OpenDialogForm')return true;
@@ -549,8 +550,12 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
           || !/сохранить изменения в пакете/i.test(text) || typeof node.DisplayName!=='string' || !node.DisplayName
           || !text.includes(node.DisplayName) || /заблокирован|отменить активные процессы/i.test(text)
           || button.disabled || button.getAttribute('aria-disabled')==='true')return 'CLI_SAVE_PROMPT_CHANGED';
-        if (binding && [...document.querySelectorAll(operationBlockers)].some(e =>
-          visible(e) && !e.closest('[data-tid='+JSON.stringify(promptTid)+']'))) return 'DIALOG_OR_OPERATION_OPEN';
+        if (binding) {
+          const promptSelector = '.x-message-box,[role="dialog"],[role="alertdialog"]';
+          const promptDialog = message.closest?.(promptSelector);
+          if (!promptDialog || promptDialog !== button.closest?.(promptSelector)) return 'CLI_SAVE_PROMPT_CHANGED';
+          if (blockingDialog(operationBlockers, node, promptDialog)) return 'DIALOG_OR_OPERATION_OPEN';
+        }
         if (Date.now() >= deadline) return 'CLEANUP_DEADLINE_EXCEEDED';
         // Check the current owner, both running states and this exact prompt in
         // the same browser turn as the sole No click.

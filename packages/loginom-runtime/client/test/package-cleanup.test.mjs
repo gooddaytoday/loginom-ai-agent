@@ -140,7 +140,7 @@ function fixture(overrides = {}) {
   }};
 }
 
-function multiPackageFixture() {
+function multiPackageFixture(role = 'dialog') {
   const f = fixture();
   const {document, __loginomDockPreparationV1:prep} = f.context;
   const map = f.context.bg.app.Application.FInstance.FMainForm.FMapTree;
@@ -170,16 +170,35 @@ function multiPackageFixture() {
   };
   document.contains = tab => [...prep.receipts.values()].some(r => r.tab === tab && nativePackages.includes(r.packageNode));
   const querySelectorAll = document.querySelectorAll;
+  const dialogSelectors = ['.x-message-box', '[role="'+role+'"]'];
   const saveDialog = {
     getBoundingClientRect:() => ({width:10,height:10}),
-    getAttribute:name => name === 'data-tid' ? 'msgbox' : null,
-    closest:selector => selector === '[data-tid="msgbox"]' ? saveDialog : null,
+    getAttribute:name => name === 'role' ? role : null,
+    closest:selector => selector.split(',').some(part => dialogSelectors.includes(part)) ? saveDialog : null,
   };
+  const otherDialog = {...saveDialog,closest:selector => saveDialog.closest(selector) ? otherDialog : null};
   document.querySelectorAll = query => {
-    if (!f.state.dialog || query.includes('data-tid')) return querySelectorAll(query);
-    const dialogs = query.includes('[role="dialog"]') ? [saveDialog] : [];
-    if (f.state.foreignDialog && query.split(',').includes(f.state.foreignDialog))
-      dialogs.push({...saveDialog,getAttribute:() => null,closest:() => null});
+    if (!f.state.dialog) return querySelectorAll(query);
+    const isMessage = query.includes('cnt;cnt;cmp');
+    const isButton = query.includes('tlb;no');
+    if (isMessage || isButton)
+      return querySelectorAll(query).map(element => {
+        element.closest = selector => {
+          if ((isMessage && f.state.containerFault === 'missing message container')
+            || (isButton && f.state.containerFault === 'missing button container')) return null;
+          const ancestor = saveDialog.closest(selector);
+          if (ancestor && isButton && f.state.containerFault === 'different button container') return otherDialog;
+          return ancestor;
+        };
+        return element;
+      });
+    if (query.includes('data-tid')) return querySelectorAll(query);
+    const dialogs = saveDialog.closest(query) ? [saveDialog] : [];
+    const selectors = query.split(',');
+    if (selectors.includes(f.state.foreignDialog)) dialogs.push(otherDialog);
+    if (selectors.includes(f.state.promptBlocker))
+      dialogs.push({...saveDialog,getAttribute:() => null});
+    if (f.state.pickerMask && selectors.includes('.x-mask-msg')) dialogs.push(f.state.pickerMask);
     return dialogs;
   };
   map.PackageNodes = {get Count(){return nativePackages.length;}, Items:index => nativePackages[index]};
@@ -213,6 +232,20 @@ function multiPackageFixture() {
   }} : locator(query);
   return {...f, nativePackages, prep, ownedPackages, modifiedPackages, discardedNames,
     runMulti:(cliDiscard='require_clean') => f.run({ownedPackages, cliDiscard})};
+}
+
+for (const role of ['dialog','alertdialog']) {
+  for (const index of [0,1]) {
+    test('multi-package confirmation accepts role '+role+' without root data-tid at index '+index, async () => {
+      const f = multiPackageFixture(role);
+      const node = f.nativePackages[index];
+      f.modifiedPackages.add(node.Package);
+      const receipt = await f.runMulti('no_mutations');
+      assert.equal(receipt.status,'SUCCEEDED',receipt.reason);
+      assert.deepEqual(f.discardedNames,[node.DisplayName]);
+      assert.equal(receipt.logged_out,true);
+    });
+  }
 }
 
 test('multi-package CLI admits only require_clean or no_mutations with an exact owned inventory', () => {
@@ -274,27 +307,64 @@ for (const index of [0,1]) {
   });
 }
 
-for (const [fault,reason] of [
-  ['inventory change','PACKAGE_INVENTORY_CHANGED'],
-  ['foreign name','CLI_SAVE_PROMPT_CHANGED'],
-  ['locked','CLI_SAVE_PROMPT_CHANGED'],
-  ...['[role="alertdialog"]','.bg-error-messages','.bg-mask-message','.x-mask-msg','[role="dialog"]','.x-message-box']
-    .map(selector => [selector,'DIALOG_OR_OPERATION_OPEN']),
-]) {
-  test('multi-package confirmation refuses '+fault+' before clicking No', async () => {
-    const f = multiPackageFixture();
-    f.modifiedPackages.add(f.nativePackages[0].Package);
-    f.state.onSavePrompt = () => {
-      if (fault === 'inventory change') f.nativePackages[1] = {...f.nativePackages[1]};
-      else if (fault === 'foreign name') f.state.prompt = 'Сохранить изменения в пакете "foreign"?';
-      else if (fault === 'locked') f.state.prompt += ' Пакет заблокирован.';
-      else f.state.foreignDialog = fault;
-    };
-    const receipt = await f.runMulti('no_mutations');
-    assert.deepEqual([receipt.status,receipt.stage,receipt.reason],['BLOCKED','discard_prompt',reason]);
-    assert.equal(f.events.includes('discard'),false);
-    assert.equal(f.events.includes('logout'),false);
-  });
+for (const index of [0,1]) {
+  for (const pickerState of ['own hidden','own active','foreign']) {
+    test('multi-package confirmation with '+pickerState+' OpenDialogForm at index '+index, async () => {
+      const f = multiPackageFixture();
+      const node = f.nativePackages[index];
+      f.modifiedPackages.add(node.Package);
+      const picker = {id:'open-picker',getAttribute:name => name === 'data-tid' ? 'OpenDialogForm' : null};
+      const component = {$className:'bg.filedialog.view.OpenDialogForm',el:{dom:picker},hidden:pickerState !== 'own active'};
+      const open = f.prep.receipts.get('prepare');
+      const pickerBinding = {openDialogElement:picker,openDialog:component};
+      if (pickerState === 'foreign') f.prep.receipts.set('foreign-open',{...open,...pickerBinding});
+      else Object.assign(open,pickerBinding);
+      f.context.Ext = {getCmp:id => id === picker.id ? component : undefined};
+      f.state.onSavePrompt = () => {
+        f.state.pickerMask = {
+          closest:selector => selector === '[data-tid="OpenDialogForm"]' ? picker : null,
+          getAttribute:() => null,
+          getBoundingClientRect:() => ({width:10,height:10}),
+        };
+      };
+      const receipt = await f.runMulti('no_mutations');
+      if (pickerState === 'own hidden') {
+        assert.equal(receipt.status,'SUCCEEDED',receipt.reason);
+        assert.deepEqual(f.discardedNames,[node.DisplayName]);
+        assert.equal(receipt.logged_out,true);
+      } else {
+        assert.deepEqual([receipt.status,receipt.stage,receipt.reason],['BLOCKED','discard_prompt','DIALOG_OR_OPERATION_OPEN']);
+        assert.deepEqual(f.discardedNames,[]);
+        assert.equal(receipt.logged_out,false);
+      }
+    });
+  }
+
+  const faults = [
+    ['inventory change','PACKAGE_INVENTORY_CHANGED',f => {
+      const last = f.nativePackages.length - 1;
+      f.nativePackages[last] = {...f.nativePackages[last]};
+    }],
+    ['foreign name','CLI_SAVE_PROMPT_CHANGED',f => { f.state.prompt = 'Сохранить изменения в пакете "foreign"?'; }],
+    ['locked','CLI_SAVE_PROMPT_CHANGED',f => { f.state.prompt += ' Пакет заблокирован.'; }],
+    ...['missing message container','missing button container','different button container']
+      .map(fault => [fault,'CLI_SAVE_PROMPT_CHANGED',f => { f.state.containerFault = fault; }]),
+    ...['[role="alertdialog"]','[role="dialog"]','.x-message-box']
+      .map(selector => [selector,'DIALOG_OR_OPERATION_OPEN',f => { f.state.foreignDialog = selector; }]),
+    ...['.bg-error-messages','.bg-mask-message','.x-mask-msg']
+      .map(selector => [selector+' inside the prompt','DIALOG_OR_OPERATION_OPEN',f => { f.state.promptBlocker = selector; }]),
+  ];
+  for (const [fault,reason,changePrompt] of faults) {
+    test('multi-package confirmation refuses '+fault+' at index '+index+' before clicking No', async () => {
+      const f = multiPackageFixture();
+      f.modifiedPackages.add(f.nativePackages[index].Package);
+      f.state.onSavePrompt = () => changePrompt(f);
+      const receipt = await f.runMulti('no_mutations');
+      assert.deepEqual([receipt.status,receipt.stage,receipt.reason],['BLOCKED','discard_prompt',reason]);
+      assert.deepEqual(f.discardedNames,[]);
+      assert.equal(receipt.logged_out,false);
+    });
+  }
 }
 
 test('CLI closes a verified Share replacement together with a later Open', async () => {
