@@ -20,8 +20,8 @@ import {excelColdExpected,verifyExcelColdSettings,verifyExcelColdBindings} from 
 import {execFileSync} from 'node:child_process'
 import {observeSamplingSavedSettings,parseSamplingExpected,checkSamplingCold,checkSamplingGraph,observeSamplingColdMapping} from './sampling-modes.mjs'
 import {checkClusteringRound,observeClusteringSavedSettings} from './clustering-normalized.mjs'
-import {parseExpectedVariableInventory,parseExpectedExternalEffects,verifyExternalWriteAudit,selectVariableInventoryNode,matchVariableInventoryOutput,matchVariableInventoryLinks,parseExpectedOutputs,matchExpectedOutputs,resolveExportInput,parseExportCsvHeader,selectColdOutputReads} from "./expected-outputs.mjs"
-import { parseArgs } from "node:util"
+import {parseExpectedVariableInventory,parseExpectedExternalEffects,verifyExternalWriteAudit,selectVariableInventoryNode,matchVariableInventoryOutput,matchVariableInventoryLinks,parseExpectedOutputs,matchExpectedOutputs,resolveExportInput,parseExportCsvHeader,selectColdOutputReads,selectStage1SeedTree,verifyStage1ColdTreeRead,verifyStage1NativeTreeRead} from "./expected-outputs.mjs"
+import { isDeepStrictEqual, parseArgs } from "node:util"
 import { readFile, mkdir, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -30,6 +30,52 @@ import {observeStaticSources,verifyStaticSourceBytes,bindColdExecutions,observeE
 import {makeColdSourceRevealCode} from './cold-source-viewport.mjs'
 import {readColdNativeOutput,coldNativeEligible,performColdNodeAction,runColdExecution as runOwnedColdExecution,openColdOutputViews,openColdTableFilter,coldProcessObservation,readColdPortWindows} from './cold-reader-policy.mjs'
 
+const treeAuditPath=new URL('./run-check.py',import.meta.url).pathname
+const treeAudit=(code,input)=>execFileSync('python3',['-B','-c',
+ `import importlib.util,json,sys;spec=importlib.util.spec_from_file_location('runner',sys.argv[1]);r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r);v=json.load(sys.stdin);${code}`,treeAuditPath],
+ {input:JSON.stringify(input),stdio:['pipe','pipe','pipe']});
+export async function planStage1ColdTreeReads({graph,expected,prepared,load,execute,origin}){
+ const union=expected.tree_stage1.scenario==='trees-uniontree';
+ if(union||expected.tree_stage1.scenario==='trees-joindatatree'){
+  const {readGraph}=await load('client/lib/node-target-browser.mjs');
+  const {NODE_TYPES}=await load('client/lib/node-contracts.mjs');
+  const request={document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,
+   ...(union?{target:{type:'trees.union'}}:{})};
+  const task={request,types:NODE_TYPES,origin,build:'7.4.2',track_link_guids:true};
+  graph=await execute(`async page=>(${readGraph.toString()})(page,${JSON.stringify(task)})`,{timeout:30_000});
+  if(graph?.document_id!==request.document_id||!isDeepStrictEqual(graph.workflow_ref,request.workflow_ref))
+   throw Error(union?'COLD_STAGE1_UNION_GRAPH_OWNER':'COLD_STAGE1_JOIN_GRAPH_OWNER');
+ }
+ const bindings=JSON.parse(treeAudit("print(json.dumps(r.stage1_cold_tree_reads(v['graph'],v['expected'])))",{graph,expected}));
+ return bindings.map(binding=>({
+  node:graph.nodes.find(n=>n.ref.node_id===binding.node.node_id),
+  ports:[{port:0}],treeContract:binding.treeContract,treeBinding:binding,
+ }));
+}
+
+export async function readColdTreeOutput(channel,{outputPort,execution,treeBinding,unionUserRank}){
+ const read=await channel.readOutputPort({port:outputPort,execution,sampleRows:100,requireExactNumbers:true,
+  ...(treeBinding?.treeJoin===undefined?{}:{treeJoin:treeBinding.treeJoin})});
+ if(!read.verified||!read.cleanup_complete||read.output?.port_kind!=='tree'||read.output?.fresh!==true||read.output.execution_id!==execution.execution_id)throw Error('COLD_TREE_READ_INCOMPLETE');
+ if(treeBinding)verifyStage1ColdTreeRead(read,execution,treeBinding);
+ const union=treeBinding?.unionTree;
+ if(union){
+  const metadata=read.union_tree_metadata,context=read.node_context;
+  if(context?.verified!==true||!['document_id','workflow_id','node_id'].every(key=>context[key]===treeBinding.node[key])
+   ||union.warm_execution_ids.includes(execution.execution_id)
+   ||!metadata||(metadata.edge_guid??null)!==union.edge_guid)throw Error('COLD_STAGE1_UNION_READ');
+  const rank=JSON.parse(treeAudit("print(json.dumps(r.check_tree(v['port'],v['expected'],union_metadata=v['meta'])))",
+   {port:read.output,expected:treeBinding.treeContract,meta:metadata}));
+  if(union.alias==='output'&&(!unionUserRank||!isDeepStrictEqual(rank,unionUserRank)))
+   throw Error('STAGE1_TREE_UNION_RANK_INHERITANCE');
+  return {...read,unionRank:rank};
+ }
+ return read;
+}
+
+if(import.meta.main)await main();
+
+async function main(){
 // Независимый oracle приёмки узла. Ожидания берутся из --expected, а не из
 // захардкоженных Alpha/Beta. Существующий cold-readback.mjs не меняется.
 process.umask(0o077)
@@ -57,7 +103,6 @@ const args = parseArgs({
 if (!args.config || !args.resources || !args.saved || !args.expected || !args.output)
   throw Error("Required: --config --resources --saved --expected --output")
 
-const treeAuditPath=new URL('./run-check.py',import.meta.url).pathname
 const root = resolve(args.resources)
 const load = (name) => import(pathToFileURL(join(root, "runtime", name)).href)
 const { verifyResources } = await load("src/resources.mjs")
@@ -358,12 +403,19 @@ page = context.pages()[0]
    conditionGraph=verifyColdConditionGraph(graph,expected.condition_audit??{});
    await record({phase:'cold_condition_graph_verified',...conditionGraph,settings_applied:false});
   }
+  const stage1TreeReads=expected.tree_outputs&&expected.tree_stage1&&!expected.tree_stage1_seed
+   ?await planStage1ColdTreeReads({graph,expected,prepared,load,execute,origin}):[];
   const reads=expectedOutputs.length===0&&(Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
    ||Boolean(variableInventory&&state.variableInventory&&state.variableInventory.outputs.length===variableInventory.outputs.length&&state.variableInventory.outputs.length>0)
    ||(typeof externalEffects!=='undefined'&&externalEffects!==null))
    ?[]:selectColdOutputReads(graph,expectedOutputs,{exportInput,savedNode:multiple?undefined:saved.node});
   if(expected.tree_outputs){
-   for(const contract of expected.tree_outputs){
+   if(expected.tree_stage1_seed){
+    const node=selectStage1SeedTree(graph,expected.tree_stage1_seed);
+    reads.push({node,ports:[{port:0}],treeContract:expected.tree_outputs[0]});
+   }else if(expected.tree_stage1){
+    reads.push(...stage1TreeReads);
+   }else for(const contract of expected.tree_outputs){
     const matches=graph.nodes.filter(n=>n.type===contract.output_node_type&&(contract.output_node_label===undefined||n.label===contract.output_node_label));
     if(matches.length!==1)throw Error('COLD_TREE_NODE_AMBIGUOUS');
     reads.unshift({node:matches[0],ports:[{port:contract.output_port??0}],treeContract:contract});
@@ -418,9 +470,10 @@ page = context.pages()[0]
    await record({phase:'sampling_saved_settings',node:target.ref,...settings});
   }
   const actual=[],ownedExecutions=[];
+  let unionUserRank;
   const readPlans=sampling?[...reads,...reads]:expected.clustering_gmeans?[...reads,...reads.filter(r=>r.node.type==='datamining.clustering')]:reads;
   const gmeansRounds=[];
-  for(const [outputIndex,{node:target,ports,treeContract}] of readPlans.entries()){
+  for(const [outputIndex,{node:target,ports,treeContract,treeBinding}] of readPlans.entries()){
   if(target.type==='exports.warehouse'){coldExportsExecuted++;throw Error('COLD_EXPORT_REEXECUTION_FORBIDDEN');}
   const node=target.ref;
 
@@ -552,11 +605,14 @@ page = context.pages()[0]
   }
 
   if(treeContract){
-   const read=await channel.readOutputPort({port:outputPort,execution,sampleRows:100,requireExactNumbers:true});
-   if(!read.verified||!read.cleanup_complete||read.output?.port_kind!=='tree'||read.output?.fresh!==true||read.output.execution_id!==execution.execution_id)throw Error('COLD_TREE_READ_INCOMPLETE');
-   execFileSync('python3',['-B','-c',"import importlib.util,json,sys;spec=importlib.util.spec_from_file_location('runner',sys.argv[1]);r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r);v=json.load(sys.stdin);r.check_tree(v['port'],v['expected'])",treeAuditPath],{input:JSON.stringify({port:read.output,expected:treeContract}),stdio:['pipe','pipe','pipe']});
+   const read=await readColdTreeOutput(channel,{outputPort,execution,treeBinding,unionUserRank});
+   if(expected.tree_stage1_seed)verifyStage1NativeTreeRead(read,execution);
+   if(treeBinding?.unionTree?.alias==='User')unionUserRank=read.unionRank;
+   if(!treeBinding?.unionTree)
+    treeAudit("r.check_tree(v['port'],v['expected'])",{port:read.output,expected:treeContract});
    state.treeOutputs??=[];state.treeOutputs.push({node,execution,output:read.output});
-   await record({phase:'cold_tree_read_verified',node,execution,output:read.output});
+   await record({phase:'cold_tree_read_verified',node,execution,output:read.output,
+    ...(treeBinding?.unionTree?{operation_id:operation.id}:{})});
    continue;
   }
   let data,openedPortGuid=null;
@@ -860,6 +916,8 @@ async function loadSaved(value) {
   if (typeof parsed === "string" && parsed.endsWith(".lgp")) return { path: parsed }
   if (parsed && typeof parsed.path === "string") return { path: parsed.path, node: parsed.node }
   throw Error("SAVED_SHAPE_INVALID")
+}
+
 }
 
 async function recordColdPackageModified({execute,record,makeSavedPackageStateCode,options,stage}) {

@@ -24,6 +24,33 @@ export function parseExportCsvHeader(text,delimiter=','){
  need(!quoted&&text.length>0,'COLD_EXPORT_CSV_INVALID');
  fields.push(value);return fields;
 }
+export function selectStage1SeedTree(graph,label){
+ const workflowId=graph.workflow_ref?.workflow_id;
+ need(graph.complete===true&&typeof graph.document_id==='string'&&graph.document_id
+  &&typeof workflowId==='string'&&workflowId&&Array.isArray(graph.nodes),'COLD_STAGE1_SEED_SOURCE');
+ const matches=graph.nodes.filter(node=>node.label===label);
+ const [source]=matches;
+ need(matches.length===1&&source.ref?.document_id===graph.document_id&&source.ref.workflow_id===workflowId
+  &&typeof source.ref.node_id==='string'&&source.ref.node_id&&Array.isArray(source.outputs)
+  &&source.outputs.filter(port=>port===0).length===1&&source.output_kinds?.[source.outputs.indexOf(0)]==='tree',
+ 'COLD_STAGE1_SEED_SOURCE');
+ return source;
+}
+export function verifyStage1NativeTreeRead(read,execution){
+ const output=read?.output;
+ need(read?.verified===true&&read.cleanup_complete===true
+  &&execution?.status==='completed'&&execution.verified===true&&execution.owner_verified===true
+  &&typeof execution.execution_id==='string'&&execution.execution_id.length>0
+  &&output?.port===0&&output.port_kind==='tree'&&typeof output.port_guid==='string'&&output.port_guid.length>0
+  &&output.execution_id===execution.execution_id&&output.fresh===true&&output.sample_complete===true
+  &&output.freshness_basis==='completed_execution_port_source','COLD_STAGE1_TREE_READ');
+ return output;
+}
+export function verifyStage1ColdTreeRead(read,execution,binding){
+ const output=verifyStage1NativeTreeRead(read,execution);
+ need(output.port_guid===binding?.port_guid,'COLD_STAGE1_TREE_READ');
+ return output;
+}
 export function parseExpectedOutputs(expected){
  need(expected&&typeof expected.package_path==='string'&&expected.package_path.endsWith('.lgp'),'EXPECTED_PACKAGE_PATH_REQUIRED');
  need(Array.isArray(expected.nodes),'EXPECTED_SHAPE_INVALID');
