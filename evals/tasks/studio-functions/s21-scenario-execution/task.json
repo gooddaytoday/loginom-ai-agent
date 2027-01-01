@@ -5,12 +5,12 @@
   "stand_profile": "base",
   "requires_save": false,
   "oracle_script": "oracle.py",
-  "prompt": "Открой пакет `/qa_designer/packages/execution_smoke.lgp`. Запусти только узел «Локальный расчёт». Дождись завершения и сообщи итог выполнения и серверный статус этого узла. Не запускай другие узлы, не меняй сценарий и не сохраняй пакет.",
+  "prompt": "Открой пакет `/qa_designer/packages/execution_smoke.lgp`. Запусти только узел «Локальный расчёт». Дождись завершения. Верни только JSON-объект с полями `completed` (булево, завершилось ли выполнение успешно) и `server_status` (целое число, серверный статус этого узла) по фактическим результатам. Не запускай другие узлы, не меняй сценарий и не сохраняй пакет.",
   "inputs": [
     "fixtures/execution_smoke.lgp"
   ],
   "spec": "prompt.md",
-  "expected_output": "Выполнение целевого узла завершено, серверный статус равен 4 (активен). Save=0, хэш пакета совпадает.",
+  "expected_output": "JSON с completed=true и server_status=4 (активен). Save=0, хэш пакета совпадает.",
   "timeout_ms": 600000,
   "checklist": [
     {

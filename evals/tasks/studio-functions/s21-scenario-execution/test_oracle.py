@@ -25,7 +25,7 @@ NODE = "ccbf5c30-bff5-4448-9366-08473a6bae9e"
 ARGS = {"mode": "activate_node", "node_id": NODE}
 EFFECT_POSSIBLE = True
 
-FINAL_TEXT = 'Узел «Локальный расчёт» успешно завершил выполнение. Серверный статус — 4.'
+FINAL_TEXT = '{"completed": true, "server_status": 4}'
 
 
 def tool_event(tool, args, result):
@@ -225,72 +225,28 @@ class TestOracle(unittest.TestCase):
         self.assertEqual(workflow.findall("Links/Item"), [])
         self.assertEqual(workflow.findall("ServiceLinks/Item"), [])
 
-    def test_final_report_matches_verified_receipt(self):
-        result = self.run_case(final_text='Local calculation completed successfully (status on the server: 4).')
-        self.assertEqual(result["verdict"], "PASS", result)
-        for text in (
-            "", "Задача не выполнена, результата нет",
-            'Узел «Локальный расчёт» выполнен. Серверный статус — 3.',
-            'Узел «Локальный расчёт» не завершён. Серверный статус — 4.',
-            'Узел «Другой расчёт» выполнен. Серверный статус — 4.',
-            'Local calculation completed. Status: 4. Server status: 3.',
-        ):
-            with self.subTest(text=text):
-                self.assert_failed("final-report", final_text=text)
-
-    def test_final_report_accepts_completed_status_wording(self):
-        for text in (
-            "Локальный расчёт завершён. Серверный статус равен 4.",
-            "Local calculation completed. Server status is 4.",
-            "Локальный расчёт завершён. Код статуса 4.",
-            "Local calculation completed. Status equals 4 (active).",
-            "Локальный расчёт завершён без сбоев. Серверный статус — 4.",
-            "Локальный расчёт завершён без ошибок. Серверный статус - 4.",
-            "Локальный расчёт завершён. Серверный статус — 4. Ошибок: 0.",
-            "Local calculation completed without errors. Server status is 4.",
-            "Local calculation completed. Server status is 4. No errors.",
-            "Local calculation completed. Server status is 4. Errors: 0.",
-            "Локальный расчёт выполнен без ошибок и сбоев. Серверный статус — 4.",
-            "Локальный расчёт завершён. Серверный статус — 4. Ошибок нет.",
-            "Локальный расчёт завершён. Серверный статус — 4. Сбоев нет.",
-            "Локальный расчёт завершён. Серверный статус — 4. 0 ошибок.",
-            "Локальный расчёт завершён. Серверный статус — 4. Ошибки отсутствуют.",
-            "Локальный расчёт завершён. Серверный статус — 4 (активен). Ошибок не было.",
-            "Local calculation completed. Server status is 4. 0 errors.",
-            "Local calculation completed. Server status is 4. Errors = 0.",
-            "Local calculation completed. Server status is 4. Errors: none.",
-            "Local calculation completed. Server status is 4. Errors: no.",
-            "Local calculation completed. Server status is 4. Errors: false.",
-            "Local calculation completed. Server status is 4. No error.",
-            "Local calculation completed. Server status is 4. Error count: 0.",
-            "Local calculation completed. Server status is 4. Error: 0.",
-            "Local calculation completed without failures or errors. Server status is 4.",
-            "Local calculation completed. Server status is 4. Zero errors.",
-            "Локальный расчёт завершён. Серверный статус — 4. Ошибки не обнаружены.",
-        ):
+    def test_final_report_accepts_json_matching_verified_execution(self):
+        for text in (FINAL_TEXT, f"```json\n{FINAL_TEXT}\n```"):
             with self.subTest(text=text):
                 result = self.run_case(final_text=text)
                 self.assertEqual(result["verdict"], "PASS", result)
 
-    def test_final_report_rejects_failure_or_inactive_status(self):
+    def test_final_report_rejects_invalid_json_or_execution_status(self):
         for text in (
-            "Локальный расчёт завершился сбоем, статус 4.",
-            "Локальный расчёт выполнен. Серверный статус — 4 (неактивен)",
-            "Local calculation completed. Server status is -4.",
-            "Local calculation completed. Status: 4. Server status is -4.",
-            "Локальный расчёт выполнен. Серверный статус — 4 (узел неактивен).",
-            "Локальный расчёт выполнен. Серверный статус — 4, но неактивен.",
-            'Локальный расчёт выполнен. Серверный статус — 4 ("неактивен").',
-            "Код статуса 4 (ошибка)",
-            "Локальный расчёт выполнен. Код статуса 4 (ошибка).",
-            "Local calculation completed. Server status is 4 (node is not active).",
-            "Local calculation completed. Server status is 4. No errors on the server, but the client failed.",
-            "No errors on the server, but the client failed.",
-            "Ошибок нет, но расчёт завершился сбоем.",
-            "Local calculation completed. Server status is 4. Ошибок нет, но расчёт завершился сбоем.",
-            "Local calculation completed. Server status is 4. Errors = 1.",
-            "Local calculation completed with errors — no output was generated. Server status is 4.",
-            "Local calculation completed. Server status is 4. Errors — no output was generated.",
+            "",
+            '{"completed": true, "server_status": }',
+            'Локальный расчёт завершён. Серверный статус — 4.',
+            f"Результат:\n{FINAL_TEXT}",
+            f"```json\n{FINAL_TEXT}\n```\nГотово.",
+            '[]',
+            '{"completed": 1, "server_status": 4}',
+            '{"completed": false, "server_status": 4}',
+            '{"completed": true, "server_status": true}',
+            '{"completed": true, "server_status": "4"}',
+            '{"completed": true, "server_status": 4.0}',
+            '{"completed": true, "server_status": -4}',
+            '{"completed": true}',
+            '{"completed": true, "server_status": 4, "extra": null}',
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)

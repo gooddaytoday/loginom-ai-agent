@@ -17,7 +17,7 @@ DOCUMENT = "fixture-document"
 ROOT = "root-workflow"
 FIXTURE = Path(__file__).with_name("fixtures") / Path(oracle.PACKAGE).name
 
-FINAL_TEXT = 'Кнопка «Администрирование» на панели не видна. В Навигаторе пункт «Администрирование» отсутствует.'
+FINAL_TEXT = '{"toolbar_visible": false, "navigator_visible": false}'
 
 
 def tool_event(tool, args, receipt, status="completed"):
@@ -212,50 +212,27 @@ class TestOracle(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assert_failed(check, **changes)
 
-    def test_final_report_matches_verified_receipt(self):
-        report = self.evaluate(final_text='Administration button on the toolbar: not visible. Navigator entry: hidden.')
-        self.assertEqual(report["verdict"], "PASS", report)
-        for text in (
-            "", "Задача не выполнена, результата нет",
-            'Кнопка «Администрирование» на панели видна. Пункт в Навигаторе скрыт.',
-            'Кнопка «Администрирование» на панели скрыта. Пункт в Навигаторе виден.',
-            'Кнопка «Администрирование» на панели не видна.',
-            'Administration is hidden in the toolbar and Navigator switches.',
-            'The Administration toolbar button is hidden. Navigator entry: hidden. The toolbar button is visible.',
-        ):
-            with self.subTest(text=text):
-                self.assert_failed("final-report", final_text=text)
-
-    def test_final_report_accepts_explicit_hidden_visibility_fields(self):
-        for text in (
-            "Администрирование: видимость кнопки на панели: нет. Видимость пункта в Навигаторе: нет.",
-            "Видимость кнопки «Администрирование» на панели — скрыта. Видимость в Навигаторе — скрыта.",
-            "Кнопка «Администрирование» на панели: видимость — false. Пункт в Навигаторе: видимость — false.",
-            "Administration: toolbar visible: no. Navigator visible: no.",
-            "Administration: toolbar visible: hidden. Navigator visible: hidden.",
-            "Administration: toolbar visible is false. Navigator visible is false.",
-            "Administration: toolbar hidden and Navigator entry hidden.",
-            "Administration: toolbar hidden! Navigator hidden.",
-            "Administration: toolbar hidden? Navigator hidden.",
-            "Кнопка «Администрирование» на панели скрыта, пункт в Навигаторе скрыт.",
-            "Администрирование: кнопка на панели скрыта, пункт в Навигаторе скрыт.",
-            "Доступ к пакету есть, кнопка «Администрирование» на панели скрыта. Пункт в Навигаторе скрыт.",
-        ):
+    def test_final_report_accepts_json_matching_verified_visibility(self):
+        for text in (FINAL_TEXT, f"```json\n{FINAL_TEXT}\n```"):
             with self.subTest(text=text):
                 result = self.evaluate(final_text=text)
                 self.assertEqual(result["verdict"], "PASS", result)
 
-    def test_final_report_rejects_visible_or_conflicting_toolbar_state(self):
+    def test_final_report_rejects_invalid_json_or_visibility(self):
         for text in (
-            "На панели есть недоступная кнопка «Администрирование». В Навигаторе пункта «Администрирование» нет",
-            "Администрирование: кнопка на панели не видна и видна. Пункт в Навигаторе скрыт.",
-            "Администрирование: кнопка на панели видна и не видна. Пункт в Навигаторе скрыт.",
-            "Администрирование: кнопка на панели не отсутствует. Пункт в Навигаторе скрыт.",
-            "Администрирование: кнопка на панели не скрыта. Пункт в Навигаторе скрыт.",
-            "Администрирование: кнопка на панели недоступна. Пункт в Навигаторе скрыт.",
-            "Кнопка «Администрирование» на панели скрыта, но отображается. Пункт в Навигаторе скрыт.",
-            "Кнопка «Администрирование» отображается, но на панели скрыта. Пункт в Навигаторе скрыт.",
-            "Кнопка «Администрирование» на панели есть, но скрыта. Пункт в Навигаторе скрыт.",
+            "",
+            '{"toolbar_visible": false, "navigator_visible": }',
+            'Кнопка «Администрирование» на панели не видна. В Навигаторе пункт отсутствует.',
+            f"Результат:\n```json\n{FINAL_TEXT}\n```",
+            f"{FINAL_TEXT}\nГотово.",
+            '[]',
+            '{"toolbar_visible": 0, "navigator_visible": false}',
+            '{"toolbar_visible": "false", "navigator_visible": false}',
+            '{"toolbar_visible": true, "navigator_visible": false}',
+            '{"toolbar_visible": false, "navigator_visible": true}',
+            '{"toolbar_visible": false, "navigator_visible": 0}',
+            '{"toolbar_visible": false}',
+            '{"toolbar_visible": false, "navigator_visible": false, "extra": null}',
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)

@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves, is_read_only as read_only_tool, plain_report, verify_storage_unchanged
+from readonly_oracle import count_saves, is_read_only as read_only_tool, verify_storage_unchanged
 
 TASK_ID = "s25-admin-inspect"
 PACKAGE = "/qa_designer/packages/admin_inspect_smoke.lgp"
@@ -101,53 +101,20 @@ def verified_readback(events):
     return access_confirmed
 
 
-ADMINISTRATION = r"\b(?:administration|admin|администрировани\w*)\b"
-TOOLBAR = r"\b(?:tool\s*bar|панел\w*)\b"
-NAVIGATOR = r"\b(?:navigator|навигатор\w*)\b"
-VISIBLE = (
-    r"(?:visible|shown|present|displayed|вид(?:ен|на|но|ны|им(?:ый|ая|ое|ые|ы)?)\b|"
-    r"отобража\w*|показан\w*)"
-)
-HIDDEN = (
-    rf"\b(?:(?:{VISIBLE}|видимость)(?:\s*[:=—–-]\s*|\s+is\s+)(?:no|false|нет|hidden|скрыт\w*)|"
-    rf"not\s+{VISIBLE}|не\s*{VISIBLE}|hidden|absent|скрыт\w*|отсутств\w*|"
-    r"no|false|нет)\b"
-)
-SHOWN = rf"\b(?:{VISIBLE}|exists|есть|yes|true|да)\b"
+def parse_final_json(text):
+    answer = text.strip()
+    fenced = re.fullmatch(r"```(?:json)?[ \t]*\n(.*?)\n```", answer, re.IGNORECASE | re.DOTALL)
+    return oc.parse_json_safe(fenced[1] if fenced else answer)
 
 
 def final_report_matches(text):
-    sentences = [plain_report(part) for part in re.split(r"[.;!?\n]+", text)]
-    if not re.search(ADMINISTRATION, " ".join(sentences)):
-        return False
-    # Keep a joined predicate with its control until another control is named.
-    controls = ((TOOLBAR, NAVIGATOR), (NAVIGATOR, TOOLBAR))
-    clauses = []
-    for sentence in sentences:
-        first, *rest = re.split(r"(,|\b(?:and|but|а|и|но)\b)", sentence)
-        clauses.append(first)
-        for separator, part in zip(rest[::2], rest[1::2]):
-            previous = clauses[-1]
-            prev_has_control = re.search(rf"{TOOLBAR}|{NAVIGATOR}", previous)
-            prev_about_admin = re.search(rf"{ADMINISTRATION}|\b(?:кнопк\w*|button)\b", previous)
-            if (prev_has_control or not prev_about_admin) and any(
-                re.search(target, part) and not re.search(target, previous)
-                for target, _ in controls
-            ):
-                clauses.append(part)
-            else:
-                clauses[-1] += separator + part
-    for target, other in controls:
-        related = [clause for clause in clauses if re.search(target, clause)]
-        if not any(re.search(HIDDEN, clause) and not re.search(other, clause) for clause in related):
-            return False
-        if any(
-            re.search(SHOWN, re.sub(HIDDEN, "", clause))
-            or re.search(rf"\b(?:not|не)\s+{HIDDEN}", clause)
-            for clause in related
-        ):
-            return False
-    return True
+    report = parse_final_json(text)
+    return (
+        isinstance(report, dict)
+        and set(report) == {"toolbar_visible", "navigator_visible"}
+        and type(report["toolbar_visible"]) is bool and report["toolbar_visible"] is False
+        and type(report["navigator_visible"]) is bool and report["navigator_visible"] is False
+    )
 
 
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
@@ -176,7 +143,7 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
                       f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
         oc.make_check(CHECK, verified_readback(events), EXPECTED),
         oc.make_check("final-report", final_report_matches(events["final_text"]),
-                      "answer separately reports hidden administration controls in the toolbar and Navigator"),
+                      "final JSON reports toolbar_visible=false and navigator_visible=false"),
         oc.make_check("no-save", save_count == 0 and unchanged, f"Save/Save As calls={save_count}; {hash_detail}"),
     ]
     return oc.build_verdict(task_id=TASK_ID, exit_code=exit_code, checks=checks,

@@ -3,12 +3,13 @@
 
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves, is_read_only as read_only_tool, plain_report, verify_storage_unchanged
+from readonly_oracle import count_saves, is_read_only as read_only_tool, verify_storage_unchanged
 
 TASK_ID = "s26-web-services-ro"
 PACKAGE = "/qa_designer/packages/web_services_smoke.lgp"
@@ -119,121 +120,38 @@ def verified_readback(events):
     return full_snapshot or snapshot
 
 
-PUBLICATION = r"(?:publications?|публикаци\w*)"
-COUNT_WORDS = {
-    "zero": 0, "ноль": 0,
-    "one": 1, "одна": 1, "two": 2, "две": 2, "three": 3, "три": 3,
-}
-COUNT_VALUE = rf"(?:\d+|{'|'.join(COUNT_WORDS)})"
-COUNT_SUBJECT = rf"{PUBLICATION}(?:\s+count|\s+в\s+реестре)?"
-UNRELATED_COUNT_WORD = (
-    r"(?:пакет\w*|package\w*|шаг\w*|step|операц\w*|operation|loginom|верси\w*|version|"
-    r"список|list|нет|не|no|not|без|without)"
-)
-PUBLICATION_QUALIFIER = rf"(?!{UNRELATED_COUNT_WORD}\b)[^\W\d_]+(?:-[^\W\d_]+)*\s+"
-PUBLICATION_COUNT = (
-    rf"\b({COUNT_VALUE})\s+((?:{PUBLICATION_QUALIFIER}){{0,3}}){PUBLICATION}\b|"
-    rf"\b{COUNT_SUBJECT}(?:\s+(?:равно|is|equals))?\s*[:=—(–-]?\s*({COUNT_VALUE})\b"
-)
-EMPTY_REGISTRY = (
-    r"\b(?:registry\s+(?:is\s+)?empty|empty\s+(?:web[ -]services?\s+)?registry|"
-    r"реестр\w*\s+(?:веб-сервисов\s+)?пуст\w*|пуст\w*\s+реестр\w*|"
-    rf"no (?:web[ -]services?\s+)?{PUBLICATION}|нет (?:ни одной )?публикаци\w*|"
-    r"не\s+(?:найден\w*|обнаружен\w*)\s+публикац\w*|публикац\w*\s+не\s+(?:найден\w*|обнаружен\w*)|"
-    rf"(?<!других )(?<!other ){COUNT_SUBJECT}\s*[:=—(–-]?\s*(?:no|нет|отсутств\w*))\b"
-)
-NONEMPTY_REGISTRY = (
-    r"\b(?:non[ -]?empty|not empty|не\s+пуст\w*|publication[s]?\s+(?:exist|are present)|"
-    r"есть публикаци\w*|публикаци\w* (?:есть|найдены))\b"
-)
-NO_NAMESPACE = (
-    r"\b(?:no namespace|without a namespace|namespace\s*[:=—-]?\s*(?:is\s+)?(?:not set|none|null|empty)|"
-    r"без пространства имен|пространств\w* имен\s*[:=—-]?\s*(?:нет|не задан\w*|отсутств\w*))\b"
-)
-
-
-def literal_token(value):
-    return rf"(?:^|[\s`\"'«(:=|]){re.escape(value)}(?=$|[\s`\"'»),;|]|\.(?:\s|$))"
-
-
-def table_cells(line):
-    return line.strip().removeprefix("|").removesuffix("|").split("|")
-
-
-def namespace_matches(text, entry, fields, namespace):
-    line_start = text.rfind("\n", 0, entry.start()) + 1
-    line = text[line_start:].partition("\n")[0]
-    if "|" not in line:
-        return bool(re.search(literal_token(namespace), fields) if namespace
-                    else re.search(NO_NAMESPACE, plain_report(fields)))
-
-    raw_cells = table_cells(line)
-    cells = [plain_report(cell) for cell in raw_cells]
-    empty_values = {
-        "none", "null", "empty", "not set", "no", "n/a", "нет", "пусто", "не задано", "не задан",
-        "отсутствует", "—", "–", "-",
-    }
-    if namespace == "":
-        empty_values.add("")
-
-    header = []
-    for previous_line in reversed(text[:line_start].splitlines()):
-        if "|" not in previous_line:
-            break
-        header = table_cells(previous_line)
-    for index, name in enumerate(header):
-        if re.search(r"\b(?:namespace|пространств\w*(?:\s+имен)?)\b", plain_report(name)):
-            if index >= len(raw_cells):
-                return False
-            if namespace:
-                return bool(re.search(literal_token(namespace), raw_cells[index]))
-            if re.search(r"\burn:\S+", raw_cells[index], re.I):
-                return False
-            return cells[index] in empty_values or bool(re.search(NO_NAMESPACE, cells[index]))
-
-    if namespace:
-        return bool(re.search(literal_token(namespace), fields))
-    if re.search(r"\burn:\S+", line, re.I):
-        return False
-    if re.search(NO_NAMESPACE, plain_report(fields)):
-        return True
-    path = plain_report(entry[1])
-    return len(cells) == 2 and path in cells and any(cell in empty_values for cell in cells)
+def parse_final_json(text):
+    answer = text.strip()
+    fenced = re.fullmatch(r"```(?:json)?[ \t]*\n(.*?)\n```", answer, re.IGNORECASE | re.DOTALL)
+    return oc.parse_json_safe(fenced[1] if fenced else answer)
 
 
 def final_report_matches(text, snapshot):
-    normalized = plain_report(text)
-    count = snapshot["publication_count"]
-    counts = set()
-    count_text = re.sub(r"\bloginom\s+\d+(?:\.\d+)*\b", "loginom", normalized)
-    for before, qualifiers, after in re.findall(PUBLICATION_COUNT, count_text):
-        value = before or after
-        reported_count = COUNT_WORDS[value] if value in COUNT_WORDS else int(value)
-        if count > 0 and reported_count == 0 and re.match(r"(?:других|other)\b", qualifiers):
-            continue
-        counts.add(reported_count)
-    if counts and counts != {count}:
-        return False
-    if count == 0:
-        return (
-            not re.search(NONEMPTY_REGISTRY, normalized)
-            and (counts == {0} or normalized == "0" or bool(re.search(EMPTY_REGISTRY, normalized)))
-        )
-    if counts != {count} or re.search(EMPTY_REGISTRY, normalized):
+    report = parse_final_json(text)
+    if not isinstance(report, dict) or set(report) != {"empty", "publication_count", "publications"}:
         return False
 
-    publications = {row["file_name"]: row["namespace"] for row in snapshot["publications"]}
-    paths = "|".join(re.escape(path) for path in sorted(publications, key=len, reverse=True))
-    entries = list(re.finditer(rf"(?<![\w/.-])({paths})(?=$|[\s`\"'»),:;|]|\.(?:\s|$))", text))
-    if len(entries) != count or {entry[1] for entry in entries} != publications.keys():
+    count = report["publication_count"]
+    publications = report["publications"]
+    expected_count = snapshot["publication_count"]
+    if (
+        type(report["empty"]) is not bool or type(count) is not int or not isinstance(publications, list)
+        or count != expected_count or report["empty"] is not (expected_count == 0)
+        or len(publications) != expected_count
+    ):
         return False
-    for index, entry in enumerate(entries):
-        end = entries[index + 1].start() if index + 1 < len(entries) else len(text)
-        fields = text[entry.end():end]
-        namespace = publications[entry[1]]
-        if not namespace_matches(text, entry, fields, namespace):
-            return False
-    return True
+
+    if not all(
+        isinstance(item, dict) and set(item) == {"file_name", "namespace"}
+        and isinstance(item["file_name"], str)
+        and (item["namespace"] is None or isinstance(item["namespace"], str))
+        for item in publications
+    ):
+        return False
+
+    return Counter((item["file_name"], item["namespace"]) for item in publications) == Counter(
+        (row["file_name"], row["namespace"]) for row in snapshot["publications"]
+    )
 
 
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
@@ -266,7 +184,7 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
     ]
     if snapshot is not None:
         checks.append(oc.make_check("final-report", final_report_matches(events["final_text"], snapshot),
-                                    "answer matches the publication count, paths and namespaces"))
+                                    "final JSON matches the verified publication count, paths and namespaces"))
     return oc.build_verdict(task_id=TASK_ID, exit_code=exit_code, checks=checks,
                             provider_errors=provider_errors, save_count=save_count, lgp_unchanged=unchanged)
 

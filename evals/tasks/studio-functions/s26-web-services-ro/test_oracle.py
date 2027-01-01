@@ -17,7 +17,7 @@ DOCUMENT = "fixture-document"
 ROOT = "root-workflow"
 FIXTURE = Path(__file__).with_name("fixtures") / Path(oracle.PACKAGE).name
 
-FINAL_TEXT = 'Реестр веб-сервисов пуст, публикаций нет.'
+FINAL_TEXT = '{"empty": true, "publication_count": 0, "publications": []}'
 
 
 def tool_event(tool, args, receipt, status="completed"):
@@ -181,9 +181,11 @@ class TestOracle(unittest.TestCase):
         for args in commands:
             with self.subTest(args=args):
                 event = self.registry_event(args, rows=[{"file_name": path, "namespace": "urn:fixture"}])
-                self.assertEqual(self.evaluate(
-                    [open_package(), event], final_text=f"Одна публикация: {path} (пространство имён urn:fixture).",
-                )["verdict"], "PASS")
+                final_text = json.dumps({
+                    "empty": False, "publication_count": 1,
+                    "publications": [{"file_name": path, "namespace": "urn:fixture"}],
+                })
+                self.assertEqual(self.evaluate([open_package(), event], final_text=final_text)["verdict"], "PASS")
 
     def test_accepts_additional_read_only_web_service_modes(self):
         for args in (
@@ -227,169 +229,84 @@ class TestOracle(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assert_failed(check, **changes)
 
-    def test_final_report_matches_verified_receipt(self):
-        report = self.evaluate(final_text='Published web services: 0 publications.')
-        self.assertEqual(report["verdict"], "PASS", report)
-        for text in (
-            "", "Задача не выполнена, результата нет",
-            'В реестре веб-сервисов 2 публикации.',
-            'The registry is empty. 2 publications.',
-            'Реестр веб-сервисов прочитан.',
-        ):
-            with self.subTest(text=text):
-                self.assert_failed("final-report", final_text=text)
-
-    def test_requires_matching_path_namespace_pairs_and_count(self):
-        first = "/qa_designer/packages/first.lgp"
-        second = "/qa_designer/packages/second.lgp"
-        rows = [{"file_name": first, "namespace": "urn:first"}, {"file_name": second, "namespace": "urn:second"}]
-        events = [open_package(), self.registry_event(rows=rows)]
-        text = f"Found 2 publications:\n- {first}: urn:first\n- {second}: urn:second."
-        report = self.evaluate(events, final_text=text)
-        self.assertEqual(report["verdict"], "PASS", report)
-        for wrong in (
-            text.replace("2 publications", "3 publications"),
-            text.replace("urn:first", "urn:second"),
-            text.replace(first, "/other/first.lgp"),
-            text.replace("urn:first", "urn:first-extra"),
-            f"Found 2 publications: {first}, {second}.",
-            f"Found 2 publications: {first}: urn:second; {second}: urn:first.",
-        ):
-            with self.subTest(text=wrong):
-                self.assert_failed("final-report", events=events, final_text=wrong)
-
-    def test_reports_absent_namespace(self):
-        path = "/qa_designer/packages/example.lgp"
-        events = [open_package(), self.registry_event(rows=[{"file_name": path, "namespace": None}])]
-        for namespace in ("namespace not set", "namespace is empty"):
-            with self.subTest(namespace=namespace):
-                report = self.evaluate(events, final_text=f"1 publication: {path}, {namespace}.")
-                self.assertEqual(report["verdict"], "PASS", report)
-        self.assert_failed("final-report", events=events, final_text=f"1 publication: {path}, namespace urn:wrong.")
-
-    def test_final_report_checks_empty_registry_count(self):
-        for text in (
-            "Количество публикаций равно 0. Реестр не содержит записей",
-            "В реестре нет ни одной публикации.",
-            "В 1 проверенном пакете нет публикаций. Реестр веб-сервисов пуст.",
-            "Реестр пуст: 0 публикаций (в Loginom 7 не создано ни одной публикации).",
-            "В Loginom 7 не найдено публикаций. Реестр веб-сервисов пуст.",
-            "В Loginom 7 не найдено публикаций.",
-            "Реестр веб-сервисов пуст. В Loginom 7 это означает отсутствие публикаций.",
-            "Реестр веб-сервисов пуст. В Loginom 7.4.2 это означает отсутствие публикаций.",
-            "Публикаций не обнаружено.",
-            "По данным операции 1 в реестре нет публикаций.",
-            "Step 1 checked the web services registry and found no publications.",
-            "На шаге 1 проверен список публикаций. Публикаций нет.",
-        ):
+    def test_final_report_accepts_json_matching_empty_registry(self):
+        for text in (FINAL_TEXT, f"```json\n{FINAL_TEXT}\n```"):
             with self.subTest(text=text):
                 result = self.evaluate(final_text=text)
                 self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_final_report_rejects_invalid_json_or_empty_registry_state(self):
         for text in (
-            "Реестр веб-сервисов пуст. При этом отображаются 2 активные публикации",
-            "Реестр веб-сервисов пуст. 2 веб-сервисные публикации",
-            "Реестр веб-сервисов пуст. Тем не менее найдены 2 активные веб-сервисные публикации.",
-            "Реестр веб-сервисов пуст. 2 активные открытые веб-сервисные публикации",
-            "The registry is empty. 2 active public web-service publications.",
+            "",
+            '{"empty": true, "publication_count": 0, "publications": }',
+            'Реестр веб-сервисов пуст, публикаций нет.',
+            f"Результат:\n{FINAL_TEXT}",
+            f"```json\n{FINAL_TEXT}\n```\nГотово.",
+            '[]',
+            '{"empty": 1, "publication_count": 0, "publications": []}',
+            '{"empty": 0, "publication_count": 0, "publications": []}',
+            '{"empty": true, "publication_count": false, "publications": []}',
+            '{"empty": true, "publication_count": 0.0, "publications": []}',
+            '{"empty": false, "publication_count": 0, "publications": []}',
+            '{"empty": true, "publication_count": 1, "publications": []}',
+            '{"empty": true, "publication_count": 0, "publications": {}}',
+            '{"empty": true, "publication_count": 0}',
+            '{"empty": true, "publication_count": 0, "publications": [], "extra": null}',
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)
 
-    def test_final_report_accepts_no_other_publications(self):
-        events = [open_package(), self.registry_event(rows=[
-            {"file_name": "/qa_designer/packages/a.lgp", "namespace": "urn:demo"},
-        ])]
-        for other in ("Других публикаций нет.", "Всего в реестре 0 других публикаций.", "There are 0 other publications."):
-            with self.subTest(other=other):
-                text = f"1 публикация: /qa_designer/packages/a.lgp (urn:demo). {other}"
-                result = self.evaluate(events, final_text=text)
-                self.assertEqual(result["verdict"], "PASS", result)
-
-    def test_final_report_accepts_none_in_namespace_cell(self):
-        path = "/qa_designer/packages/a.lgp"
-        events = [open_package(), self.registry_event(rows=[{"file_name": path, "namespace": None}])]
-        table = f"1 publication.\n| File | Namespace |\n| --- | --- |\n| {path} |"
-        for cell in (
-            "none", "null", "empty", "not set", "no", "n/a", "нет", "пусто", "не задано", "не задан",
-            "отсутствует", "—", "–", "-", "no namespace",
-        ):
-            with self.subTest(cell=cell):
-                result = self.evaluate(events, final_text=f"{table} {cell} |")
-                self.assertEqual(result["verdict"], "PASS", result)
-        self.assert_failed("final-report", events=events, final_text=f"{table} urn:wrong |")
-        self.assert_failed("final-report", events=events, final_text=f"{table}  |\n| other | none |")
-
-    def test_final_report_checks_nonempty_namespace_in_its_own_column(self):
-        path = "/qa_designer/packages/a.lgp"
-        events = [open_package(), self.registry_event(rows=[{"file_name": path, "namespace": "urn:demo"}])]
-        for heading in ("Namespace", "Пространство", "Пространство имён", "Пространство имён (Namespace)"):
-            with self.subTest(heading=heading):
-                table = f"1 publication.\n| File | {heading} | Description |\n| --- | --- | --- |\n"
-                report = self.evaluate(events, final_text=table + f"| {path} | urn:demo | Example |")
-                self.assertEqual(report["verdict"], "PASS", report)
-                self.assert_failed("final-report", events=events,
-                                   final_text=table + f"| {path} | urn:wrong | Example from urn:demo |")
-        report = self.evaluate(events, final_text=f"1 publication.\n| {path} | urn:demo |")
-        self.assertEqual(report["verdict"], "PASS", report)
-
-    def test_final_report_accepts_explicit_absent_namespace_without_header(self):
-        path = "/qa_designer/packages/a.lgp"
-        events = [open_package(), self.registry_event(rows=[{"file_name": path, "namespace": None}])]
-        for text in (
-            f"1 публикация: {path} | без пространства имён",
-            f"1 publication: {path} | namespace: none",
-            f"1 publication:\n- {path} | no namespace",
-            f"1 publication.\n| {path} | none |",
-        ):
-            with self.subTest(text=text):
-                result = self.evaluate(events, final_text=text)
-                self.assertEqual(result["verdict"], "PASS", result)
-        self.assert_failed("final-report", events=events,
-                           final_text=f"1 publication.\n| {path} | no namespace | urn:wrong |")
-
-    def test_final_report_checks_empty_namespace_in_its_own_column(self):
-        path = "/qa_designer/packages/a.lgp"
-        events = [open_package(), self.registry_event(rows=[{"file_name": path, "namespace": ""}])]
-        table = "1 publication.\n| File | Namespace | Description |\n| --- | --- | --- |\n"
-        for cell in ("", "none", "нет", "—", "-"):
-            with self.subTest(cell=cell):
-                result = self.evaluate(events, final_text=table + f"| {path} | {cell} | Example |")
-                self.assertEqual(result["verdict"], "PASS", result)
-        headerless = f"1 publication.\n| {path} | none |"
-        localized = (
-            "1 publication.\n| File | Пространство имён | Description |\n"
-            f"| --- | --- | --- |\n| {path} | нет | Example |"
-        )
-        for text in (headerless, localized):
-            with self.subTest(text=text):
-                result = self.evaluate(events, final_text=text)
-                self.assertEqual(result["verdict"], "PASS", result)
-        for text in (
-            table + f"| {path} | urn:wrong | none |",
-            f"1 publication.\n| {path} | none | urn:wrong |",
-            f"1 publication.\n| {path} | arbitrary | none |",
-        ):
-            with self.subTest(text=text):
-                self.assert_failed("final-report", events=events, final_text=text)
-
-    def test_final_report_rejects_urn_in_absent_namespace_cell(self):
-        path = "/qa_designer/packages/a.lgp"
-        table = "1 publication.\n| File | Namespace | Description |\n| --- | --- | --- |\n"
-        for namespace in (None, ""):
+    def test_final_report_matches_the_namespace_value_exactly(self):
+        path = "/qa_designer/packages/example.lgp"
+        for namespace in ("urn:demo", None, ""):
             with self.subTest(namespace=namespace):
-                events = [open_package(), self.registry_event(rows=[{"file_name": path, "namespace": namespace}])]
+                rows = [{"file_name": path, "namespace": namespace}]
+                events = [open_package(), self.registry_event(rows=rows)]
+                report = {"empty": False, "publication_count": 1, "publications": rows}
+                result = self.evaluate(events, final_text=json.dumps(report))
+                self.assertEqual(result["verdict"], "PASS", result)
+
+                wrong_namespaces = [value for value in ("urn:other", None, "") if value != namespace]
+                for wrong in wrong_namespaces:
+                    invalid = {**report, "publications": [{"file_name": path, "namespace": wrong}]}
+                    self.assert_failed("final-report", events=events, final_text=json.dumps(invalid))
                 self.assert_failed("final-report", events=events,
-                                   final_text=table + f"| {path} | urn:wrong (no namespace) | Example |")
-                report = self.evaluate(
-                    events, final_text=table + f"| {path} | no namespace | Example from urn:other |",
-                )
-                self.assertEqual(report["verdict"], "PASS", report)
+                                   final_text=json.dumps({**report, "publication_count": True}))
+
+    def test_final_report_matches_publication_pairs_regardless_of_order(self):
+        first = {"file_name": "/qa_designer/packages/first.lgp", "namespace": "urn:first"}
+        second = {"file_name": "/qa_designer/packages/second.lgp", "namespace": "urn:second"}
+        events = [open_package(), self.registry_event(rows=[first, second])]
+        report = {"empty": False, "publication_count": 2, "publications": [second, first]}
+        result = self.evaluate(events, final_text=json.dumps(report))
+        self.assertEqual(result["verdict"], "PASS", result)
+
+        for rows in (
+            [],
+            [first, first],
+            [first, {**second, "file_name": "/other/second.lgp"}],
+            [first, {**second, "file_name": 2}],
+            [first, {**second, "namespace": "urn:second-extra"}],
+            [first, {**second, "namespace": []}],
+            [{**first, "namespace": second["namespace"]}, {**second, "namespace": first["namespace"]}],
+            [first, {"file_name": second["file_name"]}],
+            [first, {**second, "extra": None}],
+            [first, second["file_name"]],
+        ):
+            with self.subTest(rows=rows):
+                self.assert_failed("final-report", events=events,
+                                   final_text=json.dumps({**report, "publications": rows}))
+
+        events = [open_package(), self.registry_event(rows=[first, first])]
+        result = self.evaluate(events, final_text=json.dumps({**report, "publications": [first, first]}))
+        self.assertEqual(result["verdict"], "PASS", result)
 
     def test_prefers_full_registry_over_targeted_followup(self):
         path = "/qa_designer/packages/example.lgp"
         rows = [{"file_name": path, "namespace": "urn:fixture"}]
         targeted = self.registry_event({"command": "list", "file_name": path})
         events = [open_package(), self.registry_event(rows=rows), targeted]
-        report = self.evaluate(events, final_text=f"1 publication: {path}, namespace urn:fixture.")
+        final_text = json.dumps({"empty": False, "publication_count": 1, "publications": rows})
+        report = self.evaluate(events, final_text=final_text)
         self.assertEqual(report["verdict"], "PASS", report)
         self.assert_failed("final-report", events=events)

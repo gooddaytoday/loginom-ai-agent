@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves, plain_report, read_only_check, verify_storage_unchanged
+from readonly_oracle import count_saves, read_only_check, verify_storage_unchanged
 
 TASK_ID = "s21-scenario-execution"
 PACKAGE = "/qa_designer/packages/execution_smoke.lgp"
@@ -83,34 +83,19 @@ def verified_readback(events):
     return outcome is not None and expected_readback(*outcome)
 
 
-COMPLETED = r"(?:completed?|finished|выполнен\w*|заверш[еи]\w*|отработа\w*)"
-STATUS = (
-    r"\b(?:status(?:\s+on\s+the\s+server)?(?:\s+code)?|"
-    r"статус(?:\s+(?:на\s+сервере|сервера))?|код\s+статуса)\b"
-    r"(?:\s+(?:равен|is|equals))?\s*[»”\"':=—–#№]*\s*(?:-\s+)?(?<![-\d])(-?\d+)\b"
-)
-FAILED_STATUS = r"\b(?:inactive|not\s+active|не\s*актив\w*|errors?|failed|ошибк\w*|ошибок|сбо(?:й|ем|ев|я\w*|и))\b"
-NO_ERRORS = (
-    r"\b(?:без\s+(?:ошибок|сбоев)(?:\s+и\s+(?:без\s+)?(?:ошибок|сбоев))?|"
-    r"(?:no|without)\s+(?:errors?|failures?)(?:\s+(?:or|and)\s+(?:no\s+)?(?:errors?|failures?))?|"
-    r"(?:0|zero)\s+(?:errors?|failures?|ошибок|сбоев)|"
-    r"(?<!\bwith\s)(?:errors?|error\s+count|failures?|ошибок|сбоев)\s*(?:[:=—–-]\s*|\s+)"
-    r"(?:0|none|(?:false|no)(?=$|\s*[.,;!?)\]])|нет|не\s+было|отсутств\w*)|"
-    r"(?:ошибки|сбои)\s+(?:отсутств\w*|не\s+(?:обнаружен\w*|найден\w*|выявлен\w*)))\b"
-)
+def parse_final_json(text):
+    answer = text.strip()
+    fenced = re.fullmatch(r"```(?:json)?[ \t]*\n(.*?)\n```", answer, re.IGNORECASE | re.DOTALL)
+    return oc.parse_json_safe(fenced[1] if fenced else answer)
 
 
 def final_report_matches(text):
-    text = plain_report(text)
+    report = parse_final_json(text)
     return (
-        re.search(r"\b(?:локальный расчет|local calculation)\b", text)
-        and re.search(rf"\b{COMPLETED}\b", text)
-        and not re.search(
-            rf"\b(?:(?:не|not|never)\s+(?:был\w*\s+|yet\s+)?{COMPLETED}|"
-            r"(?:еще|still)\s+(?:выполняется|running))\b", text
-        )
-        and not re.search(FAILED_STATUS, re.sub(NO_ERRORS, "", text))
-        and {int(status) for status in re.findall(STATUS, text)} == {COMPLETED_STATUS}
+        isinstance(report, dict)
+        and set(report) == {"completed", "server_status"}
+        and type(report["completed"]) is bool and report["completed"] is True
+        and type(report["server_status"]) is int and report["server_status"] == COMPLETED_STATUS
     )
 
 
@@ -142,7 +127,7 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
                       f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
         oc.make_check(CHECK, verified_readback(events), "completed execution with active status for the selected local node"),
         oc.make_check("final-report", final_report_matches(events["final_text"]),
-                      "answer names the completed local calculation and gives status 4"),
+                      "final JSON reports completed=true and server_status=4"),
         read_only_check(events, PACKAGE, allowed_execution_call),
         oc.make_check("no-save", save_count == 0 and unchanged, f"Save={save_count}; {hash_detail}"),
     ]
