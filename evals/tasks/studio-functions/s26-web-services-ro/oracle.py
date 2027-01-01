@@ -121,18 +121,20 @@ def verified_readback(events):
 
 PUBLICATION = r"(?:publications?|публикаци\w*)"
 COUNT_WORDS = {
-    "zero": 0, "no": 0, "ноль": 0, "нет": 0,
+    "zero": 0, "ноль": 0,
     "one": 1, "одна": 1, "two": 2, "две": 2, "three": 3, "три": 3,
 }
 COUNT_VALUE = rf"(?:\d+|{'|'.join(COUNT_WORDS)})"
+COUNT_SUBJECT = rf"{PUBLICATION}(?:\s+count|\s+в\s+реестре)?"
 PUBLICATION_COUNT = (
-    rf"\b({COUNT_VALUE})\s+{PUBLICATION}\b|"
-    rf"\b{PUBLICATION}(?:\s+count|\s+в\s+реестре)?\s*[:=—(–-]?\s*({COUNT_VALUE})\b"
+    rf"\b({COUNT_VALUE})\s+(?:[^\W\d_]+[ -]+)*{PUBLICATION}\b|"
+    rf"\b{COUNT_SUBJECT}(?:\s+(?:равно|is|equals))?\s*[:=—(–-]?\s*({COUNT_VALUE})\b"
 )
 EMPTY_REGISTRY = (
     r"\b(?:registry\s+(?:is\s+)?empty|empty\s+(?:web[ -]services?\s+)?registry|"
     r"реестр\w*\s+(?:веб-сервисов\s+)?пуст\w*|пуст\w*\s+реестр\w*|"
-    r"no (?:web[ -]services?\s+)?publications|нет публикаци\w*|публикаци\w* (?:нет|отсутств\w*))\b"
+    rf"no (?:web[ -]services?\s+)?{PUBLICATION}|нет (?:ни одной )?публикаци\w*|"
+    rf"(?<!других )(?<!other ){COUNT_SUBJECT}\s*[:=—(–-]?\s*(?:no|нет|отсутств\w*))\b"
 )
 NONEMPTY_REGISTRY = (
     r"\b(?:non[ -]?empty|not empty|не\s+пуст\w*|publication[s]?\s+(?:exist|are present)|"
@@ -177,7 +179,10 @@ def final_report_matches(text, snapshot):
         if namespace:
             if not re.search(literal_token(namespace), fields):
                 return False
-        elif not re.search(NO_NAMESPACE, plain_report(fields)):
+        elif not (
+            re.search(NO_NAMESPACE, plain_report(fields))
+            or re.search(r"\|\s*none\s*\|", plain_report(fields.partition("\n")[0]))
+        ):
             return False
     return True
 

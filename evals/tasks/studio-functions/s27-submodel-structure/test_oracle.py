@@ -283,3 +283,27 @@ class TestOracle(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)
+
+    def test_final_report_requires_private_access_for_each_node(self):
+        for text in (
+            "Подмодель «Проверка структуры» приватная и содержит узел «Внутренний расчёт».",
+            "Подмодель «Проверка структуры» имеет приватный доступ и содержит узел «Внутренний расчёт».",
+            "Structure Check is private and contains Internal Calculation.",
+            "Structure Check is private and contains Internal Calculation (internal).",
+            "Подмодель «Проверка структуры» приватная и содержит узел «Внутренний расчёт» (модификатор: внутренний).",
+            "Structure Check is private with private access and contains Internal Calculation.",
+            "Structure Check (private) contains Internal Calculation (private and internal).",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
+    def test_final_report_accepts_independent_and_shared_access_statements(self):
+        for text in (
+            "Внутри подмодели «Проверка структуры» (приватная) находится приватный узел «Внутренний расчёт».",
+            "Submodel Structure Check (private) contains Internal Calculation (private).",
+            "Подмодель «Проверка структуры» и «Внутренний расчёт» приватные.",
+            "Both Structure Check and Internal Calculation are private.",
+        ):
+            with self.subTest(text=text):
+                result = self.evaluate(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)

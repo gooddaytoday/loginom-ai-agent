@@ -103,28 +103,39 @@ def verified_readback(events):
 
 TOOLBAR = r"\b(?:tool\s*bar|панел\w*)\b"
 NAVIGATOR = r"\b(?:navigator|навигатор\w*)\b"
-VISIBLE = r"(?:visible|shown|present|displayed|вид(?:ен|на|но|ны|им\w*)|отобража\w*|показан\w*|доступ\w*)"
+VISIBLE = (
+    r"(?:visible|shown|present|displayed|вид(?:ен|на|но|ны|им(?:ый|ая|ое|ые|ы)?)\b|"
+    r"отобража\w*|показан\w*)"
+)
 HIDDEN = (
-    rf"\b(?:not\s+{VISIBLE}|не\s*{VISIBLE}|hidden|absent|скрыт\w*|отсутств\w*|"
+    rf"\b(?:(?:{VISIBLE}|видимость)\s*[:=—–-]\s*(?:no|false|нет|скрыт\w*)|"
+    rf"not\s+{VISIBLE}|не\s*{VISIBLE}|hidden|absent|скрыт\w*|отсутств\w*|"
     r"no|false|нет)\b"
 )
-SHOWN = rf"\b(?:{VISIBLE}|yes|true|да)\b"
+SHOWN = rf"\b(?:{VISIBLE}|exists|есть|yes|true|да)\b"
 
 
 def final_report_matches(text):
-    clauses = [plain_report(part) for part in re.split(r"[.;,!?\n]", text)]
-    text = " ".join(clauses)
-    if not re.search(r"\b(?:administration|admin|администрировани\w*)\b", text):
+    sentences = [plain_report(part) for part in re.split(r"[.;,!?\n]", text)]
+    if not re.search(r"\b(?:administration|admin|администрировани\w*)\b", " ".join(sentences)):
         return False
-    # Each control needs its own visibility statement.
-    clauses = [part for clause in clauses for part in re.split(r"\b(?:and|а|и)\b", clause)]
+    # Keep a joined predicate with its control until another control is named.
+    clauses = []
+    for sentence in sentences:
+        first, *rest = re.split(r"\b(?:and|а|и)\b", sentence)
+        clauses.append(first)
+        for part in rest:
+            if re.search(rf"{TOOLBAR}|{NAVIGATOR}", part):
+                clauses.append(part)
+            else:
+                clauses[-1] += " " + part
     for target, other in ((TOOLBAR, NAVIGATOR), (NAVIGATOR, TOOLBAR)):
         related = [clause for clause in clauses if re.search(target, clause)]
         if not any(re.search(HIDDEN, clause) and not re.search(other, clause) for clause in related):
             return False
         if any(
             re.search(SHOWN, re.sub(HIDDEN, "", clause))
-            or re.search(r"\b(?:not|не)\s+(?:hidden|absent|скрыт\w*)\b", clause)
+            or re.search(rf"\b(?:not|не)\s+{HIDDEN}", clause)
             for clause in related
         ):
             return False

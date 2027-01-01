@@ -86,24 +86,27 @@ def verified_readback(events):
     return outcome is not None and expected_readback(*outcome)
 
 
-ACTIVE = r"(?:active|enabled|актив(?:но|ен|на|ный|ное|ирован\w*))"
+ACTIVE = r"(?:active|enabled|актив(?:но|ен|на|ный|ное|ирован\w*)|включен\w*)"
 INACTIVE = (
-    rf"\b(?:not\s+{ACTIVE}|{ACTIVE}\s*[:=—-]\s*(?:no|false|нет)|"
+    rf"\b(?:(?:not|не)\s+{ACTIVE}|{ACTIVE}\s*[:=—–-]\s*(?:no|false|нет)|"
     r"inactive|disabled|off|(?:не\s*)актив(?:но|ен|на|ный|ное|ирован\w*)|(?:отключ|выключ)ен\w*)\b"
 )
-SCHEMA_PATH = r"(?<![\w./-])(?:[\w.-]*/)*[\w.-]+\.xsd\b"
+NEGATED_INACTIVE = rf"\b(?:not|не)\s+(?:xsd\b|{INACTIVE})|{INACTIVE}\s*[:=—–-]\s*(?:no|false|нет)\b"
+PATH_CHAR = r"""[^\s"'«»“”()[\]{},;:|!?<>—–]"""
+SCHEMA_PATH = rf"(?<!{PATH_CHAR}){PATH_CHAR}+\.xsd{PATH_CHAR}*"
 
 
 def final_report_matches(text):
     text = plain_report(text)
-    paths = re.findall(SCHEMA_PATH, text)
+    paths = [path.rstrip(".") for path in re.findall(SCHEMA_PATH, text)]
+    names = [Path(path).name for path in SCHEMAS]
     return (
         re.search(r"(?<![\w.])xsd\b", text)
         and re.search(INACTIVE, text)
-        and not re.search(r"\b(?:not|не)\s+(?:xsd|inactive|disabled|неактив\w*|отключен\w*)\b", text)
+        and not re.search(NEGATED_INACTIVE, text)
         and not re.search(rf"\b{ACTIVE}\b", re.sub(INACTIVE, "", text))
-        and len(paths) == len(SCHEMAS)
-        and all(path in (expected, Path(expected).name) for path, expected in zip(paths, SCHEMAS))
+        and all(path in SCHEMAS or path in names for path in paths)
+        and list(dict.fromkeys(Path(path).name for path in paths)) == names
     )
 
 

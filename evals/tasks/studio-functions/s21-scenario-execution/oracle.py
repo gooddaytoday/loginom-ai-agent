@@ -86,8 +86,10 @@ def verified_readback(events):
 COMPLETED = r"(?:completed?|finished|выполнен\w*|заверш[еи]\w*|отработа\w*)"
 STATUS = (
     r"\b(?:status(?:\s+on\s+the\s+server)?(?:\s+code)?|"
-    r"статус(?:\s+(?:на\s+сервере|сервера))?)\s*[»”\"':=—–#№-]*\s*(\d+)\b"
+    r"статус(?:\s+(?:на\s+сервере|сервера))?|код\s+статуса)\b"
+    r"(?:\s+(?:равен|is|equals))?\s*[»”\"':=—–#№-]*\s*(\d+)\b"
 )
+INACTIVE_STATUS = rf"{STATUS}\s*[(,=:—–-]?\s*(?:inactive|not\s+active|не\s*актив\w*)\b"
 
 
 def final_report_matches(text):
@@ -97,8 +99,9 @@ def final_report_matches(text):
         and re.search(rf"\b{COMPLETED}\b", text)
         and not re.search(
             rf"\b(?:(?:не|not|never)\s+(?:был\w*\s+|yet\s+)?{COMPLETED}|"
-            r"failed|сбой|with errors|с ошибк\w*|(?:еще|still)\s+(?:выполняется|running))\b", text
+            r"failed|сбо(?:й|ем|я\w*)|with errors|с ошибк\w*|(?:еще|still)\s+(?:выполняется|running))\b", text
         )
+        and not re.search(INACTIVE_STATUS, text)
         and {int(status) for status in re.findall(STATUS, text)} == {COMPLETED_STATUS}
     )
 

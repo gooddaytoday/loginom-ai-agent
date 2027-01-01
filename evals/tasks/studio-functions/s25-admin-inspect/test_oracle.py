@@ -225,3 +225,25 @@ class TestOracle(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)
+
+    def test_final_report_accepts_explicit_hidden_visibility_fields(self):
+        for text in (
+            "Администрирование: видимость кнопки на панели: нет. Видимость пункта в Навигаторе: нет.",
+            "Видимость кнопки «Администрирование» на панели — скрыта. Видимость в Навигаторе — скрыта.",
+            "Кнопка «Администрирование» на панели: видимость — false. Пункт в Навигаторе: видимость — false.",
+            "Administration: toolbar visible: no. Navigator visible: no.",
+            "Administration: toolbar hidden and Navigator entry hidden.",
+        ):
+            with self.subTest(text=text):
+                result = self.evaluate(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_final_report_rejects_visible_or_conflicting_toolbar_state(self):
+        for text in (
+            "На панели есть недоступная кнопка «Администрирование». В Навигаторе пункта «Администрирование» нет",
+            "Администрирование: кнопка на панели не видна и видна. Пункт в Навигаторе скрыт.",
+            "Администрирование: кнопка на панели не отсутствует. Пункт в Навигаторе скрыт.",
+            "Администрирование: кнопка на панели недоступна. Пункт в Навигаторе скрыт.",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)

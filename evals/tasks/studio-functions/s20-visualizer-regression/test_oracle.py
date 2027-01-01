@@ -262,3 +262,22 @@ class TestOracle(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)
+
+    def test_final_report_distinguishes_criterion_count_from_list(self):
+        prefix = "Отчёт линейной регрессии, модель не обучена. "
+        for criteria in (
+            "Критериев 7.",
+            "7 доступных критериев",
+            "7 available criteria",
+            "7 критериев: p-value (F), R2, adjusted R2, AIC, AICc, BIC, HQC.",
+        ):
+            with self.subTest(criteria=criteria):
+                result = self.run_case(final_text=prefix + criteria)
+                self.assertEqual(result["verdict"], "PASS", result)
+        for criteria in (
+            "7 критериев: RMSE, R2, adjusted R2, AIC, AICc, BIC, HQC.",
+            "7 критериев: R2, BIC.",
+            "0 of 7 criteria.",
+        ):
+            with self.subTest(criteria=criteria):
+                self.assert_failed("final-report", final_text=prefix + criteria)

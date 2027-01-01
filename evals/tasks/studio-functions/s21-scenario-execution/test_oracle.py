@@ -237,3 +237,22 @@ class TestOracle(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)
+
+    def test_final_report_accepts_completed_status_wording(self):
+        for text in (
+            "Локальный расчёт завершён. Серверный статус равен 4.",
+            "Local calculation completed. Server status is 4.",
+            "Локальный расчёт завершён. Код статуса 4.",
+            "Local calculation completed. Status equals 4 (active).",
+        ):
+            with self.subTest(text=text):
+                result = self.run_case(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_final_report_rejects_failure_or_inactive_status(self):
+        for text in (
+            "Локальный расчёт завершился сбоем, статус 4.",
+            "Локальный расчёт выполнен. Серверный статус — 4 (неактивен)",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)

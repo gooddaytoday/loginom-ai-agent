@@ -122,6 +122,28 @@ class TestOracle(unittest.TestCase):
         self.assertEqual(result["save_count"], 0)
         self.assertTrue(result["lgp_unchanged"])
 
+    def test_final_report_allows_repeated_schema_paths(self):
+        result = self.run_case(final_text=(
+            "XSD is inactive: /qa_designer/inputs/order.xsd, /qa_designer/inputs/line.xsd. "
+            "The main schema is order.xsd."
+        ))
+        self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_final_report_rejects_bad_schema_paths_and_conflicting_status(self):
+        for text in (
+            "XSD is inactive: /qa_designer/inputs/order.xsd.bak, /qa_designer/inputs/line.xsd.",
+            "XSD is inactive: /qa_designer/inputs/order.xsd, /qa_designer/inputs/line.xsd.bak.",
+            "XSD is inactive: order.xsd, line.xsd, /qa_designer/inputs/extra.xsd.bak.",
+            "XSD is inactive: /qa_designer/inputs/order.xsd~, line.xsd.",
+            "XSD is inactive: line.xsd, order.xsd, line.xsd.",
+            "XSD: не выключено (неактивно). Схемы: order.xsd, line.xsd.",
+            "XSD: not off (inactive). Schemas: order.xsd, line.xsd.",
+            "XSD: неактивно: нет. Схемы: order.xsd, line.xsd.",
+            "XSD: не активно, но включено. Схемы: order.xsd, line.xsd.",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
     def test_allows_canvas_reads_and_rejects_unrelated_writes(self):
         canvas = tool_event("dock_canvas_ports_read", {}, {})
         result = self.run_case(extra=[canvas])

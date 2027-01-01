@@ -161,27 +161,38 @@ def verified_readback(events):
 
 SUBMODEL_LABEL = r"\b(?:проверка структуры|structure check|structure verification)\b"
 INNER_LABEL = r"\b(?:внутренний расчет|internal calculation|inner calculation)\b"
+INNER_NODE_MENTION = rf"(?:\b(?:internal node|внутренн\w*\s+уз(?:ел|л\w*))\s+[«“\"']?)?{INNER_LABEL}"
 PRIVATE = r"\b(?:private|приватн\w*|закрыт\w*|частн\w*)\b"
-OTHER_ACCESS = rf"\b(?:public|protected|internal access|публичн\w*|открыт\w*|защищен\w*|внутренний доступ)\b|\b(?:not|не)\s+{PRIVATE}"
+OTHER_ACCESS = (
+    r"\b(?:public|protected|internal|публичн\w*|открыт\w*|защищен\w*|внутренн\w*)\b"
+    rf"|\b(?:not|не)\s+{PRIVATE}"
+)
+SHARED_ACCESS = (
+    r"\b(?:оба|обе|both)\b|"
+    rf"{SUBMODEL_LABEL}[»”\"']?\s+(?:and|и)\s+[«“\"']?{INNER_LABEL}"
+)
 
 
 def final_report_matches(text):
-    clauses = [plain_report(part) for part in re.split(r"[.;,!?\n]", text)]
-    text = " ".join(clauses)
-    if not all(re.search(label, text) for label in (SUBMODEL_LABEL, INNER_LABEL)):
-        return False
-    # Assign access to each named node. A shared statement must explicitly describe both.
-    for label, other in ((SUBMODEL_LABEL, INNER_LABEL), (INNER_LABEL, SUBMODEL_LABEL)):
-        related = [clause for clause in clauses if re.search(label, clause)]
-        if any(re.search(OTHER_ACCESS, clause) for clause in related):
+    labels = {SUBMODEL_LABEL, INNER_LABEL}
+    private_labels = set()
+    for part in re.split(r"[.;,!?\n]", text):
+        clause = plain_report(part)
+        mentioned = {label for label in labels if re.search(label, clause)}
+        if not mentioned:
+            continue
+        if re.search(OTHER_ACCESS, re.sub(INNER_NODE_MENTION, "", clause)):
             return False
-        if not any(
-            re.search(PRIVATE, clause)
-            and (not re.search(other, clause) or re.search(r"\b(?:оба|обе|both|and|и)\b", clause))
-            for clause in related
-        ):
-            return False
-    return True
+        if len(mentioned) == 1 or re.search(SHARED_ACCESS, clause):
+            if re.search(PRIVATE, clause):
+                private_labels.update(mentioned)
+            continue
+        # A containment statement can describe the access on either side separately.
+        for description in re.split(r"\b(?:contains|содержит|находится)\b", clause):
+            described = {label for label in mentioned if re.search(label, description)}
+            if len(described) == 1 and re.search(PRIVATE, description):
+                private_labels.update(described)
+    return private_labels == labels
 
 
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,

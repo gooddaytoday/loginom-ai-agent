@@ -94,8 +94,10 @@ UNTRAINED = (
     rf"не\s*{TRAINED}|{TRAINED}\s*[:=—-]\s*(?:no|false|нет)|без обучения)\b"
 )
 CRITERION = r"(?:criteria|критери\w*)"
+COUNT = r"(?:\d+|seven|семь)"
 CRITERION_COUNT = (
-    rf"\b{CRITERION}\s*[:=—(–-]\s*(\d+|seven|семь)\b|\b(\d+|seven|семь)\s+{CRITERION}\b"
+    rf"\b{CRITERION}(?:\s*[:=—(–-]\s*|\s+)({COUNT})\b|"
+    rf"\b(?:({COUNT})\s+(?:of|из)\s+)?({COUNT})\s+(?:(?:available|доступн\w*)\s+)?{CRITERION}\b"
 )
 R_SQUARED = r"(?:r\s*(?:\^?\s*2|²|[- ]?squared))"
 ADJUSTED_R_SQUARED = rf"(?:adj(?:usted)?[_. -]+|скорректированн\w*\s+){R_SQUARED}"
@@ -109,12 +111,14 @@ CRITERION_LABELS = (
 
 def final_report_matches(text):
     text = plain_report(text)
-    counts = {after or before for after, before in re.findall(CRITERION_COUNT, text)}
+    counts = {count for match in re.findall(CRITERION_COUNT, text) for count in match if count}
     without_adjusted = re.sub(ADJUSTED_R_SQUARED, "", text)
-    listed = all(
-        re.search(rf"(?<!\w){label}(?!\w)", without_adjusted if label == R_SQUARED else text)
+    labels = {
+        label
         for label in CRITERION_LABELS
-    )
+        if re.search(rf"(?<!\w){label}(?!\w)", without_adjusted if label == R_SQUARED else text)
+    }
+    has_list = labels or re.search(rf"(?:{CRITERION_COUNT})\s*:", text)
     return (
         re.search(r"\b(?:linear|линейн\w*)\b", text)
         and re.search(r"\b(?:regression|регресси\w*)\b", text)
@@ -122,7 +126,8 @@ def final_report_matches(text):
         and re.search(UNTRAINED, text)
         and not re.search(r"\b(?:not|не)\s+(?:untrained|необучен\w*)\b", text)
         and not re.search(rf"\b{TRAINED}\b", re.sub(UNTRAINED, "", text))
-        and (counts <= {str(len(CRITERIA)), "seven", "семь"} if counts else listed)
+        and counts <= {str(len(CRITERIA)), "seven", "семь"}
+        and (len(labels) == len(CRITERION_LABELS) if has_list else bool(counts))
     )
 
 

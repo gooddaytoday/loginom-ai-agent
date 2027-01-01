@@ -267,6 +267,35 @@ class TestOracle(unittest.TestCase):
                 self.assertEqual(report["verdict"], "PASS", report)
         self.assert_failed("final-report", events=events, final_text=f"1 publication: {path}, namespace urn:wrong.")
 
+    def test_final_report_checks_empty_registry_count(self):
+        for text in (
+            "Количество публикаций равно 0. Реестр не содержит записей",
+            "В реестре нет ни одной публикации.",
+        ):
+            with self.subTest(text=text):
+                result = self.evaluate(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
+        self.assert_failed(
+            "final-report", final_text="Реестр веб-сервисов пуст. При этом отображаются 2 активные публикации"
+        )
+
+    def test_final_report_accepts_no_other_publications(self):
+        events = [open_package(), self.registry_event(rows=[
+            {"file_name": "/qa_designer/packages/a.lgp", "namespace": "urn:demo"},
+        ])]
+        text = "1 публикация: /qa_designer/packages/a.lgp (urn:demo). Других публикаций нет."
+        result = self.evaluate(events, final_text=text)
+        self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_final_report_accepts_none_in_namespace_cell(self):
+        path = "/qa_designer/packages/a.lgp"
+        events = [open_package(), self.registry_event(rows=[{"file_name": path, "namespace": None}])]
+        table = f"1 publication.\n| File | Namespace |\n| --- | --- |\n| {path} | none |"
+        result = self.evaluate(events, final_text=table)
+        self.assertEqual(result["verdict"], "PASS", result)
+        self.assert_failed("final-report", events=events, final_text=table.replace("none", "urn:wrong"))
+        self.assert_failed("final-report", events=events, final_text=table.replace("none |", " |\n| other | none |"))
+
     def test_prefers_full_registry_over_targeted_followup(self):
         path = "/qa_designer/packages/example.lgp"
         rows = [{"file_name": path, "namespace": "urn:fixture"}]
