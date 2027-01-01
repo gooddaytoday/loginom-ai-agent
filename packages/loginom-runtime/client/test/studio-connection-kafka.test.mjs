@@ -174,6 +174,79 @@ test('module return prefers the crumb as soon as the connections screen becomes 
   assert.equal(fixture.inScenario(), true);
 });
 
+for (const phase of ['open', 'row']) {
+  test('module return waits for a list mask after the Navigator ' + phase + ' trial', async () => {
+    const fixture = kafkaFixture({}, {
+      empty: true, returnFault: 'navigator-backdrop', navigatorClose: 'manual',
+      navigatorTrialMask: { phase, ms: 320 },
+    });
+    const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+    const navigation = fixture.navigatorNavigation();
+    const openTrials = fixture.navigatorOpenTrials();
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify({ receipt, navigation, openTrials }));
+    assert.deepEqual(navigation, { opens: 1, trials: 1, clicks: 1 });
+    assert.equal(openTrials, 1);
+    assert.equal(fixture.navigatorBrowserRowClicks(), 1);
+    assert.equal(fixture.navigatorCloses(), 1);
+    assert.deepEqual(fixture.returnNavigation(), { trials: 0, clicks: 0 });
+    assert.equal(receipt.cleanup_complete, true);
+    assert.equal(fixture.inScenario(), true);
+    assert.equal(fixture.saveClicks(), 0);
+  });
+}
+
+for (const [phase, step, navigation] of [
+  ['open', 'module_click', { opens: 0, trials: 0, clicks: 0 }],
+  ['row', 'module_navigator_row', { opens: 1, trials: 1, clicks: 0 }],
+]) {
+  for (const [fault, elapsed] of [
+    ['permanent', 3000], ['changed-owner', 80], ['same-selector-element', 0],
+    ['foreign-mask', 0], ['dialog', 0], ['menu', 0],
+  ]) {
+    test('module return refuses ' + fault + ' during the list mask at Navigator ' + phase, async () => {
+      const fixture = kafkaFixture({}, {
+        empty: true, returnFault: 'navigator-backdrop',
+        navigatorTrialMask: { phase, fault, ms: fault === 'permanent' ? Infinity : 320 },
+      });
+      const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+      assertFailedModuleReturn(fixture, receipt, { trials: 0, clicks: 0 }, step, fault === 'dialog' ? 1 : 0);
+      assert.deepEqual(fixture.navigatorNavigation(), navigation);
+      assert.equal(fixture.navigatorOpenTrials(), 1);
+      assert.equal(fixture.navigatorCloses(), 0);
+      assert.equal(fixture.gesturesAfterOwnerChange(), 0);
+      assert.equal(fixture.navigatorMaskTrialElapsed(), elapsed);
+      assert.equal(fixture.saveClicks(), 0);
+    });
+  }
+}
+
+test('module return uses a crumb revealed while waiting for the list mask after the Navigator open trial', async () => {
+  const fixture = kafkaFixture({}, {
+    empty: true, returnFault: 'navigator-overflow', navigatorTrialMask: { phase: 'open', ms: 320, fault: 'reveal-crumb' },
+  });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.equal(receipt.cleanup_complete, true);
+  assert.deepEqual(fixture.navigatorNavigation(), { opens: 0, trials: 0, clicks: 0 });
+  assert.equal(fixture.navigatorOpenTrials(), 1);
+  assert.deepEqual(fixture.returnNavigation(), { trials: 1, clicks: 1 });
+  assert.equal(fixture.inScenario(), true);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+test('an uncertain Navigator open click after the list mask is never repeated', async () => {
+  const fixture = kafkaFixture({}, {
+    empty: true, returnFault: 'navigator-overflow', navigatorTrialMask: { phase: 'open', ms: 320 },
+    navigatorFault: 'unknown-open-click',
+  });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assertFailedModuleReturn(fixture, receipt, { trials: 0, clicks: 0 }, 'module_click');
+  assert.deepEqual(fixture.navigatorNavigation(), { opens: 1, trials: 0, clicks: 0 });
+  assert.equal(fixture.navigatorOpenTrials(), 1);
+  assert.equal(fixture.navigatorVisible(), true);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
 test('module return uses a crumb that appears during the Navigator open trial', async () => {
   const fixture = kafkaFixture({}, { empty: true, returnFault: 'crumb-before-open' });
   const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
@@ -243,6 +316,7 @@ test('entry and return can each open their Navigator when their module crumb is 
 test('an uncertain Navigator row click is never repeated', async () => {
   const fixture = kafkaFixture({}, {
     empty: true, returnFault: 'navigator-overflow', navigatorFault: 'unknown-row-click',
+    navigatorTrialMask: { phase: 'row', ms: 320 },
   });
   const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
   assert.deepEqual(fixture.navigatorNavigation(), { opens: 1, trials: 1, clicks: 1 });
@@ -974,7 +1048,8 @@ test('wizard test waits for its own reply and discards the temporary edit', asyn
 function kafkaFixture(initial = {}, {
   active = false, closeConfirm = false, closeMaskMs = 0, delayCatalog = false, empty = false, listEntryMaskMs = 0,
   interruptVendorTrial = false, loseCloseAnswer = false, navigatorClose, navigatorFault, hiddenNavigatorFault,
-  reopenProtocol, replaceOwner, returnFault, returnTrialMaskMs = 0, doneDisabled = () => false,
+  navigatorTrialMask, reopenProtocol, replaceOwner, returnFault, returnTrialMaskMs = 0,
+  doneDisabled = () => false,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
@@ -1009,6 +1084,7 @@ function kafkaFixture(initial = {}, {
   let returnTrials = 0, returnClicks = 0, navigatorClicks = 0, returnMaskObserved = false;
   let dismissNavigator, navigatorOpenTrials = 0, navigatorCloses = 0, navigatorCloseTrials = 0;
   let navigatorRowTrials = 0, navigatorRowClicks = 0, navigatorBrowserRowClicks = 0, vendorDrags = 0, saveClicks = 0;
+  let navigatorMaskTrialStarted;
   const navigatorRecords = new Map();
   const cards = [];
   function newCard(guid, settings = {}, status = 0) {
@@ -1162,6 +1238,7 @@ function kafkaFixture(initial = {}, {
       row.click = () => {
         navigatorBrowserRowClicks++;
         navigatorRowClicks++;
+        assert.ok(!listMaskUntil, 'The connections list must be ready before clicking the Navigator row');
         if (ownerChanged) gesturesAfterOwnerChange++;
         chooseRow();
       };
@@ -1182,7 +1259,9 @@ function kafkaFixture(initial = {}, {
   function toggleNavigator() {
     if (!dismissNavigator) {
       navigatorClicks++;
+      assert.ok(!listMaskUntil, 'The connections list must be ready before opening the Navigator');
       showNavigator();
+      if (navigatorFault === 'unknown-open-click') throw Error('synthetic browser exception after opening');
       return;
     }
     navigatorCloses++;
@@ -1197,6 +1276,35 @@ function kafkaFixture(initial = {}, {
   function maskListFor(ms) {
     listRoot.classList.add('bg-mask-message');
     listMaskUntil = tick + ms;
+  }
+  function maskNavigatorTrial(phase, timeout) {
+    if (navigatorTrialMask?.phase !== phase) return;
+    const { ms, fault } = navigatorTrialMask;
+    navigatorMaskTrialStarted = tick;
+    // Spend part of the original deadline inside the trial itself.
+    if (fault === 'permanent') tick += Math.min(240, timeout);
+    maskListFor(ms);
+    if (fault === 'reveal-crumb') pending = () => { crumb.style.display = ''; };
+    if (fault === 'changed-owner') {
+      pending = () => {
+        main.FMapTree.FServerConnection.Session = {};
+        ownerChanged = true;
+      };
+    }
+    if (fault === 'same-selector-element') {
+      if (phase === 'row') replaceNavigatorRow();
+      else {
+        const { id, rect } = navigatorToggle;
+        navigatorToggle.remove();
+        const replacement = control(document.body, navigatorTid, 'Navigator', toggleNavigator, { id, pressed: false });
+        replacement.rect = rect;
+        replacement.click = toggleNavigator;
+      }
+    }
+    if (fault === 'foreign-mask') addBackdrop();
+    if (fault === 'dialog' || fault === 'menu') {
+      add(document.body, null, { className: fault === 'dialog' ? 'bg-dialog' : 'x-menu' });
+    }
   }
   control(moduleRoot, prefix + ';ListView;headercontainer;title_0', 'Подключения', () => {
     move(connections, list);
@@ -1478,6 +1586,7 @@ function kafkaFixture(initial = {}, {
         if (isNavigatorRow) {
           if (options.trial) {
             navigatorRowTrials++;
+            maskNavigatorTrial('row', options.timeout);
             if (['late-own-mask', 'replaced-mask-after-trial'].includes(navigatorFault)) replaceNavigatorBackdrop();
             if (navigatorFault === 'same-selector-row') replaceNavigatorRow();
             if (navigatorFault === 'record-rebound') navigatorRecords.set(el, { data: { node: module } });
@@ -1513,6 +1622,7 @@ function kafkaFixture(initial = {}, {
         if (options.trial) {
           if (el === navigatorToggle && !dismissNavigator) {
             navigatorOpenTrials++;
+            maskNavigatorTrial('open', options.timeout);
             if (returnFault === 'crumb-before-open') crumb.style.display = '';
           }
           if (el === navigatorToggle && dismissNavigator) {
@@ -1582,6 +1692,7 @@ function kafkaFixture(initial = {}, {
     navigatorClicks: () => navigatorClicks,
     navigatorCloses: () => navigatorCloses,
     navigatorOpenTrials: () => navigatorOpenTrials,
+    navigatorMaskTrialElapsed: () => tick - navigatorMaskTrialStarted,
     navigatorBrowserRowClicks: () => navigatorBrowserRowClicks,
     navigatorCloseTrials: () => navigatorCloseTrials,
     navigatorAfterTrial: () => navigatorAfterTrial,

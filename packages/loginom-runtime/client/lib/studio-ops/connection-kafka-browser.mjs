@@ -37,6 +37,15 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     } else await locator[method](method === 'click' || method === 'dblclick' ? clickOptions : options);
   }
 
+  function sendNavigatorControl(command, selector, screen, deadline) {
+    return poll(page, deadline, async () => {
+      const result = await read(command, { selector, deadline, screen });
+      if (result === 'list-masked') return null;
+      if (result === true || (command === 'navigatorOpen' && result?.[0] === 'crumb')) return result;
+      throw Error('KAFKA_CONTROL_CHANGED');
+    });
+  }
+
   async function clickModuleControl(command, selector, screen) {
     const deadline = Math.min(Date.now() + 3000, task.deadline);
     const options = () => ({ timeout: Math.max(1, deadline - Date.now()) });
@@ -62,13 +71,8 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
       if (restoring) await poll(page, deadline, trial);
       else if (!await trial()) throw Error('KAFKA_CONTROL_CHANGED');
       if (Date.now() >= deadline) throw Error('KAFKA_CONTROL_CHANGED');
-      if (openingNavigator) {
-        const opened = await read('navigatorOpen', { selector, deadline, screen });
-        if (!opened) throw Error('KAFKA_CONTROL_CHANGED');
-        return opened;
-      } else {
-        await element.click(options());
-      }
+      if (openingNavigator) return await sendNavigatorControl('navigatorOpen', selector, screen, deadline);
+      await element.click(options());
     } finally {
       try { await element.dispose(); } catch {}
     }
@@ -98,7 +102,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
         const deadline = Math.min(Date.now() + 3000, task.deadline);
         if (Date.now() >= deadline) throw Error('KAFKA_CONTROL_CHANGED');
         await page.locator(selector).click({ trial: true, timeout: Math.max(1, deadline - Date.now()) });
-        if (!await read('navigatorRowClick', { selector, deadline, screen })) throw Error('KAFKA_CONTROL_CHANGED');
+        await sendNavigatorControl('navigatorRowClick', selector, screen, deadline);
       }
       step = 'module_confirm';
       if (restoring && route !== 'crumb') {

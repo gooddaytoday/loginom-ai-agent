@@ -91,7 +91,7 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
       ownedNavigator.surface ??= { panel, nativePanel };
       if (mask) ownedNavigator.surface.mask = mask;
     }
-    return { ...candidate, selector, panel, tree };
+    return { ...candidate, selector, panel, tree, nativePanel, nativeTree };
   }
 
   function checkSession() {
@@ -131,29 +131,37 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
           return ['navigatorRow', candidate.selector];
         }
         const navigator = availableNavigator();
-        return navigator ? ['navigator', navigator.selector] : null;
-      }
-      if (command === 'navigatorOpenReady' || command === 'navigatorOpen') {
-        if (!quiet) return null;
-        if (command === 'navigatorOpen') {
-          if (Date.now() >= value.deadline) return null;
-          const crumb = moduleCrumb();
-          if (crumb) return ['crumb', crumb];
-        }
-        const navigator = availableNavigator();
         if (!navigator) return null;
-        const { selector, toggle, nativeToggle } = navigator;
-        openingToggle ??= { toggle, nativeToggle, controller, view, root, active };
-        ui.need(toggle === openingToggle.toggle && nativeToggle === openingToggle.nativeToggle &&
+        openingToggle = { ...navigator, controller, view, root, active };
+        return ['navigator', navigator.selector];
+      }
+      // Only the pinned connections list's own background mask can defer a prepared gesture.
+      const listMasked = screen === 'list' && overlay.blockingMasks.includes(root) &&
+        root.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
+      if (command === 'navigatorOpenReady' || command === 'navigatorOpen') {
+        const navigator = availableNavigator();
+        ui.need(navigator && openingToggle && navigator.toggle === openingToggle.toggle &&
+          navigator.nativeToggle === openingToggle.nativeToggle && navigator.selector === openingToggle.selector &&
           controller === openingToggle.controller && view === openingToggle.view && root === openingToggle.root &&
           active === openingToggle.active, 'KAFKA_CONTROL_CHANGED');
-        if (command === 'navigatorOpenReady') return selector;
-        if (selector !== value.selector || !ui.hitPoint(toggle)) return null;
+        const { selector, toggle } = navigator;
+        if (command === 'navigatorOpenReady') return quiet ? selector : null;
+        if (Date.now() >= value.deadline || selector !== value.selector) return null;
+        if (!quiet) {
+          return listMasked && overlay.blockingMasks.length === 1 && !overlay.dialogs.length && !overlay.menus.length
+            ? 'list-masked' : null;
+        }
+        const crumb = moduleCrumb();
+        if (crumb) return ['crumb', crumb];
+        if (!ui.hitPoint(toggle)) return null;
         ownedNavigator = openingToggle;
         toggle.click();
         return true;
       }
-      const candidate = moduleNavigatorRow(overlay);
+      const waitingForList = command === 'navigatorRowClick' && listMasked;
+      const candidate = moduleNavigatorRow(waitingForList
+        ? { ...overlay, blockingMasks: overlay.blockingMasks.filter(mask => mask !== root) }
+        : overlay);
       if (!candidate) return null;
       if (command === 'navigatorRow') {
         pendingNavigatorRow = { ...candidate, controller, view, root, active };
@@ -162,8 +170,11 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
       const pinned = pendingNavigatorRow;
       if (!pinned || Date.now() >= value.deadline || candidate.selector !== value.selector ||
           pinned.row !== candidate.row || pinned.record !== candidate.record || pinned.panel !== candidate.panel ||
-          pinned.tree !== candidate.tree || pinned.controller !== controller || pinned.view !== view ||
-          pinned.root !== root || pinned.active !== active || !ui.hitPoint(candidate.row)) return null;
+          pinned.tree !== candidate.tree || pinned.nativePanel !== candidate.nativePanel ||
+          pinned.nativeTree !== candidate.nativeTree || pinned.controller !== controller || pinned.view !== view ||
+          pinned.root !== root || pinned.active !== active) return null;
+      if (waitingForList) return 'list-masked';
+      if (!ui.hitPoint(candidate.row)) return null;
       pendingNavigatorRow = null;
       candidate.row.click();
       return true;
