@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { createActionRuntime } from '../lib/executor.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
+import { assertXmlHistoryAdmission, xmlHistoryCases, xmlHistoryFixture } from './support/imports-xml-history.mjs';
 import { smokeXsd } from './support/studio-live-xsd.mjs';
 
 const request = { operation_id: 'xsd', document_id: 'doc-1', workflow_id: 'wf-1' };
@@ -40,9 +41,10 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
   activationDelay = 0, activationLock = false, wrongPressed = false, foreignError = false, deactivateMasks = 0,
   failConnectClick = false,
   wrongDeleteText = false, nativeSelectionOrder = false, resetMask = false, rollbackDrift = false,
-  lifecycleResult, pickerInitialName } = {}) {
+  lifecycleResult, pickerInitialName, xmlHistory = false } = {}) {
   const f = createStudioFixture({ packagePath: saved ? '/fixture/package.lgp' : null,
-    sessionId: 'live', sourceOperation: 'prepare' });
+    sessionId: 'live', sourceOperation: 'prepare',
+    ...(xmlHistory ? {tabTid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1'} : {}) });
   const { globals, document, components, controller, pkg, workflow, workspaceContext } = f;
   const { workflow_ref: ref } = workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
@@ -530,10 +532,15 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
       if (key === 'Escape' && menu?.contains(find())) menu.remove();
     } };
   };
+  const xml = xmlHistory ? xmlHistoryFixture(f, records) : null;
   const journal = [];
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
-    onRecord: event => journal.push(event),
-    execute: code => runInNewContext(code, { Date: globals.Date })(f.page) });
+    onRecord: event => {journal.push(event); return event;}, ...xml?.options,
+    execute: async code => {
+      const result = await runInNewContext(code, { Date: globals.Date })(f.page);
+      if (xml?.loseLinkReply && result.action_key === 'connection.xsd.scenario') throw Error('Lost link reply');
+      return result;
+    } });
   let sequence = 0;
   const runReceipt = (action, args) => {
     clock = Math.max(clock, Date.now());
@@ -552,8 +559,14 @@ function xsdFixture({ cards = [], saved = false, foreign, scenarioNodes = [], su
     state: workspaceContext.studioWorkspace.metadata.workspacePreparation.state,
     execute: code => runInNewContext(code, { Date: globals.Date })(f.page),
   });
-  return { run, runReceipt, runSmoke, journal, records, gestures, cardScrolls, cardTrials, workspaceContext,
+  return { run, runReceipt, runSmoke, journal, records, gestures, cardScrolls, cardTrials, workspaceContext, runtime, xml,
     wizardOpen: () => Boolean(wizard) };
+}
+
+for (const [name, scenario] of xmlHistoryCases) {
+  test('XML XSD history ' + name, async () => {
+    await assertXmlHistoryAdmission(xsdFixture({cards: [{files: ['/fixture/schema.xsd']}], xmlHistory: true}), scenario);
+  });
 }
 
 test('create, read and cancel confirm persisted settings and restore the scenario', async () => {

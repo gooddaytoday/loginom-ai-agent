@@ -6,6 +6,7 @@ import {readSavedPackageState} from './package-persistence.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
 import {STUDIO_OPS} from './studio-ops/registry.mjs';
 import {prepareStorageFiles,storageFilesSession} from './studio-ops/storage-files-session.mjs';
+import {proveXmlXsdLink,xmlXsdCardHistory} from './imports-xml-xsd.mjs';
 import {verifiedLocalDelivery} from './upload-lineage.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
 import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
@@ -4804,6 +4805,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
             return response.output.value;
           };
+          const xmlXsdCardRead=xsd=>{
+            let session;
+            try {session=prepareStorageFiles({getStorageBinding,studioWorkspace});}
+            catch {return null;}
+            if(session.binding.origin!==targetOrigin||session.binding.loginom_build!==targetBuild)return null;
+            return xmlXsdCardHistory(operations,request,xsd,{
+              ...session,packagePath:studioWorkspace.metadata.workspacePreparation.state.package_ref?.path??null,
+            });
+          };
           const verifyXmlServerBytes=async(parameters,ctx)=>{
             const phase=ctx.receipt_id?.split(':').at(-1);
             const refuse=message=>{
@@ -4904,21 +4914,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             receiptOptions:(id,key,signature)=>receiptOptions(operation,id,key,signature),
             readReceipt:reference=>readReceipt(operation,reference),
             nodeHistory,
-            ...(request.target.type==='imports.xml'?{verifyXmlServerBytes,xmlXsdCardRead:xsd=>{
-              const card=operations.get(xsd.read_operation_id),value=card?.outcome?.output;
-              const owner=card?.checkpoint,binding=getStorageBinding();
-              if(card?.studioOp?.tool.name!=='dock_connection_xsd'||card.outcome?.status!=='SUCCEEDED'
-                ||card.cleanupConfirmed!==true||card.transportUncertain||value?.action!=='read'
-                ||value.document_id!==request.document_id||value.workflow_id!==request.workflow_ref.workflow_id
-                ||!binding||owner?.sessionId!==binding.session_id||owner.account!==binding.loginom_account
-                ||owner.documentId!==binding.document_id||owner.origin!==binding.origin||owner.build!==binding.loginom_build
-                ||fingerprint('workflow',owner.workflowRef)!==fingerprint('workflow',request.workflow_ref)
-                ||value.connection_id!==xsd.connection_id||value.active!==true||value.settings?.files?.length!==1
-                ||value.settings.use_base_file_storage_icon!==false)return null;
-              const after=[...operations.values()].slice([...operations.keys()].indexOf(card.id)+1);
-              if(after.some(o=>o.studioOp?.tool.name.startsWith('dock_connection_')&&o.outcome?.effect_possible!==false))return null;
-              return {path:value.settings.files[0]};
-            }}:{}),
+            ...(request.target.type==='imports.xml'?{verifyXmlServerBytes,xmlXsdCardRead}:{}),
             uploadHistory:()=>({complete:true,records:[...operations.values()].map((o,sequence)=>({o,sequence})).filter(({o})=>o.action.capability==='artifact.upload')
               .map(({o,sequence})=>structuredClone({sequence,operation_id:o.id,destination:o.parameters.destination,artifact:o.checkpoint.artifact,outcome:o.outcome,cleanup_confirmed:o.cleanupConfirmed===true,transport_uncertain:o.transportUncertain===true,
                 ...(o.xmlDeliveryDocumentId?{document_id:o.xmlDeliveryDocumentId,grant_id:o.parameters.upload_grant_id}:{})}))}),
@@ -4995,10 +4991,18 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                       error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
                       throw error;
                     }
-                    await source.nodeApplyDrivers.verifySource(source.parameters.parameters,ctx).catch(error=>{
+                    const sources=await source.nodeApplyDrivers.verifySource(source.parameters.parameters,ctx).catch(error=>{
                       error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
                       throw error;
                     });
+                    const card=xmlXsdCardRead(xsd);
+                    if(!card||card.path!==sources.xsd_source.destination){
+                      const error=Error('XML import: current XSD card and exact delivery required');
+                      error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+                      throw error;
+                    }
+                    await proveXmlXsdLink({operation,execute:executeNodeScript,now,xmlXsdCardRead},ctx,
+                      {...link,...xsd},{readPreflight:true,card});
                     await verifyXmlServerBytes(source.parameters.parameters,ctx);
                     operation.xmlInputOperation=source;
                   }

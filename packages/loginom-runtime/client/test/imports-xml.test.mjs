@@ -6,6 +6,8 @@ import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 
+import {proveXmlXsdLink} from '../lib/imports-xml-xsd.mjs';
+
 const node={document_id:'document',workflow_id:'workflow',node_id:'xml-node'};
 const workflow={workflow_id:'workflow',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Draft',label:'Draft'}]};
 const source=(name)=>({kind:'verified_delivery',artifact_id:name,upload_operation_id:name+'-upload'});
@@ -35,13 +37,18 @@ function upload(name,ext) {
  return {operation_id,grant_id,document_id:node.document_id,destination,artifact,outcome,cleanup_confirmed:true};
 }
 
+function activeXsdState(connection_id) {
+ return {active:true,identity_confirmed:true,connection_id,use_base_file_storage_icon:false,files:['/inputs/schema.xsd']};
+}
+
 function preparedDriver(value,overrides={}) {
  const uploads=[upload('orders','xml'),upload('schema','xsd')];
  return createCandidateNodeSupport(config).nodeApplyDriverFactory({
   now:Date.now,
   operation:{id:value.operation_id,parameters:value,nodeTargetAdapter:{observe:async()=>assert.fail('unexpected graph read')}},
   uploadHistory:()=>({complete:true,records:uploads.map((u,sequence)=>({...u,sequence}))}),
-  xmlXsdCardRead:()=>({path:'/inputs/schema.xsd'}),
+  xmlXsdCardRead:()=>({path:'/inputs/schema.xsd',owner:{}}),
+  verifyXmlServerBytes:async()=>{},
   ...overrides,
  });
 }
@@ -76,7 +83,8 @@ test('XML preflight admits only the proven XSD edge and its native card binding'
  const context={deadline:Date.now()+1000,node};
  const preflight=async(snapshot,connectionId)=>{
   const driver=preparedDriver(value,{operation:{id:value.operation_id,parameters:value,
-   nodeApply:{phases:[]},nodeTargetAdapter:{observe:async()=>snapshot}},execute:async()=>connectionId});
+   nodeApply:{phases:[]},nodeTargetAdapter:{observe:async()=>snapshot}},
+   execute:async code=>code.includes('async function readActiveXsdConnection(')?activeXsdState(connectionId):connectionId});
   await driver.verifySource(value.parameters,context);
   return driver.beforeTarget(context);
  };
@@ -110,7 +118,8 @@ async function applyXmlXsd({observe=graph=>graph,readCard=id=>id,workflowEffect=
    // Seed the source evidence needed to reach target on the public apply path.
    uploadHistory:()=>({complete:true,records:[upload('orders','xml'),upload('schema','xsd')]
     .map((record,sequence)=>({...record,sequence}))}),
-   xmlXsdCardRead:()=>({path:'/inputs/schema.xsd'}),
+   xmlXsdCardRead:()=>({path:'/inputs/schema.xsd',owner:{}}),
+   verifyXmlServerBytes:async()=>{},
   }),
   onRecord:async event=>{
    if(event.phase==='node_phase_prepared'&&event.receipt.phase==='open')
@@ -136,6 +145,8 @@ async function applyXmlXsd({observe=graph=>graph,readCard=id=>id,workflowEffect=
     reads.push('card');
     return {status:'SUCCEEDED',output:{value:await readCard(xsd.connection_id)}};
    }
+   if(code.includes('async function readActiveXsdConnection('))
+    return {status:'SUCCEEDED',output:{value:activeXsdState(xsd.connection_id)}};
    actions.push('unexpected_browser_step');assert.fail('unexpected browser step');
   },
  });
@@ -400,18 +411,19 @@ test('XSD graph witness must bind to the live reference card, including after a 
  const edge={source:xsd.source_node_id,target:node.node_id,output:'Output_Connection-0',input:'Input_Connection-2',
   source_port_guid:from.FGuid,target_port_guid:to.FGuid,native_link_guid:link.FGuid};
  const graph={complete:true,document_id:node.document_id,workflow_ref:workflow,foreign_links:[],xsd_connection_link:edge};
- const driver=preparedDriver(value,{operation:{id:value.operation_id,parameters:value,nodeTargetAdapter:{observe:async()=>graph}},
-  execute:code=>vm.runInContext('('+code+')',sandbox)(page)});
+ const options={operation:{id:value.operation_id,parameters:value,nodeTargetAdapter:{observe:async()=>graph}},
+  execute:code=>vm.runInContext('('+code+')',sandbox)(page)};
  const context={deadline:Date.now()+1000,node};
+ const prove=()=>proveXmlXsdLink(options,context,xsd);
  reference.GetData=async()=>({SourceNode:{Guid:xsd.connection_id}});
- assert.equal((await driver.beforeTarget(context)).verified,true);
+ assert.deepEqual(await prove(),edge);
  reference.GetData=async()=>({SourceNode:{Guid:'other-card'}});
- await assert.rejects(driver.beforeTarget(context),/card binding differs/);
+ await assert.rejects(prove(),/card binding differs/);
  reference.GetData=async()=>{
   link.FSourcePort={...from};
   return {SourceNode:{Guid:xsd.connection_id}};
  };
- await assert.rejects(driver.beforeTarget(context),/card binding differs/);
+ await assert.rejects(prove(),/card binding differs/);
 });
 
 test('XML configuration rejects unsupported paths, bindings and output ports in admission',()=>{

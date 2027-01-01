@@ -14,7 +14,7 @@ const stop=Object.assign(Error('Byte check reached without Execute'),{
  nodePhaseRefusal:{phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true},
 });
 
-async function fixture(contents=documents) {
+async function fixture(contents=documents,{betweenChecks}={}) {
  const page=new Page(),visible=page.elements.bind(page),observe=page.uiSnapshot.bind(page);
  const files=new Map(),artifacts=new Map(),reads=[],released=[],journal=[];
  const binding={document_id:node.document_id,session_id:'session',origin,loginom_build:build,loginom_account:'test-owner',
@@ -87,7 +87,14 @@ async function fixture(contents=documents) {
   })}),
   // Drive the executor's private capability independently of the active XSD observer.
   nodeApplyDriverFactory:options=>({
-   async verifySource(parameters,ctx){await options.verifyXmlServerBytes(parameters,ctx);throw stop;},
+   async verifySource(parameters,ctx){
+    await options.verifyXmlServerBytes(parameters,ctx);
+    if(betweenChecks){
+     betweenChecks(files);
+     await options.verifyXmlServerBytes(parameters,ctx);
+    }
+    throw stop;
+   },
    ...Object.fromEntries(['mapPorts','openWizard','finish','finishGraph','waitExecution','readOutput','verifyContinuation']
     .map(name=>[name,()=>assert.fail('unexpected '+name)])),
   }),
@@ -142,6 +149,17 @@ test('XML file verification reads the authorized bytes again and rejects a diffe
  assert.deepEqual(f.reads,[xml,xsd,xml,xsd]);
  assert.deepEqual(f.released.filter(([kind])=>kind==='stream').map(([,path])=>path),f.reads);
  assert.doesNotMatch(JSON.stringify(f.journal),/<(?:Order|schema)>/);
+});
+
+test('XML file verification refuses an equal-length change between checks within one operation',async()=>{
+ const xsd=directory+'/schema.xsd',xml=directory+'/orders.xml';
+ const f=await fixture(documents,{betweenChecks:files=>files.set(xsd,Buffer.from('<schema>2</schema>'))});
+ const outcome=await f.engine.runNodeApply(f.request('changed-xsd'));
+ assert.match(outcome.error.message,/server bytes differ/);
+ assert.equal(outcome.status,'NOT_APPLIED');
+ assert.equal(outcome.effect_possible,false);
+ assert.equal(outcome.cleanup_complete,true);
+ assert.deepEqual(f.reads,[xml,xsd,xml,xsd]);
 });
 
 test('XML file verification refuses a delivery from a different host session before opening files',async()=>{

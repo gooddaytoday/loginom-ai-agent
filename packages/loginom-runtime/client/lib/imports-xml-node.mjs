@@ -45,7 +45,9 @@ export function createXmlImportNodeSupport(config) {
    const {operation,execute,receiptOptions,onRecord}=options,request=operation.parameters;
    let sources,edge,outputNames;
    const checkEdge=async (ctx,preflight)=>{
-    const current=await proveXmlXsdLink(options,ctx,request.parameters.xml_import.xsd,preflight);
+    const xsd=request.parameters.xml_import.xsd, card=options.xmlXsdCardRead(xsd);
+    need(card?.path&&card.path===sources?.xsd_source.destination,'current XSD card and exact delivery required');
+    const current=await proveXmlXsdLink(options,ctx,xsd,{...preflight,card});
     need(!edge||isDeepStrictEqual(current,edge),'XSD edge identity changed');
     edge=current;
    };
@@ -110,8 +112,8 @@ export function createXmlImportNodeSupport(config) {
      return verified({native_mapping:mapping,source_identity_verified:true});
     },
     beforeGraphExecute:async(_options,ctx)=>{
-     await checkEdge(ctx);
      await verifySource(request.parameters);
+     await checkEdge(ctx);
      await options.verifyXmlServerBytes(request.parameters,ctx);
     },
    }).nodeApplyDriverFactory(options);
@@ -121,7 +123,7 @@ export function createXmlImportNodeSupport(config) {
      const source=delivery(parameters.source,history,request.document_id,'xml');
      const xsd_source=delivery(xsd.source,history,request.document_id,'xsd');
      const card=options.xmlXsdCardRead?.(xsd);
-     need(card?.path===xsd_source.destination,'read the exact XSD card and confirm its single delivered file');
+     need(card?.path===xsd_source.destination,'read the exact inactive XSD card before activation and confirm its single delivered file');
      const publicFile=({destination,bytes,sha256,verification_id})=>({destination,bytes,sha256,verification_id});
      sources={source:publicFile(source),xsd_source:publicFile(xsd_source),connection_id:xsd.connection_id};
      return verified(sources);
@@ -136,6 +138,7 @@ export function createXmlImportNodeSupport(config) {
     return result;
    },async beforeTarget(ctx) {
     await checkEdge(ctx,{targetPreflight:true});
+    await options.verifyXmlServerBytes(request.parameters,ctx);
     return verified({});
    }};
   },
