@@ -208,7 +208,21 @@ export async function cachingFieldsSurface(rt, q, canvasSurface, labels, maxUsag
     const index = rows.findIndex(row => row.name === q.name);
     if (q.kind === 'reveal') {
       rt.need(index >= 0 && typeof grid.ensureVisible === 'function', 'The exact field row cannot be revealed');
-      grid.ensureVisible(records[index], {animate:false, select:false, focus:false});
+      const remaining = q.deadline - Date.now();
+      const timeout = 'Timed out waiting for the owned grid scroll for ' + q.name;
+      rt.need(remaining > 0, timeout);
+      let timer;
+      try {
+        const revealed = await new Promise(resolve => {
+          timer = setTimeout(() => resolve(false), remaining);
+          grid.ensureVisible(records[index], {
+            animate:false, select:false, focus:false, callback:() => resolve(true),
+          });
+        });
+        rt.need(revealed && Date.now() < q.deadline, timeout);
+      } finally {
+        clearTimeout(timer);
+      }
       return {revealing:true};
     }
     const row = index >= 0 && grid.getView?.()?.getNode?.(records[index]);

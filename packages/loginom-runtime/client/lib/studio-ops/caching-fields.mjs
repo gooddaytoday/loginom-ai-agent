@@ -239,23 +239,34 @@ async function runCachingFields(page, task, runtime, poll, _evaluate, surface, c
     for (const [index, name] of chosen.entries()) {
       const label = 'the exact field row for ' + name;
       const expected = chosen.slice(0, index);
+      const withControl = index > 0;
       let ready = await wait('select', label, {name});
-      if (!ready.point) {
-        await wait('reveal', 'the owned grid scroll for ' + name, {name});
-        ready = await wait('select', label, {name}, state => state.point);
+      if (withControl) check(sameSet(ready.selected, expected), 'The field selection changed before Ctrl-click');
+      const needsReveal = !ready.point;
+      if (needsReveal) {
+        await wait('reveal', 'the owned grid scroll for ' + name, {name, deadline:task.deadline});
       }
-      if (index === 0) {
-        await click(ready.point);
-      } else {
-        check(sameSet(ready.selected, expected), 'The field selection changed before Ctrl-click');
-        await page.keyboard.down('Control');
-        try {
-          const fresh = await wait('select', label, {name}, state => state.point);
-          check(sameSet(fresh.selected, expected), 'The field selection changed before Ctrl-click');
-          await click(fresh.point);
-        } finally {
-          await page.keyboard.up('Control');
+      if (withControl) await page.keyboard.down('Control');
+      try {
+        if (needsReveal) {
+          let previous = null;
+          ready = await poll(page, task.deadline, async () => {
+            const state = await read('select', {name});
+            if (state && withControl)
+              check(sameSet(state.selected, expected), 'The field selection changed before Ctrl-click');
+            const stable = state?.point && previous?.point &&
+              state.point.x === previous.point.x && state.point.y === previous.point.y &&
+              sameSet(state.selected, previous.selected);
+            previous = state;
+            return stable && Date.now() < task.deadline ? state : null;
+          }, {label});
+        } else if (withControl) {
+          ready = await wait('select', label, {name}, state => state.point);
+          check(sameSet(ready.selected, expected), 'The field selection changed before Ctrl-click');
         }
+        await click(ready.point);
+      } finally {
+        if (withControl) await page.keyboard.up('Control');
       }
       await wait('select', 'the exact selection after choosing ' + name, {name},
         state => sameSet(state.selected, chosen.slice(0, index + 1)));

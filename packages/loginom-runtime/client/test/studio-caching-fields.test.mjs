@@ -13,12 +13,19 @@ const labels = ['Отключено', 'При активации', 'При об�
 
 function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', 'amount'],
   renderLimit = fieldNames.length, offscreen = false, deactivation = false, fromInput = false,
-  lostLinks = false, maskedWizardTeardown = false, closeLock = null,
+  lostLinks = false, maskedWizardTeardown = false, closeLock = null, revealCallback = 'sync', revealFrames = [],
   storeFor = (rows, makeStore) => makeStore(rows), ...options} = {}) {
   const studio = createStudioFixture(options);
   const {addElement, addWizard, showCloseConfirm, makeStore, components, controller, document,
     globals, workflow, page, workspaceContext} = studio;
-  page.evaluate = async expression => structuredClone(await runInNewContext(expression, {...globals, Date:BrowserDate}));
+  page.evaluate = async expression => structuredClone(await runInNewContext(expression, {
+    ...globals, Date:BrowserDate,
+    setTimeout:revealCallback === 'late' ? (fn, ms) => setImmediate(() => {
+      elapsed += ms;
+      fn();
+    }) : setTimeout,
+    clearTimeout:revealCallback === 'late' ? clearImmediate : clearTimeout,
+  }));
   const {workflowRef} = workspaceContext.studioWorkspace.metadata;
   const prefix = workflowRef.prefix;
   const form = addElement(document.body, 'div', {tid:prefix + ';ModelForm'});
@@ -36,6 +43,7 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
   addElement(form, 'button', {tid:prefix + ';ModelForm;btnWorkFlow', ext:{pressed:true}});
 
   const clicks = [];
+  const revealEvents = [];
   const handlers = new Map();
   let pos = 0;
   const clockStart = Date.now();
@@ -44,6 +52,7 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
   let saved = {mode, methods:[...methods]};
   let controlDown = false;
   let settleGraph = null;
+  let settleReveal = null;
   const counters = {done:0, closes:0, wizard:0, save:0};
   const add = (parent, tid, attrs = {}) => {
     const el = addElement(parent, 'div', {tid, ...attrs});
@@ -72,6 +81,11 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
     if (settleGraph) {
       settleGraph();
       settleGraph = null;
+      return;
+    }
+    if (settleReveal) {
+      settleReveal();
+      elapsed += ms;
       return;
     }
     elapsed += closeLock ? ms : 30_000;
@@ -142,7 +156,35 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
       ensureVisible(record, options) {
         assert.equal(options.select, false);
         assert.equal(options.focus, false);
-        grid.appendChild(rendered.get(record));
+        const row = rendered.get(record);
+        grid.appendChild(row);
+        if (revealFrames.length) {
+          const [nameCell] = row.children;
+          let frame = 0;
+          let cover;
+          settleReveal = () => {
+            revealEvents.push('poll');
+            const state = revealFrames[frame++];
+            if (!state) return;
+            cover?.remove();
+            if (state === 'shifted') {
+              nameCell.rect.x += 4;
+            } else if (state !== 'ready') {
+              cover = addElement(document.body, 'div', {className:state === 'masked' ? 'x-mask-msg' : 'x-grid-view'});
+              cover.rect = {...nameCell.rect};
+            }
+          };
+        } else {
+          settleReveal = () => {};
+        }
+        if (revealCallback !== 'sync') {
+          setImmediate(() => {
+            revealEvents.push('callback');
+            options.callback?.();
+          });
+        } else {
+          options.callback?.();
+        }
       },
       getSelectionModel:() => ({getSelection:() => selected}),
     }});
@@ -150,7 +192,11 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
       const el = add(grid, null);
       rendered.set(row, el);
       const name = add(el, pageTid + ';colName_' + row.data.Name, {text:row.data.Name});
-      handlers.set(name, () => { selected = controlDown ? [...selected, row] : [row]; });
+      handlers.set(name, () => {
+        if (revealCallback !== 'sync' || revealFrames.length) revealEvents.push(row.data.Name);
+        settleReveal = null;
+        selected = controlDown ? [...selected, row] : [row];
+      });
       const cell = add(el, pageTid + ';colCachingMethod_' + row.data.Name, {className:'x-grid-cell-colCachingMethod'});
       innerCells.push(add(cell, null, {
         className:mode === 3 ? 'x-grid-cell-inner' : 'x-grid-cell-inner bg-grid-cell-inner-disabled',
@@ -287,7 +333,7 @@ function fixture({mode = 3, methods = [1, 0, 0], fieldNames = ['idx', 'group', '
     });
   };
   return {
-    ...studio, run, runtime, counters, clicks, node,
+    ...studio, run, runtime, counters, clicks, node, revealEvents,
     get browserCalls() { return browserCalls; },
     get elapsedMs() { return elapsed; },
   };
@@ -820,6 +866,48 @@ test('reads the disabled field combobox under each general mode and refuses a fi
     assert.deepEqual(counters, {done:0, closes:2, wizard:0, save:0});
   }
 });
+
+test('waits for the asynchronous reveal callback before clicking a rendered field', async () => {
+  const {run, revealEvents} = fixture({offscreen:true, revealCallback:'async'});
+  const result = await run('read', {fields:['amount']});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(revealEvents, ['callback', 'amount']);
+});
+
+for (const state of ['covered', 'masked']) {
+  test(`reconfirms the revealed hit after the field is temporarily ${state}`, async () => {
+    const {run, revealEvents} = fixture({offscreen:true, revealFrames:[state, 'ready']});
+    const result = await run('read', {fields:['amount']});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(revealEvents, ['poll', 'poll', 'poll', 'amount']);
+  });
+}
+
+test('reconfirms the revealed hit after the field coordinates shift', async () => {
+  const {run, revealEvents} = fixture({offscreen:true, revealFrames:['shifted']});
+  const result = await run('read', {fields:['amount']});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(revealEvents, ['poll', 'poll', 'amount']);
+});
+
+for (const [options, stage] of [
+  [{revealCallback:'late'}, 'the owned grid scroll'],
+  [{revealFrames:['covered']}, 'the exact field row'],
+]) {
+  test(`times out waiting for ${stage} without clicking the field or applying changes`, async () => {
+    const f = fixture({offscreen:true, ...options});
+    const result = await f.run('edit', {
+      steps:[{fields:['amount'], method:2, editor:'apply'}], finish:'apply',
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.error.code, 'CACHING_FIELDS_UNCONFIRMED');
+    assert.ok(result.error.message.startsWith('Timed out waiting for ' + stage + ' for amount.'));
+    assert.equal(f.elapsedMs, findStudioOp('dock_caching_fields_edit').action.timeout_ms);
+    assert.deepEqual(f.clicks.map(tid => tid.split(';').at(-1)), ['btnSetup']);
+    assert.deepEqual(f.counters, {done:0, closes:0, wizard:1, save:0});
+  });
+}
 
 test('reveals an offscreen field without changing the existing Ctrl selection', async () => {
   const {run, clicks} = fixture({offscreen:true});
