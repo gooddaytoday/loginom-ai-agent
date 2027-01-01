@@ -87,8 +87,9 @@ export function bindKafkaForm(ui, spec, select, allowedProperty) {
       if (command === 'gridDelete' || command === 'gridCell') {
         const row = rowNode(index);
         const name = command === 'gridDelete' ? 'colDelete' : column === 0 ? 'colName' : 'colValue';
+        const cellTid = new RegExp(';' + name + '_\\d+$');
         return row && select(ui.one(ui.all('[data-tid]', row).filter(el =>
-          el.getAttribute('data-tid').endsWith(';' + name + '_' + index))));
+          cellTid.test(el.getAttribute('data-tid') ?? ''))));
       }
       if (command === 'gridRow') return select(rowNode(index));
       if (command === 'gridDeleteSelected' && selectedIndexes(index)) return select(find('ParametersList;btnDelete'));

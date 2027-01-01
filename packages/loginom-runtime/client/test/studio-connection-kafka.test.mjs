@@ -987,6 +987,40 @@ const kafkaProperties = [
   { Name: 'socket.timeout.ms', Value: '2000' },
   { Name: 'request.timeout.ms', Value: '8000' },
 ];
+const moveEditDeleteProperties = { properties: [
+  { action: 'move', index: 1, direction: 'up' },
+  { action: 'edit', index: 1, name: 'request.timeout.ms', value: '9000' },
+  { action: 'delete', index: 2, via: 'cell' },
+] };
+
+test('KAFKA-29 edits the moved property grid when cell suffixes repeat across rows', async () => {
+  const fixture = kafkaFixture({ properties: kafkaProperties }, { propertyCellSuffixesAfterMove: [0, 0, 2] });
+  const result = await fixture.run('update', moveEditDeleteProperties);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(fixture.stored().properties, [
+    kafkaProperties[1], { Name: 'request.timeout.ms', Value: '9000' },
+  ]);
+  assert.deepEqual(fixture.submissions, ['apply']);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+for (const propertyRowFault of ['duplicate name cell', 'foreign record']) {
+  test('KAFKA-29 refuses a property edit after moving rows with a ' + propertyRowFault, async () => {
+    const fixture = kafkaFixture({ properties: kafkaProperties }, {
+      propertyCellSuffixesAfterMove: [0, 0, 2], propertyRowFault,
+    });
+    const result = await fixture.run('update', moveEditDeleteProperties);
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'KAFKA_EDIT_UNAVAILABLE');
+    assert.equal(result.effect_possible, false);
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(fixture.draftProperties(), [kafkaProperties[1], kafkaProperties[0], kafkaProperties[2]]);
+    assert.deepEqual(fixture.stored().properties, kafkaProperties);
+    assert.deepEqual(fixture.submissions, []);
+    assert.equal(fixture.saveClicks(), 0);
+  });
+}
+
 test('KAFKA-151 clears one or three properties through the row menu and «Удалить»', async t => {
   for (const count of [1, 3]) {
     await t.test(count + ' → 0', async () => {
@@ -1304,6 +1338,7 @@ function kafkaFixture(initial = {}, {
   doneDisabled = () => false, afterPropertyDelete,
   propertyClearViaMenu = false, propertyClearCaption = 'Да',
   propertySelectionModel = getSelection => ({ getSelection }),
+  propertyCellSuffixesAfterMove, propertyRowFault,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
@@ -1689,13 +1724,13 @@ function kafkaFixture(initial = {}, {
       getRange: () => records.slice(),
       getData: () => ({ items: records, getSource: () => ({ items: records }) }),
     };
-    let selectedProperties = [];
+    let selectedProperties = [], foreignPropertyRow;
     const grid = add(inner, gridTid + ';grdParams', {
       ext: {
         getStore: () => store,
         getView: () => ({
           getNode: record => nodes.get(record),
-          getRecord: el => records.find(record => nodes.get(record) === el),
+          getRecord: el => el === foreignPropertyRow ? records[0] : records.find(record => nodes.get(record) === el),
         }),
         getSelectionModel: () => propertySelectionModel(() => selectedProperties),
       },
@@ -1710,10 +1745,11 @@ function kafkaFixture(initial = {}, {
       if (toolbar) Object.assign(store, afterPropertyDelete?.(records, previousRecords));
       updateGrid();
     }
-    function updateGrid() {
+    function updateGrid(cellSuffixes = []) {
       draft.properties = records.map(record => record.pair);
       for (const element of nodes.values()) element.remove();
       nodes.clear();
+      foreignPropertyRow = undefined;
       for (const [index, record] of records.entries()) {
         const row = control(grid, gridTid + ';row_' + index, '', options => {
           if (options?.button === 'right') {
@@ -1737,8 +1773,11 @@ function kafkaFixture(initial = {}, {
           }
         });
         nodes.set(record, row);
+        const fault = cellSuffixes.length && index === 1 ? propertyRowFault : undefined;
+        if (fault === 'foreign record') foreignPropertyRow = row;
+        const suffix = cellSuffixes[index] ?? index;
         for (const column of ['Name', 'Value']) {
-          control(row, gridTid + ';col' + column + '_' + index, '', () => {
+          const cell = control(row, gridTid + ';col' + column + '_' + suffix, '', () => {
             const editor = add(inner, null, { className: 'x-grid-editor' });
             const input = f.addElement(editor, 'input', { attrs: { type: 'text' }, ext: {} });
             let value;
@@ -1748,8 +1787,11 @@ function kafkaFixture(initial = {}, {
               editor.remove();
             });
           });
+          if (fault === 'duplicate name cell' && column === 'Name') {
+            control(row, gridTid + ';colName_1', '', handlers.get(cell));
+          }
         }
-        control(row, gridTid + ';colDelete_' + index, '', () => {
+        control(row, gridTid + ';colDelete_' + suffix, '', () => {
           records.splice(index, 1);
           updateGrid();
         });
@@ -1763,7 +1805,7 @@ function kafkaFixture(initial = {}, {
     control(inner, gridTid + ';btnMoveUp', 'Выше', () => {
       const index = records.indexOf(selectedProperties[0]);
       records.splice(index - 1, 0, ...records.splice(index, 1));
-      updateGrid();
+      updateGrid(propertyCellSuffixesAfterMove);
     });
     control(inner, gridTid + ';btnDelete', 'Удалить', () => deleteSelected(true));
     function showClearConfirm() {
@@ -1975,6 +2017,7 @@ function kafkaFixture(initial = {}, {
     execute: code => runInNewContext(code, { Date: globals.Date })(page),
   });
   return { submissions, journal, cards, fieldEdits, disabledDoneProtocols, propertyGestures, stored: () => existing.stored,
+    draftProperties: () => draft.properties,
     wizardOpens: () => wizardOpens,
     vendorDoubleClicks: () => vendorDoubleClicks,
     closeYesClicks: () => closeYesClicks,
