@@ -36,6 +36,12 @@
     "action_key": "studio.variables.mapping"
   },
   {
+    "module": "./variables-output-form.mjs",
+    "symbol": "variablesOutputFormOp",
+    "tool": "dock_variables_output_form",
+    "action_key": "studio.variables.output_form"
+  },
+  {
     "module": "./variables-package-list.mjs",
     "symbol": "packageVariablesListOp",
     "tool": "dock_package_variable_list",
