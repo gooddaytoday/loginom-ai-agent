@@ -291,8 +291,12 @@ class TestOracle(unittest.TestCase):
             "Structure Check is private and contains Internal Calculation.",
             "Structure Check is private and contains Internal Calculation (internal).",
             "Подмодель «Проверка структуры» приватная и содержит узел «Внутренний расчёт» (модификатор: внутренний).",
+            "Подмодель «Проверка структуры» приватная. Узел «Внутренний расчёт» (внутренний).",
+            "Submodel Structure Check (private). Node Internal Calculation access: internal.",
             "Structure Check is private with private access and contains Internal Calculation.",
             "Structure Check (private) contains Internal Calculation (private and internal).",
+            "Structure Check (private). Internal Calculation (private). Internal Calculation access: internal.",
+            "Подмодель «Проверка структуры» приватная. Узел «Внутренний расчёт» — внутренний, приватный.",
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)
@@ -303,6 +307,17 @@ class TestOracle(unittest.TestCase):
             "Submodel Structure Check (private) contains Internal Calculation (private).",
             "Подмодель «Проверка структуры» и «Внутренний расчёт» приватные.",
             "Both Structure Check and Internal Calculation are private.",
+            "Подмодель «Проверка структуры» и узел «Внутренний расчёт» имеют приватный модификатор доступа.",
+            "Подмодель «Проверка структуры» и узел «Внутренний расчёт» приватные.",
+            "Подмодель «Проверка структуры» и её внутренний узел «Внутренний расчёт» — приватные.",
+            "Structure Check and the node Internal Calculation are private.",
+            "Structure Check and the Internal Calculation node are private.",
+            "Подмодель «Проверка структуры» приватная. Её внутренний узел — «Внутренний расчёт» — тоже приватный.",
+            "Подмодель «Проверка структуры» (приватная). Внутри неё (во внутреннем сценарии) находится узел «Внутренний расчёт» (приватный).",
+            "Подмодель «Проверка структуры» — приватная. Внутренний сценарий содержит приватный узел «Внутренний расчёт».",
+            "Submodel Structure Check (private). Internal scenario contains private node Internal Calculation.",
+            "Подмодель «Проверка структуры» приватная. Внутренние свойства узла «Внутренний расчёт»: private.",
+            "Подмодель «Проверка структуры» — приватная. Внутренний приватный узел «Внутренний расчёт» — приватный.",
         ):
             with self.subTest(text=text):
                 result = self.evaluate(final_text=text)

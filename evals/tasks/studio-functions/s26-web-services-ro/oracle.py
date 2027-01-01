@@ -126,8 +126,13 @@ COUNT_WORDS = {
 }
 COUNT_VALUE = rf"(?:\d+|{'|'.join(COUNT_WORDS)})"
 COUNT_SUBJECT = rf"{PUBLICATION}(?:\s+count|\s+в\s+реестре)?"
+UNRELATED_COUNT_WORD = (
+    r"(?:пакет\w*|package\w*|шаг\w*|step|операц\w*|operation|loginom|верси\w*|version|"
+    r"список|list|нет|no|not|без|without)"
+)
+PUBLICATION_QUALIFIER = rf"(?!{UNRELATED_COUNT_WORD}\b)[^\W\d_]+[ -]+"
 PUBLICATION_COUNT = (
-    rf"\b({COUNT_VALUE})\s+(?:[^\W\d_]+[ -]+)*{PUBLICATION}\b|"
+    rf"\b({COUNT_VALUE})\s+((?:{PUBLICATION_QUALIFIER}){{0,2}}){PUBLICATION}\b|"
     rf"\b{COUNT_SUBJECT}(?:\s+(?:равно|is|equals))?\s*[:=—(–-]?\s*({COUNT_VALUE})\b"
 )
 EMPTY_REGISTRY = (
@@ -150,13 +155,45 @@ def literal_token(value):
     return rf"(?:^|[\s`\"'«(:=|]){re.escape(value)}(?=$|[\s`\"'»),;|]|\.(?:\s|$))"
 
 
+def table_cells(line):
+    return [plain_report(cell) for cell in line.strip().removeprefix("|").removesuffix("|").split("|")]
+
+
+def empty_namespace_matches(text, entry, fields, namespace):
+    line_start = text.rfind("\n", 0, entry.start()) + 1
+    line = text[line_start:].partition("\n")[0]
+    if "|" not in line:
+        return bool(re.search(NO_NAMESPACE, plain_report(fields)))
+
+    cells = table_cells(line)
+    empty_values = {"none", "нет", "—", "-"}
+    if namespace == "":
+        empty_values.add("")
+
+    header = []
+    for previous_line in reversed(text[:line_start].splitlines()):
+        if "|" not in previous_line:
+            break
+        header = table_cells(previous_line)
+    for index, name in enumerate(header):
+        if name in {"namespace", "пространство", "пространство имен"}:
+            return index < len(cells) and cells[index] in empty_values
+
+    # A headerless row only identifies the namespace when it has just the path and one value.
+    path = plain_report(entry[1])
+    return len(cells) == 2 and path in cells and any(cell in empty_values for cell in cells)
+
+
 def final_report_matches(text, snapshot):
     normalized = plain_report(text)
-    counts = set()
-    for before, after in re.findall(PUBLICATION_COUNT, normalized):
-        value = before or after
-        counts.add(COUNT_WORDS[value] if value in COUNT_WORDS else int(value))
     count = snapshot["publication_count"]
+    counts = set()
+    for before, qualifiers, after in re.findall(PUBLICATION_COUNT, normalized):
+        value = before or after
+        reported_count = COUNT_WORDS[value] if value in COUNT_WORDS else int(value)
+        if count > 0 and reported_count == 0 and re.match(r"(?:других|other)\b", qualifiers):
+            continue
+        counts.add(reported_count)
     if counts and counts != {count}:
         return False
     if count == 0:
@@ -179,10 +216,7 @@ def final_report_matches(text, snapshot):
         if namespace:
             if not re.search(literal_token(namespace), fields):
                 return False
-        elif not (
-            re.search(NO_NAMESPACE, plain_report(fields))
-            or re.search(r"\|\s*none\s*\|", plain_report(fields.partition("\n")[0]))
-        ):
+        elif not empty_namespace_matches(text, entry, fields, namespace):
             return False
     return True
 

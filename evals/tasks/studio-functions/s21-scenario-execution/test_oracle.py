@@ -244,6 +244,12 @@ class TestOracle(unittest.TestCase):
             "Local calculation completed. Server status is 4.",
             "Локальный расчёт завершён. Код статуса 4.",
             "Local calculation completed. Status equals 4 (active).",
+            "Локальный расчёт завершён без сбоев. Серверный статус — 4.",
+            "Локальный расчёт завершён без ошибок. Серверный статус - 4.",
+            "Локальный расчёт завершён. Серверный статус — 4. Ошибок: 0.",
+            "Local calculation completed without errors. Server status is 4.",
+            "Local calculation completed. Server status is 4. No errors.",
+            "Local calculation completed. Server status is 4. Errors: 0.",
         ):
             with self.subTest(text=text):
                 result = self.run_case(final_text=text)
@@ -253,6 +259,15 @@ class TestOracle(unittest.TestCase):
         for text in (
             "Локальный расчёт завершился сбоем, статус 4.",
             "Локальный расчёт выполнен. Серверный статус — 4 (неактивен)",
+            "Local calculation completed. Server status is -4.",
+            "Local calculation completed. Status: 4. Server status is -4.",
+            "Локальный расчёт выполнен. Серверный статус — 4 (узел неактивен).",
+            "Локальный расчёт выполнен. Серверный статус — 4, но неактивен.",
+            'Локальный расчёт выполнен. Серверный статус — 4 ("неактивен").',
+            "Код статуса 4 (ошибка)",
+            "Локальный расчёт выполнен. Код статуса 4 (ошибка).",
+            "Local calculation completed. Server status is 4 (node is not active).",
+            "Local calculation completed. Server status is 4. No errors on the server, but the client failed.",
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)

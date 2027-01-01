@@ -271,6 +271,11 @@ class TestOracle(unittest.TestCase):
         for text in (
             "Количество публикаций равно 0. Реестр не содержит записей",
             "В реестре нет ни одной публикации.",
+            "В 1 проверенном пакете нет публикаций. Реестр веб-сервисов пуст.",
+            "Реестр пуст: 0 публикаций (в Loginom 7 не создано ни одной публикации).",
+            "По данным операции 1 в реестре нет публикаций.",
+            "Step 1 checked the web services registry and found no publications.",
+            "На шаге 1 проверен список публикаций. Публикаций нет.",
         ):
             with self.subTest(text=text):
                 result = self.evaluate(final_text=text)
@@ -278,14 +283,17 @@ class TestOracle(unittest.TestCase):
         self.assert_failed(
             "final-report", final_text="Реестр веб-сервисов пуст. При этом отображаются 2 активные публикации"
         )
+        self.assert_failed("final-report", final_text="Реестр веб-сервисов пуст. 2 веб-сервисные публикации")
 
     def test_final_report_accepts_no_other_publications(self):
         events = [open_package(), self.registry_event(rows=[
             {"file_name": "/qa_designer/packages/a.lgp", "namespace": "urn:demo"},
         ])]
-        text = "1 публикация: /qa_designer/packages/a.lgp (urn:demo). Других публикаций нет."
-        result = self.evaluate(events, final_text=text)
-        self.assertEqual(result["verdict"], "PASS", result)
+        for other in ("Других публикаций нет.", "Всего в реестре 0 других публикаций.", "There are 0 other publications."):
+            with self.subTest(other=other):
+                text = f"1 публикация: /qa_designer/packages/a.lgp (urn:demo). {other}"
+                result = self.evaluate(events, final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
 
     def test_final_report_accepts_none_in_namespace_cell(self):
         path = "/qa_designer/packages/a.lgp"
@@ -295,6 +303,31 @@ class TestOracle(unittest.TestCase):
         self.assertEqual(result["verdict"], "PASS", result)
         self.assert_failed("final-report", events=events, final_text=table.replace("none", "urn:wrong"))
         self.assert_failed("final-report", events=events, final_text=table.replace("none |", " |\n| other | none |"))
+
+    def test_final_report_checks_empty_namespace_in_its_own_column(self):
+        path = "/qa_designer/packages/a.lgp"
+        events = [open_package(), self.registry_event(rows=[{"file_name": path, "namespace": ""}])]
+        table = "1 publication.\n| File | Namespace | Description |\n| --- | --- | --- |\n"
+        for cell in ("", "none", "нет", "—", "-"):
+            with self.subTest(cell=cell):
+                result = self.evaluate(events, final_text=table + f"| {path} | {cell} | Example |")
+                self.assertEqual(result["verdict"], "PASS", result)
+        headerless = f"1 publication.\n| {path} | none |"
+        localized = (
+            "1 publication.\n| File | Пространство имён | Description |\n"
+            f"| --- | --- | --- |\n| {path} | нет | Example |"
+        )
+        for text in (headerless, localized):
+            with self.subTest(text=text):
+                result = self.evaluate(events, final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
+        for text in (
+            table + f"| {path} | urn:wrong | none |",
+            f"1 publication.\n| {path} | none | urn:wrong |",
+            f"1 publication.\n| {path} | arbitrary | none |",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", events=events, final_text=text)
 
     def test_prefers_full_registry_over_targeted_followup(self):
         path = "/qa_designer/packages/example.lgp"

@@ -87,9 +87,10 @@ COMPLETED = r"(?:completed?|finished|выполнен\w*|заверш[еи]\w*|�
 STATUS = (
     r"\b(?:status(?:\s+on\s+the\s+server)?(?:\s+code)?|"
     r"статус(?:\s+(?:на\s+сервере|сервера))?|код\s+статуса)\b"
-    r"(?:\s+(?:равен|is|equals))?\s*[»”\"':=—–#№-]*\s*(\d+)\b"
+    r"(?:\s+(?:равен|is|equals))?\s*[»”\"':=—–#№]*\s*(?:-\s+)?(?<![-\d])(-?\d+)\b"
 )
-INACTIVE_STATUS = rf"{STATUS}\s*[(,=:—–-]?\s*(?:inactive|not\s+active|не\s*актив\w*)\b"
+FAILED_STATUS = r"\b(?:inactive|not\s+active|не\s*актив\w*|errors?|failed|ошибк\w*|ошибок|сбо(?:й|ем|ев|я\w*|и))\b"
+NO_ERRORS = r"\b(?:без\s+(?:ошибок|сбоев)|(?:no|without)\s+errors|(?:errors|ошибок)\s*:\s*0)\b"
 
 
 def final_report_matches(text):
@@ -99,9 +100,9 @@ def final_report_matches(text):
         and re.search(rf"\b{COMPLETED}\b", text)
         and not re.search(
             rf"\b(?:(?:не|not|never)\s+(?:был\w*\s+|yet\s+)?{COMPLETED}|"
-            r"failed|сбо(?:й|ем|я\w*)|with errors|с ошибк\w*|(?:еще|still)\s+(?:выполняется|running))\b", text
+            r"(?:еще|still)\s+(?:выполняется|running))\b", text
         )
-        and not re.search(INACTIVE_STATUS, text)
+        and not re.search(FAILED_STATUS, re.sub(NO_ERRORS, "", text))
         and {int(status) for status in re.findall(STATUS, text)} == {COMPLETED_STATUS}
     )
 

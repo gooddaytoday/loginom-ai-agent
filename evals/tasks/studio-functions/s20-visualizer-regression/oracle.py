@@ -107,6 +107,7 @@ CRITERION_LABELS = (
     ADJUSTED_R_SQUARED,
     r"aic", r"aicc", r"bic", r"hqc",
 )
+OTHER_METRIC = r"\b(?:rmse|mae|mse|mape|smape|msle|wape|mase|medae)\b"
 
 
 def final_report_matches(text):
@@ -126,6 +127,7 @@ def final_report_matches(text):
         and re.search(UNTRAINED, text)
         and not re.search(r"\b(?:not|не)\s+(?:untrained|необучен\w*)\b", text)
         and not re.search(rf"\b{TRAINED}\b", re.sub(UNTRAINED, "", text))
+        and not re.search(OTHER_METRIC, text)
         and counts <= {str(len(CRITERIA)), "seven", "семь"}
         and (len(labels) == len(CRITERION_LABELS) if has_list else bool(counts))
     )

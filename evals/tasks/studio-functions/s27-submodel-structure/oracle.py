@@ -161,15 +161,27 @@ def verified_readback(events):
 
 SUBMODEL_LABEL = r"\b(?:проверка структуры|structure check|structure verification)\b"
 INNER_LABEL = r"\b(?:внутренний расчет|internal calculation|inner calculation)\b"
-INNER_NODE_MENTION = rf"(?:\b(?:internal node|внутренн\w*\s+уз(?:ел|л\w*))\s+[«“\"']?)?{INNER_LABEL}"
+INNER_NODE_MENTION = rf"(?:[—–-]\s*)?[«“\"']?{INNER_LABEL}[»”\"']?"
+NODE = r"(?:node|уз(?:ел|л\w*))\b"
 PRIVATE = r"\b(?:private|приватн\w*|закрыт\w*|частн\w*)\b"
+INTERNAL = r"\b(?:internal|внутренн\w*)\b"
+ACCESS_FIELD = r"\b(?:доступ\w*|модификатор\w*|видимост\w*|access|modifier|visibility)\b"
+DESCRIBED_NOUN = (
+    rf"(?:{NODE}|сценари\w*|scenario|подмодел\w*|submodel|свойств\w*|содержим\w*|"
+    r"структур\w*|приватн\w*|private|расчет\w*|calculation)\b"
+)
 OTHER_ACCESS = (
-    r"\b(?:public|protected|internal|публичн\w*|открыт\w*|защищен\w*|внутренн\w*)\b"
+    r"\b(?:public|protected|публичн\w*|открыт\w*|защищен\w*)\b"
     rf"|\b(?:not|не)\s+{PRIVATE}"
+    rf"|(?:{ACCESS_FIELD}|[:=—–-]|\b(?:is|are)\b)\s*{INTERNAL}(?!\s+{DESCRIBED_NOUN})"
+    rf"|{INTERNAL}\s+{ACCESS_FIELD}"
+    rf"|\(\s*(?:{PRIVATE}\s+(?:and|и)\s+)?{INTERNAL}\s*\)"
 )
 SHARED_ACCESS = (
     r"\b(?:оба|обе|both)\b|"
-    rf"{SUBMODEL_LABEL}[»”\"']?\s+(?:and|и)\s+[«“\"']?{INNER_LABEL}"
+    rf"{SUBMODEL_LABEL}[»”\"']?\s+(?:and|и)\s+"
+    rf"(?:(?:ее|its|the)\s+)?(?:{INTERNAL}\s+)?(?:{NODE}\s+)?"
+    rf"[«“\"']?{INNER_LABEL}[»”\"']?(?:\s+{NODE})?"
 )
 
 
@@ -181,7 +193,7 @@ def final_report_matches(text):
         mentioned = {label for label in labels if re.search(label, clause)}
         if not mentioned:
             continue
-        if re.search(OTHER_ACCESS, re.sub(INNER_NODE_MENTION, "", clause)):
+        if re.search(OTHER_ACCESS, re.sub(INNER_NODE_MENTION, " ", clause)):
             return False
         if len(mentioned) == 1 or re.search(SHARED_ACCESS, clause):
             if re.search(PRIVATE, clause):

@@ -108,7 +108,7 @@ VISIBLE = (
     r"отобража\w*|показан\w*)"
 )
 HIDDEN = (
-    rf"\b(?:(?:{VISIBLE}|видимость)\s*[:=—–-]\s*(?:no|false|нет|скрыт\w*)|"
+    rf"\b(?:(?:{VISIBLE}|видимость)(?:\s*[:=—–-]\s*|\s+is\s+)(?:no|false|нет|hidden|скрыт\w*)|"
     rf"not\s+{VISIBLE}|не\s*{VISIBLE}|hidden|absent|скрыт\w*|отсутств\w*|"
     r"no|false|нет)\b"
 )
@@ -116,20 +116,24 @@ SHOWN = rf"\b(?:{VISIBLE}|exists|есть|yes|true|да)\b"
 
 
 def final_report_matches(text):
-    sentences = [plain_report(part) for part in re.split(r"[.;,!?\n]", text)]
+    sentences = [plain_report(part) for part in re.split(r"[.;\n]+", text)]
     if not re.search(r"\b(?:administration|admin|администрировани\w*)\b", " ".join(sentences)):
         return False
     # Keep a joined predicate with its control until another control is named.
+    controls = ((TOOLBAR, NAVIGATOR), (NAVIGATOR, TOOLBAR))
     clauses = []
     for sentence in sentences:
-        first, *rest = re.split(r"\b(?:and|а|и)\b", sentence)
+        first, *rest = re.split(r"(,|\b(?:and|but|а|и|но)\b)", sentence)
         clauses.append(first)
-        for part in rest:
-            if re.search(rf"{TOOLBAR}|{NAVIGATOR}", part):
+        for separator, part in zip(rest[::2], rest[1::2]):
+            if any(
+                re.search(target, clauses[-1]) and re.search(other, part) and not re.search(target, part)
+                for target, other in controls
+            ):
                 clauses.append(part)
             else:
-                clauses[-1] += " " + part
-    for target, other in ((TOOLBAR, NAVIGATOR), (NAVIGATOR, TOOLBAR)):
+                clauses[-1] += separator + part
+    for target, other in controls:
         related = [clause for clause in clauses if re.search(target, clause)]
         if not any(re.search(HIDDEN, clause) and not re.search(other, clause) for clause in related):
             return False

@@ -267,8 +267,9 @@ class TestOracle(unittest.TestCase):
         prefix = "Отчёт линейной регрессии, модель не обучена. "
         for criteria in (
             "Критериев 7.",
-            "7 доступных критериев",
-            "7 available criteria",
+            "7 доступных критериев.",
+            "7 available criteria.",
+            "7 из 7 доступных критериев.",
             "7 критериев: p-value (F), R2, adjusted R2, AIC, AICc, BIC, HQC.",
         ):
             with self.subTest(criteria=criteria):
@@ -278,6 +279,20 @@ class TestOracle(unittest.TestCase):
             "7 критериев: RMSE, R2, adjusted R2, AIC, AICc, BIC, HQC.",
             "7 критериев: R2, BIC.",
             "0 of 7 criteria.",
+        ):
+            with self.subTest(criteria=criteria):
+                self.assert_failed("final-report", final_text=prefix + criteria)
+
+    def test_final_report_rejects_metrics_absent_from_receipt(self):
+        prefix = "Linear regression report. The model is untrained. "
+        for criteria in (
+            "7 available criteria (RMSE, MAE, MSE, MAPE, SMAPE, MSLE, MedAE).",
+            "7 criteria: p-value (F), R2, adjusted R2, AIC, AICc, BIC, HQC, RMSE.",
+            "Критерии (7): RMSE, foo.",
+            "7 критериев — RMSE, MSE, MAE, MAPE, WAPE, SMAPE, MASE.",
+            "7 criteria – WAPE.",
+            "7 criteria - MedAE.",
+            *(f"7 criteria ({metric})." for metric in ("MAE", "MSE", "MAPE", "SMAPE", "MSLE", "MASE")),
         ):
             with self.subTest(criteria=criteria):
                 self.assert_failed("final-report", final_text=prefix + criteria)
