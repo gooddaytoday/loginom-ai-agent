@@ -43,6 +43,8 @@ test('both SASL modes require an independently entered password and a nonblank u
       for (const placeholder of ['', '********', String.fromCharCode(27).repeat(8), 'synthetic-only']) {
         assert.equal(kafkaSubmissionError({ ...draft, password: placeholder }, undefined, command), 'KAFKA_SASL_INCOMPLETE');
       }
+      assert.equal(kafkaSubmissionError({ ...draft, password: 'changed-by-editor' }, 'synthetic-only', command),
+        'KAFKA_SASL_INCOMPLETE');
       assert.equal(kafkaSubmissionError(draft, 'synthetic-only', command), null);
       assert.equal(kafkaSubmissionError({ ...draft, blockedProperties: true }, 'synthetic-only', command), 'KAFKA_PROPERTY_BLOCKED');
     }
@@ -283,7 +285,7 @@ test('editing an active Kafka card requires explicit deactivation permission', a
 });
 
 test('connect with empty settings and properties leaves an active Kafka card connected', async () => {
-  const fixture = kafkaFixture({}, { active: true });
+  const fixture = kafkaFixture({ protocol: 3 }, { active: true });
   for (const allow of [{}, { allow_deactivate: true }]) {
     for (const patch of [{}, { settings: {} }, { properties: [] }, { settings: {}, properties: [] }]) {
       const receipt = await fixture.run('connect', { ...allow, ...patch });
@@ -389,16 +391,60 @@ test('SASL fields are refused before editing or submitting a non-SASL card', asy
   assert.equal(fixture.wizardOpens(), 0);
 });
 
-test('existing SASL card with masked credentials cannot be applied, tested or connected', async () => {
-  const fixture = kafkaFixture({ protocol: 3, username: 'test-user' });
+test('KAFKA-40: an incomplete SSL to SASL update stops before editing the form', async () => {
+  const fixture = kafkaFixture({ protocol: 2, password: '' }, {
+    doneDisabled: draft => draft.protocol === 1 && !draft.username && !draft.password,
+  });
+  const receipt = await fixture.run('update', { settings: { protocol: 'SASL_PLAINTEXT' } });
+  assert.deepEqual({
+    status: receipt.status, code: receipt.error?.code, trace: receipt.trace,
+    effectPossible: receipt.effect_possible, cleanupComplete: receipt.cleanup_complete,
+    fieldEdits: fixture.fieldEdits, disabledDoneProtocols: [...fixture.disabledDoneProtocols],
+    submissions: fixture.submissions, saveClicks: fixture.saveClicks(), inScenario: fixture.inScenario(),
+    storedProtocol: fixture.stored().protocol,
+  }, {
+    status: 'NOT_APPLIED', code: 'KAFKA_SASL_INCOMPLETE', trace: [
+      { event: 'kafka_primary_failure', stage: 'edit_settings' },
+      { event: 'kafka_recovery_confirmed', stage: 'scenario' },
+    ],
+    effectPossible: false, cleanupComplete: true, fieldEdits: [], disabledDoneProtocols: [],
+    submissions: [], saveClicks: 0, inScenario: true, storedProtocol: 2,
+  });
+});
+
+test('both explicit and inherited SASL need a fresh password before update, test or connect', async () => {
+  for (const [mode, protocol] of [[1, 'SASL_PLAINTEXT'], [3, 'SASL_SSL']]) {
+    const inherited = kafkaFixture({ protocol: mode, username: 'test-user' });
+    const explicit = kafkaFixture({ protocol: 2, username: 'test-user' });
+    for (const action of ['update', 'test', 'connect']) {
+      for (const [fixture, patch] of [[inherited, {}], [explicit, { protocol }]]) {
+        const receipt = await fixture.run(action, { settings: { ...patch, comment: 'trial' } });
+        assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt));
+        assert.equal(receipt.error.code, 'KAFKA_SASL_INCOMPLETE');
+        assert.equal(receipt.effect_possible, false);
+        assert.equal(receipt.cleanup_complete, true);
+        assert.deepEqual(fixture.fieldEdits, []);
+        assert.deepEqual(fixture.submissions, []);
+        assert.equal(fixture.stored().comment, '');
+        assert.equal(fixture.inScenario(), true);
+      }
+    }
+  }
+});
+
+test('blocked properties take precedence over a missing SASL password', async () => {
+  const fixture = kafkaFixture({ protocol: 3, username: 'test-user',
+    properties: [{ Name: 'security.protocol', Value: 'SASL_SSL' }] });
   for (const action of ['update', 'test', 'connect']) {
     const receipt = await fixture.run(action, { settings: { comment: 'trial' } });
     assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt));
-    assert.equal(receipt.error.code, 'KAFKA_SASL_INCOMPLETE');
+    assert.equal(receipt.error.code, 'KAFKA_PROPERTY_BLOCKED');
+    assert.equal(receipt.effect_possible, false);
     assert.equal(receipt.cleanup_complete, true);
-    assert.deepEqual(fixture.submissions, []);
-    assert.equal(fixture.stored().comment, '');
   }
+  assert.deepEqual(fixture.fieldEdits, []);
+  assert.deepEqual(fixture.submissions, []);
+  assert.equal(fixture.inScenario(), true);
 });
 
 test('clearing only the SASL password can apply after switching to SSL', async () => {
@@ -437,6 +483,49 @@ test('each indirect password reaches its own enabled editor and stays out of rec
   assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
   assert.equal(fixture.stored().username, 'test-user');
   assert.deepEqual(fixture.submissions, ['apply']);
+});
+
+test('a fresh SASL password allows the confirmed username to be used in each wizard command', async t => {
+  const env = 'LOGINOM_KAFKA_SECRET_COMMAND_FIXTURE';
+  const original = process.env[env];
+  process.env[env] = 'synthetic-command-fixture';
+  t.after(() => {
+    if (original === undefined) delete process.env[env];
+    else process.env[env] = original;
+  });
+
+  for (const protocol of [1, 3]) {
+    for (const [action, command] of [['update', 'apply'], ['test', 'test'], ['connect', 'connect']]) {
+      const fixture = kafkaFixture({ protocol, username: 'test-user' });
+      const receipt = await fixture.run(action, { settings: { password_ref: { env } } });
+      assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+      assert.deepEqual(fixture.fieldEdits, ['password']);
+      assert.deepEqual(fixture.submissions, [command]);
+      assert.equal(fixture.inScenario(), true);
+    }
+  }
+
+  const blockedButton = kafkaFixture({ protocol: 3, username: 'test-user' }, { doneDisabled: () => true });
+  const receipt = await blockedButton.run('update', { settings: { password_ref: { env } } });
+  assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt));
+  assert.equal(receipt.error.code, 'KAFKA_EDIT_UNAVAILABLE');
+  assert.equal(receipt.effect_possible, false);
+  assert.equal(receipt.cleanup_complete, true);
+  assert.deepEqual(blockedButton.fieldEdits, ['password']);
+  assert.deepEqual([...blockedButton.disabledDoneProtocols], [3]);
+  assert.deepEqual(blockedButton.submissions, []);
+  assert.equal(blockedButton.inScenario(), true);
+});
+
+test('read and cancel still work with SASL and no fresh password', async () => {
+  const fixture = kafkaFixture({ protocol: 3, username: 'test-user' });
+  assert.equal((await fixture.run('read')).status, 'SUCCEEDED');
+  const cancelled = await fixture.run('cancel', { settings: { comment: 'trial' } });
+  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+  assert.deepEqual(fixture.fieldEdits, ['comment']);
+  assert.deepEqual(fixture.submissions, []);
+  assert.equal(fixture.stored().comment, '');
+  assert.equal(fixture.inScenario(), true);
 });
 
 test('applies property edits, moves and deletes by current row identity and hides the values', async () => {
@@ -545,7 +634,7 @@ test('wizard test waits for its own reply and discards the temporary edit', asyn
 function kafkaFixture(initial = {}, {
   active = false, closeConfirm = false, closeMaskMs = 0, delayCatalog = false, empty = false, listEntryMaskMs = 0,
   interruptVendorTrial = false, loseCloseAnswer = false, navigatorFault, reopenProtocol, replaceOwner, returnFault,
-  returnTrialMaskMs = 0,
+  returnTrialMaskMs = 0, doneDisabled = () => false,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
@@ -560,7 +649,7 @@ function kafkaFixture(initial = {}, {
   workflow.ParentNode = module;
 
   const handlers = new Map(), inputs = new Map(), keyHandlers = new Map(), submissions = [], journal = [];
-  const fieldEdits = [];
+  const fieldEdits = [], disabledDoneProtocols = new Set();
   const add = (root, tid, options = {}) => f.addElement(root, 'div', { tid, ...options });
   const control = (root, tid, text, click, ext = {}) => {
     const el = add(root, tid, { text, ext });
@@ -883,7 +972,14 @@ function kafkaFixture(initial = {}, {
       });
     });
     updateGrid();
-    control(wizard, wizardTid + ';btnDone', 'Готово', () => submit('apply'));
+    const done = control(wizard, wizardTid + ';btnDone', 'Готово', () => submit('apply'));
+    Object.defineProperty(cmp(done), 'disabled', {
+      get() {
+        const disabled = doneDisabled(draft);
+        if (disabled) disabledDoneProtocols.add(draft.protocol);
+        return disabled;
+      },
+    });
     control(wizard, wizardTid + ';btnExecute', 'Подключить', () => submit('connect'));
     control(inner, innerTid + ';btnTestConnection', 'Тестировать', () => submit('test'));
     control(wizard, wizardTid + ';btnError', 'Подробнее...', () => assert.fail('Unexpected historical error lookup'));
@@ -997,7 +1093,7 @@ function kafkaFixture(initial = {}, {
     now: () => tick, redactor: createRedactor(), onRecord: record => journal.push(record),
     execute: code => runInNewContext(code, { Date: globals.Date })(page),
   });
-  return { submissions, journal, cards, fieldEdits, stored: () => existing.stored,
+  return { submissions, journal, cards, fieldEdits, disabledDoneProtocols, stored: () => existing.stored,
     wizardOpens: () => wizardOpens,
     vendorDoubleClicks: () => vendorDoubleClicks,
     closeYesClicks: () => closeYesClicks,
