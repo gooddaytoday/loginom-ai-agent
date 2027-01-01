@@ -4518,7 +4518,7 @@ class Runner:
             self.current['port-read'] = 'FAIL'
         self.current.setdefault('port-read', '— (external)' if skip_external_ports else '— (expected execution error)' if execution_error and not delivered else 'PASS')
         if spec.get('tree_stage1'):
-            expected['tree_stage1']['saved'] = audit_stage1_trees(spec, expected, load_condition_events(profile), replies)
+            expected['tree_stage1']['saved'] = audit_stage1_trees(spec, expected, load_execution_events(profile, 'TREE_STAGE1'), replies)
             write(folder / 'expected.json', expected)
             self.current['tree-read'] = 'PASS'
         if expected.get('proposed_tree_output'):

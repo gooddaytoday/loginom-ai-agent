@@ -1,8 +1,11 @@
 import copy
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location('runner', Path(__file__).resolve().parents[1] / 'run-check.py')
@@ -11,6 +14,48 @@ spec.loader.exec_module(runner)
 
 
 class TreesStage1Tests(unittest.TestCase):
+    def test_runner_model_loads_journal_for_tree_audit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder, profile, workspace = (root / name for name in ('stage', 'profile', 'workspace'))
+            for path in (folder, profile, workspace):
+                path.mkdir()
+            journal = profile / 'execution-events.jsonl'
+            event = dict(phase='node_apply_prepared', action_key='node.apply', operation_id='join-op',
+                         session_id='runtime-session', signature='join-signature', recorded_at='2000-01-01T00:00:00Z',
+                         request=dict(target=dict(type='trees.join'), mode='apply', finish='execute'))
+            journal.write_text(json.dumps(event) + '\n', encoding='utf-8')
+            package = '/test/tree.lgp'
+            instance = runner.Runner.__new__(runner.Runner)
+            instance.out, instance.env, instance.current = root, {}, {}
+
+            def phase(name, command, folder, timeout, **kwargs):
+                if name == 'model':
+                    saved = dict(status='SUCCEEDED', action_key='package.save_as', cleanup_complete=True,
+                                 output=dict(save_completed=True, path=package))
+                    reply = dict(type='tool_use', sessionID='model-session',
+                                 part=dict(tool='loginom_dock_action_run',
+                                           state=dict(status='completed', output=json.dumps(saved))))
+                    (folder / 'model.stdout').write_text(json.dumps(reply) + '\n', encoding='utf-8')
+                    return
+                self.assertEqual(name, 'fixture-oracle')
+                subprocess.run(command, cwd=folder, timeout=timeout, check=True, capture_output=True)
+
+            args = ('trees-joindatatree', folder, profile, workspace, package,
+                    {'package_directory': '/test'}, root / 'build')
+            with patch.object(instance, 'phase', side_effect=phase), \
+                    patch.object(runner, 'audit_stage1_trees', wraps=runner.audit_stage1_trees) as audit:
+                with self.assertRaisesRegex(AssertionError, '^STAGE1_TREE_EXECUTION_COUNT$'):
+                    instance.model(*args)
+                self.assertEqual(audit.call_count, 1)
+                self.assertEqual(audit.call_args.args[2], [event])
+
+                audit.reset_mock()
+                journal.unlink()
+                with self.assertRaisesRegex(AssertionError, '^TREE_STAGE1_JOURNAL_MISSING$'):
+                    instance.model(*args)
+                audit.assert_not_called()
+
     def test_registered_inputs_are_the_frozen_task_and_data_only(self):
         for name, files in {
             'trees-joindatatree': ['main.csv', 'attached.csv'],
