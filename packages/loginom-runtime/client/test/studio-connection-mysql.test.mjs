@@ -379,6 +379,7 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
   });
   return {
     records, base, clicks, journal, primed, submitted, workspaceContext: f.workspaceContext,
+    requestFailure: runtime.requestFailure,
     runBrowser(browserTask) {
       const task = { ...browserTask, operationId: request.operation_id, deadline: tick + 20_000 };
       return execute('async page => ' + op().browserCode(task));
@@ -541,6 +542,28 @@ test('unverified activation and disconnect handle off and quick untested transit
       assert.equal(off.output.active, false);
     }
   }
+});
+
+test('disconnect with explicit list scope matches the default after unverified activation (MYSQL-164)', async () => {
+  const receipts = [];
+  for (const scope of [{}, { scope: 'list' }]) {
+    const f = fixture();
+    const target = { connection_id: sampleId(1) };
+    const on = await f.run('connect', { ...target, scope: 'list', verify: false });
+    assert.equal(on.status, 'SUCCEEDED', JSON.stringify(on));
+    assert.equal(on.output.status, 'on');
+    assert.equal(on.output.live_verified, false);
+
+    const off = await f.run('disconnect', { ...target, ...scope });
+    assert.equal(off.status, 'SUCCEEDED', JSON.stringify(off));
+    assert.equal(off.cleanup_complete, true);
+    assert.equal(off.output.scope, 'list');
+    assert.equal(off.output.status, 'off');
+    assert.equal(off.output.active, false);
+    assert.equal(f.base.data.ConnectionStatus, 2);
+    receipts.push(off.output);
+  }
+  assert.deepEqual(receipts[1], receipts[0]);
 });
 
 test('selects MySQL label mode with a read-only combo input and types a numeric lock timeout', async () => {
@@ -1066,6 +1089,56 @@ test('delete confirms removal, supports cancel, and fails closed on consumers, s
     assert.equal(refused.error?.code, 'MYSQL_CONSUMERS_UNVERIFIABLE', JSON.stringify({ visibility, refused }));
     assert.equal(shared.records.length, 1);
   }
+});
+
+test('delete with explicit list scope matches confirmation and cancellation without scope', async () => {
+  for (const confirm of [true, false]) {
+    const receipts = [];
+    for (const scope of [{}, { scope: 'list' }]) {
+      const f = fixture();
+      const decision = confirm ? { confirm_delete: true } : { cancel_delete: true };
+      const outcome = await f.run('delete', { connection_id: sampleId(1), ...scope, ...decision });
+      assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+      assert.equal(outcome.cleanup_complete, true);
+      assert.equal(outcome.output.scope, 'list');
+      assert.equal(outcome.output.deleted, confirm);
+      assert.equal(outcome.output.cancelled, !confirm);
+      assert.equal(f.records.length, confirm ? 0 : 1);
+      assert.ok(f.clicks.includes(confirm ? 'msgbox;tlb;yes' : 'msgbox;tlb;no'));
+      receipts.push(outcome.output);
+    }
+    assert.deepEqual(receipts[1], receipts[0]);
+  }
+});
+
+test('rejects invalid MySQL scope and delete flag combinations without effects', async () => {
+  const f = fixture({ status: 1 });
+  const target = { connection_id: sampleId(1) };
+  const requests = [
+    { action: 'disconnect', ...target, scope: 'wizard' },
+    { action: 'delete', ...target, scope: 'wizard', confirm_delete: true },
+    { action: 'delete', ...target, scope: 'wizard', cancel_delete: true },
+    { action: 'delete', ...target, scope: 'list' },
+    { action: 'delete', ...target, scope: 'list', confirm_delete: true, cancel_delete: true },
+    { action: 'delete', ...target, scope: 'list', confirm_delete: false, cancel_delete: false },
+  ];
+  for (const scope of ['list', 'wizard']) {
+    requests.push({ action: 'create', scope });
+    for (const action of ['read', 'update', 'cancel']) requests.push({ action, ...target, scope });
+  }
+  for (const { action, ...args } of requests) {
+    await assert.rejects(f.run(action, args), error => {
+      const refusal = f.requestFailure(error);
+      assert.equal(refusal.error.code, 'REQUEST_REJECTED');
+      assert.equal(refusal.phase, 'request_rejected');
+      assert.equal(refusal.effect_possible, false);
+      return true;
+    }, JSON.stringify({ action, ...args }));
+  }
+  assert.deepEqual(f.clicks, []);
+  assert.deepEqual(f.journal, []);
+  assert.equal(f.records.length, 1);
+  assert.equal(f.base.data.ConnectionStatus, 1);
 });
 
 test('validates selector, ranges, combinations, credentials, and delete flags at admission', async () => {

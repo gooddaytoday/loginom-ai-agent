@@ -210,10 +210,11 @@ function readSecret(ref) {
 export const connectionMySqlOp = {
   tool: {
     name: 'dock_connection_mysql',
-    description: 'In a writable prepared Studio module, create, read, update, cancel, test, connect, disconnect, or delete a MySQL card. '
+    description: 'Manage MySQL cards in a writable prepared Studio module. '
       + 'Select an existing card by GUID or exact label. '
       + 'Wizard connect tests by default. Explicit verify:true requires wizard scope. '
       + 'List connect and verify:false only confirm the activation flag. '
+      + 'For disconnect and delete, scope=list is optional. '
       + 'Delete requires exactly one of confirm_delete:true or cancel_delete:true and fails closed on consumers or submodels. '
       + 'Use password references and see references/studio/connections-mysql.md.',
     inputSchema,
@@ -236,7 +237,8 @@ export const connectionMySqlOp = {
     const deleteFlags = Number(request.confirm_delete === true) + Number(request.cancel_delete === true);
     if (targetCount !== Number(action !== 'create') || (connection_id !== undefined && !guid(connection_id)) ||
         ((settings || auth || request.ssl_key_password_ref) && !wizardEdits) ||
-        (request.scope !== undefined && !['test', 'connect'].includes(action)) ||
+        (request.scope !== undefined && !['test', 'connect'].includes(action) &&
+          !(request.scope === 'list' && ['disconnect', 'delete'].includes(action))) ||
         (request.verify !== undefined && action !== 'connect') ||
         (request.allow_deactivate !== undefined && (request.scope === 'list' || !['read', 'update', 'cancel', 'test', 'connect'].includes(action))) ||
         (request.verify_stay_open !== undefined && action !== 'cancel') ||
