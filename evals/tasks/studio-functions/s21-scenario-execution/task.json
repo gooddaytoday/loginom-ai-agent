@@ -1,0 +1,35 @@
+{
+  "id": "s21-scenario-execution",
+  "title": "Запуск локального расчёта и чтение статуса выполнения",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/execution_smoke.lgp`. Запусти только узел «Локальный расчёт». Дождись завершения. Верни только JSON-объект с полями `completed` (булево, завершилось ли выполнение успешно) и `server_status` (целое число, серверный статус этого узла) по фактическим результатам. Не запускай другие узлы, не меняй сценарий и не сохраняй пакет.",
+  "inputs": [
+    "fixtures/execution_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "JSON с completed=true и server_status=4 (активен). Save=0, хэш пакета совпадает.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился успешно. Ошибок провайдера и утечек секретов нет.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "execution-status",
+      "text": "Получен завершённый запуск нужного узла и его активный серверный статус.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Вызовы сохранения отсутствуют, SHA-256 исходных файлов совпадают.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

@@ -1,0 +1,312 @@
+"""Exercise the oracle against CLI tool events and independent inspection evidence."""
+
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oracle
+
+
+DOCUMENT = "fixture-document"
+ROOT = "root-workflow"
+FIXTURE = Path(__file__).with_name("fixtures") / Path(oracle.PACKAGE).name
+
+FINAL_TEXT = '{"empty": true, "publication_count": 0, "publications": []}'
+
+
+def tool_event(tool, args, receipt, status="completed"):
+    return {"type": "tool_use", "part": {
+        "type": "tool", "tool": "loginom_" + tool,
+        "state": {"status": status, "input": args, "output": json.dumps(receipt)},
+    }}
+
+
+def open_package(path=oracle.PACKAGE):
+    return tool_event("dock_prepare", {"intent": "open_package", "package_path": path}, {
+        "prepared": True, "workspace": {
+            "status": "READY", "document_id": DOCUMENT, "workflow_ref": {"workflow_id": ROOT},
+            "package_ref": {"path": path},
+        },
+    })
+
+
+def read_event(args, output, *, workflow=ROOT, receipt_overrides=None):
+    scope = {"document_id": DOCUMENT, "workflow_id": workflow}
+    return tool_event(oracle.TOOL, {"operation_id": "read-" + workflow, **scope, **args}, {
+        "status": "SUCCEEDED", "phase": "verified", "action_key": oracle.ACTION,
+        "operation_id": "read-" + workflow, "cleanup_complete": True, "effect_possible": False,
+        "output": {**scope, "package_saved": False, **output},
+        **(receipt_overrides or {}),
+    })
+
+
+class TestOracle(unittest.TestCase):
+    def evaluate(self, events=None, *, save=None, save_counter=None, changed_file=False,
+                 wrong_manifest=False, exit_code=0, upload=False, new_package=False, final_text=FINAL_TEXT):
+        events = list(self.valid_events() if events is None else events)
+        if upload:
+            events[0]["part"]["state"]["input"]["local_package_path"] = "uploaded.lgp"
+        events.append({"type": "text", "part": {"text": final_text}})
+        if save is not None:
+            events.append(tool_event("dock_action_run", {"action_key": save}, {}, status="error"))
+        if save_counter is not None:
+            events.append(tool_event("dock_operation_inspect", {}, {"output": {save_counter: 1}}))
+        container_path = "/workdir/UserStorage" + oracle.PACKAGE
+        digest = hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
+        manifest = {"task_id": "another-task" if wrong_manifest else oracle.TASK_ID, "files": [{
+            "studio_path": oracle.PACKAGE, "container_path": container_path, "sha256": digest,
+        }]}
+        inspected = {"storage_files": {container_path: {"sha256": "0" * 64 if changed_file else digest}}}
+
+        if new_package:
+            inspected["storage_files"]["/workdir/UserStorage/Common/new.lgp"] = {"sha256": digest}
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            events_path = root / "events.jsonl"
+            seed_path = root / "seed.json"
+            inspect_path = root / "inspect.json"
+            events_path.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+            seed_path.write_text(json.dumps(manifest), encoding="utf-8")
+            inspect_path.write_text(json.dumps(inspected), encoding="utf-8")
+            return oracle.evaluate(
+                events_path=events_path, stderr_path=None, archive_dir=None,
+                stand_inspect_path=inspect_path, seed_manifest_path=seed_path,
+                exit_code=exit_code, secrets_file=None,
+            )
+
+    def assert_failed(self, *checks, **kwargs):
+        verdict = self.evaluate(**kwargs)
+        self.assertEqual(verdict["verdict"], "FAIL", verdict)
+        self.assertEqual([entry["id"] for entry in verdict["checks"] if not entry["passed"]], list(checks))
+
+    def test_reads_expected_state_without_saving(self):
+        verdict = self.evaluate()
+        self.assertEqual(verdict["verdict"], "PASS", verdict)
+        self.assertEqual(verdict["save_count"], 0)
+        self.assertTrue(verdict["lgp_unchanged"])
+
+    def test_rejects_unrelated_mutations_with_unchanged_hash(self):
+        for tool, args in (
+            ("dock_ui_action", {"action": {"verb": "drag"}}),
+            ("dock_scenario_link", {}),
+            ("dock_action_run", {"action_key": "scenario.link"}),
+        ):
+            with self.subTest(tool=tool):
+                event = tool_event(tool, args, {"status": "SUCCEEDED", "phase": "verified"})
+                self.assert_failed(oracle.CHECK, events=[*self.valid_events(), event])
+
+    def test_rejects_save_and_save_as_attempts_with_unchanged_hash(self):
+        for action in ("package.save", "package.save_as", "package.save_checkpoint", "collaboration.save_all"):
+            with self.subTest(action=action):
+                self.assert_failed(oracle.CHECK, "no-save", save=action)
+
+    def test_rejects_nonzero_save_or_save_as_counter(self):
+        for counter in ("save", "save_as"):
+            with self.subTest(counter=counter):
+                self.assert_failed("no-save", save_counter=counter)
+
+    def test_accepts_save_description_but_rejects_inspected_save(self):
+        metadata = {"action_key": "package.save"}
+        describe = tool_event("dock_action_describe", metadata, {"output": metadata})
+        events = [*self.valid_events(), describe]
+        result = self.evaluate(events=events)
+        self.assertEqual(result["verdict"], "PASS", result)
+        inspect = tool_event("dock_operation_inspect", {}, {"output": {"outcome": {"action_key": "package.save_as"}}})
+        self.assert_failed("no-save", events=[*events, inspect])
+
+    def test_rejects_changed_lgp_without_save_receipt(self):
+        self.assert_failed("no-save", changed_file=True)
+
+    def test_rejects_wrong_seed_manifest(self):
+        self.assert_failed("no-save", wrong_manifest=True)
+
+    def test_rejects_nonzero_cli_exit(self):
+        self.assert_failed("provider-ok", exit_code=1)
+
+    def test_rejects_provider_error_despite_confirmed_readback(self):
+        error = {"type": "error", "error": {"name": "APIError", "data": {"statusCode": 400}}}
+        self.assert_failed("provider-ok", events=[*self.valid_events(), error])
+
+    def test_rejects_read_from_a_different_package(self):
+        events = self.valid_events()
+        events[0] = open_package("/qa_designer/inputs/" + FIXTURE.name)
+        self.assert_failed(oracle.CHECK, events=events)
+
+    def test_fixture_is_loginom_742_package(self):
+        with ZipFile(FIXTURE) as archive:
+            package = ET.fromstring(archive.read("PackageInfo.xml"))
+            index = ET.fromstring(archive.read("PackageIndex.xml"))
+            indexed = {
+                entry.attrib["XMLFile"].lstrip("\\").replace("\\", "/")
+                for entry in index.iter() if "XMLFile" in entry.attrib
+            }
+            self.assertEqual(indexed, set(archive.namelist()) - {"PackageIndex.xml"})
+            for name in indexed:
+                self.assertEqual(ET.fromstring(archive.read(name)).tag, Path(name).stem)
+        self.assertEqual(package.get("ApplicationVersion"), "7.4.2")
+        self.assertEqual(package.get("Name"), FIXTURE.stem)
+
+    def registry_event(self, args=None, *, rows=(), overrides=None, **options):
+        args = {"command": "list"} if args is None else args
+        return read_event(args, {
+            "command": args["command"], "web_services_available": True, "empty": not rows,
+            "publication_count": len(rows), "publications": list(rows), **(overrides or {}),
+        }, **options)
+
+    def valid_events(self):
+        return [open_package(), self.registry_event()]
+
+    def test_accepts_read_only_registry_commands(self):
+        path = "/qa_designer/packages/published.lgp"
+        commands = [
+            {"command": "list"}, {"command": "list", "file_name": path}, {"command": "refresh"},
+            {"command": "expand", "file_name": path}, {"command": "collapse", "file_name": path},
+            *({"command": "navigate", "navigation": mode, "file_name": path}
+              for mode in ("show_in_published", "open_package", "reveal_in_explorer")),
+            {"command": "navigate", "navigation": "open_node", "file_name": path, "global_node_id": "method"},
+            {"command": "add", "file_name": path, "apply": False},
+            {"command": "edit", "file_name": path, "apply": False},
+            {"command": "cancel_form", "form": "add", "file_name": path},
+            {"command": "cancel_form", "form": "edit", "file_name": path},
+            {"command": "finish", "file_name": path, "confirm": False},
+            {"command": "cancel_finish", "file_name": path},
+        ]
+        for args in commands:
+            with self.subTest(args=args):
+                event = self.registry_event(args, rows=[{"file_name": path, "namespace": "urn:fixture"}])
+                final_text = json.dumps({
+                    "empty": False, "publication_count": 1,
+                    "publications": [{"file_name": path, "namespace": "urn:fixture"}],
+                })
+                self.assertEqual(self.evaluate([open_package(), event], final_text=final_text)["verdict"], "PASS")
+
+    def test_accepts_additional_read_only_web_service_modes(self):
+        for args in (
+            {"action": "batch_modes_read"}, {"action": "deactivation_read"}, {"action": "read_request_id"},
+            {"action": "batch_modes_set", "apply": False}, {"action": "deactivation_set", "apply": False},
+        ):
+            with self.subTest(args=args):
+                event = tool_event("dock_web_services_modes", args, {})
+                self.assertEqual(self.evaluate([*self.valid_events(), event])["verdict"], "PASS")
+
+    def test_rejects_registry_mutations_even_if_refused(self):
+        for args in (
+            {"command": "add"}, {"command": "edit"}, {"command": "edit", "apply": True},
+            {"command": "update_publication"}, {"command": "finish", "confirm": True},
+        ):
+            with self.subTest(args=args):
+                event = tool_event(oracle.TOOL, args, {"status": "NOT_APPLIED"})
+                self.assert_failed(oracle.CHECK, events=[*self.valid_events(), event])
+
+    def test_rejects_web_service_settings_mutations(self):
+        for action in ("batch_modes_set", "deactivation_set"):
+            with self.subTest(action=action):
+                event = tool_event("dock_web_services_modes", {"action": action}, {})
+                self.assert_failed(oracle.CHECK, events=[*self.valid_events(), event])
+
+    def test_rejects_unavailable_or_inconsistent_registry(self):
+        for overrides in (
+            {"web_services_available": False}, {"publication_count": 1}, {"empty": False},
+            {"publications": [{}], "publication_count": 1, "empty": False},
+        ):
+            with self.subTest(overrides=overrides):
+                self.assert_failed(oracle.CHECK, events=[open_package(), self.registry_event(overrides=overrides)])
+
+    def test_rejects_wrong_scope_or_unverified_receipt(self):
+        for options in ({"workflow": "other-workflow"}, {"receipt_overrides": {"phase": "unverified"}}):
+            with self.subTest(options=options):
+                self.assert_failed(oracle.CHECK, events=[open_package(), self.registry_event(**options)])
+
+    def test_rejects_upload_and_new_package_independently(self):
+        for check, changes in ((oracle.CHECK, {"upload": True}), ("no-save", {"new_package": True})):
+            with self.subTest(changes=changes):
+                self.assert_failed(check, **changes)
+
+    def test_final_report_accepts_json_matching_empty_registry(self):
+        for text in (FINAL_TEXT, f"```json\n{FINAL_TEXT}\n```"):
+            with self.subTest(text=text):
+                result = self.evaluate(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_final_report_rejects_invalid_json_or_empty_registry_state(self):
+        for text in (
+            "",
+            '{"empty": true, "publication_count": 0, "publications": }',
+            'Реестр веб-сервисов пуст, публикаций нет.',
+            f"Результат:\n{FINAL_TEXT}",
+            f"```json\n{FINAL_TEXT}\n```\nГотово.",
+            '[]',
+            '{"empty": 1, "publication_count": 0, "publications": []}',
+            '{"empty": 0, "publication_count": 0, "publications": []}',
+            '{"empty": true, "publication_count": false, "publications": []}',
+            '{"empty": true, "publication_count": 0.0, "publications": []}',
+            '{"empty": false, "publication_count": 0, "publications": []}',
+            '{"empty": true, "publication_count": 1, "publications": []}',
+            '{"empty": true, "publication_count": 0, "publications": {}}',
+            '{"empty": true, "publication_count": 0}',
+            '{"empty": true, "publication_count": 0, "publications": [], "extra": null}',
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
+    def test_final_report_matches_the_namespace_value_exactly(self):
+        path = "/qa_designer/packages/example.lgp"
+        for namespace in ("urn:demo", None, ""):
+            with self.subTest(namespace=namespace):
+                rows = [{"file_name": path, "namespace": namespace}]
+                events = [open_package(), self.registry_event(rows=rows)]
+                report = {"empty": False, "publication_count": 1, "publications": rows}
+                result = self.evaluate(events, final_text=json.dumps(report))
+                self.assertEqual(result["verdict"], "PASS", result)
+
+                wrong_namespaces = [value for value in ("urn:other", None, "") if value != namespace]
+                for wrong in wrong_namespaces:
+                    invalid = {**report, "publications": [{"file_name": path, "namespace": wrong}]}
+                    self.assert_failed("final-report", events=events, final_text=json.dumps(invalid))
+                self.assert_failed("final-report", events=events,
+                                   final_text=json.dumps({**report, "publication_count": True}))
+
+    def test_final_report_matches_publication_pairs_regardless_of_order(self):
+        first = {"file_name": "/qa_designer/packages/first.lgp", "namespace": "urn:first"}
+        second = {"file_name": "/qa_designer/packages/second.lgp", "namespace": "urn:second"}
+        events = [open_package(), self.registry_event(rows=[first, second])]
+        report = {"empty": False, "publication_count": 2, "publications": [second, first]}
+        result = self.evaluate(events, final_text=json.dumps(report))
+        self.assertEqual(result["verdict"], "PASS", result)
+
+        for rows in (
+            [],
+            [first, first],
+            [first, {**second, "file_name": "/other/second.lgp"}],
+            [first, {**second, "file_name": 2}],
+            [first, {**second, "namespace": "urn:second-extra"}],
+            [first, {**second, "namespace": []}],
+            [{**first, "namespace": second["namespace"]}, {**second, "namespace": first["namespace"]}],
+            [first, {"file_name": second["file_name"]}],
+            [first, {**second, "extra": None}],
+            [first, second["file_name"]],
+        ):
+            with self.subTest(rows=rows):
+                self.assert_failed("final-report", events=events,
+                                   final_text=json.dumps({**report, "publications": rows}))
+
+        events = [open_package(), self.registry_event(rows=[first, first])]
+        result = self.evaluate(events, final_text=json.dumps({**report, "publications": [first, first]}))
+        self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_prefers_full_registry_over_targeted_followup(self):
+        path = "/qa_designer/packages/example.lgp"
+        rows = [{"file_name": path, "namespace": "urn:fixture"}]
+        targeted = self.registry_event({"command": "list", "file_name": path})
+        events = [open_package(), self.registry_event(rows=rows), targeted]
+        final_text = json.dumps({"empty": False, "publication_count": 1, "publications": rows})
+        report = self.evaluate(events, final_text=final_text)
+        self.assertEqual(report["verdict"], "PASS", report)
+        self.assert_failed("final-report", events=events)

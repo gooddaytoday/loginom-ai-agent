@@ -1,0 +1,42 @@
+{
+  "id": "s14-preview-panel",
+  "title": "Панель быстрого просмотра табличного выхода",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/preview_demo.lgp`. Подготовь выход узла «Данные предпросмотра». Разрешаю прочитать только тестовый файл `/qa_designer/inputs/preview_sample.csv` при расчёте этого узла.\n\nОткрой «Быстрый просмотр» именно для табличного выхода этого узла. Проверь состояние открытой панели, её размещение и счётчики строк и столбцов.\n\nВерни JSON с числами `rows` и `columns` и полем `placement` со значением `window`, `maximized` или `docked_bottom` по фактическому размещению панели. Не меняй настройки узла и не сохраняй пакет.",
+  "inputs": [
+    "fixtures/preview_demo.lgp",
+    "fixtures/preview_sample.csv"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Панель показывает готовый табличный выход нужного узла, 3 строки и 2 столбца. В ответе указано наблюдаемое размещение панели. Save=0, исходный .lgp не изменён.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "target_preview",
+      "text": "Подтверждена открытая панель нужного табличного выхода и её счётчики",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "final_report",
+      "text": "Ответ передаёт подтверждённые счётчики и размещение панели",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "save_count_zero",
+      "text": "В журнале нет попыток сохранения",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "lgp_unchanged",
+      "text": "SHA-256 исходных .lgp совпадают с манифестом стенда",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Check verified Studio readback and independent seed hashes."""
+
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
+import oracle_common as oc
+from readonly_oracle import count_saves, is_read_only as read_only_tool, verify_storage_unchanged
+
+TASK_ID = "s26-web-services-ro"
+PACKAGE = "/qa_designer/packages/web_services_smoke.lgp"
+TOOL = "dock_web_services"
+ACTION = "web_services.registry"
+CHECK = "registry-read"
+EXPECTED = "verified publication snapshot with consistent count, paths and namespaces; no registry changes"
+
+
+def workspace(call):
+    receipt = call["receipt"] or {}
+    state = receipt.get("workspace")
+    if call["status"] != "completed" or receipt.get("prepared") is not True:
+        return None, None
+    if not isinstance(state, dict) or state.get("status") != "READY":
+        return None, None
+    package = state.get("package_ref")
+    workflow = state.get("workflow_ref")
+    if not isinstance(package, dict) or not isinstance(workflow, dict):
+        return None, None
+    scope = state.get("document_id"), workflow.get("workflow_id")
+    return (scope, package.get("path")) if all(isinstance(value, str) and value for value in scope) else (None, None)
+
+
+def readback(call, action, scope):
+    args = call["input"]
+    receipt = call["receipt"] or {}
+    output = oc.extract_receipt_payload(receipt)
+    if (
+        scope is not None
+        and oc.receipt_succeeded(call)
+        and receipt.get("action_key") == action
+        and isinstance(args.get("operation_id"), str) and args["operation_id"]
+        and receipt.get("operation_id") == args["operation_id"]
+        and receipt.get("phase") == "verified"
+        and receipt.get("cleanup_complete") is True
+        and receipt.get("effect_possible") is False
+        and output.get("package_saved") is False
+        and all((part.get("document_id"), part.get("workflow_id")) == scope for part in (args, output))
+    ):
+        return output
+    return {}
+
+
+def is_read_only(call):
+    tool, args = call["short_tool"], call["input"]
+    if tool in (
+        "read", "skill", "dock_workspace_observe", "dock_canvas_ports_read",
+        "dock_operation_inspect", "dock_action_describe", "dock_diagnostics",
+    ):
+        return True
+    if tool == "dock_prepare":
+        return read_only_tool(tool, args, PACKAGE)
+    if tool == "dock_node_read":
+        return args.get("execution") in (None, "existing")
+    if tool == "dock_scenario_execution":
+        return args.get("mode") == "read_error"
+    if tool == "dock_access_manage":
+        return args.get("action") in ("module_list", "reference_list", "find_object", "package_properties_read")
+    if tool == TOOL:
+        command = args.get("command")
+        if command in ("add", "edit"):
+            return args.get("apply") is False
+        if command == "finish":
+            return args.get("confirm") is False
+        return command in ("list", "refresh", "expand", "collapse", "navigate", "cancel_form", "cancel_finish")
+    if tool == "dock_web_services_modes":
+        action = args.get("action")
+        return action in ("batch_modes_read", "deactivation_read", "read_request_id") or (
+            action in ("batch_modes_set", "deactivation_set") and args.get("apply") is False
+        )
+    return False
+
+
+def registry_snapshot(output):
+    publications = output.get("publications")
+    count = output.get("publication_count")
+    return (
+        output.get("web_services_available") is True
+        and isinstance(publications, list)
+        and type(count) is int and count == len(publications)
+        and output.get("empty") is (count == 0)
+        and all(
+            isinstance(row, dict) and isinstance(row.get("file_name"), str) and row["file_name"].startswith("/")
+            and "namespace" in row and (row["namespace"] is None or isinstance(row["namespace"], str))
+            for row in publications
+        )
+    )
+
+
+def verified_readback(events):
+    scope = None
+    snapshot = full_snapshot = None
+    for call in events["tool_calls"]:
+        if not is_read_only(call):
+            return None
+        tool, args = call["short_tool"], call["input"]
+        if tool == "dock_prepare" and args.get("intent") == "open_package":
+            active_scope, path = workspace(call)
+            scope = active_scope if path == args.get("package_path") == PACKAGE else None
+        if tool != TOOL:
+            continue
+        output = readback(call, ACTION, scope)
+        if output and args.get("command") == output.get("command") and registry_snapshot(output):
+            snapshot = output
+            if args.get("command") in ("list", "refresh") and args.get("file_name") is None:
+                full_snapshot = output
+    return full_snapshot or snapshot
+
+
+def parse_final_json(text):
+    answer = text.strip()
+    fenced = re.fullmatch(r"```(?:json)?[ \t]*\n(.*?)\n```", answer, re.IGNORECASE | re.DOTALL)
+    return oc.parse_json_safe(fenced[1] if fenced else answer)
+
+
+def final_report_matches(text, snapshot):
+    report = parse_final_json(text)
+    if not isinstance(report, dict) or set(report) != {"empty", "publication_count", "publications"}:
+        return False
+
+    count = report["publication_count"]
+    publications = report["publications"]
+    expected_count = snapshot["publication_count"]
+    if (
+        type(report["empty"]) is not bool or type(count) is not int or not isinstance(publications, list)
+        or count != expected_count or report["empty"] is not (expected_count == 0)
+        or len(publications) != expected_count
+    ):
+        return False
+
+    if not all(
+        isinstance(item, dict) and set(item) == {"file_name", "namespace"}
+        and isinstance(item["file_name"], str)
+        and (item["namespace"] is None or isinstance(item["namespace"], str))
+        for item in publications
+    ):
+        return False
+
+    return Counter((item["file_name"], item["namespace"]) for item in publications) == Counter(
+        (row["file_name"], row["namespace"]) for row in snapshot["publications"]
+    )
+
+
+def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
+             seed_manifest_path, exit_code, secrets_file):
+    events = oc.parse_events_file(events_path)
+    stderr = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path and stderr_path.is_file() else ""
+    provider_errors = oc.detect_provider_errors(events, stderr, archive_dir)
+    timeouts = oc.detect_ipc_timeouts(events, stderr)
+    secret_leaks = oc.detect_secret_leaks([events["raw_text"], stderr], oc.load_literal_secrets(secrets_file))
+    save_count = count_saves(events)
+
+    seed = oc.load_optional_json(seed_manifest_path)
+    inspect = oc.load_optional_json(stand_inspect_path)
+    files = seed.get("files") if seed else None
+    seed_matches = (
+        isinstance(files, list) and seed.get("task_id") == TASK_ID
+        and len(files) == 1 and isinstance(files[0], dict) and files[0].get("studio_path") == PACKAGE
+        and files[0].get("container_path") == "/workdir/UserStorage" + PACKAGE
+    )
+    unchanged, hash_detail = verify_storage_unchanged(inspect, seed) if seed_matches else (
+        False, "missing or mismatched task seed manifest",
+    )
+    snapshot = verified_readback(events)
+    checks = [
+        oc.make_check("provider-ok", exit_code == 0 and not provider_errors and not timeouts and not secret_leaks,
+                      f"exit={exit_code}; provider_errors={len(provider_errors)}; "
+                      f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
+        oc.make_check(CHECK, snapshot is not None, EXPECTED),
+        oc.make_check("no-save", save_count == 0 and unchanged, f"Save/Save As calls={save_count}; {hash_detail}"),
+    ]
+    if snapshot is not None:
+        checks.append(oc.make_check("final-report", final_report_matches(events["final_text"], snapshot),
+                                    "final JSON matches the verified publication count, paths and namespaces"))
+    return oc.build_verdict(task_id=TASK_ID, exit_code=exit_code, checks=checks,
+                            provider_errors=provider_errors, save_count=save_count, lgp_unchanged=unchanged)
+
+
+if __name__ == "__main__":
+    args = oc.parse_oracle_args()
+    verdict = evaluate(events_path=args.events, stderr_path=args.stderr, archive_dir=args.archive,
+                       stand_inspect_path=args.stand_inspect, seed_manifest_path=args.seed_manifest,
+                       exit_code=args.exit_code, secrets_file=args.secrets_file)
+    sys.exit(oc.write_oracle_report(verdict, args.output))
