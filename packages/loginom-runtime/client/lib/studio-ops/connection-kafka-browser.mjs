@@ -43,9 +43,10 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     const locator = page.locator(selector);
     const element = await locator.elementHandle(options());
     try {
+      const openingNavigator = command === 'navigator';
       const ready = async () => {
         if (await read('where') !== 'list') throw Error('KAFKA_CONTROL_CHANGED');
-        const current = await read(command);
+        const current = await read(openingNavigator ? 'navigatorOpenReady' : command);
         if (!current) return false;
         if (current !== selector ||
             !await locator.evaluate((node, pinned) => node === pinned, element, options())) {
@@ -59,7 +60,11 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
         return ready();
       });
       if (Date.now() >= deadline) throw Error('KAFKA_CONTROL_CHANGED');
-      await element.click(options());
+      if (openingNavigator) {
+        if (!await read('navigatorOpen', { selector, deadline })) throw Error('KAFKA_CONTROL_CHANGED');
+      } else {
+        await element.click(options());
+      }
     } finally {
       try { await element.dispose(); } catch {}
     }
@@ -84,7 +89,23 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
         else await gesture('navigatorRow');
       }
       step = 'module_confirm';
-      await workspace('module');
+      if (restoring && route !== 'crumb') {
+        const deadline = Math.min(Date.now() + 4500, task.deadline);
+        const checkReturn = selector => read('navigatorReturn', { selector, deadline });
+        const reached = await poll(page, deadline, () => checkReturn());
+        if (reached !== 'done') {
+          if (Date.now() >= deadline) throw Error('KAFKA_CONTROL_CHANGED');
+          await page.locator(reached).click({ trial: true, timeout: deadline - Date.now() });
+          const result = await checkReturn(reached);
+          if (result === 'sent') {
+            await poll(page, deadline, async () => await checkReturn() === 'done');
+          } else if (result !== 'done') {
+            throw Error('KAFKA_CONTROL_CHANGED');
+          }
+        }
+      } else {
+        await workspace('module');
+      }
     } catch (error) {
       trace.push({ event: 'kafka_module_failure', stage: step });
       throw error;

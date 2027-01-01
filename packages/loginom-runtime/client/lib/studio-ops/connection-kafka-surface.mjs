@@ -11,6 +11,8 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
   const innerTid = wizardTid + ';KafkaConnectionWizard';
   const vendor = listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы';
   const icon = 'bg-vendor-icon-kafkaconnection';
+  const panelTid = 'MF;MapTreeForm';
+  const navigatorTid = 'MF;cntMain;tlbMainToolbar;btnNavigator';
   const exact = (tid, root = document) => ui.inside(root, tid);
   const suffix = (root, end) => root && ui.one(ui.all('[data-tid]', root)
     .filter(el => el.getAttribute('data-tid')?.endsWith(end)));
@@ -30,6 +32,22 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
   const sameForm = (a, b) => a && b && samePairs(a.params, b.params) &&
     Object.keys(a.values).every(name => a.values[name] === b.values[name]);
   let target, dragBaseline, submission, gridMenuArmed, fileField, previousFilePath, otherFile, savedDraft, listDraft, initialForm, gridBefore, gridRecords, enteredPassword;
+
+  let openingToggle, ownedNavigator, reachedModule;
+
+  function navigatorBackdrop(panel, tree, toggle, overlay) {
+    const [mask] = overlay.blockingMasks;
+    const nativePanel = ui.native(panel);
+    // Studio 7.4.2 binds this sibling backdrop to the native Navigator panel.
+    const owned = mask && overlay.blockingMasks.length === 1 && !overlay.dialogs.length && !overlay.menus.length &&
+      ui.native(toggle)?.pressed === true && tree && panel?.contains(tree) &&
+      nativePanel?.$className === 'bg.app.view.MapTreeForm' && mask === nativePanel.zIndexManager?.mask?.dom &&
+      mask.matches('div.x-mask.x-border-box:not(.x-mask-msg):not(.bg-mask-message)') &&
+      mask.getAttribute('data-tid') === null && !ui.text(mask) &&
+      mask.parentElement === panel.parentElement && mask.parentElement === document.body &&
+      document.body.getAttribute('data-tid') === 'MF';
+    return owned ? mask : null;
+  }
 
   function checkSession() {
     ui.need(Date.now() < task.deadline && location.origin === task.origin && location.pathname === task.pathname &&
@@ -62,37 +80,69 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
       : active === connections && view?.constructor?.name === 'ConnectionsViewWizard' ? 'list'
       : inner ? 'wizard' : null;
     const overlay = ui.classifyOverlays({ ownedWizard: wizard });
+    const blocks = el => ![document.body, wizard, inner, root].includes(el) ||
+      !el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
+    const quiet = !overlay.foreignDialogs.length && !overlay.menus.length && !overlay.blockingMasks.some(blocks);
+    if (command === 'navigatorOpenReady' || command === 'navigatorOpen') {
+      const toggle = exact(navigatorTid), nativeToggle = ui.native(toggle);
+      if (where !== 'list' || !quiet || exact(panelTid) || nativeToggle?.pressed !== false) return null;
+      const selector = select(toggle, nativeToggle);
+      if (!selector) return null;
+      openingToggle ??= { toggle, nativeToggle };
+      ui.need(toggle === openingToggle.toggle && nativeToggle === openingToggle.nativeToggle, 'KAFKA_CONTROL_CHANGED');
+      if (command === 'navigatorOpenReady') return selector;
+      if (selector !== value.selector || Date.now() >= value.deadline || !ui.hitPoint(toggle)) return null;
+      ownedNavigator = openingToggle;
+      toggle.click();
+      return true;
+    }
     if (command === 'navigatorRow' && (where === 'list' || where === 'scenario')) {
-      const panelTid = 'MF;MapTreeForm';
       const tree = exact(panelTid + ';tree');
       if (tree) {
         ui.need(prep.id === task.documentId && original.model.FDiagram === diagram, 'KAFKA_SESSION_CHANGED');
         if (overlay.dialogs.length || overlay.menus.length || overlay.blockingMasks.length > 1) return null;
-        const [mask] = overlay.blockingMasks;
-        if (mask) {
-          // Studio 7.4.2 binds this sibling backdrop to the native Navigator panel.
-          const panel = exact(panelTid), nativePanel = ui.native(panel);
-          const toggle = ui.native(exact('MF;cntMain;tlbMainToolbar;btnNavigator'));
-          if (toggle?.pressed !== true || !panel?.contains(tree) ||
-              nativePanel?.$className !== 'bg.app.view.MapTreeForm' ||
-              mask !== nativePanel.zIndexManager?.mask?.dom ||
-              !mask.matches('div.x-mask.x-border-box:not(.x-mask-msg):not(.bg-mask-message)') ||
-              mask.getAttribute('data-tid') !== null || ui.text(mask) ||
-              mask.parentElement !== panel.parentElement || mask.parentElement !== document.body ||
-              document.body.getAttribute('data-tid') !== 'MF') return null;
-        }
+        const panel = overlay.blockingMasks.length || ownedNavigator ? exact(panelTid) : null;
+        const toggle = panel || ownedNavigator ? exact(navigatorTid) : null;
+        const mask = navigatorBackdrop(panel, tree, toggle, overlay);
+        if (overlay.blockingMasks.length && !mask) return null;
         const nativeTree = ui.native(tree), render = nativeTree?.getView?.() ?? nativeTree;
-        return select(ui.one(ui.all('[data-tid]', tree).filter(el => {
+        const selector = select(ui.one(ui.all('[data-tid]', tree).filter(el => {
           const tid = el.getAttribute('data-tid');
           if (!tid?.startsWith(panelTid + ';colNavigation_') || !tid.endsWith(';TreeText')) return false;
           const item = render?.findItemByChild?.(el) ?? el.closest('[data-recordid]');
           return item && tree.contains(item) && render?.getRecord?.(item)?.data?.node === module;
         })));
+        if (selector && ownedNavigator) {
+          const nativePanel = ui.native(panel);
+          ui.need(toggle === ownedNavigator.toggle && ui.native(toggle) === ownedNavigator.nativeToggle,
+            'KAFKA_CONTROL_CHANGED');
+          ownedNavigator.surface ??= { panel, nativePanel, mask };
+          ui.need(panel === ownedNavigator.surface.panel && nativePanel === ownedNavigator.surface.nativePanel,
+            'KAFKA_CONTROL_CHANGED');
+        }
+        return selector;
       }
     }
-    const blocks = el => ![document.body, wizard, inner, root].includes(el) ||
-      !el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
-    const quiet = !overlay.foreignDialogs.length && !overlay.menus.length && !overlay.blockingMasks.some(blocks);
+    if (command === 'navigatorReturn') {
+      ui.need(prep.id === task.documentId && original.model.FDiagram === diagram, 'KAFKA_SESSION_CHANGED');
+      if (where !== 'module' || !ui.visible(root) || Date.now() >= value.deadline ||
+          (reachedModule && (view !== reachedModule.view || root !== reachedModule.root))) return null;
+      const panel = exact(panelTid);
+      if (!panel && !ui.visible(ownedNavigator?.surface?.panel) && quiet) return 'done';
+      const owned = ownedNavigator?.surface;
+      if (!owned?.mask || panel !== owned.panel || ui.native(panel) !== owned.nativePanel) return null;
+      const toggle = exact(navigatorTid), tree = exact(panelTid + ';tree', panel);
+      if (toggle !== ownedNavigator.toggle || ui.native(toggle) !== ownedNavigator.nativeToggle ||
+          navigatorBackdrop(panel, tree, toggle, overlay) !== owned.mask) return null;
+      const selector = select(toggle);
+      if (!selector) return null;
+      reachedModule ??= { view, root };
+      if (!value.selector) return selector;
+      if (selector !== value.selector || !ui.hitPoint(toggle)) return null;
+      // Keep the final ownership check and the toggle in the same browser turn.
+      toggle.click();
+      return 'sent';
+    }
     const form = inner && bindForm(inner, innerTid, wizard, blocks);
     if (command === 'where') return where;
     if (command === 'quiet') return quiet;
