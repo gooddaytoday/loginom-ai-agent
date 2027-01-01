@@ -127,13 +127,23 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
       ui.need(prep.id === task.documentId && original.model.FDiagram === diagram, 'KAFKA_SESSION_CHANGED');
       if (where !== 'module' || !ui.visible(root) || Date.now() >= value.deadline ||
           (reachedModule && (view !== reachedModule.view || root !== reachedModule.root))) return null;
-      const panel = exact(panelTid);
-      if (!panel && !ui.visible(ownedNavigator?.surface?.panel) && quiet) return 'done';
-      const owned = ownedNavigator?.surface;
-      if (!owned?.mask || panel !== owned.panel || ui.native(panel) !== owned.nativePanel) return null;
-      const toggle = exact(navigatorTid), tree = exact(panelTid + ';tree', panel);
-      if (toggle !== ownedNavigator.toggle || ui.native(toggle) !== ownedNavigator.nativeToggle ||
-          navigatorBackdrop(panel, tree, toggle, overlay) !== owned.mask) return null;
+      const panel = exact(panelTid), owned = ownedNavigator?.surface;
+      const hidden = !panel && !ui.visible(owned?.panel);
+      if (hidden && quiet && !value.settling) return 'done';
+      const toggle = exact(navigatorTid);
+      if (!owned?.mask || ui.native(owned.panel) !== owned.nativePanel ||
+          toggle !== ownedNavigator.toggle || ui.native(toggle) !== ownedNavigator.nativeToggle) return null;
+      if (hidden) {
+        if (!owned.panel.isConnected || overlay.dialogs.length || overlay.menus.length) return null;
+        const { blockingMasks } = overlay;
+        if (quiet && !blockingMasks.length) return 'done';
+        if (blockingMasks.length !== 1 || blockingMasks[0] !== owned.mask ||
+            owned.nativePanel?.zIndexManager?.mask?.dom !== owned.mask) return null;
+        reachedModule ??= { view, root };
+        return 'settling';
+      }
+      if (value.settling || panel !== owned.panel ||
+          navigatorBackdrop(panel, exact(panelTid + ';tree', panel), toggle, overlay) !== owned.mask) return null;
       const selector = select(toggle);
       if (!selector) return null;
       reachedModule ??= { view, root };

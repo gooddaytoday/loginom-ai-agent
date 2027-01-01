@@ -14,6 +14,9 @@ const kafka = () => findStudioOp('dock_connection_kafka');
 const creationSettings = {
   brokers: '127.0.0.1:1', label_mode: 'manual', title: 'Kafka draft', protocol: 'PLAINTEXT',
 };
+const navigatorTrace = (...steps) => steps.map(step => ({
+  event: 'kafka_navigator_return', stage: 'module_confirm_' + step,
+}));
 
 test('Kafka rejects literal credentials and security overrides before browser admission', () => {
   const { workspaceContext } = createStudioFixture();
@@ -188,6 +191,91 @@ test('drag returns through the module row while the Navigator backdrop is shown'
   assert.equal(fixture.saveClicks(), 0);
   assert.equal(fixture.inScenario(), true);
 });
+
+test('drag returns when the Navigator hides during trial before its own backdrop clears', async () => {
+  const fixture = kafkaFixture({}, {
+    empty: true, returnFault: 'navigator-backdrop', navigatorClose: 'auto-with-backdrop',
+  });
+  assert.equal(fixture.cards.length, 0);
+  const receipt = await fixture.run('create', { create_via: 'drag', settings: creationSettings });
+
+  assert.equal(fixture.cards.length, 1);
+  assert.equal(fixture.vendorDrags(), 1);
+  assert.deepEqual(fixture.submissions, ['apply']);
+  assert.deepEqual(fixture.navigatorNavigation(), { opens: 1, trials: 1, clicks: 1 });
+  assert.equal(fixture.navigatorOpenTrials(), 1);
+  assert.equal(fixture.navigatorCloseTrials(), 1);
+  assert.equal(fixture.navigatorCloses(), 0);
+  assert.deepEqual(fixture.navigatorAfterTrial(), { inModule: true, hidden: true, ownMask: true });
+  assert.equal(fixture.saveClicks(), 0);
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.equal(receipt.cleanup_complete, true);
+  assert.deepEqual(receipt.trace, [
+    ...navigatorTrace('poll', 'trial', 'recheck', 'wait_hidden'),
+    { event: 'kafka_recovery_confirmed', stage: 'scenario' },
+  ]);
+  const [created] = fixture.cards;
+  assert.partialDeepStrictEqual(receipt.output, {
+    connection_id: created.data.Data.Guid, status: 'untested', settings_applied: true, package_saved: false,
+    settings: { protocol: 'PLAINTEXT', label_mode: 'manual', brokers_set: true },
+  });
+  assert.equal(created.data.Title, creationSettings.title);
+  assert.equal(created.data.ConnectionPath, creationSettings.brokers);
+  assert.equal(fixture.navigatorVisible(), false);
+  assert.equal(fixture.visibleMasks(), 0);
+  assert.equal(fixture.openSurfaces(), 0);
+  assert.equal(fixture.inScenario(), true);
+});
+
+test('drag waits without a closing trial when the Navigator hides before the first return poll', async () => {
+  const fixture = kafkaFixture({}, {
+    empty: true, returnFault: 'navigator-backdrop', navigatorClose: 'auto-before-close-poll',
+  });
+  const receipt = await fixture.run('create', { create_via: 'drag', settings: creationSettings });
+
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.equal(receipt.cleanup_complete, true);
+  assert.deepEqual(receipt.trace, [
+    ...navigatorTrace('poll', 'wait_hidden'),
+    { event: 'kafka_recovery_confirmed', stage: 'scenario' },
+  ]);
+  assert.deepEqual(fixture.navigatorNavigation(), { opens: 1, trials: 1, clicks: 1 });
+  assert.equal(fixture.navigatorOpenTrials(), 1);
+  assert.equal(fixture.navigatorCloseTrials(), 0);
+  assert.equal(fixture.navigatorCloses(), 0);
+  assert.equal(fixture.visibleMasks(), 0);
+  assert.equal(fixture.saveClicks(), 0);
+  assert.equal(fixture.inScenario(), true);
+});
+
+for (const [hiddenNavigatorFault, waits] of [
+  ['foreign-mask', false], ['second-mask', false], ['dialog', false], ['menu', false],
+  ['permanent-mask', true], ['replaced-panel', true], ['lost-owner', true],
+]) {
+  test('drag leaves the return unconfirmed after Navigator autohide with ' + hiddenNavigatorFault, async () => {
+    const fixture = kafkaFixture({}, {
+      empty: true, returnFault: 'navigator-backdrop', navigatorClose: 'auto-with-backdrop', hiddenNavigatorFault,
+    });
+    const receipt = await fixture.run('create', { create_via: 'drag', settings: creationSettings });
+
+    assert.equal(receipt.status, 'AMBIGUOUS', JSON.stringify(receipt));
+    assert.equal(receipt.error.code, 'KAFKA_UNCONFIRMED');
+    assert.equal(receipt.cleanup_complete, false);
+    assert.deepEqual(receipt.trace, [
+      ...navigatorTrace('poll', 'trial', 'recheck', ...(waits ? ['wait_hidden'] : [])),
+      { event: 'kafka_module_failure', stage: 'module_confirm' },
+      { event: 'kafka_recovery_failure', stage: 'return_to_module' },
+    ]);
+    assert.deepEqual(fixture.navigatorNavigation(), { opens: 1, trials: 1, clicks: 1 });
+    assert.equal(fixture.navigatorOpenTrials(), 1);
+    assert.equal(fixture.navigatorCloseTrials(), 1);
+    assert.equal(fixture.navigatorCloses(), 0);
+    assert.equal(fixture.gesturesAfterOwnerChange(), 0);
+    assert.deepEqual(fixture.submissions, ['apply']);
+    assert.equal(fixture.saveClicks(), 0);
+    assert.equal(fixture.inScenario(), false);
+  });
+}
 
 for (const navigatorFault of ['foreign-mask', 'second-mask', 'x-mask-msg', 'bg-mask-message', 'window', 'dialog',
   'menu', 'foreign-module', 'ambiguous-rows', 'disabled-row', 'changed-session', 'changed-tab']) {
@@ -429,6 +517,7 @@ test('E8004: return closes the owned Navigator left open over the reached module
   }, {
     status: 'NOT_APPLIED', code: 'KAFKA_SASL_INCOMPLETE', trace: [
       { event: 'kafka_primary_failure', stage: 'edit_settings' },
+      ...navigatorTrace('poll', 'trial', 'recheck', 'wait_hidden'),
       { event: 'kafka_recovery_confirmed', stage: 'scenario' },
     ],
     effectPossible: false, cleanupComplete: true, inScenario: true, inModule: false,
@@ -474,6 +563,8 @@ for (const [navigatorClose, { opens = 1, trials = 0, closes = 0, visible = true 
     assert.equal(receipt.cleanup_complete, false);
     assert.deepEqual(receipt.trace, [
       { event: 'kafka_primary_failure', stage: 'edit_settings' },
+      ...navigatorTrace('poll', ...(trials ? ['trial', 'recheck'] : []),
+        ...(['unconfirmed', 'lingering-mask'].includes(navigatorClose) ? ['wait_hidden'] : [])),
       { event: 'kafka_module_failure', stage: 'module_confirm' },
       { event: 'kafka_recovery_failure', stage: 'return_to_module' },
     ]);
@@ -757,8 +848,8 @@ test('wizard test waits for its own reply and discards the temporary edit', asyn
 
 function kafkaFixture(initial = {}, {
   active = false, closeConfirm = false, closeMaskMs = 0, delayCatalog = false, empty = false, listEntryMaskMs = 0,
-  interruptVendorTrial = false, loseCloseAnswer = false, navigatorClose, navigatorFault, reopenProtocol, replaceOwner, returnFault,
-  returnTrialMaskMs = 0, doneDisabled = () => false,
+  interruptVendorTrial = false, loseCloseAnswer = false, navigatorClose, navigatorFault, hiddenNavigatorFault,
+  reopenProtocol, replaceOwner, returnFault, returnTrialMaskMs = 0, doneDisabled = () => false,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
@@ -791,7 +882,7 @@ function kafkaFixture(initial = {}, {
   let closeYesClicks = 0, wizardOpens = 0;
   let ownerChanged = false, gesturesAfterOwnerChange = 0;
   let returnTrials = 0, returnClicks = 0, navigatorClicks = 0;
-  let dismissNavigator, navigatorCloses = 0, navigatorCloseTrials = 0;
+  let dismissNavigator, navigatorOpenTrials = 0, navigatorCloses = 0, navigatorCloseTrials = 0;
   let navigatorRowTrials = 0, navigatorRowClicks = 0, vendorDrags = 0, saveClicks = 0;
   const navigatorRecords = new Map();
   const cards = [];
@@ -863,10 +954,11 @@ function kafkaFixture(initial = {}, {
   }
   const navigatorTid = 'MF;cntMain;tlbMainToolbar;btnNavigator';
   const addBackdrop = () => add(document.body, null, { className: 'x-mask x-border-box', attrs: { role: 'presentation' } });
-  let navigatorPanel;
+  let navigatorPanel, navigatorBackdrop, autoHideNavigator, navigatorAfterTrial;
   function showNavigator() {
     let backdrop = returnFault === 'navigator-backdrop'
       ? addBackdrop() : null;
+    navigatorBackdrop = backdrop;
     if (navigatorFault === 'second-mask') addBackdrop();
     if (navigatorFault === 'x-mask-msg' || navigatorFault === 'bg-mask-message') backdrop.classList.add(navigatorFault);
     const blockerClass = { window: 'x-window', dialog: 'bg-dialog', menu: 'x-menu' }[navigatorFault];
@@ -889,11 +981,37 @@ function kafkaFixture(initial = {}, {
       cmp(navigatorToggle).pressed = false;
       dismissNavigator = null;
     };
+    autoHideNavigator = () => {
+      panel.style.display = 'none';
+      cmp(navigatorToggle).pressed = false;
+      dismissNavigator = null;
+      if (hiddenNavigatorFault === 'foreign-mask') {
+        backdrop.remove();
+        addBackdrop();
+      }
+      if (hiddenNavigatorFault === 'second-mask') addBackdrop();
+      if (hiddenNavigatorFault === 'dialog') add(document.body, null, { className: 'x-window' });
+      if (hiddenNavigatorFault === 'menu') add(document.body, null, { className: 'x-menu' });
+      if (hiddenNavigatorFault === 'permanent-mask') return;
+      pending = () => {
+        backdrop.remove();
+        if (hiddenNavigatorFault === 'replaced-panel') {
+          const { $className, zIndexManager } = cmp(panel);
+          panel.remove();
+          add(document.body, 'MF;MapTreeForm', { ext: { $className, zIndexManager } }).style.display = 'none';
+        }
+        if (hiddenNavigatorFault === 'lost-owner') {
+          main.FMapTree.FServerConnection.Session = null;
+          ownerChanged = true;
+        }
+      };
+    };
     const addRow = (path, node) => {
       const row = control(tree, 'MF;MapTreeForm;colNavigation_Сервер>Пакеты>' + path + ';TreeText', 'Module', () => {
         if (!navigatorClose) dismissNavigator();
         if (navigatorClose === 'missed-module') return;
         enterModule();
+        if (navigatorClose === 'auto-before-close-poll') autoHideNavigator();
         if (navigatorClose === 'foreign-mask') cmp(panel).zIndexManager.mask.dom = null;
         if (navigatorClose === 'replaced-mask') {
           backdrop.remove();
@@ -1166,6 +1284,15 @@ function kafkaFixture(initial = {}, {
       return {
         async evaluate(fn, arg) {
           const result = await fn(dispatch, arg);
+          if (navigatorClose === 'auto-with-backdrop' && arg[0] === 'navigatorReturn' && arg[1].selector) {
+            const masks = [...document.querySelectorAll('.x-mask')].filter(mask => mask.checkVisibility());
+            navigatorAfterTrial = {
+              inModule: controller.Node.data.node === module,
+              hidden: !navigatorPanel.checkVisibility(),
+              ownMask: masks.length === 1 && masks[0] === navigatorBackdrop &&
+                cmp(navigatorPanel).zIndexManager.mask.dom === navigatorBackdrop,
+            };
+          }
           if (navigatorClose === 'already-open' && arg[0] === 'quiet' && result === true &&
               wizardOpens && !wizard && controller.Node.data.node === connections && !dismissNavigator) showNavigator();
           return structuredClone(result);
@@ -1218,9 +1345,11 @@ function kafkaFixture(initial = {}, {
           }
         }
         if (options.trial) {
+          if (el === navigatorToggle && !dismissNavigator) navigatorOpenTrials++;
           if (el === navigatorToggle && dismissNavigator) {
             navigatorCloseTrials++;
             if (navigatorClose === 'auto-during-trial') dismissNavigator();
+            if (navigatorClose === 'auto-with-backdrop') autoHideNavigator();
             if (navigatorClose === 'changed-owner') {
               main.FMapTree.FServerConnection.Session = {};
               ownerChanged = true;
@@ -1283,7 +1412,9 @@ function kafkaFixture(initial = {}, {
     returnNavigation: () => ({ trials: returnTrials, clicks: returnClicks }),
     navigatorClicks: () => navigatorClicks,
     navigatorCloses: () => navigatorCloses,
+    navigatorOpenTrials: () => navigatorOpenTrials,
     navigatorCloseTrials: () => navigatorCloseTrials,
+    navigatorAfterTrial: () => navigatorAfterTrial,
     navigatorVisible: () => [...document.querySelectorAll('[data-tid="MF;MapTreeForm"]')]
       .some(panel => panel.checkVisibility()),
     visibleMasks: () => [...document.querySelectorAll('.x-mask')].filter(mask => mask.checkVisibility()).length,

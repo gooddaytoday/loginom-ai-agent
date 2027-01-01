@@ -91,17 +91,28 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
       step = 'module_confirm';
       if (restoring && route !== 'crumb') {
         const deadline = Math.min(Date.now() + 4500, task.deadline);
-        const checkReturn = selector => read('navigatorReturn', { selector, deadline });
-        const reached = await poll(page, deadline, () => checkReturn());
-        if (reached !== 'done') {
+        const checkReturn = (selector, settling = false) => read('navigatorReturn', { selector, deadline, settling });
+        const mark = stage => trace.push({ event: 'kafka_navigator_return', stage });
+        mark('module_confirm_poll');
+        let result = await poll(page, deadline, () => checkReturn());
+        if (result !== 'done' && result !== 'settling') {
           if (Date.now() >= deadline) throw Error('KAFKA_CONTROL_CHANGED');
-          await page.locator(reached).click({ trial: true, timeout: deadline - Date.now() });
-          const result = await checkReturn(reached);
-          if (result === 'sent') {
-            await poll(page, deadline, async () => await checkReturn() === 'done');
-          } else if (result !== 'done') {
-            throw Error('KAFKA_CONTROL_CHANGED');
-          }
+          mark('module_confirm_trial');
+          await page.locator(result).click({ trial: true, timeout: deadline - Date.now() });
+          mark('module_confirm_recheck');
+          result = await checkReturn(result);
+        }
+        if (result === 'sent' || result === 'settling') {
+          mark('module_confirm_wait_hidden');
+          let settling = result === 'settling';
+          await poll(page, deadline, async () => {
+            const state = await checkReturn(undefined, settling);
+            if (settling && state !== 'settling' && state !== 'done') throw Error('KAFKA_CONTROL_CHANGED');
+            settling ||= state === 'settling';
+            return state === 'done';
+          });
+        } else if (result !== 'done') {
+          throw Error('KAFKA_CONTROL_CHANGED');
         }
       } else {
         await workspace('module');
