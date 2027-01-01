@@ -8,6 +8,7 @@ import {connectionSqliteOp} from './connection-sqlite-ops.mjs';
 import {connectionSqliteManageOp} from './connection-sqlite-manage.mjs';
 import {connectionPostgresOp} from './connection-postgres.mjs';
 import {connectionPostgresManageOp} from './connection-postgres-manage.mjs';
+import {connectionMySqlOp} from './connection-mysql.mjs';
 import {connectionWarehouseManageOp} from './connection-warehouse-manage.mjs';
 import {connectionWarehouseOp} from './connection-warehouse.mjs';
 import {connectionClickHouseOp} from './connection-clickhouse.mjs';
@@ -25,6 +26,7 @@ export const CONNECTIONS_DB_STUDIO_OPS = Object.freeze([
   connectionSqliteManageOp,
   connectionPostgresOp,
   connectionPostgresManageOp,
+  connectionMySqlOp,
   connectionWarehouseManageOp,
   connectionWarehouseOp,
   connectionClickHouseOp,

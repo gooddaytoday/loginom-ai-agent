@@ -1059,6 +1059,50 @@ const openedConnectionFailures={
     outcome:{error:{code:'WAREHOUSE_EDIT_UNAVAILABLE'}}},
   'opened-saved-warehouse-unconfirmed':{ownSave:true,uncertain:true,actionKey:'connection.warehouse',
     outcome:{error:{code:'WAREHOUSE_UNCONFIRMED'}}},
+  'opened-saved-mysql-connect-test':{ownSave:true,mutation:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_CONNECT_TEST_FAILED'}}},
+  'opened-saved-mysql-password-save-disabled':{ownSave:true,mutation:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_PASSWORD_SAVE_DISABLED'}}},
+  'opened-saved-mysql-field-disabled':{ownSave:true,mutation:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_FIELD_DISABLED'}}},
+  'opened-saved-mysql-pool-mode-required':{ownSave:true,mutation:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_POOL_MODE_REQUIRED'}}},
+  'opened-saved-mysql-pool-mode-required-incomplete-cleanup':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_POOL_MODE_REQUIRED'},cleanup_complete:false}},
+  'opened-saved-mysql-pool-mode-required-ambiguous':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_POOL_MODE_REQUIRED'},status:'AMBIGUOUS'}},
+  'opened-saved-mysql-pool-mode-required-no-deactivation':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_POOL_MODE_REQUIRED'},output:{deactivated_for_edit:false}}},
+  'opened-saved-mysql-pool-mode-required-not-applied':{ownSave:true,dirty:false,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_POOL_MODE_REQUIRED'},status:'NOT_APPLIED',effect_possible:false,output:{deactivated_for_edit:false}}},
+  'opened-saved-mysql-unsafe-address':{ownSave:true,mutation:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_UNSAFE_ADDRESS'}}},
+  'opened-saved-mysql-unsafe-address-incomplete-cleanup':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_UNSAFE_ADDRESS'},cleanup_complete:false}},
+  'opened-saved-mysql-unsafe-address-ambiguous':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_UNSAFE_ADDRESS'},status:'AMBIGUOUS'}},
+  'opened-saved-mysql-unsafe-address-no-deactivation':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_UNSAFE_ADDRESS'},output:{deactivated_for_edit:false}}},
+  'opened-saved-mysql-path-unconfirmed':{ownSave:true,mutation:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_PATH_UNCONFIRMED'}}},
+  'opened-saved-mysql-path-unconfirmed-incomplete-cleanup':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_PATH_UNCONFIRMED'},cleanup_complete:false}},
+  'opened-saved-mysql-path-unconfirmed-ambiguous':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_PATH_UNCONFIRMED'},status:'AMBIGUOUS'}},
+  'opened-saved-mysql-path-unconfirmed-no-deactivation':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_PATH_UNCONFIRMED'},output:{deactivated_for_edit:false}}},
+  'opened-saved-mysql-password-edit-unavailable':{ownSave:true,mutation:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_PASSWORD_EDIT_UNAVAILABLE'}}},
+  'opened-saved-mysql-password-edit-unavailable-incomplete-cleanup':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_PASSWORD_EDIT_UNAVAILABLE'},cleanup_complete:false}},
+  'opened-saved-mysql-password-edit-unavailable-ambiguous':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_PASSWORD_EDIT_UNAVAILABLE'},status:'AMBIGUOUS'}},
+  'opened-saved-mysql-password-edit-unavailable-no-deactivation':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_PASSWORD_EDIT_UNAVAILABLE'},output:{deactivated_for_edit:false}}},
+  'opened-saved-mysql-edit-unavailable':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_EDIT_UNAVAILABLE'}}},
+  'opened-saved-mysql-unconfirmed':{ownSave:true,uncertain:true,actionKey:'connection.mysql',
+    outcome:{error:{code:'MYSQL_UNCONFIRMED'}}},
 };
 for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefusals,'opened-read-only','opened-dirty','opened-edited','opened-edited-saved','opened-saved-edited','opened-js-mapping-read',
   'opened-uncertain-saved','opened-saved-uncertain','opened-saved-manual-edit-share-url',
@@ -1179,7 +1223,7 @@ for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefu
         outcome:{status:'FAILED',action_key,operation_id,effect_possible:true,cleanup_complete:true,
           output:{deactivated_for_edit:true},error:{code:'POSTGRES_VALIDATION_FAILED'},...outcome}});
       // A dirty tab also tests the guard when the receipt gives no evidence of an owned edit.
-      f.modifiedBeforeClose=true;
+      f.modifiedBeforeClose=connectionFailure.dirty!==false;
     }
     if(scenario==='opened-saved-uncertain')await recordUnconfirmedDelete();
     if(scenario==='opened-saved-manual-edit-share-url'){
@@ -1204,18 +1248,19 @@ for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefu
     assert.equal(result.browser_transport_closed,true);assert.equal(f.saves,Number(saved||afterSaveAs));
     assert.equal(cleanup.save_operation_id,saved||afterSaveAs?'own-save':null);
     if(connectionFailure){
-      const {mutation=false,uncertain=false}=connectionFailure;
-      assert.equal(cleanup.status,mutation?'SUCCEEDED':'BLOCKED',JSON.stringify({cliDiscard:f.cleanupOptions?.cliDiscard,cleanup}));
+      const {mutation=false,uncertain=false,dirty=true}=connectionFailure;
+      const closed=mutation||!dirty;
+      assert.equal(cleanup.status,closed?'SUCCEEDED':'BLOCKED',JSON.stringify({cliDiscard:f.cleanupOptions?.cliDiscard,cleanup}));
       if(uncertain){
         assert.equal(cleanup.reason,'AMBIGUOUS_OPERATION');
         assert.equal(f.events.includes('package-cleanup'),false);
       }else{
         assert.equal(f.cleanupOptions.cliDiscard,mutation?'unsaved_mutations':'require_clean');
-        assert.equal(cleanup.reason,mutation?null:'UNSAVED_CHANGES');
+        assert.equal(cleanup.reason,closed?null:'UNSAVED_CHANGES');
         assert.equal(cleanup.policy,saved?'last_confirmed_own_save':'opened_saved_package');
       }
-      assert.equal(cleanup.package_closed===true,mutation);
-      assert.equal(cleanup.logged_out===true,mutation);
+      assert.equal(cleanup.package_closed===true,closed);
+      assert.equal(cleanup.logged_out===true,closed);
       assert.equal(cleanup.unsaved_changes_discarded===true,mutation);
       assert.equal(cleanup.unsaved_mutations_discarded===true,mutation);
       return;
