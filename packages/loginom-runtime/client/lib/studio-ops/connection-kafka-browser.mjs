@@ -37,7 +37,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     } else await locator[method](method === 'click' || method === 'dblclick' ? clickOptions : options);
   }
 
-  async function clickModuleReturn(command, selector) {
+  async function clickModuleControl(command, selector, screen) {
     const deadline = Math.min(Date.now() + 3000, task.deadline);
     const options = () => ({ timeout: Math.max(1, deadline - Date.now()) });
     const locator = page.locator(selector);
@@ -45,8 +45,8 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     try {
       const openingNavigator = command === 'navigator';
       const ready = async () => {
-        if (await read('where') !== 'list') throw Error('KAFKA_CONTROL_CHANGED');
-        const current = await read(openingNavigator ? 'navigatorOpenReady' : command);
+        if (await read('where') !== screen) throw Error('KAFKA_CONTROL_CHANGED');
+        const current = await read(openingNavigator ? 'navigatorOpenReady' : command, { screen });
         if (!current) return false;
         if (current !== selector ||
             !await locator.evaluate((node, pinned) => node === pinned, element, options())) {
@@ -54,14 +54,18 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
         }
         return true;
       };
-      await poll(page, deadline, async () => {
+      const trial = async () => {
         if (!await ready()) return false;
         await element.click({ ...options(), trial: true });
-        return ready();
-      });
+        return openingNavigator || ready();
+      };
+      if (restoring) await poll(page, deadline, trial);
+      else if (!await trial()) throw Error('KAFKA_CONTROL_CHANGED');
       if (Date.now() >= deadline) throw Error('KAFKA_CONTROL_CHANGED');
       if (openingNavigator) {
-        if (!await read('navigatorOpen', { selector, deadline })) throw Error('KAFKA_CONTROL_CHANGED');
+        const opened = await read('navigatorOpen', { selector, deadline, screen });
+        if (!opened) throw Error('KAFKA_CONTROL_CHANGED');
+        return opened;
       } else {
         await element.click(options());
       }
@@ -73,20 +77,28 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
   async function toModule() {
     let step = 'module_route';
     try {
-      const [route, selector] = await wait(async () => {
-        for (const command of ['crumb', 'navigatorRow', 'navigator']) {
-          const selector = await read(command);
-          if (selector) return [command, selector];
-        }
-        return null;
-      });
-      step = route === 'navigatorRow' ? 'module_navigator_row' : 'module_click';
-      if (restoring) await clickModuleReturn(route, selector);
-      else await gesture(route);
+      const screen = restoring ? 'list' : 'scenario';
+      let [route, selector] = await until('moduleRoute', { screen });
       if (route === 'navigator') {
+        step = 'module_click';
+        const opened = await clickModuleControl(route, selector, screen);
+        if (opened === true) {
+          step = 'module_navigator_row';
+          route = 'navigatorRow';
+          selector = await until(route, { screen });
+        } else {
+          [route, selector] = opened;
+        }
+      }
+      if (route === 'crumb') {
+        step = 'module_click';
+        await clickModuleControl(route, selector, screen);
+      } else {
         step = 'module_navigator_row';
-        if (restoring) await clickModuleReturn('navigatorRow', await until('navigatorRow'));
-        else await gesture('navigatorRow');
+        const deadline = Math.min(Date.now() + 3000, task.deadline);
+        if (Date.now() >= deadline) throw Error('KAFKA_CONTROL_CHANGED');
+        await page.locator(selector).click({ trial: true, timeout: Math.max(1, deadline - Date.now()) });
+        if (!await read('navigatorRowClick', { selector, deadline, screen })) throw Error('KAFKA_CONTROL_CHANGED');
       }
       step = 'module_confirm';
       if (restoring && route !== 'crumb') {

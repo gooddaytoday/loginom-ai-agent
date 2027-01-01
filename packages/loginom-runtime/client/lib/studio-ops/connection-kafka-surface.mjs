@@ -33,7 +33,7 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
     Object.keys(a.values).every(name => a.values[name] === b.values[name]);
   let target, dragBaseline, submission, gridMenuArmed, fileField, previousFilePath, otherFile, savedDraft, listDraft, initialForm, gridBefore, gridRecords, enteredPassword;
 
-  let openingToggle, ownedNavigator, reachedModule;
+  let openingToggle, ownedNavigator, pendingNavigatorRow, reachedModule;
 
   function navigatorBackdrop(panel, tree, toggle, overlay) {
     const [mask] = overlay.blockingMasks;
@@ -47,6 +47,51 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
       mask.parentElement === panel.parentElement && mask.parentElement === document.body &&
       document.body.getAttribute('data-tid') === 'MF';
     return owned ? mask : null;
+  }
+
+  function moduleCrumb() {
+    return select(ui.one(ui.all('[data-tid]').filter(el =>
+      el.getAttribute('data-tid')?.startsWith(prefix + ';cnrNaviMode;b.s_') &&
+      ui.native(el)?._node?.data?.node === module)));
+  }
+
+  function availableNavigator() {
+    if (exact(panelTid) || exact(panelTid + ';tree')) return null;
+    const toggle = exact(navigatorTid), nativeToggle = ui.native(toggle);
+    const selector = select(toggle, nativeToggle);
+    return selector && nativeToggle?.pressed === false ? { selector, toggle, nativeToggle } : null;
+  }
+
+  function moduleNavigatorRow(overlay) {
+    if (overlay.dialogs.length || overlay.menus.length) return null;
+    const panel = exact(panelTid), tree = exact(panelTid + ';tree', panel);
+    if (!tree) return null;
+    const nativePanel = ui.native(panel);
+    const owned = ownedNavigator?.surface;
+    let mask;
+    if (ownedNavigator) {
+      const toggle = exact(navigatorTid), nativeToggle = ui.native(toggle);
+      ui.need(toggle === ownedNavigator.toggle && nativeToggle === ownedNavigator.nativeToggle &&
+        (!owned || panel === owned.panel && nativePanel === owned.nativePanel), 'KAFKA_CONTROL_CHANGED');
+      if (nativeToggle.pressed !== true || nativePanel?.$className !== 'bg.app.view.MapTreeForm') return null;
+      mask = navigatorBackdrop(panel, tree, toggle, overlay);
+    }
+    if (overlay.blockingMasks.length && (!mask || (owned?.mask && mask !== owned.mask))) return null;
+    const nativeTree = ui.native(tree), render = nativeTree?.getView?.() ?? nativeTree;
+    const candidate = ui.one(ui.all('[data-tid]', tree).flatMap(row => {
+      const tid = row.getAttribute('data-tid');
+      if (!tid?.startsWith(panelTid + ';colNavigation_') || !tid.endsWith(';TreeText')) return [];
+      const item = render?.findItemByChild?.(row) ?? row.closest('[data-recordid]');
+      const record = item && tree.contains(item) && render?.getRecord?.(item);
+      return record?.data?.node === module ? [{ row, record }] : [];
+    }));
+    const selector = select(candidate?.row);
+    if (!selector) return null;
+    if (ownedNavigator) {
+      ownedNavigator.surface ??= { panel, nativePanel };
+      if (mask) ownedNavigator.surface.mask = mask;
+    }
+    return { ...candidate, selector, panel, tree };
   }
 
   function checkSession() {
@@ -65,6 +110,64 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
   return async (command, value) => {
     checkSession();
     const controller = card.Controller, active = controller?.Node?.data?.node, view = controller?.FController;
+    const root = view?.FView?.el?.dom;
+    const screen = active === workflow ? 'scenario'
+      : active === connections && view?.constructor?.name === 'ConnectionsViewWizard' ? 'list' : null;
+    if (['moduleRoute', 'crumb', 'navigatorOpenReady', 'navigatorOpen', 'navigatorRow', 'navigatorRowClick'].includes(command)) {
+      ui.need(prep.id === task.documentId && original.model.FDiagram === diagram, 'KAFKA_SESSION_CHANGED');
+      if (!screen || screen !== value.screen || !ui.visible(root)) return null;
+      const overlay = ui.classifyOverlays();
+      // Navigation requires a clear screen even if the Kafka list can tolerate its own background mask.
+      const quiet = !overlay.hasBlockingOverlay;
+      if (command === 'moduleRoute' || command === 'crumb') {
+        if (command === 'moduleRoute') openingToggle = ownedNavigator = pendingNavigatorRow = reachedModule = null;
+        if (!quiet) return null;
+        const crumb = moduleCrumb();
+        if (command === 'crumb') return crumb;
+        if (crumb) return ['crumb', crumb];
+        const candidate = moduleNavigatorRow(overlay);
+        if (candidate) {
+          pendingNavigatorRow = { ...candidate, controller, view, root, active };
+          return ['navigatorRow', candidate.selector];
+        }
+        const navigator = availableNavigator();
+        return navigator ? ['navigator', navigator.selector] : null;
+      }
+      if (command === 'navigatorOpenReady' || command === 'navigatorOpen') {
+        if (!quiet) return null;
+        if (command === 'navigatorOpen') {
+          if (Date.now() >= value.deadline) return null;
+          const crumb = moduleCrumb();
+          if (crumb) return ['crumb', crumb];
+        }
+        const navigator = availableNavigator();
+        if (!navigator) return null;
+        const { selector, toggle, nativeToggle } = navigator;
+        openingToggle ??= { toggle, nativeToggle, controller, view, root, active };
+        ui.need(toggle === openingToggle.toggle && nativeToggle === openingToggle.nativeToggle &&
+          controller === openingToggle.controller && view === openingToggle.view && root === openingToggle.root &&
+          active === openingToggle.active, 'KAFKA_CONTROL_CHANGED');
+        if (command === 'navigatorOpenReady') return selector;
+        if (selector !== value.selector || !ui.hitPoint(toggle)) return null;
+        ownedNavigator = openingToggle;
+        toggle.click();
+        return true;
+      }
+      const candidate = moduleNavigatorRow(overlay);
+      if (!candidate) return null;
+      if (command === 'navigatorRow') {
+        pendingNavigatorRow = { ...candidate, controller, view, root, active };
+        return candidate.selector;
+      }
+      const pinned = pendingNavigatorRow;
+      if (!pinned || Date.now() >= value.deadline || candidate.selector !== value.selector ||
+          pinned.row !== candidate.row || pinned.record !== candidate.record || pinned.panel !== candidate.panel ||
+          pinned.tree !== candidate.tree || pinned.controller !== controller || pinned.view !== view ||
+          pinned.root !== root || pinned.active !== active || !ui.hitPoint(candidate.row)) return null;
+      pendingNavigatorRow = null;
+      candidate.row.click();
+      return true;
+    }
     const parent = active?.ParentNode;
     const sameView = () => controller === card.Controller && controller.Node?.data?.node === active &&
       controller.FController === view;
@@ -75,54 +178,11 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
         exact(innerTid, exact(wizardTid))) target = wizardId;
     const wizard = target && wizardId === target ? exact(wizardTid) : null;
     const inner = wizard && exact(innerTid, wizard);
-    const root = view?.FView?.el?.dom;
-    const where = active === workflow ? 'scenario' : active === module ? 'module'
-      : active === connections && view?.constructor?.name === 'ConnectionsViewWizard' ? 'list'
-      : inner ? 'wizard' : null;
+    const where = screen ?? (active === module ? 'module' : inner ? 'wizard' : null);
     const overlay = ui.classifyOverlays({ ownedWizard: wizard });
     const blocks = el => ![document.body, wizard, inner, root].includes(el) ||
       !el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
     const quiet = !overlay.foreignDialogs.length && !overlay.menus.length && !overlay.blockingMasks.some(blocks);
-    if (command === 'navigatorOpenReady' || command === 'navigatorOpen') {
-      const toggle = exact(navigatorTid), nativeToggle = ui.native(toggle);
-      if (where !== 'list' || !quiet || exact(panelTid) || nativeToggle?.pressed !== false) return null;
-      const selector = select(toggle, nativeToggle);
-      if (!selector) return null;
-      openingToggle ??= { toggle, nativeToggle };
-      ui.need(toggle === openingToggle.toggle && nativeToggle === openingToggle.nativeToggle, 'KAFKA_CONTROL_CHANGED');
-      if (command === 'navigatorOpenReady') return selector;
-      if (selector !== value.selector || Date.now() >= value.deadline || !ui.hitPoint(toggle)) return null;
-      ownedNavigator = openingToggle;
-      toggle.click();
-      return true;
-    }
-    if (command === 'navigatorRow' && (where === 'list' || where === 'scenario')) {
-      const tree = exact(panelTid + ';tree');
-      if (tree) {
-        ui.need(prep.id === task.documentId && original.model.FDiagram === diagram, 'KAFKA_SESSION_CHANGED');
-        if (overlay.dialogs.length || overlay.menus.length || overlay.blockingMasks.length > 1) return null;
-        const panel = overlay.blockingMasks.length || ownedNavigator ? exact(panelTid) : null;
-        const toggle = panel || ownedNavigator ? exact(navigatorTid) : null;
-        const mask = navigatorBackdrop(panel, tree, toggle, overlay);
-        if (overlay.blockingMasks.length && !mask) return null;
-        const nativeTree = ui.native(tree), render = nativeTree?.getView?.() ?? nativeTree;
-        const selector = select(ui.one(ui.all('[data-tid]', tree).filter(el => {
-          const tid = el.getAttribute('data-tid');
-          if (!tid?.startsWith(panelTid + ';colNavigation_') || !tid.endsWith(';TreeText')) return false;
-          const item = render?.findItemByChild?.(el) ?? el.closest('[data-recordid]');
-          return item && tree.contains(item) && render?.getRecord?.(item)?.data?.node === module;
-        })));
-        if (selector && ownedNavigator) {
-          const nativePanel = ui.native(panel);
-          ui.need(toggle === ownedNavigator.toggle && ui.native(toggle) === ownedNavigator.nativeToggle,
-            'KAFKA_CONTROL_CHANGED');
-          ownedNavigator.surface ??= { panel, nativePanel, mask };
-          ui.need(panel === ownedNavigator.surface.panel && nativePanel === ownedNavigator.surface.nativePanel,
-            'KAFKA_CONTROL_CHANGED');
-        }
-        return selector;
-      }
-    }
     if (command === 'navigatorReturn') {
       ui.need(prep.id === task.documentId && original.model.FDiagram === diagram, 'KAFKA_SESSION_CHANGED');
       if (where !== 'module' || !ui.visible(root) || Date.now() >= value.deadline ||
@@ -131,10 +191,10 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
       const hidden = !panel && !ui.visible(owned?.panel);
       if (hidden && quiet && !value.settling) return 'done';
       const toggle = exact(navigatorTid);
-      if (!owned?.mask || ui.native(owned.panel) !== owned.nativePanel ||
+      if (!owned || ui.native(owned.panel) !== owned.nativePanel ||
           toggle !== ownedNavigator.toggle || ui.native(toggle) !== ownedNavigator.nativeToggle) return null;
       if (hidden) {
-        if (!owned.panel.isConnected || overlay.dialogs.length || overlay.menus.length) return null;
+        if (!owned.mask || !owned.panel.isConnected || overlay.dialogs.length || overlay.menus.length) return null;
         const { blockingMasks } = overlay;
         if (quiet && !blockingMasks.length) return 'done';
         if (blockingMasks.length !== 1 || blockingMasks[0] !== owned.mask ||
@@ -142,8 +202,10 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
         reachedModule ??= { view, root };
         return 'settling';
       }
-      if (value.settling || panel !== owned.panel ||
-          navigatorBackdrop(panel, exact(panelTid + ';tree', panel), toggle, overlay) !== owned.mask) return null;
+      if (value.settling || panel !== owned.panel) return null;
+      const mask = navigatorBackdrop(panel, exact(panelTid + ';tree', panel), toggle, overlay);
+      if (!mask || (owned.mask && mask !== owned.mask)) return null;
+      owned.mask ??= mask;
       const selector = select(toggle);
       if (!selector) return null;
       reachedModule ??= { view, root };
@@ -335,7 +397,7 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
       return null;
     }
 
-    if (['crumb', 'navigator', 'navigatorRow', 'tile'].includes(command) && where) return nav(command, value);
+    if (command === 'tile' && where) return nav(command, value);
     if (where !== 'list' || !ui.visible(root)) return null;
     const store = ext.GetStoreSource?.(view.Store) ?? view.Store;
     const inspected = ui.readCompleteStoreRows(store);

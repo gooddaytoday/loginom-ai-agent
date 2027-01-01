@@ -158,6 +158,110 @@ test('a submitted module click is never repeated after an unknown outcome or mis
   }
 });
 
+test('module return prefers the crumb as soon as the connections screen becomes quiet', async () => {
+  const fixture = kafkaFixture({}, { empty: true, returnFault: 'quiet-between-routes' });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  const navigator = fixture.navigatorNavigation();
+  const crumb = fixture.returnNavigation();
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify({ receipt, navigator, crumb }));
+  assert.deepEqual({ navigator, crumb }, {
+    navigator: { opens: 0, trials: 0, clicks: 0 }, crumb: { trials: 1, clicks: 1 },
+  });
+  assert.equal(receipt.cleanup_complete, true);
+  assert.deepEqual(fixture.submissions, ['apply']);
+  assert.equal(fixture.cards.length, 1);
+  assert.equal(fixture.saveClicks(), 0);
+  assert.equal(fixture.inScenario(), true);
+});
+
+test('module return uses a crumb that appears during the Navigator open trial', async () => {
+  const fixture = kafkaFixture({}, { empty: true, returnFault: 'crumb-before-open' });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  const navigator = fixture.navigatorNavigation();
+  const crumb = fixture.returnNavigation();
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify({ receipt, navigator, crumb }));
+  assert.deepEqual({ navigator, crumb }, {
+    navigator: { opens: 0, trials: 0, clicks: 0 }, crumb: { trials: 1, clicks: 1 },
+  });
+  assert.equal(fixture.navigatorOpenTrials(), 1);
+  assert.equal(receipt.cleanup_complete, true);
+  assert.equal(fixture.inScenario(), true);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+for (const [phase, navigatorFault] of [['the row trial', 'late-own-mask'], ['the row click', 'mask-after-row-click']]) {
+  test('module return remembers its Navigator backdrop when it first appears during ' + phase, async () => {
+    const fixture = kafkaFixture({}, {
+      empty: true, returnFault: 'navigator-backdrop', navigatorClose: 'manual', navigatorFault,
+    });
+    const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+    const navigator = fixture.navigatorNavigation();
+    const closes = fixture.navigatorCloses();
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify({ receipt, navigator, closes }));
+    assert.deepEqual(navigator, { opens: 1, trials: 1, clicks: 1 });
+    assert.equal(closes, 1);
+    assert.equal(receipt.cleanup_complete, true);
+    assert.equal(fixture.inScenario(), true);
+    assert.equal(fixture.saveClicks(), 0);
+  });
+}
+
+test('module return refuses an unpressed Navigator even without a backdrop', async () => {
+  const fixture = kafkaFixture({}, {
+    empty: true, returnFault: 'navigator-backdrop', navigatorFault: 'unpressed-without-mask',
+  });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assert.deepEqual(fixture.navigatorNavigation(), { opens: 1, trials: 0, clicks: 0 });
+  assertFailedModuleReturn(fixture, receipt, { trials: 0, clicks: 0 }, 'module_navigator_row');
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+test('crumb overflow dispatches exactly one browser-side Navigator row click', async () => {
+  const fixture = kafkaFixture({}, { empty: true, returnFault: 'navigator-overflow' });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.deepEqual(fixture.navigatorNavigation(), { opens: 1, trials: 1, clicks: 1 });
+  assert.equal(fixture.navigatorBrowserRowClicks(), 1);
+  assert.deepEqual(fixture.returnNavigation(), { trials: 0, clicks: 0 });
+  assert.equal(receipt.cleanup_complete, true);
+  assert.equal(fixture.inScenario(), true);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+test('entry and return can each open their Navigator when their module crumb is unavailable', async () => {
+  const fixture = kafkaFixture({}, { empty: true, returnFault: 'entry-and-return-overflow' });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+  assert.deepEqual(fixture.navigatorNavigation(), { opens: 2, trials: 2, clicks: 2 });
+  assert.equal(fixture.navigatorBrowserRowClicks(), 2);
+  assert.deepEqual(fixture.returnNavigation(), { trials: 0, clicks: 0 });
+  assert.equal(receipt.cleanup_complete, true);
+  assert.equal(fixture.inScenario(), true);
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+test('an uncertain Navigator row click is never repeated', async () => {
+  const fixture = kafkaFixture({}, {
+    empty: true, returnFault: 'navigator-overflow', navigatorFault: 'unknown-row-click',
+  });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+  assert.deepEqual(fixture.navigatorNavigation(), { opens: 1, trials: 1, clicks: 1 });
+  assert.equal(fixture.navigatorBrowserRowClicks(), 1);
+  assertFailedModuleReturn(fixture, receipt, { trials: 0, clicks: 0 }, 'module_navigator_row');
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+for (const navigatorFault of ['same-selector-row', 'record-rebound', 'ambiguous-rows-after-trial',
+  'foreign-mask-after-trial', 'obscured-row', 'changed-list-view', 'replaced-mask-after-trial']) {
+  test('crumb overflow sends no row click with ' + navigatorFault, async () => {
+    const fixture = kafkaFixture({}, { empty: true, returnFault: 'navigator-overflow', navigatorFault });
+    const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
+    assert.deepEqual(fixture.navigatorNavigation(), { opens: 1, trials: 1, clicks: 0 });
+    assertFailedModuleReturn(fixture, receipt, { trials: 0, clicks: 0 }, 'module_navigator_row');
+    assert.equal(fixture.saveClicks(), 0);
+  });
+}
+
 test('module return reports a missing navigator row after opening the navigator once', async () => {
   const fixture = kafkaFixture({}, { empty: true, returnFault: 'navigator-row' });
   const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
@@ -544,9 +648,8 @@ test('E8004: the Navigator auto-closes during the closing trial without another 
   assert.equal(fixture.inScenario(), true);
 });
 
-for (const [navigatorClose, { opens = 1, trials = 0, closes = 0, visible = true }] of [
+for (const [navigatorClose, { trials = 0, closes = 0, visible = true }] of [
   ['missed-module', {}], ['foreign-mask', {}], ['replaced-mask', {}], ['second-mask', {}], ['dialog', {}],
-  ['already-open', { opens: 0 }],
   ['changed-owner', { trials: 1 }], ['replaced-panel', { trials: 1 }], ['replaced-toggle', { trials: 1 }],
   ['blocked-during-trial', { trials: 1 }], ['obscured-toggle', { trials: 1 }],
   ['unknown', { trials: 1, closes: 1, visible: false }], ['unconfirmed', { trials: 1, closes: 1 }],
@@ -568,7 +671,7 @@ for (const [navigatorClose, { opens = 1, trials = 0, closes = 0, visible = true 
       { event: 'kafka_module_failure', stage: 'module_confirm' },
       { event: 'kafka_recovery_failure', stage: 'return_to_module' },
     ]);
-    assert.deepEqual(fixture.navigatorNavigation(), { opens, trials: 1, clicks: 1 });
+    assert.deepEqual(fixture.navigatorNavigation(), { opens: 1, trials: 1, clicks: 1 });
     assert.equal(fixture.navigatorCloseTrials(), trials);
     assert.equal(fixture.navigatorCloses(), closes);
     assert.equal(fixture.navigatorVisible(), visible);
@@ -579,6 +682,28 @@ for (const [navigatorClose, { opens = 1, trials = 0, closes = 0, visible = true 
     assert.equal(fixture.saveClicks(), 0);
   });
 }
+
+test('E8004: the already-open masked Navigator outside this operation blocks module routing', async () => {
+  const fixture = kafkaFixture({ protocol: 2, password: '' }, {
+    returnFault: 'navigator-backdrop', navigatorClose: 'already-open',
+  });
+  const receipt = await fixture.run('update', { settings: { protocol: 'SASL_PLAINTEXT' } });
+  assert.equal(receipt.status, 'AMBIGUOUS', JSON.stringify(receipt));
+  assert.equal(receipt.error.code, 'KAFKA_SASL_INCOMPLETE');
+  assert.equal(receipt.cleanup_complete, false);
+  assert.deepEqual(receipt.trace, [
+    { event: 'kafka_primary_failure', stage: 'edit_settings' },
+    { event: 'kafka_module_failure', stage: 'module_route' },
+    { event: 'kafka_recovery_failure', stage: 'return_to_module' },
+  ]);
+  assert.deepEqual(fixture.navigatorNavigation(), { opens: 0, trials: 0, clicks: 0 });
+  assert.deepEqual(fixture.returnNavigation(), { trials: 0, clicks: 0 });
+  assert.equal(fixture.navigatorCloses(), 0);
+  assert.equal(fixture.navigatorVisible(), true);
+  assert.equal(fixture.inScenario(), false);
+  assert.deepEqual(fixture.submissions, []);
+  assert.equal(fixture.saveClicks(), 0);
+});
 
 test('KAFKA-40: a fresh SASL password without a username stops before editing the form', async t => {
   const env = 'LOGINOM_KAFKA_SECRET_COMMAND_FIXTURE';
@@ -881,9 +1006,9 @@ function kafkaFixture(initial = {}, {
   let tick = Date.now(), opId = 0, selected, wizard, draft, pending, listMaskUntil = 0, vendorDoubleClicks = 0;
   let closeYesClicks = 0, wizardOpens = 0;
   let ownerChanged = false, gesturesAfterOwnerChange = 0;
-  let returnTrials = 0, returnClicks = 0, navigatorClicks = 0;
+  let returnTrials = 0, returnClicks = 0, navigatorClicks = 0, returnMaskObserved = false;
   let dismissNavigator, navigatorOpenTrials = 0, navigatorCloses = 0, navigatorCloseTrials = 0;
-  let navigatorRowTrials = 0, navigatorRowClicks = 0, vendorDrags = 0, saveClicks = 0;
+  let navigatorRowTrials = 0, navigatorRowClicks = 0, navigatorBrowserRowClicks = 0, vendorDrags = 0, saveClicks = 0;
   const navigatorRecords = new Map();
   const cards = [];
   function newCard(guid, settings = {}, status = 0) {
@@ -940,8 +1065,10 @@ function kafkaFixture(initial = {}, {
     controller.FController = model;
     moduleRoot.style.display = node === module ? '' : 'none';
     listRoot.style.display = node === connections ? '' : 'none';
-    if (returnFault === 'navigator-row' || returnFault === 'navigator-backdrop') {
-      crumb.style.display = node === connections ? 'none' : '';
+    if (['navigator-row', 'navigator-backdrop', 'crumb-before-open', 'navigator-overflow',
+      'entry-and-return-overflow'].includes(returnFault)) {
+      crumb.style.display = node === connections || (node === workflow && returnFault === 'entry-and-return-overflow')
+        ? 'none' : '';
     }
   }
   const enterModule = () => move(module, view(moduleRoot));
@@ -955,15 +1082,17 @@ function kafkaFixture(initial = {}, {
   const navigatorTid = 'MF;cntMain;tlbMainToolbar;btnNavigator';
   const addBackdrop = () => add(document.body, null, { className: 'x-mask x-border-box', attrs: { role: 'presentation' } });
   let navigatorPanel, navigatorBackdrop, autoHideNavigator, navigatorAfterTrial;
+  let replaceNavigatorBackdrop, replaceNavigatorRow, addDuplicateNavigatorRow;
   function showNavigator() {
-    let backdrop = returnFault === 'navigator-backdrop'
-      ? addBackdrop() : null;
+    let backdrop = (returnFault === 'navigator-backdrop' &&
+      !['late-own-mask', 'mask-after-row-click', 'unpressed-without-mask'].includes(navigatorFault)) ||
+      navigatorFault === 'replaced-mask-after-trial' ? addBackdrop() : null;
     navigatorBackdrop = backdrop;
     if (navigatorFault === 'second-mask') addBackdrop();
     if (navigatorFault === 'x-mask-msg' || navigatorFault === 'bg-mask-message') backdrop.classList.add(navigatorFault);
     const blockerClass = { window: 'x-window', dialog: 'bg-dialog', menu: 'x-menu' }[navigatorFault];
     if (blockerClass) add(document.body, null, { className: blockerClass });
-    cmp(navigatorToggle).pressed = true;
+    cmp(navigatorToggle).pressed = navigatorFault !== 'unpressed-without-mask';
     const panel = navigatorPanel = add(document.body, 'MF;MapTreeForm', {
       className: 'bg-maptree-panel x-layer x-tree-panel',
       ext: {
@@ -971,6 +1100,11 @@ function kafkaFixture(initial = {}, {
         zIndexManager: { mask: { dom: navigatorFault === 'foreign-mask' ? null : backdrop } },
       },
     });
+    replaceNavigatorBackdrop = () => {
+      backdrop?.remove();
+      backdrop = navigatorBackdrop = addBackdrop();
+      cmp(panel).zIndexManager.mask.dom = backdrop;
+    };
     const tree = add(panel, 'MF;MapTreeForm;tree', { ext: {
       getRecord: item => navigatorRecords.get(item),
       findItemByChild: el => navigatorRecords.has(el) ? el : null,
@@ -1006,12 +1140,13 @@ function kafkaFixture(initial = {}, {
         }
       };
     };
-    const addRow = (path, node) => {
-      const row = control(tree, 'MF;MapTreeForm;colNavigation_Сервер>Пакеты>' + path + ';TreeText', 'Module', () => {
+    const addRow = (path, node, id) => {
+      const chooseRow = () => {
         if (!navigatorClose) dismissNavigator();
         if (navigatorClose === 'missed-module') return;
         enterModule();
         if (navigatorClose === 'auto-before-close-poll') autoHideNavigator();
+        if (navigatorFault === 'mask-after-row-click') replaceNavigatorBackdrop();
         if (navigatorClose === 'foreign-mask') cmp(panel).zIndexManager.mask.dom = null;
         if (navigatorClose === 'replaced-mask') {
           backdrop.remove();
@@ -1020,13 +1155,28 @@ function kafkaFixture(initial = {}, {
         }
         if (navigatorClose === 'second-mask') addBackdrop();
         if (navigatorClose === 'dialog') add(document.body, null, { className: 'x-window' });
-      });
+        if (navigatorFault === 'unknown-row-click') throw Error('synthetic browser exception after the row click');
+      };
+      const row = control(tree, 'MF;MapTreeForm;colNavigation_Сервер>Пакеты>' + path + ';TreeText', 'Module', chooseRow, { id });
+      row.rect = { x: 400, y: 20, width: 120, height: 28 };
+      row.click = () => {
+        navigatorBrowserRowClicks++;
+        navigatorRowClicks++;
+        if (ownerChanged) gesturesAfterOwnerChange++;
+        chooseRow();
+      };
       if (navigatorFault === 'disabled-row') row.disabled = true;
       navigatorRecords.set(row, { data: { node } });
+      return row;
     };
     if (returnFault !== 'navigator-row') {
-      addRow('Module', navigatorFault === 'foreign-module' ? { ParentNode: pkg } : module);
-      if (navigatorFault === 'ambiguous-rows') addRow('Other>Module', module);
+      const row = addRow('Module', navigatorFault === 'foreign-module' ? { ParentNode: pkg } : module);
+      replaceNavigatorRow = () => {
+        row.remove();
+        addRow('Module', module, row.id);
+      };
+      addDuplicateNavigatorRow = () => addRow('Other>Module', module);
+      if (navigatorFault === 'ambiguous-rows') addDuplicateNavigatorRow();
     }
   }
   function toggleNavigator() {
@@ -1283,7 +1433,15 @@ function kafkaFixture(initial = {}, {
       const dispatch = runInNewContext(code, globals);
       return {
         async evaluate(fn, arg) {
+          const firstMaskedRoute = returnFault === 'quiet-between-routes' && !returnMaskObserved &&
+            controller.Node.data.node === connections && submissions.includes('apply') &&
+            (arg[0] === 'crumb' || arg[0] === 'moduleRoute');
+          if (firstMaskedRoute) listRoot.classList.add('bg-mask-message');
           const result = await fn(dispatch, arg);
+          if (firstMaskedRoute) {
+            listRoot.classList.remove('bg-mask-message');
+            returnMaskObserved = true;
+          }
           if (navigatorClose === 'auto-with-backdrop' && arg[0] === 'navigatorReturn' && arg[1].selector) {
             const masks = [...document.querySelectorAll('.x-mask')].filter(mask => mask.checkVisibility());
             navigatorAfterTrial = {
@@ -1318,8 +1476,16 @@ function kafkaFixture(initial = {}, {
       const click = async options => {
         const isNavigatorRow = navigatorRecords.has(el);
         if (isNavigatorRow) {
-          if (options.trial) navigatorRowTrials++;
-          else navigatorRowClicks++;
+          if (options.trial) {
+            navigatorRowTrials++;
+            if (['late-own-mask', 'replaced-mask-after-trial'].includes(navigatorFault)) replaceNavigatorBackdrop();
+            if (navigatorFault === 'same-selector-row') replaceNavigatorRow();
+            if (navigatorFault === 'record-rebound') navigatorRecords.set(el, { data: { node: module } });
+            if (navigatorFault === 'ambiguous-rows-after-trial') addDuplicateNavigatorRow();
+            if (navigatorFault === 'foreign-mask-after-trial') addBackdrop();
+            if (navigatorFault === 'obscured-row') add(document.body, null).rect = el.rect;
+            if (navigatorFault === 'changed-list-view') controller.FController = Object.assign(new ConnectionsViewWizard(), list);
+          } else navigatorRowClicks++;
         }
         if (el.getAttribute('data-tid') === crumbTid && controller.Node.data.node === connections) {
           if (options.trial) {
@@ -1345,7 +1511,10 @@ function kafkaFixture(initial = {}, {
           }
         }
         if (options.trial) {
-          if (el === navigatorToggle && !dismissNavigator) navigatorOpenTrials++;
+          if (el === navigatorToggle && !dismissNavigator) {
+            navigatorOpenTrials++;
+            if (returnFault === 'crumb-before-open') crumb.style.display = '';
+          }
           if (el === navigatorToggle && dismissNavigator) {
             navigatorCloseTrials++;
             if (navigatorClose === 'auto-during-trial') dismissNavigator();
@@ -1413,6 +1582,7 @@ function kafkaFixture(initial = {}, {
     navigatorClicks: () => navigatorClicks,
     navigatorCloses: () => navigatorCloses,
     navigatorOpenTrials: () => navigatorOpenTrials,
+    navigatorBrowserRowClicks: () => navigatorBrowserRowClicks,
     navigatorCloseTrials: () => navigatorCloseTrials,
     navigatorAfterTrial: () => navigatorAfterTrial,
     navigatorVisible: () => [...document.querySelectorAll('[data-tid="MF;MapTreeForm"]')]
