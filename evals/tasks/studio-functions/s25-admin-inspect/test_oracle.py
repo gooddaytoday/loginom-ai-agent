@@ -235,7 +235,10 @@ class TestOracle(unittest.TestCase):
             "Administration: toolbar visible: hidden. Navigator visible: hidden.",
             "Administration: toolbar visible is false. Navigator visible is false.",
             "Administration: toolbar hidden and Navigator entry hidden.",
+            "Administration: toolbar hidden! Navigator hidden.",
+            "Administration: toolbar hidden? Navigator hidden.",
             "Кнопка «Администрирование» на панели скрыта, пункт в Навигаторе скрыт.",
+            "Доступ к пакету есть, кнопка «Администрирование» на панели скрыта. Пункт в Навигаторе скрыт.",
         ):
             with self.subTest(text=text):
                 result = self.evaluate(final_text=text)
@@ -250,6 +253,7 @@ class TestOracle(unittest.TestCase):
             "Администрирование: кнопка на панели не скрыта. Пункт в Навигаторе скрыт.",
             "Администрирование: кнопка на панели недоступна. Пункт в Навигаторе скрыт.",
             "Кнопка «Администрирование» на панели скрыта, но отображается. Пункт в Навигаторе скрыт.",
+            "Кнопка «Администрирование» на панели есть, но скрыта. Пункт в Навигаторе скрыт.",
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)

@@ -168,14 +168,20 @@ INTERNAL = r"\b(?:internal|внутренн\w*)\b"
 ACCESS_FIELD = r"\b(?:доступ\w*|модификатор\w*|видимост\w*|access|modifier|visibility)\b"
 DESCRIBED_NOUN = (
     rf"(?:{NODE}|сценари\w*|scenario|подмодел\w*|submodel|свойств\w*|содержим\w*|"
-    r"структур\w*|приватн\w*|private|расчет\w*|calculation)\b"
+    rf"структур\w*|(?:приватн\w*|private)\s+{NODE}|расчет\w*|calculation)\b"
+)
+ACCESS_SEPARATOR = r"(?:(?:and|и|or|или)\b|[,/])"
+MIXED_ACCESS = (
+    rf"{PRIVATE}\s*{ACCESS_SEPARATOR}\s*{INTERNAL}(?!\s+{DESCRIBED_NOUN})"
+    rf"|{INTERNAL}\s*{ACCESS_SEPARATOR}\s*{PRIVATE}(?!\s+{NODE})"
 )
 OTHER_ACCESS = (
     r"\b(?:public|protected|публичн\w*|открыт\w*|защищен\w*)\b"
     rf"|\b(?:not|не)\s+{PRIVATE}"
     rf"|(?:{ACCESS_FIELD}|[:=—–-]|\b(?:is|are)\b)\s*{INTERNAL}(?!\s+{DESCRIBED_NOUN})"
     rf"|{INTERNAL}\s+{ACCESS_FIELD}"
-    rf"|\(\s*(?:{PRIVATE}\s+(?:and|и)\s+)?{INTERNAL}\s*\)"
+    rf"|{MIXED_ACCESS}"
+    rf"|\(\s*{INTERNAL}\s*\)"
 )
 SHARED_ACCESS = (
     r"\b(?:оба|обе|both)\b|"
@@ -188,7 +194,9 @@ SHARED_ACCESS = (
 def final_report_matches(text):
     labels = {SUBMODEL_LABEL, INNER_LABEL}
     private_labels = set()
-    for part in re.split(r"[.;,!?\n]", text):
+    # Keep a comma between conflicting modifiers in the same clause as their node.
+    text = re.sub(MIXED_ACCESS, lambda match: match[0].replace(",", "/"), text, flags=re.I)
+    for part in re.split(r"[.;!?\n]+|,(?![^()]*\))", text):
         clause = plain_report(part)
         mentioned = {label for label in labels if re.search(label, clause)}
         if not mentioned:

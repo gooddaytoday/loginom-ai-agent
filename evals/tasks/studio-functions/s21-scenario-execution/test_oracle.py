@@ -250,6 +250,21 @@ class TestOracle(unittest.TestCase):
             "Local calculation completed without errors. Server status is 4.",
             "Local calculation completed. Server status is 4. No errors.",
             "Local calculation completed. Server status is 4. Errors: 0.",
+            "Локальный расчёт выполнен без ошибок и сбоев. Серверный статус — 4.",
+            "Локальный расчёт завершён. Серверный статус — 4. Ошибок нет.",
+            "Локальный расчёт завершён. Серверный статус — 4. Сбоев нет.",
+            "Локальный расчёт завершён. Серверный статус — 4. 0 ошибок.",
+            "Локальный расчёт завершён. Серверный статус — 4. Ошибки отсутствуют.",
+            "Локальный расчёт завершён. Серверный статус — 4 (активен). Ошибок не было.",
+            "Local calculation completed. Server status is 4. 0 errors.",
+            "Local calculation completed. Server status is 4. Errors = 0.",
+            "Local calculation completed. Server status is 4. Errors: none.",
+            "Local calculation completed. Server status is 4. No error.",
+            "Local calculation completed. Server status is 4. Error count: 0.",
+            "Local calculation completed. Server status is 4. Error: 0.",
+            "Local calculation completed without failures or errors. Server status is 4.",
+            "Local calculation completed. Server status is 4. Zero errors.",
+            "Локальный расчёт завершён. Серверный статус — 4. Ошибки не обнаружены.",
         ):
             with self.subTest(text=text):
                 result = self.run_case(final_text=text)
@@ -268,6 +283,10 @@ class TestOracle(unittest.TestCase):
             "Локальный расчёт выполнен. Код статуса 4 (ошибка).",
             "Local calculation completed. Server status is 4 (node is not active).",
             "Local calculation completed. Server status is 4. No errors on the server, but the client failed.",
+            "No errors on the server, but the client failed.",
+            "Ошибок нет, но расчёт завершился сбоем.",
+            "Local calculation completed. Server status is 4. Ошибок нет, но расчёт завершился сбоем.",
+            "Local calculation completed. Server status is 4. Errors = 1.",
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)

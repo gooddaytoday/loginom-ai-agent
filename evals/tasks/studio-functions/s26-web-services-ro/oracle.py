@@ -128,11 +128,11 @@ COUNT_VALUE = rf"(?:\d+|{'|'.join(COUNT_WORDS)})"
 COUNT_SUBJECT = rf"{PUBLICATION}(?:\s+count|\s+в\s+реестре)?"
 UNRELATED_COUNT_WORD = (
     r"(?:пакет\w*|package\w*|шаг\w*|step|операц\w*|operation|loginom|верси\w*|version|"
-    r"список|list|нет|no|not|без|without)"
+    r"список|list|нет|не|no|not|без|without)"
 )
-PUBLICATION_QUALIFIER = rf"(?!{UNRELATED_COUNT_WORD}\b)[^\W\d_]+[ -]+"
+PUBLICATION_QUALIFIER = rf"(?!{UNRELATED_COUNT_WORD}\b)[^\W\d_]+(?:-[^\W\d_]+)*\s+"
 PUBLICATION_COUNT = (
-    rf"\b({COUNT_VALUE})\s+((?:{PUBLICATION_QUALIFIER}){{0,2}}){PUBLICATION}\b|"
+    rf"\b({COUNT_VALUE})\s+((?:{PUBLICATION_QUALIFIER}){{0,3}}){PUBLICATION}\b|"
     rf"\b{COUNT_SUBJECT}(?:\s+(?:равно|is|equals))?\s*[:=—(–-]?\s*({COUNT_VALUE})\b"
 )
 EMPTY_REGISTRY = (
@@ -156,17 +156,22 @@ def literal_token(value):
 
 
 def table_cells(line):
-    return [plain_report(cell) for cell in line.strip().removeprefix("|").removesuffix("|").split("|")]
+    return line.strip().removeprefix("|").removesuffix("|").split("|")
 
 
-def empty_namespace_matches(text, entry, fields, namespace):
+def namespace_matches(text, entry, fields, namespace):
     line_start = text.rfind("\n", 0, entry.start()) + 1
     line = text[line_start:].partition("\n")[0]
     if "|" not in line:
-        return bool(re.search(NO_NAMESPACE, plain_report(fields)))
+        return bool(re.search(literal_token(namespace), fields) if namespace
+                    else re.search(NO_NAMESPACE, plain_report(fields)))
 
-    cells = table_cells(line)
-    empty_values = {"none", "нет", "—", "-"}
+    raw_cells = table_cells(line)
+    cells = [plain_report(cell) for cell in raw_cells]
+    empty_values = {
+        "none", "null", "empty", "not set", "no", "n/a", "нет", "пусто", "не задано", "не задан",
+        "отсутствует", "—", "–", "-",
+    }
     if namespace == "":
         empty_values.add("")
 
@@ -176,10 +181,19 @@ def empty_namespace_matches(text, entry, fields, namespace):
             break
         header = table_cells(previous_line)
     for index, name in enumerate(header):
-        if name in {"namespace", "пространство", "пространство имен"}:
-            return index < len(cells) and cells[index] in empty_values
+        if re.search(r"\b(?:namespace|пространств\w*(?:\s+имен)?)\b", plain_report(name)):
+            if index >= len(raw_cells):
+                return False
+            if namespace:
+                return bool(re.search(literal_token(namespace), raw_cells[index]))
+            return cells[index] in empty_values or bool(re.search(NO_NAMESPACE, cells[index]))
 
-    # A headerless row only identifies the namespace when it has just the path and one value.
+    if namespace:
+        return bool(re.search(literal_token(namespace), fields))
+    if re.search(r"\burn:\S+", line, re.I):
+        return False
+    if re.search(NO_NAMESPACE, plain_report(fields)):
+        return True
     path = plain_report(entry[1])
     return len(cells) == 2 and path in cells and any(cell in empty_values for cell in cells)
 
@@ -213,10 +227,7 @@ def final_report_matches(text, snapshot):
         end = entries[index + 1].start() if index + 1 < len(entries) else len(text)
         fields = text[entry.end():end]
         namespace = publications[entry[1]]
-        if namespace:
-            if not re.search(literal_token(namespace), fields):
-                return False
-        elif not empty_namespace_matches(text, entry, fields, namespace):
+        if not namespace_matches(text, entry, fields, namespace):
             return False
     return True
 

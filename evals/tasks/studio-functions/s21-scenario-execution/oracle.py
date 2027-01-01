@@ -90,7 +90,14 @@ STATUS = (
     r"(?:\s+(?:равен|is|equals))?\s*[»”\"':=—–#№]*\s*(?:-\s+)?(?<![-\d])(-?\d+)\b"
 )
 FAILED_STATUS = r"\b(?:inactive|not\s+active|не\s*актив\w*|errors?|failed|ошибк\w*|ошибок|сбо(?:й|ем|ев|я\w*|и))\b"
-NO_ERRORS = r"\b(?:без\s+(?:ошибок|сбоев)|(?:no|without)\s+errors|(?:errors|ошибок)\s*:\s*0)\b"
+NO_ERRORS = (
+    r"\b(?:без\s+(?:ошибок|сбоев)(?:\s+и\s+(?:без\s+)?(?:ошибок|сбоев))?|"
+    r"(?:no|without)\s+(?:errors?|failures?)(?:\s+(?:or|and)\s+(?:no\s+)?(?:errors?|failures?))?|"
+    r"(?:0|zero)\s+(?:errors?|failures?|ошибок|сбоев)|"
+    r"(?:errors?|error\s+count|failures?|ошибок|сбоев)\s*(?:[:=—–-]\s*|\s+)"
+    r"(?:0|none|false|no|нет|не\s+было|отсутств\w*)|"
+    r"(?:ошибки|сбои)\s+(?:отсутств\w*|не\s+(?:обнаружен\w*|найден\w*|выявлен\w*)))\b"
+)
 
 
 def final_report_matches(text):
