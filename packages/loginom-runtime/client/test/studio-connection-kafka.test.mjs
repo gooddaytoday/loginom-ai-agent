@@ -1356,6 +1356,34 @@ for (const [name, initialStatus, wizardConnectResult] of [
   });
 }
 
+for (const [name, args, wizardConnectResult, diagnostic, resultOkClicks] of [
+  ['silent', {}, 'silent', 'KAFKA_STUDIO_REJECTED', 0],
+  ['fresh ErrorMsg', { scope: 'wizard' }, undefined, 'KAFKA_TRANSPORT_ERROR', 1],
+]) {
+  test('KAFKA-53 wizard connect reports a ' + name + ' rejection after verification resets the row', async () => {
+    const fixture = kafkaFixture({}, { wizardConnectResult, statusAfterVerification: 0 });
+    const settings = { comment: 'Kafka trial' };
+    const receipt = await fixture.run('connect', { ...args, settings });
+    const browserReceipt = fixture.browserReceipt();
+
+    assert.equal(fixture.statusBeforeVerification(), 3);
+    assert.equal(fixture.cards[0].data.ConnectionStatus, 0);
+    assert.partialDeepStrictEqual(fixture.stored(), settings);
+    assert.equal(fixture.wizardOpens(), 2);
+    assert.deepEqual(fixture.submissions, ['connect']);
+    assert.equal(fixture.resultOkClicks(), resultOkClicks);
+    assert.equal(fixture.saveClicks(), 0);
+    assert.equal(browserReceipt.status, 'SUCCEEDED', JSON.stringify(browserReceipt));
+    assert.partialDeepStrictEqual(browserReceipt.output, {
+      connection_id: request.connection_id.slice(1, -1),
+      status: 'untested', connected: false, settings_applied: true,
+      diagnostic, package_saved: false,
+    });
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify({ receipt, journalPhase: fixture.journal.at(-1)?.phase }));
+    assert.deepEqual(receipt, browserReceipt);
+  });
+}
+
 test('wizard connect treats an unchanged error without busy or a dialog as unconfirmed', async () => {
   const fixture = kafkaFixture({}, { initialStatus: 3, wizardConnectResult: 'silent' });
   const result = await fixture.run('connect', { settings: { comment: 'Kafka trial' } });
@@ -1479,6 +1507,20 @@ test('list network commands distinguish new results from unchanged status', asyn
   });
 });
 
+test('listConnect validation requires error when a diagnostic is present', async () => {
+  const fixture = kafkaFixture({}, { listNetworkResult: { finalStatus: 3 } });
+  const result = await fixture.run('connect', { scope: 'list' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output, {
+    status: 'error', diagnostic: 'KAFKA_STUDIO_REJECTED', connected: false, settings_applied: false,
+  });
+  assert.deepEqual(fixture.submissions, ['list-connect']);
+  const operation = { browserTask: { parameters: { ...request, action: 'connect', scope: 'list' } } };
+  assert.throws(() => kafka().validateReceipt(operation, {
+    ...result, output: { ...result.output, status: 'untested' },
+  }), /Kafka receipt differs from admitted action/);
+});
+
 test('disconnect refuses an active row that reappears after list confirmation', async () => {
   for (const reactivates of [false, true]) {
     const fixture = kafkaFixture({}, { initialStatus: 1, listNetworkResult: { finalStatus: 2, reactivates } });
@@ -1504,6 +1546,74 @@ test('declining close keeps the settings draft before an explicit discard', asyn
   assert.equal(fixture.stored().comment, '');
 });
 
+for (const action of ['cancel', 'test']) {
+  test('wizard ' + action + ' verifies discarded settings when the original error resets', async () => {
+    const fixture = kafkaFixture({}, { initialStatus: 3, statusAfterVerification: 0 });
+    const result = await fixture.run(action, { settings: { comment: 'temporary edit' } });
+    assert.equal(fixture.statusBeforeVerification(), 3);
+    assert.equal(fixture.cards[0].data.ConnectionStatus, 0);
+    assert.equal(fixture.stored().comment, '');
+    assert.equal(fixture.wizardOpens(), 2);
+    assert.deepEqual(fixture.submissions, action === 'test' ? ['test'] : []);
+    assert.equal(fixture.resultOkClicks(), action === 'test' ? 1 : 0);
+    assert.equal(fixture.saveClicks(), 0);
+    assert.equal(fixture.inScenario(), true);
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.partialDeepStrictEqual(result.output, {
+      status: 'untested', connected: false, settings_applied: false, package_saved: false,
+      settings: { comment_set: false },
+    });
+    if (action === 'test') assert.partialDeepStrictEqual(result.output, {
+      test_passed: false, diagnostic: 'KAFKA_TRANSPORT_ERROR', tested_settings: { comment_set: true },
+    });
+  });
+}
+
+test('wizard cancel and test reject other changes during verification', async t => {
+  for (const action of ['cancel', 'test']) {
+    for (const [initialStatus, statusAfterVerification] of [[3, 1], [3, 2], [0, 3], [2, 0]]) {
+      await t.test(action + ': ' + initialStatus + ' to ' + statusAfterVerification, async () => {
+        const fixture = kafkaFixture({}, { initialStatus, statusAfterVerification });
+        const result = await fixture.run(action, { settings: { comment: 'temporary edit' } });
+        assert.equal(fixture.statusBeforeVerification(), initialStatus);
+        assert.equal(fixture.cards[0].data.ConnectionStatus, statusAfterVerification);
+        assert.equal(result.status, action === 'cancel' ? 'NOT_APPLIED' : 'AMBIGUOUS', JSON.stringify(result));
+        assert.equal(result.error.code, action === 'cancel' ? 'KAFKA_EDIT_UNAVAILABLE' : 'KAFKA_UNCONFIRMED');
+        assert.equal(result.cleanup_complete, true);
+        assert.equal(fixture.stored().comment, '');
+        assert.deepEqual(fixture.submissions, action === 'test' ? ['test'] : []);
+        assert.equal(fixture.saveClicks(), 0);
+      });
+    }
+  }
+});
+
+test('wizard status verification preserves applying and deactivation exceptions', async () => {
+  const update = kafkaFixture({}, { initialStatus: 3, statusAfterVerification: 2 });
+  const applied = await update.run('update', { settings: { comment: 'applied edit' } });
+  assert.equal(applied.status, 'SUCCEEDED', JSON.stringify(applied));
+  assert.partialDeepStrictEqual(applied.output, { status: 'off', settings_applied: true });
+  assert.equal(update.stored().comment, 'applied edit');
+  assert.equal(update.saveClicks(), 0);
+
+  for (const statusAfterVerification of [0, 1]) {
+    const cancel = kafkaFixture({}, { initialStatus: 1, statusAfterVerification });
+    const result = await cancel.run('cancel', { allow_deactivate: true, settings: { comment: 'discarded edit' } });
+    assert.equal(cancel.deactivations(), 1);
+    assert.equal(cancel.stored().comment, '');
+    assert.equal(cancel.saveClicks(), 0);
+    if (statusAfterVerification === 0) {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.partialDeepStrictEqual(result.output, {
+        status: 'untested', deactivated_for_edit: true, settings_applied: false,
+      });
+    } else {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(result.error.code, 'KAFKA_UNCONFIRMED');
+    }
+  }
+});
+
 test('wizard test waits for its own reply and discards the temporary edit', async () => {
   const fixture = kafkaFixture();
   const receipt = await fixture.run('test', { settings: { comment: 'temporary edit' } });
@@ -1526,7 +1636,7 @@ function kafkaFixture(initial = {}, {
   propertySelectionModel = getSelection => ({ getSelection }),
   propertyCellSuffixesAfterMove, propertyCellsWithoutId = false, propertyRowFault,
   initialStatus = active ? 1 : 0, wizardConnectResult, listNetworkResult, loseResultAnswer = false,
-  resultDelay = 240, resultMaskMs = 0,
+  resultDelay = 240, resultMaskMs = 0, statusAfterVerification,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
@@ -1558,6 +1668,7 @@ function kafkaFixture(initial = {}, {
   let tick = Date.now(), opId = 0, selected, wizard, draft, pending, listMaskUntil = 0, vendorDoubleClicks = 0;
   let closeYesClicks = 0, wizardOpens = 0, deactivations = 0, resultOkClicks = 0, readsAfterListNetwork = 0;
   let resultDue, resultMask, releaseResultAt, networkStarted, wizardOpensAtNetworkResult;
+  let statusBeforeVerification, browserReceipt;
   let ownerChanged = false, gesturesAfterOwnerChange = 0;
   let returnTrials = 0, returnClicks = 0, navigatorClicks = 0, returnMaskObserved = false;
   let dismissNavigator, navigatorOpenTrials = 0, navigatorCloses = 0, navigatorCloseTrials = 0;
@@ -1859,6 +1970,7 @@ function kafkaFixture(initial = {}, {
   control(listRoot, listTid + ';tbrActions;btnTestConnection', 'Тестировать', () => listNetwork('test'));
 
   function close() {
+    if (wizardOpens === 2 && statusAfterVerification !== undefined) selected.data.ConnectionStatus = statusAfterVerification;
     wizard.remove();
     wizard = null;
     move(connections, list);
@@ -1896,6 +2008,7 @@ function kafkaFixture(initial = {}, {
   }
   function open() {
     wizardOpens++;
+    if (wizardOpens === 2) statusBeforeVerification = selected.data.ConnectionStatus;
     draft = structuredClone(selected.stored);
     if (reopenProtocol !== undefined && submissions.includes('apply')) draft.protocol = reopenProtocol;
     wizard = f.addWizard(wizardTid);
@@ -2287,12 +2400,18 @@ function kafkaFixture(initial = {}, {
   const runtime = createActionRuntime({
     ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, redactor: createRedactor(), onRecord: record => journal.push(record),
-    execute: code => runInNewContext(code, { Date: globals.Date })(page),
+    async execute(code) {
+      const result = await runInNewContext(code, { Date: globals.Date })(page);
+      browserReceipt = structuredClone(result);
+      return result;
+    },
   });
   return { submissions, journal, cards, fieldEdits, disabledDoneProtocols, propertyGestures, retryRows,
     stored: () => existing.stored,
     draftProperties: () => draft.properties,
     wizardOpens: () => wizardOpens,
+    statusBeforeVerification: () => statusBeforeVerification,
+    browserReceipt: () => browserReceipt,
     deactivations: () => deactivations,
     wizardOpensAtNetworkResult: () => wizardOpensAtNetworkResult,
     vendorDoubleClicks: () => vendorDoubleClicks,

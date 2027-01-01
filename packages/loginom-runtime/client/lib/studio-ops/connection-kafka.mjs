@@ -180,6 +180,7 @@ export const connectionKafkaOp = {
     if (outcome.status !== 'SUCCEEDED') return;
     const p = admitted;
     const o = outcome.output;
+    const rejectedConnect = o.status === 'error' || (p.scope !== 'list' && o.status === 'untested');
     if (o.document_id !== p.document_id || o.workflow_id !== p.workflow_id || o.action !== p.action ||
         (p.connection_id && o.connection_id !== guid(p.connection_id)) ||
         o.connected !== (o.status === 'on') ||
@@ -187,7 +188,7 @@ export const connectionKafkaOp = {
         (p.action === 'test') !== (typeof o.test_passed === 'boolean') ||
         (p.action === 'test' && o.test_passed === Boolean(o.diagnostic)) ||
         (o.deactivated_for_edit && !p.allow_deactivate) ||
-        (p.action === 'connect' && (o.diagnostic ? o.status !== 'error' : o.status !== 'on')) ||
+        (p.action === 'connect' && (o.diagnostic ? !rejectedConnect : o.status !== 'on')) ||
         (['create', 'update'].includes(p.action) && !o.settings_applied) ||
         ((p.scope === 'list' || ['read', 'test', 'cancel', 'disconnect'].includes(p.action)) && o.settings_applied) ||
         (['create', 'read', 'update', 'cancel'].includes(p.action) && !o.settings) ||

@@ -430,7 +430,11 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     stage = 'verify_settings';
     const verified = await until('snapshot', applying ? 'applied' : 'discarded');
     await close();
-    if (!applying && !deactivated && (await current()).status !== target.status) throw Error('KAFKA_UNCONFIRMED');
+    if (!applying && !deactivated) {
+      const { status } = await current();
+      const errorReset = target.status === 'error' && status === 'untested';
+      if (status !== target.status && !errorReset) throw Error('KAFKA_UNCONFIRMED');
+    }
     output = { settings: verified, settings_applied: applying,
       ...(action === 'test' ? { tested_settings: draft, test_passed: !diagnostic, ...(diagnostic ? { diagnostic } : {}) } : {}),
       ...(request.close_decision ? { kept_open: keptOpen } : {}),
