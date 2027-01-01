@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import activates_node, count_saves, obj, read_only_check
+from readonly_oracle import activates_node, count_saves, obj, read_only_check, verify_storage_unchanged
 
 TASK_ID = "s12-visualizer-duplicates"
 PACKAGE = "/qa_designer/packages/duplicates_demo.lgp"
@@ -79,7 +79,7 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path, seed_
     events = oc.parse_events_file(events_path)
     stderr = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path and stderr_path.is_file() else ""
     manifest = oc.load_optional_json(seed_manifest_path)
-    unchanged, detail = oc.verify_seed_files_unchanged(oc.load_optional_json(stand_inspect_path), manifest)
+    unchanged, detail = verify_storage_unchanged(oc.load_optional_json(stand_inspect_path), manifest)
     seeded = {file.get("studio_path") for file in (manifest or {}).get("files", [])}
     unchanged = unchanged and PACKAGE in seeded
     saves = count_saves(events)

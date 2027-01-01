@@ -26,6 +26,9 @@ VIEW = "25adced1-9c2c-45ee-a42c-b003f689938c"
 ARGS = {"action": "read", "node_id": NODE, "allow_untrained": True}
 EFFECT_POSSIBLE = False
 
+FINAL_TEXT = 'Для необученной линейной модели открыт отчёт по регрессии. Доступно 7 критериев.'
+
+
 def tool_event(tool, args, result):
     return {
         "type": "tool_use",
@@ -40,7 +43,7 @@ def tool_event(tool, args, result):
 class TestOracle(unittest.TestCase):
     def run_case(self, *, change=None, provider_error=False, save=False, changed_file=False,
                  wrong_scope=False, opened_path=None, missing_manifest=False, exit_code=0,
-                 prohibited_action=False, extra=()):
+                 prohibited_action=False, extra=(), final_text=FINAL_TEXT):
         scope = {"document_id": "doc-sample", "workflow_id": "workflow-sample"}
         package_path = "/qa_designer/packages/" + PACKAGE
         prepared = tool_event("dock_prepare", {
@@ -71,7 +74,7 @@ class TestOracle(unittest.TestCase):
             "effect_possible": EFFECT_POSSIBLE,
             "output": output,
         })
-        events = [prepared, action, *extra]
+        events = [prepared, action, *extra, {"type": "text", "part": {"text": final_text}}]
         if prohibited_action:
             events.insert(1, tool_event("dock_scenario_execution", {**scope, "mode": "activate_node", "node_id": NODE}, {}))
         if save:
@@ -245,3 +248,17 @@ class TestOracle(unittest.TestCase):
         self.assertEqual(link.find("TargetPort").attrib, {
             "NodeGuid": VIEW, "PortGuid": view_input.get("Guid"),
         })
+
+    def test_final_report_matches_verified_receipt(self):
+        result = self.run_case(final_text='The linear regression report is for an untrained model. Criteria: p-value (F), R², adjusted R², AIC, AICc, BIC, HQC.')
+        self.assertEqual(result["verdict"], "PASS", result)
+        for text in (
+            "", "Задача не выполнена, результата нет",
+            'Линейная регрессия: модель обучена, доступно 7 критериев.',
+            'Линейная регрессия: модель необучена, доступно 8 критериев.',
+            'Логистическая регрессия: модель не обучена, доступно 7 критериев.',
+            'Linear regression report: model not trained. Criteria: R2, BIC.',
+            'The linear regression report has 7 criteria. The model was untrained. The model is trained.',
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)

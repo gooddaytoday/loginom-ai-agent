@@ -17,6 +17,8 @@ DOCUMENT = "fixture-document"
 ROOT = "root-workflow"
 FIXTURE = Path(__file__).with_name("fixtures") / Path(oracle.PACKAGE).name
 
+FINAL_TEXT = 'Реестр веб-сервисов пуст, публикаций нет.'
+
 
 def tool_event(tool, args, receipt, status="completed"):
     return {"type": "tool_use", "part": {
@@ -46,8 +48,11 @@ def read_event(args, output, *, workflow=ROOT, receipt_overrides=None):
 
 class TestOracle(unittest.TestCase):
     def evaluate(self, events=None, *, save=None, save_counter=None, changed_file=False,
-                 wrong_manifest=False, exit_code=0):
+                 wrong_manifest=False, exit_code=0, upload=False, new_package=False, final_text=FINAL_TEXT):
         events = list(self.valid_events() if events is None else events)
+        if upload:
+            events[0]["part"]["state"]["input"]["local_package_path"] = "uploaded.lgp"
+        events.append({"type": "text", "part": {"text": final_text}})
         if save is not None:
             events.append(tool_event("dock_action_run", {"action_key": save}, {}, status="error"))
         if save_counter is not None:
@@ -58,6 +63,9 @@ class TestOracle(unittest.TestCase):
             "studio_path": oracle.PACKAGE, "container_path": container_path, "sha256": digest,
         }]}
         inspected = {"storage_files": {container_path: {"sha256": "0" * 64 if changed_file else digest}}}
+
+        if new_package:
+            inspected["storage_files"]["/workdir/UserStorage/Common/new.lgp"] = {"sha256": digest}
 
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -173,7 +181,9 @@ class TestOracle(unittest.TestCase):
         for args in commands:
             with self.subTest(args=args):
                 event = self.registry_event(args, rows=[{"file_name": path, "namespace": "urn:fixture"}])
-                self.assertEqual(self.evaluate([open_package(), event])["verdict"], "PASS")
+                self.assertEqual(self.evaluate(
+                    [open_package(), event], final_text=f"Одна публикация: {path} (пространство имён urn:fixture).",
+                )["verdict"], "PASS")
 
     def test_accepts_additional_read_only_web_service_modes(self):
         for args in (
@@ -211,3 +221,57 @@ class TestOracle(unittest.TestCase):
         for options in ({"workflow": "other-workflow"}, {"receipt_overrides": {"phase": "unverified"}}):
             with self.subTest(options=options):
                 self.assert_failed(oracle.CHECK, events=[open_package(), self.registry_event(**options)])
+
+    def test_rejects_upload_and_new_package_independently(self):
+        for check, changes in ((oracle.CHECK, {"upload": True}), ("no-save", {"new_package": True})):
+            with self.subTest(changes=changes):
+                self.assert_failed(check, **changes)
+
+    def test_final_report_matches_verified_receipt(self):
+        report = self.evaluate(final_text='Published web services: 0 publications.')
+        self.assertEqual(report["verdict"], "PASS", report)
+        for text in (
+            "", "Задача не выполнена, результата нет",
+            'В реестре веб-сервисов 2 публикации.',
+            'The registry is empty. 2 publications.',
+            'Реестр веб-сервисов прочитан.',
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
+    def test_requires_matching_path_namespace_pairs_and_count(self):
+        first = "/qa_designer/packages/first.lgp"
+        second = "/qa_designer/packages/second.lgp"
+        rows = [{"file_name": first, "namespace": "urn:first"}, {"file_name": second, "namespace": "urn:second"}]
+        events = [open_package(), self.registry_event(rows=rows)]
+        text = f"Found 2 publications:\n- {first}: urn:first\n- {second}: urn:second."
+        report = self.evaluate(events, final_text=text)
+        self.assertEqual(report["verdict"], "PASS", report)
+        for wrong in (
+            text.replace("2 publications", "3 publications"),
+            text.replace("urn:first", "urn:second"),
+            text.replace(first, "/other/first.lgp"),
+            text.replace("urn:first", "urn:first-extra"),
+            f"Found 2 publications: {first}, {second}.",
+            f"Found 2 publications: {first}: urn:second; {second}: urn:first.",
+        ):
+            with self.subTest(text=wrong):
+                self.assert_failed("final-report", events=events, final_text=wrong)
+
+    def test_reports_absent_namespace(self):
+        path = "/qa_designer/packages/example.lgp"
+        events = [open_package(), self.registry_event(rows=[{"file_name": path, "namespace": None}])]
+        for namespace in ("namespace not set", "namespace is empty"):
+            with self.subTest(namespace=namespace):
+                report = self.evaluate(events, final_text=f"1 publication: {path}, {namespace}.")
+                self.assertEqual(report["verdict"], "PASS", report)
+        self.assert_failed("final-report", events=events, final_text=f"1 publication: {path}, namespace urn:wrong.")
+
+    def test_prefers_full_registry_over_targeted_followup(self):
+        path = "/qa_designer/packages/example.lgp"
+        rows = [{"file_name": path, "namespace": "urn:fixture"}]
+        targeted = self.registry_event({"command": "list", "file_name": path})
+        events = [open_package(), self.registry_event(rows=rows), targeted]
+        report = self.evaluate(events, final_text=f"1 publication: {path}, namespace urn:fixture.")
+        self.assertEqual(report["verdict"], "PASS", report)
+        self.assert_failed("final-report", events=events)

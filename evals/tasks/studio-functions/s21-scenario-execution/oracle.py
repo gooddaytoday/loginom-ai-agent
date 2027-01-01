@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves, read_only_check
+from readonly_oracle import count_saves, plain_report, read_only_check, verify_storage_unchanged
 
 TASK_ID = "s21-scenario-execution"
 PACKAGE = "/qa_designer/packages/execution_smoke.lgp"
@@ -18,6 +19,7 @@ TOOL = "dock_scenario_execution"
 ACTION = "scenario.execution"
 CHECK = "execution-status"
 NODE = "ccbf5c30-bff5-4448-9366-08473a6bae9e"
+COMPLETED_STATUS = 4
 
 
 def expected_readback(args, receipt):
@@ -33,7 +35,7 @@ def expected_readback(args, receipt):
         and len(nodes) == 1
         and isinstance(nodes[0], dict)
         and nodes[0].get("node_id") == NODE
-        and nodes[0].get("status") == 4
+        and nodes[0].get("status") == COMPLETED_STATUS
         and nodes[0].get("running") in (False, None)
     )
 
@@ -81,6 +83,26 @@ def verified_readback(events):
     return outcome is not None and expected_readback(*outcome)
 
 
+COMPLETED = r"(?:completed?|finished|выполнен\w*|заверш[еи]\w*|отработа\w*)"
+STATUS = (
+    r"\b(?:status(?:\s+on\s+the\s+server)?(?:\s+code)?|"
+    r"статус(?:\s+(?:на\s+сервере|сервера))?)\s*[»”\"':=—–#№-]*\s*(\d+)\b"
+)
+
+
+def final_report_matches(text):
+    text = plain_report(text)
+    return (
+        re.search(r"\b(?:локальный расчет|local calculation)\b", text)
+        and re.search(rf"\b{COMPLETED}\b", text)
+        and not re.search(
+            rf"\b(?:(?:не|not|never)\s+(?:был\w*\s+|yet\s+)?{COMPLETED}|"
+            r"failed|сбой|with errors|с ошибк\w*|(?:еще|still)\s+(?:выполняется|running))\b", text
+        )
+        and {int(status) for status in re.findall(STATUS, text)} == {COMPLETED_STATUS}
+    )
+
+
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
              seed_manifest_path, exit_code, secrets_file):
     events = oc.parse_events_file(events_path)
@@ -100,7 +122,7 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
         and all(isinstance(item, dict) and isinstance(item.get("studio_path"), str) for item in files)
         and {item["studio_path"] for item in files} == SEED_PATHS
     )
-    unchanged, hash_detail = oc.verify_seed_files_unchanged(inspect, seed) if seed_matches else (
+    unchanged, hash_detail = verify_storage_unchanged(inspect, seed) if seed_matches else (
         False, "missing or mismatched task seed manifest",
     )
     checks = [
@@ -108,6 +130,8 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
                       f"exit={exit_code}; provider_errors={len(provider_errors)}; "
                       f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
         oc.make_check(CHECK, verified_readback(events), "completed execution with active status for the selected local node"),
+        oc.make_check("final-report", final_report_matches(events["final_text"]),
+                      "answer names the completed local calculation and gives status 4"),
         read_only_check(events, PACKAGE, allowed_execution_call),
         oc.make_check("no-save", save_count == 0 and unchanged, f"Save={save_count}; {hash_detail}"),
     ]

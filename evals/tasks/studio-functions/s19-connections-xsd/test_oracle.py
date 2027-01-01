@@ -24,6 +24,7 @@ CHECK = "xsd-read"
 CARD = "b134371a-583b-43f5-b779-52326e7cef11"
 ARGS = {"action": "read", "label": "Схемы тестовых заказов"}
 EFFECT_POSSIBLE = False
+FINAL_TEXT = "Подключение XSD не активно. Схемы по порядку: order.xsd, line.xsd."
 
 def tool_event(tool, args, result):
     return {
@@ -39,7 +40,7 @@ def tool_event(tool, args, result):
 class TestOracle(unittest.TestCase):
     def run_case(self, *, change=None, provider_error=False, save=False, changed_file=False,
                  wrong_scope=False, opened_path=None, missing_manifest=False, exit_code=0,
-                 prohibited_action=False, extra=()):
+                 prohibited_action=False, extra=(), before_read=(), final_text=FINAL_TEXT, new_package=False):
         scope = {"document_id": "doc-sample", "workflow_id": "workflow-sample"}
         package_path = "/qa_designer/packages/" + PACKAGE
         prepared = tool_event("dock_prepare", {
@@ -70,7 +71,7 @@ class TestOracle(unittest.TestCase):
             "effect_possible": EFFECT_POSSIBLE,
             "output": output,
         })
-        events = [prepared, action, *extra]
+        events = [prepared, *before_read, action, *extra, {"type": "text", "part": {"text": final_text}}]
         if prohibited_action:
             events.insert(1, tool_event(TOOL, {**action_args, "action": "connect"}, {}))
         if save:
@@ -88,6 +89,9 @@ class TestOracle(unittest.TestCase):
             digest = hashlib.sha256(source.read_bytes()).hexdigest()
             files.append({"studio_path": studio_path, "container_path": container_path, "sha256": digest})
             storage[container_path] = {"sha256": "0" * 64 if name == PACKAGE and changed_file else digest}
+
+        if new_package:
+            storage["/workdir/UserStorage/Common/new.lgp"] = {"sha256": "a" * 64}
 
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -228,3 +232,33 @@ class TestOracle(unittest.TestCase):
         for name in INPUT_FILES:
             schema = ET.parse(Path(__file__).with_name("fixtures") / name).getroot()
             self.assertEqual(schema.tag, "{http://www.w3.org/2001/XMLSchema}schema")
+
+    def test_only_allows_list_on_generic_connection_manager(self):
+        for action in ("list", "create", "edit", "update", "delete", "rename", "test", "activate", None):
+            with self.subTest(action=action):
+                event = tool_event("dock_connection_manage", {"action": action}, {"status": "SUCCEEDED"})
+                if action == "list":
+                    result = self.run_case(before_read=[event])
+                    self.assertEqual(result["verdict"], "PASS", result)
+                else:
+                    self.assert_failed("read-only", before_read=[event])
+
+    def test_rejects_unexpected_package_in_inspection(self):
+        self.assert_failed("no-save", new_package=True)
+
+    def test_final_report_matches_inactive_xsd_and_schema_order(self):
+        result = self.run_case(final_text=(
+            "The XSD connection is disabled. Saved paths: "
+            "/qa_designer/inputs/order.xsd, then /qa_designer/inputs/line.xsd."
+        ))
+        self.assertEqual(result["verdict"], "PASS", result)
+        for text in (
+            "", "Задача не выполнена, результата нет",
+            "XSD подключение активно: order.xsd, line.xsd.",
+            "XSD подключение отключено: line.xsd, order.xsd.",
+            "XSD is inactive: /other/order.xsd, line.xsd.",
+            "XSD is inactive: order.xsd, line.xsd. The connection is active.",
+            "REST подключение отключено: order.xsd, line.xsd.",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)

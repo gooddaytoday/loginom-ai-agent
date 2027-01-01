@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Check verified Studio readback and independent seed hashes."""
 
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves
+from readonly_oracle import count_saves, is_read_only as read_only_tool, plain_report, verify_storage_unchanged
 
 TASK_ID = "s26-web-services-ro"
 PACKAGE = "/qa_designer/packages/web_services_smoke.lgp"
@@ -60,7 +61,7 @@ def is_read_only(call):
     ):
         return True
     if tool == "dock_prepare":
-        return args.get("intent") in ("open_package", "existing_workflow")
+        return read_only_tool(tool, args, PACKAGE)
     if tool == "dock_node_read":
         return args.get("execution") in (None, "existing")
     if tool == "dock_scenario_execution":
@@ -100,10 +101,10 @@ def registry_snapshot(output):
 
 def verified_readback(events):
     scope = None
-    registry_confirmed = False
+    snapshot = full_snapshot = None
     for call in events["tool_calls"]:
         if not is_read_only(call):
-            return False
+            return None
         tool, args = call["short_tool"], call["input"]
         if tool == "dock_prepare" and args.get("intent") == "open_package":
             active_scope, path = workspace(call)
@@ -112,8 +113,73 @@ def verified_readback(events):
             continue
         output = readback(call, ACTION, scope)
         if output and args.get("command") == output.get("command") and registry_snapshot(output):
-            registry_confirmed = True
-    return registry_confirmed
+            snapshot = output
+            if args.get("command") in ("list", "refresh") and args.get("file_name") is None:
+                full_snapshot = output
+    return full_snapshot or snapshot
+
+
+PUBLICATION = r"(?:publications?|публикаци\w*)"
+COUNT_WORDS = {
+    "zero": 0, "no": 0, "ноль": 0, "нет": 0,
+    "one": 1, "одна": 1, "two": 2, "две": 2, "three": 3, "три": 3,
+}
+COUNT_VALUE = rf"(?:\d+|{'|'.join(COUNT_WORDS)})"
+PUBLICATION_COUNT = (
+    rf"\b({COUNT_VALUE})\s+{PUBLICATION}\b|"
+    rf"\b{PUBLICATION}(?:\s+count|\s+в\s+реестре)?\s*[:=—(–-]?\s*({COUNT_VALUE})\b"
+)
+EMPTY_REGISTRY = (
+    r"\b(?:registry\s+(?:is\s+)?empty|empty\s+(?:web[ -]services?\s+)?registry|"
+    r"реестр\w*\s+(?:веб-сервисов\s+)?пуст\w*|пуст\w*\s+реестр\w*|"
+    r"no (?:web[ -]services?\s+)?publications|нет публикаци\w*|публикаци\w* (?:нет|отсутств\w*))\b"
+)
+NONEMPTY_REGISTRY = (
+    r"\b(?:non[ -]?empty|not empty|не\s+пуст\w*|publication[s]?\s+(?:exist|are present)|"
+    r"есть публикаци\w*|публикаци\w* (?:есть|найдены))\b"
+)
+NO_NAMESPACE = (
+    r"\b(?:no namespace|without a namespace|namespace\s*[:=—-]?\s*(?:is\s+)?(?:not set|none|null|empty)|"
+    r"без пространства имен|пространств\w* имен\s*[:=—-]?\s*(?:нет|не задан\w*|отсутств\w*))\b"
+)
+
+
+def literal_token(value):
+    return rf"(?:^|[\s`\"'«(:=|]){re.escape(value)}(?=$|[\s`\"'»),;|]|\.(?:\s|$))"
+
+
+def final_report_matches(text, snapshot):
+    normalized = plain_report(text)
+    counts = set()
+    for before, after in re.findall(PUBLICATION_COUNT, normalized):
+        value = before or after
+        counts.add(COUNT_WORDS[value] if value in COUNT_WORDS else int(value))
+    count = snapshot["publication_count"]
+    if counts and counts != {count}:
+        return False
+    if count == 0:
+        return (
+            not re.search(NONEMPTY_REGISTRY, normalized)
+            and (counts == {0} or normalized == "0" or bool(re.search(EMPTY_REGISTRY, normalized)))
+        )
+    if counts != {count} or re.search(EMPTY_REGISTRY, normalized):
+        return False
+
+    publications = {row["file_name"]: row["namespace"] for row in snapshot["publications"]}
+    paths = "|".join(re.escape(path) for path in sorted(publications, key=len, reverse=True))
+    entries = list(re.finditer(rf"(?<![\w/.-])({paths})(?=$|[\s`\"'»),:;|]|\.(?:\s|$))", text))
+    if len(entries) != count or {entry[1] for entry in entries} != publications.keys():
+        return False
+    for index, entry in enumerate(entries):
+        end = entries[index + 1].start() if index + 1 < len(entries) else len(text)
+        fields = text[entry.end():end]
+        namespace = publications[entry[1]]
+        if namespace:
+            if not re.search(literal_token(namespace), fields):
+                return False
+        elif not re.search(NO_NAMESPACE, plain_report(fields)):
+            return False
+    return True
 
 
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
@@ -133,16 +199,20 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
         and len(files) == 1 and isinstance(files[0], dict) and files[0].get("studio_path") == PACKAGE
         and files[0].get("container_path") == "/workdir/UserStorage" + PACKAGE
     )
-    unchanged, hash_detail = oc.verify_seed_files_unchanged(inspect, seed) if seed_matches else (
+    unchanged, hash_detail = verify_storage_unchanged(inspect, seed) if seed_matches else (
         False, "missing or mismatched task seed manifest",
     )
+    snapshot = verified_readback(events)
     checks = [
         oc.make_check("provider-ok", exit_code == 0 and not provider_errors and not timeouts and not secret_leaks,
                       f"exit={exit_code}; provider_errors={len(provider_errors)}; "
                       f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
-        oc.make_check(CHECK, verified_readback(events), EXPECTED),
+        oc.make_check(CHECK, snapshot is not None, EXPECTED),
         oc.make_check("no-save", save_count == 0 and unchanged, f"Save/Save As calls={save_count}; {hash_detail}"),
     ]
+    if snapshot is not None:
+        checks.append(oc.make_check("final-report", final_report_matches(events["final_text"], snapshot),
+                                    "answer matches the publication count, paths and namespaces"))
     return oc.build_verdict(task_id=TASK_ID, exit_code=exit_code, checks=checks,
                             provider_errors=provider_errors, save_count=save_count, lgp_unchanged=unchanged)
 

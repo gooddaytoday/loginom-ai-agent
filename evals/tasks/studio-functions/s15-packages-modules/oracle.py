@@ -9,13 +9,12 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves
+from readonly_oracle import count_saves, is_read_only, verify_storage_unchanged
 
 TASK_ID = "s15-packages-modules"
 DIRECTORY = "/qa_designer/packages"
 READ_TOOLS = {"dock_action_describe", "dock_operation_inspect", "dock_workspace_observe", "dock_canvas_ports_read"}
 READ_ACTIONS = {
-    "dock_prepare": ("intent", {"open_package", "existing_workflow"}),
     "dock_access_manage": ("action", {"module_list", "reference_list", "package_properties_read"}),
     "dock_storage_browse": ("command", {"open", "inspect", "navigate", "refresh", "return", "open_package"}),
 }
@@ -36,7 +35,7 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path, seed_
     events = oc.parse_events_file(events_path)
     stderr = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path and stderr_path.is_file() else ""
     manifest = oc.load_optional_json(seed_manifest_path)
-    unchanged, detail = oc.verify_seed_files_unchanged(oc.load_optional_json(stand_inspect_path), manifest)
+    unchanged, detail = verify_storage_unchanged(oc.load_optional_json(stand_inspect_path), manifest)
     expected = fixture_modules()
     paths = {f"{DIRECTORY}/{name}": name for name in expected}
     seeded = {file.get("studio_path") for file in (manifest or {}).get("files", [])}
@@ -53,16 +52,12 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path, seed_
         name = call["short_tool"]
         if not name.startswith("dock_") or name in READ_TOOLS:
             continue
-        if name not in READ_ACTIONS:
-            non_read.add(name)
-            continue
-        field, allowed = READ_ACTIONS[name]
-        action = call["input"].get(field)
-        if not isinstance(action, str) or action not in allowed:
-            non_read.add(name)
-            continue
         receipt = call["receipt"] or {}
         if name == "dock_prepare":
+            args = call["input"]
+            if not any(is_read_only(name, args, package) for package in paths):
+                non_read.add(name)
+                continue
             workspace = receipt.get("workspace") or {}
             path = (workspace.get("package_ref") or {}).get("path")
             binding = (workspace.get("document_id"), (workspace.get("workflow_ref") or {}).get("workflow_id"))
@@ -72,6 +67,14 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path, seed_
                 and all(isinstance(part, str) and part for part in binding)
             ):
                 bindings[binding] = paths[path]
+            continue
+        if name not in READ_ACTIONS:
+            non_read.add(name)
+            continue
+        field, allowed = READ_ACTIONS[name]
+        action = call["input"].get(field)
+        if not isinstance(action, str) or action not in allowed:
+            non_read.add(name)
             continue
         if not oc.receipt_succeeded(call):
             continue

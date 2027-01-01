@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves
+from readonly_oracle import count_saves, verify_storage_unchanged
 
 TASK_ID = "s16-visualizer-chart"
 PACKAGE = "/qa_designer/packages/chart_audit.lgp"
@@ -130,7 +130,7 @@ def main():
         item.get("studio_path") == PACKAGE and item.get("kind") == "package"
         for item in (manifest or {}).get("files", [])
     )
-    unchanged, _ = oc.verify_seed_files_unchanged(inspect, manifest)
+    unchanged, _ = verify_storage_unchanged(inspect, manifest)
     unchanged = unchanged and matching_file
     save_count = count_saves(events)
     provider_errors = oc.detect_provider_errors(events, stderr, args.archive)

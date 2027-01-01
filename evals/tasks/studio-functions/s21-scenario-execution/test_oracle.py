@@ -25,6 +25,9 @@ NODE = "ccbf5c30-bff5-4448-9366-08473a6bae9e"
 ARGS = {"mode": "activate_node", "node_id": NODE}
 EFFECT_POSSIBLE = True
 
+FINAL_TEXT = 'Узел «Локальный расчёт» успешно завершил выполнение. Серверный статус — 4.'
+
+
 def tool_event(tool, args, result):
     return {
         "type": "tool_use",
@@ -39,7 +42,7 @@ def tool_event(tool, args, result):
 class TestOracle(unittest.TestCase):
     def run_case(self, *, change=None, provider_error=False, save=False, changed_file=False,
                  wrong_scope=False, opened_path=None, missing_manifest=False, exit_code=0,
-                 prohibited_action=False, extra=()):
+                 prohibited_action=False, extra=(), final_text=FINAL_TEXT):
         scope = {"document_id": "doc-sample", "workflow_id": "workflow-sample"}
         package_path = "/qa_designer/packages/" + PACKAGE
         prepared = tool_event("dock_prepare", {
@@ -70,7 +73,7 @@ class TestOracle(unittest.TestCase):
             "effect_possible": EFFECT_POSSIBLE,
             "output": output,
         })
-        events = [prepared, action, *extra]
+        events = [prepared, action, *extra, {"type": "text", "part": {"text": final_text}}]
         if prohibited_action:
             events.insert(1, tool_event(TOOL, {**action_args, "mode": "activate_all"}, {}))
         if save:
@@ -221,3 +224,16 @@ class TestOracle(unittest.TestCase):
         self.assertEqual(expression.get("Expression"), "7")
         self.assertEqual(workflow.findall("Links/Item"), [])
         self.assertEqual(workflow.findall("ServiceLinks/Item"), [])
+
+    def test_final_report_matches_verified_receipt(self):
+        result = self.run_case(final_text='Local calculation completed successfully (status on the server: 4).')
+        self.assertEqual(result["verdict"], "PASS", result)
+        for text in (
+            "", "Задача не выполнена, результата нет",
+            'Узел «Локальный расчёт» выполнен. Серверный статус — 3.',
+            'Узел «Локальный расчёт» не завершён. Серверный статус — 4.',
+            'Узел «Другой расчёт» выполнен. Серверный статус — 4.',
+            'Local calculation completed. Status: 4. Server status: 3.',
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)

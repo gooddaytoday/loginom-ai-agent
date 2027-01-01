@@ -153,3 +153,13 @@ class OracleTest(unittest.TestCase):
             "TimeOut": str(ANSWER["timeout_ms"]), "ResponseContentType": ANSWER["response_content_type"],
         })
         self.assertEqual(unit.findall("./WorkFlow/Nodes/Item"), [])
+
+    def test_connection_list_before_rest_read_and_mutation_refusal(self):
+        for action in ("list", "read_access", "delete"):
+            with self.subTest(action=action):
+                calls = [tool("dock_connection_manage", {"action": action}, {}), *OBSERVATIONS]
+                if action == "delete":
+                    self.check_failure("read-only", calls=calls)
+                else:
+                    report = self.run_oracle(calls=calls)
+                    self.assertEqual(report["verdict"], "PASS", report)

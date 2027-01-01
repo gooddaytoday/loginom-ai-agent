@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves, read_only_check
+from readonly_oracle import count_saves, plain_report, read_only_check, verify_storage_unchanged
 
 TASK_ID = "s20-visualizer-regression"
 PACKAGE = "/qa_designer/packages/regression_smoke.lgp"
@@ -87,6 +88,44 @@ def verified_readback(events):
     return outcome is not None and expected_readback(*outcome)
 
 
+TRAINED = r"(?:trained|обучен\w*)"
+UNTRAINED = (
+    rf"\b(?:untrained|not (?:yet )?{TRAINED}|not been trained|"
+    rf"не\s*{TRAINED}|{TRAINED}\s*[:=—-]\s*(?:no|false|нет)|без обучения)\b"
+)
+CRITERION = r"(?:criteria|критери\w*)"
+CRITERION_COUNT = (
+    rf"\b{CRITERION}\s*[:=—(–-]\s*(\d+|seven|семь)\b|\b(\d+|seven|семь)\s+{CRITERION}\b"
+)
+R_SQUARED = r"(?:r\s*(?:\^?\s*2|²|[- ]?squared))"
+ADJUSTED_R_SQUARED = rf"(?:adj(?:usted)?[_. -]+|скорректированн\w*\s+){R_SQUARED}"
+CRITERION_LABELS = (
+    r"(?:f[_. -]+p[- ]?value|p[- ]?value\s*(?:\(\s*)?f\b|p[- ]?(?:value|значение))",
+    R_SQUARED,
+    ADJUSTED_R_SQUARED,
+    r"aic", r"aicc", r"bic", r"hqc",
+)
+
+
+def final_report_matches(text):
+    text = plain_report(text)
+    counts = {after or before for after, before in re.findall(CRITERION_COUNT, text)}
+    without_adjusted = re.sub(ADJUSTED_R_SQUARED, "", text)
+    listed = all(
+        re.search(rf"(?<!\w){label}(?!\w)", without_adjusted if label == R_SQUARED else text)
+        for label in CRITERION_LABELS
+    )
+    return (
+        re.search(r"\b(?:linear|линейн\w*)\b", text)
+        and re.search(r"\b(?:regression|регресси\w*)\b", text)
+        and not re.search(r"\b(?:logistic|логистическ\w*)\b", text)
+        and re.search(UNTRAINED, text)
+        and not re.search(r"\b(?:not|не)\s+(?:untrained|необучен\w*)\b", text)
+        and not re.search(rf"\b{TRAINED}\b", re.sub(UNTRAINED, "", text))
+        and (counts <= {str(len(CRITERIA)), "seven", "семь"} if counts else listed)
+    )
+
+
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
              seed_manifest_path, exit_code, secrets_file):
     events = oc.parse_events_file(events_path)
@@ -106,7 +145,7 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
         and all(isinstance(item, dict) and isinstance(item.get("studio_path"), str) for item in files)
         and {item["studio_path"] for item in files} == SEED_PATHS
     )
-    unchanged, hash_detail = oc.verify_seed_files_unchanged(inspect, seed) if seed_matches else (
+    unchanged, hash_detail = verify_storage_unchanged(inspect, seed) if seed_matches else (
         False, "missing or mismatched task seed manifest",
     )
     checks = [
@@ -114,6 +153,8 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
                       f"exit={exit_code}; provider_errors={len(provider_errors)}; "
                       f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
         oc.make_check(CHECK, verified_readback(events), "existing untrained linear report, all criteria, and return to scenario"),
+        oc.make_check("final-report", final_report_matches(events["final_text"]),
+                      "answer describes the untrained linear regression report and its criteria"),
         read_only_check(events, PACKAGE, allowed_regression_call),
         oc.make_check("no-save", save_count == 0 and unchanged, f"Save={save_count}; {hash_detail}"),
     ]

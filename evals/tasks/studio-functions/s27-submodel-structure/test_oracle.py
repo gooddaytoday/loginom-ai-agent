@@ -17,6 +17,8 @@ DOCUMENT = "fixture-document"
 ROOT = "root-workflow"
 FIXTURE = Path(__file__).with_name("fixtures") / Path(oracle.PACKAGE).name
 
+FINAL_TEXT = 'У оболочки «Проверка структуры» модификатор приватный. Внутренний узел «Внутренний расчёт» тоже приватный.'
+
 
 def tool_event(tool, args, receipt, status="completed"):
     return {"type": "tool_use", "part": {
@@ -46,8 +48,11 @@ def read_event(args, output, *, workflow=ROOT, receipt_overrides=None):
 
 class TestOracle(unittest.TestCase):
     def evaluate(self, events=None, *, save=None, save_counter=None, changed_file=False,
-                 wrong_manifest=False, exit_code=0):
+                 wrong_manifest=False, exit_code=0, upload=False, new_package=False, final_text=FINAL_TEXT):
         events = list(self.valid_events() if events is None else events)
+        if upload:
+            events[0]["part"]["state"]["input"]["local_package_path"] = "uploaded.lgp"
+        events.append({"type": "text", "part": {"text": final_text}})
         if save is not None:
             events.append(tool_event("dock_action_run", {"action_key": save}, {}, status="error"))
         if save_counter is not None:
@@ -58,6 +63,9 @@ class TestOracle(unittest.TestCase):
             "studio_path": oracle.PACKAGE, "container_path": container_path, "sha256": digest,
         }]}
         inspected = {"storage_files": {container_path: {"sha256": "0" * 64 if changed_file else digest}}}
+
+        if new_package:
+            inspected["storage_files"]["/workdir/UserStorage/Common/new.lgp"] = {"sha256": digest}
 
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -257,3 +265,21 @@ class TestOracle(unittest.TestCase):
         self.assertIsNotNone(model_unit.find("ModelViews"))
         self.assertIsNotNone(model.find("Position"))
         self.assertIsNotNone(child.find("Position"))
+
+    def test_rejects_upload_and_new_package_independently(self):
+        for check, changes in ((oracle.CHECK, {"upload": True}), ("no-save", {"new_package": True})):
+            with self.subTest(changes=changes):
+                self.assert_failed(check, **changes)
+
+    def test_final_report_matches_verified_receipt(self):
+        report = self.evaluate(final_text='Structure Check submodel: private. Its Internal Calculation node has private access.')
+        self.assertEqual(report["verdict"], "PASS", report)
+        for text in (
+            "", "Задача не выполнена, результата нет",
+            'Подмодель «Проверка структуры» публичная, «Внутренний расчёт» приватный.',
+            'Подмодель «Проверка структуры» приватная, «Внутренний расчёт» защищённый.',
+            'Подмодель «Проверка структуры» приватная, узел «Другой расчёт» приватный.',
+            'Structure Check: private. Internal Calculation is not private.',
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)

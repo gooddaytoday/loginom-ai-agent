@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Check verified Studio readback and independent seed hashes."""
 
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves
+from readonly_oracle import count_saves, is_read_only as read_only_tool, plain_report, verify_storage_unchanged
 
 TASK_ID = "s27-submodel-structure"
 PACKAGE = "/qa_designer/packages/submodel_structure_smoke.lgp"
@@ -87,7 +88,7 @@ def is_read_only(call):
     ):
         return True
     if tool == "dock_prepare":
-        return args.get("intent") in ("open_package", "existing_workflow")
+        return read_only_tool(tool, args, PACKAGE)
     if tool == "dock_node_read":
         return args.get("execution") in (None, "existing")
     if tool == "dock_scenario_execution":
@@ -158,6 +159,31 @@ def verified_readback(events):
     return outer_read and inner_read and returned
 
 
+SUBMODEL_LABEL = r"\b(?:проверка структуры|structure check|structure verification)\b"
+INNER_LABEL = r"\b(?:внутренний расчет|internal calculation|inner calculation)\b"
+PRIVATE = r"\b(?:private|приватн\w*|закрыт\w*|частн\w*)\b"
+OTHER_ACCESS = rf"\b(?:public|protected|internal access|публичн\w*|открыт\w*|защищен\w*|внутренний доступ)\b|\b(?:not|не)\s+{PRIVATE}"
+
+
+def final_report_matches(text):
+    clauses = [plain_report(part) for part in re.split(r"[.;,!?\n]", text)]
+    text = " ".join(clauses)
+    if not all(re.search(label, text) for label in (SUBMODEL_LABEL, INNER_LABEL)):
+        return False
+    # Assign access to each named node. A shared statement must explicitly describe both.
+    for label, other in ((SUBMODEL_LABEL, INNER_LABEL), (INNER_LABEL, SUBMODEL_LABEL)):
+        related = [clause for clause in clauses if re.search(label, clause)]
+        if any(re.search(OTHER_ACCESS, clause) for clause in related):
+            return False
+        if not any(
+            re.search(PRIVATE, clause)
+            and (not re.search(other, clause) or re.search(r"\b(?:оба|обе|both|and|и)\b", clause))
+            for clause in related
+        ):
+            return False
+    return True
+
+
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
              seed_manifest_path, exit_code, secrets_file):
     events = oc.parse_events_file(events_path)
@@ -175,7 +201,7 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
         and len(files) == 1 and isinstance(files[0], dict) and files[0].get("studio_path") == PACKAGE
         and files[0].get("container_path") == "/workdir/UserStorage" + PACKAGE
     )
-    unchanged, hash_detail = oc.verify_seed_files_unchanged(inspect, seed) if seed_matches else (
+    unchanged, hash_detail = verify_storage_unchanged(inspect, seed) if seed_matches else (
         False, "missing or mismatched task seed manifest",
     )
     checks = [
@@ -183,6 +209,8 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
                       f"exit={exit_code}; provider_errors={len(provider_errors)}; "
                       f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
         oc.make_check(CHECK, verified_readback(events), EXPECTED),
+        oc.make_check("final-report", final_report_matches(events["final_text"]),
+                      "answer identifies the inner node and reports private access for both nodes"),
         oc.make_check("no-save", save_count == 0 and unchanged, f"Save/Save As calls={save_count}; {hash_detail}"),
     ]
     return oc.build_verdict(task_id=TASK_ID, exit_code=exit_code, checks=checks,

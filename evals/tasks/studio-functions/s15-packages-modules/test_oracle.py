@@ -10,7 +10,7 @@ import oracle
 
 class PackagesModulesOracleTest(unittest.TestCase):
     def evaluate(self, *, swap_workflows=False, omit_package=False, mutate=False, save=False,
-                 changed=False, wrong_report=False):
+                 changed=False, wrong_report=False, upload=False, new_package=False, existing_package=False):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
         root = Path(root.name)
@@ -42,6 +42,9 @@ class PackagesModulesOracleTest(unittest.TestCase):
                 "workflow_id": f"workflow-{1 - index if swap_workflows else index}",
                 "modules": [{"module_id": "Unit1", "label": labels[0]}], "applied": False, "package_saved": False,
             }}))
+        if upload:
+            opened = events[0]
+            opened["part"]["state"]["input"]["local_package_path"] = "extra.lgp"
         if mutate:
             events.append(tool("dock_access_manage", {"action": "module_rename"}, {"status": "REFUSED"}))
         if save:
@@ -53,12 +56,21 @@ class PackagesModulesOracleTest(unittest.TestCase):
         event_path.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
         files = [{"studio_path": path, "container_path": f"/workdir/UserStorage{path}", "sha256": "a" * 64}
                  for path in paths.values()]
+        if existing_package:
+            files.append({
+                "studio_path": "/Common/preseeded.lgp",
+                "container_path": "/workdir/UserStorage/Common/preseeded.lgp",
+                "sha256": "a" * 64,
+            })
         manifest = root / "seed.json"
         manifest.write_text(json.dumps({"files": files}), encoding="utf-8")
         inspect = root / "inspect.json"
-        inspect.write_text(json.dumps({"storage_files": {entry["container_path"]: {
+        storage = {entry["container_path"]: {
             "sha256": ("b" if changed and index == 1 else "a") * 64,
-        } for index, entry in enumerate(files)}}), encoding="utf-8")
+        } for index, entry in enumerate(files)}
+        if new_package:
+            storage[f"/workdir/UserStorage{directory}/extra.LGP"] = {"sha256": "a" * 64}
+        inspect.write_text(json.dumps({"storage_files": storage}), encoding="utf-8")
         return oracle.evaluate(events_path=event_path, stderr_path=None, archive_dir=None,
                                stand_inspect_path=inspect, seed_manifest_path=manifest, exit_code=0)
 
@@ -79,3 +91,14 @@ class PackagesModulesOracleTest(unittest.TestCase):
                 self.assertEqual(report["verdict"], "FAIL")
                 self.assertEqual(report["save_count"], int(changes.get("save", False)))
                 self.assertEqual(report["lgp_unchanged"], not changes.get("changed", False))
+
+    def test_rejects_upload_and_new_package_independently(self):
+        for changes in ({"upload": True}, {"new_package": True}):
+            with self.subTest(changes=changes):
+                report = self.evaluate(**changes)
+                self.assertEqual(report["verdict"], "FAIL", report)
+                self.assertEqual(report["save_count"], 0)
+
+    def test_allows_existing_packages_recorded_in_seed_inventory(self):
+        report = self.evaluate(existing_package=True)
+        self.assertEqual(report["verdict"], "PASS", report)

@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves, is_read_only
+from readonly_oracle import count_saves, is_read_only, verify_storage_unchanged
 
 TASK_ID = "s08-canvas-nodes"
 PACKAGE = "/qa_designer/packages/canvas_demo.lgp"
@@ -75,7 +75,7 @@ def evaluate(args):
     ipc_timeouts = oc.detect_ipc_timeouts(events, stderr)
     save_count = count_saves(events)
     seed = oc.load_optional_json(args.seed_manifest)
-    lgp_ok, lgp_detail = oc.verify_seed_files_unchanged(oc.load_optional_json(args.stand_inspect), seed)
+    lgp_ok, lgp_detail = verify_storage_unchanged(oc.load_optional_json(args.stand_inspect), seed)
     if lgp_ok and not any(file.get("kind") == "package" and file.get("studio_path") == PACKAGE
                           for file in seed["files"]):
         lgp_ok, lgp_detail = False, "target package is missing from seed manifest"

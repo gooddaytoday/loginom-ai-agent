@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves, read_only_check
+from readonly_oracle import count_saves, plain_report, read_only_check, verify_storage_unchanged
 
 TASK_ID = "s19-connections-xsd"
 PACKAGE = "/qa_designer/packages/xsd_smoke.lgp"
@@ -42,6 +43,8 @@ def expected_readback(args, receipt):
 
 
 def allowed_xsd_call(name, args):
+    if name == "dock_connection_manage":
+        return args.get("action") == "list"
     return name == TOOL and args.get("action") == "read" and args.get("allow_deactivate") is not True
 
 
@@ -83,6 +86,27 @@ def verified_readback(events):
     return outcome is not None and expected_readback(*outcome)
 
 
+ACTIVE = r"(?:active|enabled|актив(?:но|ен|на|ный|ное|ирован\w*))"
+INACTIVE = (
+    rf"\b(?:not\s+{ACTIVE}|{ACTIVE}\s*[:=—-]\s*(?:no|false|нет)|"
+    r"inactive|disabled|off|(?:не\s*)актив(?:но|ен|на|ный|ное|ирован\w*)|(?:отключ|выключ)ен\w*)\b"
+)
+SCHEMA_PATH = r"(?<![\w./-])(?:[\w.-]*/)*[\w.-]+\.xsd\b"
+
+
+def final_report_matches(text):
+    text = plain_report(text)
+    paths = re.findall(SCHEMA_PATH, text)
+    return (
+        re.search(r"(?<![\w.])xsd\b", text)
+        and re.search(INACTIVE, text)
+        and not re.search(r"\b(?:not|не)\s+(?:xsd|inactive|disabled|неактив\w*|отключен\w*)\b", text)
+        and not re.search(rf"\b{ACTIVE}\b", re.sub(INACTIVE, "", text))
+        and len(paths) == len(SCHEMAS)
+        and all(path in (expected, Path(expected).name) for path, expected in zip(paths, SCHEMAS))
+    )
+
+
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
              seed_manifest_path, exit_code, secrets_file):
     events = oc.parse_events_file(events_path)
@@ -102,7 +126,7 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
         and all(isinstance(item, dict) and isinstance(item.get("studio_path"), str) for item in files)
         and {item["studio_path"] for item in files} == SEED_PATHS
     )
-    unchanged, hash_detail = oc.verify_seed_files_unchanged(inspect, seed) if seed_matches else (
+    unchanged, hash_detail = verify_storage_unchanged(inspect, seed) if seed_matches else (
         False, "missing or mismatched task seed manifest",
     )
     checks = [
@@ -110,6 +134,8 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
                       f"exit={exit_code}; provider_errors={len(provider_errors)}; "
                       f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
         oc.make_check(CHECK, verified_readback(events), "matching inactive XSD card and ordered schema paths"),
+        oc.make_check("final-report", final_report_matches(events["final_text"]),
+                      "answer states inactive XSD and lists the schema paths in order"),
         read_only_check(events, PACKAGE, allowed_xsd_call),
         oc.make_check("no-save", save_count == 0 and unchanged, f"Save={save_count}; {hash_detail}"),
     ]

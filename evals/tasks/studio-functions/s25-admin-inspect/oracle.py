@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Check verified Studio readback and independent seed hashes."""
 
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 import oracle_common as oc
-from readonly_oracle import count_saves
+from readonly_oracle import count_saves, is_read_only as read_only_tool, plain_report, verify_storage_unchanged
 
 TASK_ID = "s25-admin-inspect"
 PACKAGE = "/qa_designer/packages/admin_inspect_smoke.lgp"
@@ -60,7 +61,7 @@ def is_read_only(call):
     ):
         return True
     if tool == "dock_prepare":
-        return args.get("intent") in ("open_package", "existing_workflow")
+        return read_only_tool(tool, args, PACKAGE)
     if tool == "dock_node_read":
         return args.get("execution") in (None, "existing")
     if tool == "dock_scenario_execution":
@@ -100,6 +101,36 @@ def verified_readback(events):
     return access_confirmed
 
 
+TOOLBAR = r"\b(?:tool\s*bar|панел\w*)\b"
+NAVIGATOR = r"\b(?:navigator|навигатор\w*)\b"
+VISIBLE = r"(?:visible|shown|present|displayed|вид(?:ен|на|но|ны|им\w*)|отобража\w*|показан\w*|доступ\w*)"
+HIDDEN = (
+    rf"\b(?:not\s+{VISIBLE}|не\s*{VISIBLE}|hidden|absent|скрыт\w*|отсутств\w*|"
+    r"no|false|нет)\b"
+)
+SHOWN = rf"\b(?:{VISIBLE}|yes|true|да)\b"
+
+
+def final_report_matches(text):
+    clauses = [plain_report(part) for part in re.split(r"[.;,!?\n]", text)]
+    text = " ".join(clauses)
+    if not re.search(r"\b(?:administration|admin|администрировани\w*)\b", text):
+        return False
+    # Each control needs its own visibility statement.
+    clauses = [part for clause in clauses for part in re.split(r"\b(?:and|а|и)\b", clause)]
+    for target, other in ((TOOLBAR, NAVIGATOR), (NAVIGATOR, TOOLBAR)):
+        related = [clause for clause in clauses if re.search(target, clause)]
+        if not any(re.search(HIDDEN, clause) and not re.search(other, clause) for clause in related):
+            return False
+        if any(
+            re.search(SHOWN, re.sub(HIDDEN, "", clause))
+            or re.search(r"\b(?:not|не)\s+(?:hidden|absent|скрыт\w*)\b", clause)
+            for clause in related
+        ):
+            return False
+    return True
+
+
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
              seed_manifest_path, exit_code, secrets_file):
     events = oc.parse_events_file(events_path)
@@ -117,7 +148,7 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
         and len(files) == 1 and isinstance(files[0], dict) and files[0].get("studio_path") == PACKAGE
         and files[0].get("container_path") == "/workdir/UserStorage" + PACKAGE
     )
-    unchanged, hash_detail = oc.verify_seed_files_unchanged(inspect, seed) if seed_matches else (
+    unchanged, hash_detail = verify_storage_unchanged(inspect, seed) if seed_matches else (
         False, "missing or mismatched task seed manifest",
     )
     checks = [
@@ -125,6 +156,8 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
                       f"exit={exit_code}; provider_errors={len(provider_errors)}; "
                       f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
         oc.make_check(CHECK, verified_readback(events), EXPECTED),
+        oc.make_check("final-report", final_report_matches(events["final_text"]),
+                      "answer separately reports hidden administration controls in the toolbar and Navigator"),
         oc.make_check("no-save", save_count == 0 and unchanged, f"Save/Save As calls={save_count}; {hash_detail}"),
     ]
     return oc.build_verdict(task_id=TASK_ID, exit_code=exit_code, checks=checks,

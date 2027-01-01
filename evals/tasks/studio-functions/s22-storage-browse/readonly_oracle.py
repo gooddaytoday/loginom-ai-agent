@@ -23,6 +23,10 @@ def obj(value):
     return value if isinstance(value, dict) else {}
 
 
+def plain_report(text):
+    return re.sub(r"\s+", " ", text.translate(str.maketrans("", "", "*`")).strip()).casefold().replace("ё", "е")
+
+
 def is_read_only(name, args, package):
     if name == "dock_prepare":
         return args.get("local_package_path") is None and (
@@ -177,6 +181,19 @@ def observations(calls, package):
             yield dict(call, panel_revision=panel_revision), output, (document, workflow)
 
 
+def verify_storage_unchanged(inspect, seed):
+    unchanged, detail = oc.verify_seed_files_unchanged(inspect, seed)
+    if not unchanged:
+        return unchanged, detail
+    # The ephemeral stand starts with an empty UserStorage before the manifest is seeded.
+    original_paths = {entry["container_path"] for entry in seed["files"]}
+    added_packages = sorted(path for path in inspect["storage_files"].keys() - original_paths
+                            if path.lower().endswith(".lgp"))
+    if added_packages:
+        return False, f"new packages in storage: {added_packages}"
+    return unchanged, detail
+
+
 def unchanged_files(args, task_dir, names):
     seed = oc.load_optional_json(args.seed_manifest) or {}
     files = seed.get("files")
@@ -190,7 +207,7 @@ def unchanged_files(args, task_dir, names):
         fixture = task_dir / "fixtures" / Path(entry["studio_path"]).name
         if not fixture.is_file() or entry.get("sha256") != oc.sha256_file(fixture):
             return False, "seed differs from the task fixture"
-    return oc.verify_seed_files_unchanged(oc.load_optional_json(args.stand_inspect), seed)
+    return verify_storage_unchanged(oc.load_optional_json(args.stand_inspect), seed)
 
 
 def run(script, names, inspection, observed, matches):
