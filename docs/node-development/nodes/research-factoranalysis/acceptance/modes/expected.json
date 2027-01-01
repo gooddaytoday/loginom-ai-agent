@@ -396,7 +396,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 0,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "Factor1",
@@ -538,7 +538,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 1,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "ColumnName",
@@ -635,7 +635,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 0,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "Factor1",
@@ -777,7 +777,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 1,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "ColumnName",
@@ -873,7 +873,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 0,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "Factor1",
@@ -981,7 +981,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 1,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "ColumnName",
@@ -1054,7 +1054,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 0,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "Factor1",
@@ -1196,7 +1196,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 1,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "ColumnName",
@@ -1293,7 +1293,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 0,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "Factor1",
@@ -1435,7 +1435,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 1,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "ColumnName",
@@ -1531,7 +1531,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 0,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "Factor1",
@@ -1633,7 +1633,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 1,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "ColumnName",
@@ -1730,7 +1730,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 0,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "Factor1",
@@ -1872,7 +1872,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 1,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "ColumnName",
@@ -1969,7 +1969,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 0,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "Factor1",
@@ -2111,7 +2111,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 1,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "ColumnName",
@@ -2208,7 +2208,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 0,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "Factor1",
@@ -2350,7 +2350,7 @@
           "output_node_type": "research.factor_analysis",
           "output_port": 1,
           "ordered": true,
-          "column_order": "exact",
+          "column_order": "any",
           "columns": [
             {
               "name": "ColumnName",

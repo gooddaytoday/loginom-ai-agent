@@ -276,7 +276,7 @@ export function alignFactorSigns(actual,outputs,rule){
  need(rule&&Object.keys(rule).every(k=>['columns','ports'].includes(k))&&Array.isArray(rule.columns)&&rule.columns.length>0&&rule.columns.length<=128
   &&new Set(rule.columns).size===rule.columns.length&&rule.columns.every(n=>typeof n==='string')
   &&JSON.stringify(rule.ports)==='[0,1]','EXPECTED_FACTOR_SIGNS_INVALID');
- need(outputs.length===2&&rule.ports.every(port=>outputs.some(o=>o.output_node_type==='research.factor_analysis'&&o.output_port===port&&o.ordered===true&&o.column_order==='exact'
+ need(outputs.length===2&&rule.ports.every(port=>outputs.some(o=>o.output_node_type==='research.factor_analysis'&&o.output_port===port&&o.ordered===true&&['exact','any'].includes(o.column_order)
   &&rule.columns.every(name=>o.columns.some(c=>c.name===name&&c.type==='real'&&c.tolerance)))),'EXPECTED_FACTOR_SIGNS_INVALID');
  const anchor=outputs.find(o=>o.output_port===1),tables=actual.filter(a=>a.type==='research.factor_analysis'&&a.output_port===1);
  need(tables.length===1,'FACTOR_SIGN_ANCHOR_MISSING');

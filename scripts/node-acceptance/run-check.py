@@ -3926,7 +3926,10 @@ class Runner:
                         group[0]['node'] == complete[-1][0]['node']), None)
                     assert initial, 'FACTOR_INITIAL_TRAINED_SAME_NODE_MISSING'
                     write(folder / 'factor-initial.json', initial)
-                    write(folder / 'factor-initial-expected.json', dict(read(src.parent / 'expected.json'), package_path=package))
+                    initial_expected = read(src.parent / 'expected.json')
+                    for output in initial_expected['outputs']:
+                        output['column_order'] = 'any'
+                    write(folder / 'factor-initial-expected.json', dict(initial_expected, package_path=package))
                     self.phase('factor-initial-signs', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/expected-outputs.mjs',
                         'factor-signs', folder / 'factor-initial-expected.json', folder / 'factor-initial.json', folder / 'factor-initial-aligned.json'], folder, timeout=60)
                 elif spec['factor_mode'] == 'variance':

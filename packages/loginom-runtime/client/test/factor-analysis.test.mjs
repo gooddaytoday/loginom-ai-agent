@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateFactorAnalysisParameters,resolveFactorAnalysisFeatures} from '../lib/factor-analysis-parameters.mjs';
-import {factorAnalysisOutputColumns,alignFactorAnalysisOutput} from '../lib/factor-analysis-output.mjs';
+import {factorAnalysisOutputColumns,alignFactorAnalysisOutput,configureFactorAnalysisOutputs,readFactorAnalysisOutputs} from '../lib/factor-analysis-output.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {nodeApplyInputSchema} from '../lib/node-api.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
@@ -22,6 +22,11 @@ test('reject incomplete, unsupported or inconsistent PCA settings before UI',()=
  assert.throws(()=>resolveFactorAnalysisFeatures({factor_analysis:{features:['Tag']}},fields));
  assert.throws(()=>resolveFactorAnalysisFeatures({factor_analysis:{features:['Z','X']}},fields));
  resolveFactorAnalysisFeatures(parameters,fields);
+ for(const mapping of [{direction:'input',port:0,autosync:false},{direction:'output',port:1,autosync:false},
+  {direction:'output',port:0,autosync:true},{direction:'output',port:0,fields:[]},
+  {direction:'output',port:0,autosync:false,changes:[]}]){
+  assert.throws(()=>validateFactorAnalysisParameters(parameters,'pca_fixed',{...request,mappings:[mapping]}),/only scores port 0/);
+ }
 });
 test('native P factor fields persist for K<P and order is strict',()=>{
  const c={fields,factors:2};
@@ -129,30 +134,139 @@ test('observed PCA radio DisplayEl controls select fixed count and no rotation',
  assert.deepEqual(actions.filter(a=>a.verb==='set_checked').map(a=>a.ref),['pedSignificanceCriterion;ValueControl;radiofield-2;DisplayEl','pedRotationType;ValueControl;radiofield;DisplayEl','cntOutFactorsMax;cnt;chb;InputEl']);
 });
 
-test('intrinsic PCA mappings keep native autosync and source order',async()=>{
- const {configureFactorAnalysisOutputs}=await import('../lib/factor-analysis-output.mjs');
- const {runInNewContext}=await import('node:vm');
- const closed=[];let config={fields},port,current;
- const channel={async openOutputPort(p){port=p;current={verified:true,inventory_complete:true,source_identity_verified:false,source_fields:[],autosync:true,
-  target_fields:factorAnalysisOutputColumns(config,p).map((f,i)=>({...f,record_id:'r'+i}))};},
-  async observe({ready}){const s={wizard:{stage:'output_mapping'},node_mapping:current};assert.equal(ready(s),true);return s;}};
- const execute=runInNewContext('('+configureFactorAnalysisOutputs.toString()+')',{
-  need:(v,m)=>{if(!v)throw Error(m);},factorAnalysisOutputColumns,alignFactorAnalysisOutput,
-  configureRequestedOutputAutosync:async(c,mapping,changes,edited)=>{
-   assert.equal(c,channel);
-   if(edited){current={...current,autosync:false};changes.push({verified:true});}
-  },
-  readOutputDefinitionPages:async()=>({fields:current.target_fields}),
+const scoresOrder=['Factor1','Factor2','Factor3','RowID','X','Y','Z','Tag'];
+const permutedScores=['Factor1','Factor2','Factor3','X','Y','Z','RowID','Tag'];
+const loadingsOrder=['ColumnDisplayName','ColumnName','Factor1','Factor2','Factor3'];
+const scoresMapping={direction:'output',port:0,fields:scoresOrder.map(name=>({source:{kind:'configured_field',name}}))};
+
+function outputPorts(scores){
+ const mappingWizard='DerivedDataSourceOutputSocketWizard';
+ const ports=[scores,loadingsOrder].map((names,port)=>{
+  const columns=factorAnalysisOutputColumns({fields},port);
+  const source_fields=columns.map((field,index)=>({...field,record_id:'source-'+index,field_id:String(index)}));
+  const target_fields=names.map((name,index)=>{
+   const source=source_fields.find(field=>field.name===name);
+   return {...source,source,record_id:'target-'+source.field_id,index,group_index:index,excluded:false};
+  });
+  const node_context={verified:true,node_id:'pca',output_port:{port}};
+  return {verified:true,inventory_complete:true,source_identity_verified:true,node_context,mapping_wizard:mappingWizard,autosync:true,source_fields,target_fields};
  });
- const result=await execute(channel,config,{},[],async(mode,isPort)=>{assert.equal(mode,'done');assert.equal(isPort,true);closed.push(port);});
- assert.deepEqual(closed,[0,1]);assert.equal(result.ports.length,2);
- assert.ok(result.ports.every(p=>p.mapping.autosync===true));
- const original=channel.openOutputPort;
- channel.openOutputPort=async p=>{await original(p);[current.target_fields[0],current.target_fields[1]]=[current.target_fields[1],current.target_fields[0]];};
- const swapped=await execute(channel,config,{},[],async()=>{});
- for(const result of swapped.ports)assert.deepEqual(Array.from(result.schema,f=>f.name),result.mapping.target_fields.map(f=>f.name));
- config={fields,output_cap:true,output_factors:1};
- const narrowed=await execute(channel,config,{factor_analysis:{output_factors:1}},[],async()=>{});
- assert.ok(narrowed.ports.every(p=>p.mapping.autosync===true));
- assert.deepEqual(Array.from(narrowed.ports[1].schema,f=>f.name),['ColumnDisplayName','ColumnName','Factor1']);
+ const cachedScores=ports[0].source_fields;
+ let port,selected;
+ const actions=[],closed=[];
+ const channel={
+  async openOutputPort(index){port=index;selected=null;},
+  async observe({ready,outputColumnPage}){
+   const mapping=ports[port],root='port-'+port,offset=outputColumnPage?.offset??0,total=mapping.target_fields.length;
+   const rows=mapping.target_fields.slice(offset,offset+8).map(f=>({...f,status:'observed',selected:f.record_id===selected,name_ref:f.record_id}));
+   const controls=[['btnAutoSyncThroughColumns','autosync'],['btnMoveMappingColumnUp','move-up'],
+    ['rbLinks;DisplayEl','links'],['btnGetSourceColumns','load-sources'],['rbTable;DisplayEl','table']];
+   const state={node_mapping:structuredClone(mapping),prepared_node_context:mapping.node_context,wizard:{status:'observed',stage:'output_mapping',root_tid:root,root_ref:root,
+    output_columns:{auto_sync:{status:'observed',value:mapping.autosync,ref:'autosync'},fields:rows,
+     page:{status:'complete_definition_page',schema_id:JSON.stringify(mapping.target_fields),offset,limit:8,total_columns:total,returned:rows.length,next_offset:offset+rows.length<total?offset+rows.length:null}}},
+    ui:{elements:[...controls.map(([tid,ref])=>({tid:root+';'+mappingWizard+';'+tid,ref,allowed_actions:['click']})),...rows.map(f=>({ref:f.name_ref,allowed_actions:['click']}))]}};
+   assert.ok(ready(state));
+   return state;
+  },
+  async perform({initialObservation,ready,resolve}){
+   assert.ok(ready(initialObservation));
+   const action=resolve(initialObservation),mapping=ports[port];
+   assert.equal(action.verb,'click');
+   actions.push({port,ref:action.ref});
+   if(action.ref==='autosync')mapping.autosync=!mapping.autosync;
+   else if(action.ref==='load-sources'){
+    assert.equal(port,0);
+    mapping.source_fields=cachedScores;
+    mapping.source_identity_verified=true;
+    mapping.target_fields=mapping.target_fields.map(f=>({...f,source:cachedScores.find(s=>s.name===f.name)}));
+   }else if(action.ref==='move-up'){
+    assert.equal(mapping.autosync,false);
+    const index=mapping.target_fields.findIndex(f=>f.record_id===selected);
+    assert.ok(index>0);
+    const [field]=mapping.target_fields.splice(index,1);
+    mapping.target_fields.splice(index-1,0,field);
+    mapping.target_fields=mapping.target_fields.map((f,i)=>({...f,index:i,group_index:i}));
+   }else if(!['links','table'].includes(action.ref))selected=action.ref;
+  },
+ };
+ const configure=(mappings=[])=>configureFactorAnalysisOutputs(channel,{fields,mode:'pca_fixed'},{},mappings,async(mode,isPort,definition)=>{
+  assert.equal(mode,'done');
+  assert.equal(isPort,true);
+  closed.push({port,autosync:ports[port].autosync,names:definition.fields.map(f=>f.name)});
+ });
+ return {ports,actions,closed,configure};
+}
+
+test('PCA preserves autosync and native scores order when mappings are empty',async()=>{
+ const {ports,actions,closed,configure}=outputPorts(permutedScores);
+ const before=structuredClone(ports);
+ const {ports:configured}=await configure();
+ assert.deepEqual(closed,[{port:0,autosync:true,names:permutedScores},{port:1,autosync:true,names:loadingsOrder}]);
+ assert.deepEqual(configured.map(p=>p.schema.map(f=>f.name)),[permutedScores,loadingsOrder]);
+ assert.deepEqual(configured.map(p=>p.mapping),before);
+ assert.deepEqual(actions,[]);
+ const read=await readFactorAnalysisOutputs({
+  async readOutputPort(){
+   const byName=new Map(configured[0].schema.map(field=>[field.name,field]));
+   const schema=scoresOrder.map((name,index)=>({...byName.get(name),index,data_kind:undefined}));
+   return {output:{port_guid:'scores',schema,sample_complete:true}};
+  },
+ },{ports:[0]},{execution:{execution_id:'execute'}},{ports:configured});
+ assert.deepEqual(read.ports[0].schema.map(f=>f.name),scoresOrder);
+ assert.equal(read.ports[0].schema.find(f=>f.name==='Tag').data_kind,'Дискретный');
+});
+
+for(const [kind,order] of [['ordered',scoresOrder],['permuted',permutedScores]]){
+ test(`explicit PCA mapping fixes ${kind} scores before Done and preserves loadings`,async()=>{
+  const mappings=[kind==='permuted'?scoresMapping:{...scoresMapping,autosync:false}];
+  validateFactorAnalysisParameters(parameters,'pca_fixed',{...request,mappings});
+  const {ports,actions,closed,configure}=outputPorts(order);
+  const before=structuredClone(ports);
+  if(kind==='permuted'){
+   ports[0].source_fields=[];
+   ports[0].source_identity_verified=false;
+   ports[0].target_fields=ports[0].target_fields.map(f=>({...f,source:null}));
+  }
+  const {ports:configured}=await configure(mappings);
+  assert.deepEqual(closed,[{port:0,autosync:false,names:scoresOrder},{port:1,autosync:true,names:loadingsOrder}]);
+  assert.deepEqual(configured.map(p=>p.schema.map(f=>f.name)),[scoresOrder,loadingsOrder]);
+  assert.equal(configured[0].mapping.autosync,false);
+  assert.deepEqual(configured[0].mapping.target_fields.map(({name,record_id,source})=>({name,record_id,source})),
+   scoresOrder.map(name=>{const {record_id,source}=before[0].target_fields.find(f=>f.name===name);return {name,record_id,source};}));
+  assert.deepEqual(configured[1].mapping,before[1]);
+  assert.deepEqual(actions.filter(a=>a.ref==='autosync'),[{port:0,ref:'autosync'}]);
+  assert.equal(actions.some(a=>a.ref==='move-up'),kind==='permuted');
+  actions.length=0;
+  assert.deepEqual((await configure(mappings)).ports,configured);
+  assert.deepEqual(actions,[]);
+ });
+}
+
+test('PCA refuses to move scores with an unrelated source link',async()=>{
+ const {ports,actions,closed,configure}=outputPorts(permutedScores);
+ const rowId=ports[0].target_fields.find(f=>f.name==='RowID');
+ rowId.source={...rowId.source,record_id:'foreign'};
+ await assert.rejects(()=>configure([scoresMapping]),/complete native PCA scores source mapping/);
+ assert.ok(actions.every(a=>a.ref!=='move-up'));
+ assert.deepEqual(closed,[]);
+});
+
+test('PCA disables autosync without moving scores when only autosync is requested',async()=>{
+ const {actions,configure}=outputPorts(permutedScores);
+ const mappings=[{direction:'output',port:0,autosync:false}];
+ validateFactorAnalysisParameters(parameters,'pca_fixed',{...request,mappings});
+ const result=await configure(mappings);
+ assert.equal(result.ports[0].mapping.autosync,false);
+ assert.deepEqual(result.ports[0].schema.map(f=>f.name),permutedScores);
+ assert.deepEqual(actions,[{port:0,ref:'autosync'}]);
+});
+
+test('PCA accepts a custom scores order and rejects incomplete layouts without changing autosync',async()=>{
+ const {actions,configure}=outputPorts(permutedScores);
+ const custom=[...scoresOrder.slice(0,-1).reverse(),scoresOrder.at(-1)];
+ const mapping={...scoresMapping,fields:custom.map(name=>({source:{kind:'configured_field',name}}))};
+ await assert.rejects(()=>configure([{...mapping,fields:mapping.fields.slice(1)}]),/every PCA scores field/);
+ assert.deepEqual(actions,[]);
+ const result=await configure([mapping]);
+ assert.deepEqual(result.ports[0].schema.map(f=>f.name),custom);
 });

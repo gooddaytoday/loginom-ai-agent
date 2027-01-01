@@ -53,6 +53,33 @@ for(const form of ['compact','full'])test(`factor-signs matches both LAB-848 ${f
  }
 });
 
+test('cold factor readback accepts native RowID position only when column order is any',()=>{
+ const scoresInputs=[{name:'RowID',type:'integer'},{name:'X',type:'real'}];
+ const expected=[{...outputs[0],columns:[...columns,...scoresInputs],rows:[{...outputs[0].rows[0],RowID:7,X:3}]},outputs[1]];
+ const ordered=actual('full');
+ ordered[0].data.schema=[...columns,...scoresInputs.map(field=>({...field,label:field.name}))];
+ ordered[0].data.sample[0].push({type:'integer',is_null:false,value:'7'},{type:'real',is_null:false,value:3});
+ assert.equal(matchExpectedOutputs(ordered,expected,{factorSigns}).length,2);
+
+ const permuted=structuredClone(ordered);
+ const {schema,sample}=permuted[0].data;
+ [schema[1],schema[2]]=[schema[2],schema[1]];
+ [sample[0][1],sample[0][2]]=[sample[0][2],sample[0][1]];
+ assert.throws(()=>matchExpectedOutputs(permuted,expected,{factorSigns}),/COLD_OUTPUT_NOT_UNIQUELY_MATCHED/);
+
+ const unordered=expected.map(output=>({...output,column_order:'any'}));
+ for(const {data} of permuted){
+  const factor=data.sample[0][0];
+  factor.value=-factor.value;
+  factor.decimal='-'+factor.decimal;
+ }
+ const aligned=alignFactorSigns(permuted,unordered,factorSigns);
+ assert.deepEqual(aligned.map(o=>o.rows[0].Factor1),outputs.map(o=>-o.rows[0].Factor1));
+ assert.equal(matchExpectedOutputs(permuted,unordered,{factorSigns}).length,2);
+ sample[0][2].value='8';
+ assert.throws(()=>matchExpectedOutputs(permuted,unordered,{factorSigns}),/COLD_OUTPUT_NOT_UNIQUELY_MATCHED/);
+});
+
 test('factor sign anchor still rejects wrong type, NULL, nonfinite and zero values',()=>{
  for(const form of ['compact','full','legacy']){
   for(const change of [{type:'string'},{is_null:true},{is_null:undefined},

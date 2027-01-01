@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateFactorAnalysisParameters} from '../lib/factor-analysis-parameters.mjs';
 import {configureFactorAnalysis} from '../lib/factor-analysis-procedure.mjs';
-import {factorAnalysisOutputColumns} from '../lib/factor-analysis-output.mjs';
+import {factorAnalysisOutputColumns,configureFactorAnalysisOutputs} from '../lib/factor-analysis-output.mjs';
 import {factorAnalysisConfigurationReadback} from '../lib/factor-analysis-readback.mjs';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {nodeApplyResultSchema} from '../lib/node-result-schema.mjs';
@@ -41,11 +41,18 @@ function fixture(initial={},faults={}){
   page:{status:'complete_definition_page',schema_id:JSON.stringify(inline().target_fields),offset:0,limit:8,total_columns:inline().target_fields.length,returned:inline().target_fields.length,next_offset:null}});
  const state=()=>({prepared_node_context:node,wizard:{status:'observed',stage,root_tid:'wizard',root_ref:'root',...(['output_mapping','binning_ranges_mapping'].includes(stage)?{output_columns:columns()}: {})},...(['output_mapping','binning_ranges_mapping'].includes(stage)?{node_mapping:structuredClone(inline())}:{}),ui:{elements:[{tid:'wizard;btnNext',ref:'next',allowed_actions:['wizard_step']},
   ...(['output_mapping','binning_ranges_mapping'].includes(stage)?inline().target_fields.map(f=>({ref:f.record_id,allowed_actions:['click','press']})):[]),
-  ...(['output_mapping','binning_ranges_mapping'].includes(stage)?[{tid:'wizard;'+inline().mapping_wizard+';btnAutoSyncThroughColumns',ref:'auto',allowed_actions:['click']}]:[]),
+  ...(['output_mapping','binning_ranges_mapping'].includes(stage)?[
+   {tid:'wizard;'+inline().mapping_wizard+';btnAutoSyncThroughColumns',ref:'auto',allowed_actions:['click']},
+   {tid:'wizard;'+inline().mapping_wizard+';btnSyncThroughColumns',ref:'sync',allowed_actions:['click']},
+   {tid:'wizard;'+inline().mapping_wizard+';btnMoveMappingColumnUp',ref:'up',allowed_actions:['click']},
+  ]:[]),
   ...['pedSignificanceCriterion;ValueControl;radiofield;DisplayEl','pedSignificanceCriterion;ValueControl;radiofield-1;DisplayEl','pedSignificanceCriterion;ValueControl;radiofield-2;DisplayEl','pedRotationType;ValueControl;radiofield;DisplayEl','pedRotationType;ValueControl;radiofield-1;DisplayEl','pedRotationType;ValueControl;radiofield-2;DisplayEl','cntOutFactorsMax;cnt;chb;InputEl',
    'pedNFactors;ValueControl','pedEigenValuesThreshold;ValueControl','pedCumDispersion;ValueControl','pedNOutFactorsMax;ValueControl'].map(key=>({tid:'wizard;FactorAnalysisWizard;'+key,ref:key,allowed_actions:['set_checked','fill','press']}))]},
   node_factor_analysis:stage==='input_mapping'?{verified:true,inventory_complete:true,node_context:node,fields}:{verified:true,kind:'parameters',...structuredClone(native)}});
- const channel={async observe({ready}){const s=state();assert.equal(ready(s),true);return s;},async perform(task){const s=state();assert.equal(task.ready(s),true);const a=task.resolve(s);actions.push(a);
+ const channel={
+  async openOutputPort(port){inlinePort=port;stage='output_mapping';selected=null;},
+  async observe({ready,condition}){const s=state();assert.ok(ready(s),condition);return s;},
+  async perform(task){const s=state();assert.ok(task.ready(s),task.condition);const a=task.resolve(s);actions.push(a);
   if(a.verb==='wizard_step'){
    if(['output_mapping','binning_ranges_mapping'].includes(stage))assert.ok(inline().target_fields.every(f=>f.source),'native Next rejects unbound factors on port '+inlinePort);
    const destination=stage==='factor_analysis'&&initial.inline_page?'output_mapping':['output_mapping','binning_ranges_mapping'].includes(stage)&&initial.inline_page&&inlinePort++===0?'binning_ranges_mapping':Array.isArray(a.expected_stage)?'done':a.expected_stage;
@@ -53,7 +60,20 @@ function fixture(initial={},faults={}){
    stage=destination;
   }
   if(['output_mapping','binning_ranges_mapping'].includes(stage)&&a.verb==='click'){
-   if(a.ref==='auto')inline().autosync=!inline().autosync;else selected=a.ref;
+   const mapping=inline();
+   if(a.ref==='auto')mapping.autosync=!mapping.autosync;
+   else if(a.ref==='sync'){
+    for(const source of mapping.source_fields.filter(s=>!mapping.target_fields.some(t=>t.source?.record_id===s.record_id))){
+     const index=mapping.target_fields.length;
+     mapping.target_fields.push({...source,source,index,group_index:index,record_id:'restored-'+source.record_id,excluded:false,inherited:false,exclusion_source:null});
+    }
+   }else if(a.ref==='up'){
+    const index=mapping.target_fields.findIndex(f=>f.record_id===selected);
+    assert.ok(index>0);
+    const [field]=mapping.target_fields.splice(index,1);
+    mapping.target_fields.splice(index-1,0,field);
+    mapping.target_fields=mapping.target_fields.map((f,i)=>({...f,index:i,group_index:i}));
+   }else selected=a.ref;
   }
   if(['output_mapping','binning_ranges_mapping'].includes(stage)&&a.verb==='press'&&a.key==='Delete'){
    const m=inline();m.autosync=false;m.target_fields=m.target_fields.filter(f=>f.record_id!==selected).map((f,index)=>({...f,index,group_index:index}));selected=null;
@@ -181,25 +201,42 @@ test('PCA inline reconciliation removes only obsolete unbound intrinsic factor f
  }
 });
 
-test('separate PCA loadings reconcile only the requested intrinsic cap width',async()=>{
- const {configureFactorAnalysisOutputs}=await import('../lib/factor-analysis-output.mjs');
- const {runInNewContext}=await import('node:vm');
- const config={fields,output_cap:true,output_factors:1,output_schema_changed:true};
- let port,current;const repaired=[];
- const channel={async openOutputPort(p){port=p;current={verified:true,autosync:false,target_fields:factorAnalysisOutputColumns(p===0?config:{fields},p).map((f,index)=>({...f,record_id:'t'+index,required:false,inherited:false,excluded:false}))};},
-  async observe({ready}){const s={wizard:{stage:'output_mapping'},node_mapping:current};assert.equal(ready(s),true);return s;}};
- const execute=runInNewContext('('+configureFactorAnalysisOutputs.toString()+')',{
-  need:(v,m)=>assert.ok(v,m),factorAnalysisOutputColumns,
-  alignFactorAnalysisOutput:(actual,expected)=>assert.deepEqual(actual.map(f=>f.name),expected.map(f=>f.name)),
-  configureRequestedOutputAutosync:async()=>{},
-  readOutputDefinitionPages:async()=>({fields:current.target_fields}),
-  reconcileCollapseOutput:async(c,s,expected)=>{assert.equal(c,channel);repaired.push(port);current={...current,target_fields:expected.map((f,index)=>({...f,record_id:'t'+index}))};return {...s,node_mapping:current};},
- });
- const result=await execute(channel,config,{},[],async()=>{});
- assert.deepEqual(repaired,[1]);assert.equal(result.ports[1].schema.length,3);
- const open=channel.openOutputPort;
- channel.openOutputPort=async p=>{await open(p);if(p===1)current.target_fields[0].name='Foreign';};
- await assert.rejects(()=>execute(channel,config,{},[],async()=>{}),/only intrinsic PCA factor width/);
+test('changing and removing the cap preserves original fields and the native scores order',async()=>{
+ const initial={fields,output_cap:true,output_factors:2};
+ const {channel,mappings,node}=fixture({output_cap:true});
+ const sources=(config,port)=>factorAnalysisOutputColumns(config,port).map((f,index)=>({...f,index,record_id:'s-'+f.name,field_id:f.name,required:false}));
+ for(const port of [0,1]){
+  const source_fields=sources(initial,port);
+  mappings[port]={verified:true,inventory_complete:true,source_identity_verified:true,node_context:{...node,output_port:{port}},
+   autosync:true,mapping_wizard:'DerivedDataSourceOutputSocketWizard',source_fields,
+   target_fields:source_fields.map((source,index)=>({...source,source,record_id:'t-'+source.field_id,group_index:index,excluded:false,inherited:false,exclusion_source:null}))};
+ }
+ const originalFields=mappings[0].target_fields.filter(f=>features.includes(f.name));
+ const applyCap=async limit=>{
+  const config={fields,output_cap:limit!==false,output_factors:limit,output_schema_changed:true};
+  for(const [port,mapping] of mappings.entries()){
+   mapping.source_fields=sources(config,port);
+   mapping.target_fields=mapping.target_fields.map(f=>({...f,source:mapping.source_fields.find(s=>s.name===f.name)??null}));
+  }
+  return (await configureFactorAnalysisOutputs(channel,config,{},[],async()=>{})).ports;
+ };
+ const check=([scores,loadings],scoresNames,loadingsNames)=>{
+  assert.deepEqual(scores.schema.map(f=>f.name),scoresNames);
+  assert.equal(scores.mapping.autosync,true);
+  for(const field of originalFields){
+   const retained=scores.mapping.target_fields.find(f=>f.name===field.name);
+   assert.equal(retained.record_id,field.record_id);
+   assert.equal(retained.field_id,field.field_id);
+   assert.equal(retained.source?.record_id,field.source.record_id);
+  }
+  assert.deepEqual(loadings.schema.map(f=>f.name),loadingsNames);
+  assert.equal(loadings.mapping.autosync,true);
+ };
+ check(await applyCap(1),['Factor1','X','Y','Z'],['ColumnName','ColumnDisplayName','Factor1']);
+ check(await applyCap(false),['Factor1','X','Y','Z','Factor2','Factor3'],['ColumnName','ColumnDisplayName','Factor1','Factor2','Factor3']);
+
+ mappings[1].target_fields[0].name='Foreign';
+ await assert.rejects(()=>applyCap(1),/only intrinsic PCA factor width/);
 });
 
 test('automatic readback includes the observed criterion, threshold and output limit',()=>{
