@@ -7,6 +7,7 @@ import {requireStorageDestination,requireExportDestination,storageTidSuffix,crea
 import {STUDIO_OPS} from './studio-ops/registry.mjs';
 import {prepareStorageFiles,storageFilesSession} from './studio-ops/storage-files-session.mjs';
 import {proveXmlXsdLink,xmlXsdCardHistory} from './imports-xml-xsd.mjs';
+import {verifyXmlOutputExecution} from './imports-xml-readback.mjs';
 import {verifiedLocalDelivery} from './upload-lineage.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
 import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
@@ -4848,8 +4849,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
               try {
                 const grant=artifactStore.getUploadGrant(input.artifact_id,upload.parameters.upload_grant_id);
                 const proof=verifiedLocalDelivery(artifact,upload.outcome);
+                const output=upload.outcome.output,verification=upload.verification;
+                const reused=output.upload_grant_id===undefined&&upload.parameters.overwrite==='reject'
+                  &&output.existing_file_reused===true&&output.conflict_rejected===true&&output.upload_submitted===false
+                  &&upload.deliveryOperationId&&verification?.settled===true&&verification.checkpoint.existing_file_check===true
+                  &&verification.id===proof.verification_id;
                 if(proof.bytes>0&&proof.destination===upload.parameters.destination&&proof.destination===artifact.upload.destination
-                  &&upload.parameters.upload_grant_id===artifact.upload.grant_id&&upload.outcome.output.upload_grant_id===artifact.upload.grant_id
+                  &&upload.parameters.upload_grant_id===artifact.upload.grant_id&&(output.upload_grant_id===artifact.upload.grant_id||reused)
                   &&fingerprint('artifact',grant)===fingerprint('artifact',artifact)
                   &&requireStorageDestination(proof.destination,session.binding.directories,'inputs')===proof.destination)
                   return {path:proof.destination,bytes:proof.bytes,sha256:proof.sha256};
@@ -4927,7 +4933,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           // Reuse the accepted graph driver directly, under this operation ID.
           const originalContinuation=operation.nodeApplyDrivers.verifyContinuation;
           const originalSource=operation.nodeApplyDrivers.verifySource;
+          const originalRead=operation.nodeApplyDrivers.readOutput;
           operation.nodeApplyDrivers={...operation.nodeApplyDrivers,
+            ...(request.target.type==='imports.xml'&&request.mode===NODE_READ_MODE?{readOutput:async(read,ctx)=>{
+              const output=await originalRead(read,ctx);
+              await verifyXmlOutputExecution({operation,execute:executeNodeScript,now},ctx);
+              return output;
+            }}:{}),
             ...(request.target.type==='variables.user'&&typeof operation.nodeTargetAdapter.needsWorkflowActivation==='function'?{
               needsWorkflowActivation:ctx=>operation.nodeTargetAdapter.needsWorkflowActivation(
                 {document_id:request.document_id,workflow_ref:request.workflow_ref},ctx)}:{}),
@@ -4989,6 +5001,17 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                       ||fingerprint('workflow',source.parameters.workflow_ref)!==fingerprint('workflow',request.workflow_ref)){
                       const error=Error('XML import: current XML/XSD delivery required for existing output');
                       error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+                      throw error;
+                    }
+                    const execution=source.outcome.output.execution;
+                    // The native port reader rechecks this same execution throughout the read.
+                    if(execution?.status!=='completed'||!execution.execution_id
+                      ||prior.outcome.output?.execution?.execution_id!==execution.execution_id
+                      ||preflight?.execution_id!==execution.execution_id){
+                      const error=Object.assign(Error('XML import: the source execution is no longer the current completed execution. No Execute was sent.'),
+                        {code:'NODE_OUTPUT_NOT_FRESH'});
+                      error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:false,cleanup_complete:true,
+                        verification:'existing_output_read_only',node:request.target.ref};
                       throw error;
                     }
                     const sources=await source.nodeApplyDrivers.verifySource(source.parameters.parameters,ctx).catch(error=>{

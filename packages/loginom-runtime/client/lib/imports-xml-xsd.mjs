@@ -120,11 +120,22 @@ async function readLinkedCard(page,{binding,edge},readContext) {
   if(!Array.isArray(links)||links.length>400)return null;
   const matches=links.filter(link=>link.FGuid===edge.native_link_guid);
   const [link]=matches,from=link?.FSourcePort,to=link?.FTargetPort,node=from?.parent;
+  const hasXsdPortName=()=>{
+   const name=to.FName;
+   if(name==='XSDConnection')return true;
+   if(name!=null&&name!=='')return false;
+   // Match the prepared graph's compatibility check for unnamed ports.
+   const fromId=from.FCell?.id,toId=to.FCell?.id;
+   if(fromId==null||fromId===''||toId==null||toId==='')return false;
+   const cache=diagram.FValidatedConnectionsCache?.FCache;
+   const targets=cache!=null&&Object.hasOwn(cache,fromId)?cache[fromId]:null;
+   return targets!=null&&Object.hasOwn(targets,toId)&&targets[toId]===true;
+  };
   const owned=()=>active()===tab&&tab.Controller.FController.FDiagram===diagram
    &&diagram.FLinks.FCollection===links&&links.includes(link)
    &&link.FSourcePort===from&&link.FTargetPort===to&&from.parent===node
    &&node.FGuid===edge.source&&to.parent?.FGuid===edge.target&&node.FIconCls==='bg-vendor-icon-xsdfilesconnection'
-   &&from.FGuid===edge.source_port_guid&&to.FGuid===edge.target_port_guid&&to.FName==='XSDConnection';
+   &&from.FGuid===edge.source_port_guid&&to.FGuid===edge.target_port_guid&&hasXsdPortName();
   if(matches.length!==1||!from||!to||!node||!owned())return null;
   const ports=node.FPorts?.flatMap(group=>group.FCollection);
   if(ports?.length!==1||ports[0]!==from)return null;

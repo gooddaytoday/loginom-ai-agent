@@ -1,3 +1,25 @@
+import {existingOutputExecution} from './node-execution-evidence.mjs';
+import {makeNodeProcessContextCode} from './node-process-context.mjs';
+
+export async function verifyXmlOutputExecution({operation,execute,now},ctx) {
+ const {document_id,workflow_ref,node,signal,deadline}=ctx;
+ const expected=operation.nodeApply.phases.find(phase=>phase.phase==='execute')?.value;
+ signal?.throwIfAborted();
+ const snapshot=await execute(makeNodeProcessContextCode({document_id,workflow_ref,node},{existingOutput:true}),
+  {signal,timeout:Math.max(1,deadline-now())});
+ signal?.throwIfAborted();
+ let current;
+ try{current=existingOutputExecution(snapshot,node);}catch{/* Missing or ambiguous native history cannot attest output. */}
+ if(current?.status==='completed'&&current.execution_id===ctx.execution.execution_id
+  &&current.process_id===expected?.process_id&&current.process_record_id===expected?.process_record_id)return;
+ const error=Object.assign(Error('XML import: the completed execution changed or became ambiguous during output read. No Execute was sent.'),
+  {code:'NODE_OUTPUT_NOT_FRESH'});
+ if(snapshot?.verified===true&&operation.cleanupConfirmed===true&&!operation.transportUncertain&&now()<deadline)
+  error.nodePhaseRefusal={phase:'read',status:'FAILED',effect_possible:false,cleanup_complete:true,
+   verification:'existing_output_read_only',node};
+ throw error;
+}
+
 export function xmlImportReadback({node,phases,operation_id}) {
  const names=['configure','node_finish','output_mapping','finish'];
  const read=phase=>{

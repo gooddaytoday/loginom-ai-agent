@@ -417,6 +417,23 @@ test('XSD graph witness must bind to the live reference card, including after a 
  const prove=()=>proveXmlXsdLink(options,context,xsd);
  reference.GetData=async()=>({SourceNode:{Guid:xsd.connection_id}});
  assert.deepEqual(await prove(),edge);
+ from.FCell={id:'Output_Connection-0'};
+ to.FCell={id:'Input_Connection-2'};
+ const sourceCell=from.FCell.id,targetCell=to.FCell.id;
+ delete to.FName;
+ diagram.FValidatedConnectionsCache={FCache:{[sourceCell]:{[targetCell]:true}}};
+ assert.deepEqual(await prove(),edge);
+ to.FName='';
+ assert.deepEqual(await prove(),edge);
+ to.FName='WrongConnection';
+ await assert.rejects(prove(),/card binding differs/);
+ delete to.FName;
+ for(const FCache of [{[sourceCell]:{[targetCell]:false}},{},
+  {[sourceCell]:{'Input_Connection-1':true}},{[sourceCell]:{[targetCell]:Promise.resolve(true)}}]){
+  diagram.FValidatedConnectionsCache={FCache};
+  await assert.rejects(prove(),/card binding differs/);
+ }
+ to.FName='XSDConnection';
  reference.GetData=async()=>({SourceNode:{Guid:'other-card'}});
  await assert.rejects(prove(),/card binding differs/);
  reference.GetData=async()=>{
