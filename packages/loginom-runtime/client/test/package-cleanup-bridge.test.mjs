@@ -8,7 +8,7 @@ test('package cleanup preserves the bridge shutdown contract',async()=>{
   let result;
   try{result=await promisify(execFile)(process.execPath,['--experimental-test-module-mocks','--test',fileURLToPath(new URL('./support/package-cleanup-bridge.mjs',import.meta.url))],{env,timeout:300000});}
   catch(error){assert.fail(String(error.stdout)+'\n'+String(error.stderr));}
-  const expectedPasses=env.LOGINOM_DOCK_TEST_BROWSER?273:243;
+  const expectedPasses=env.LOGINOM_DOCK_TEST_BROWSER?278:248;
   assert.match(result.stdout,new RegExp('^(?:#|ℹ) pass '+expectedPasses+'$','m'));
   assert.match(result.stdout,/^(?:#|ℹ) fail 0$/m);
 });

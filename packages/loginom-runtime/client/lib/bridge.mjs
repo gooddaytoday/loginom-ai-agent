@@ -357,7 +357,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let packageSequence=0;
   let lastSavedPackage = null;
   const mutationOrder = new Map(), mutationReceipts = new Set();
-  const storageNavigationOps = new Set();
+  const storageNavigationOps = new Map();
   const directUiActOps = new Set();
   const uncertainOperations = new Map();
   const ownedOpens = new Map();
@@ -383,9 +383,11 @@ export async function createBridge(config, session, { browserTransport: managedB
     const storageNavParent = event.action_key === 'ui.act' && typeof event.operation_id === 'string'
       && !directUiActOps.has(event.operation_id)
       ? event.operation_id.match(/^(.+):nav[1-9]\d*$/)?.[1] : null;
-    const readOnlyStorageNav = !!storageNavParent && storageNavigationOps.has(storageNavParent)
-      && event.outcome?.operation_id === event.operation_id
-      && event.outcome.status === 'SUCCEEDED' && event.outcome.cleanup_complete === true;
+    const storageNavState = storageNavParent ? storageNavigationOps.get(storageNavParent) : null;
+    const readOnlyStorageNav = !!storageNavState && event.outcome?.operation_id === event.operation_id
+      && event.outcome.action_key === 'ui.act' && event.outcome.status === 'SUCCEEDED'
+      && event.outcome.cleanup_complete === true;
+    if (readOnlyStorageNav) storageNavState.stepped = true;
     const receipt = readOnlyStorageNav ? undefined : packageMutationReceipt(event);
     const documentId=event.target_state?.last_graph?.document_id ?? event.parameters?.document_id
       ?? event.checkpoint?.documentId ?? event.checkpoint?.document_id ?? session.metadata.workspacePreparation?.state?.document_id;
@@ -912,15 +914,30 @@ export async function createBridge(config, session, { browserTransport: managedB
             const args=request.params.arguments??{};
             validateActionParameters(actionRuntime.tools.find(t=>t.name===request.params.name).inputSchema,args);
             let workflowReturn, result;
+            const storageDocId = session.metadata.workspacePreparation?.state?.document_id;
             // A rejected concurrent call with the same ID must leave the active call tracked.
             const trackNavigation = ['dock_storage_list', 'dock_storage_source'].includes(request.params.name)
               && typeof args.operation_id === 'string' && args.operation_id && !storageNavigationOps.has(args.operation_id);
-            if (trackNavigation) storageNavigationOps.add(args.operation_id);
+            const navState = trackNavigation ? {stepped:false} : null;
+            if (navState) storageNavigationOps.set(args.operation_id, navState);
+            let storageThrown = false;
             try {
               result=await actionRuntime.serverDownload(args,request.params.name,{signal:extra.signal,
                 onWorkflowReturn:state=>{workflowReturn=state;}});
+            } catch (error) {
+              storageThrown = true;
+              throw error;
             } finally {
-              if (trackNavigation) storageNavigationOps.delete(args.operation_id);
+              if (navState) {
+                storageNavigationOps.delete(args.operation_id);
+                if (normalCleanup && (result?.status === 'AMBIGUOUS'
+                  || (result?.effect_possible === true && result?.cleanup_complete !== true)
+                  || (storageThrown && navState.stepped))) {
+                  const docId = session.metadata.workspacePreparation?.state?.document_id ?? storageDocId;
+                  if (docId && !uncertainOperations.has(args.operation_id))
+                    uncertainOperations.set(args.operation_id, {documentId: docId, sequence: packageSequence++});
+                }
+              }
             }
             await logResult(request.params.name,result);
             const content=[{type:'text',text:JSON.stringify(result)}];
@@ -1410,7 +1427,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           const documentId=cleanupState?.document_id;
           const saveSequence=lastSavedPackage?.document_id===documentId?lastSavedPackage?.sequence??-1:-1;
           const uncertain=[...uncertainOperations.values()].some(entry=>entry.documentId===documentId&&entry.sequence>saveSequence);
-          if (normalCleanup && (unsettled || uncertain)) return {status:'BLOCKED',reason:'AMBIGUOUS_OPERATION'};
+          if (normalCleanup && (unsettled || uncertain)) return {status:'BLOCKED',reason:'AMBIGUOUS_OPERATION',logged_out:false};
           actionRuntime.assertPreparationAllowed();
           if (unsettled || clipboardUncertain || heldLeases.size > 0) throw Error('Unsettled work prevents package cleanup');
         };

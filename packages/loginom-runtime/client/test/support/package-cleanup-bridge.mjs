@@ -307,11 +307,12 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       if(f.storageNavigation){
         f.storageEntered?.resolve();
         await f.finishStorage?.promise;
-        const {steps,status,cleanup_complete}=f.storageNavigation;
+        const {steps,status,cleanup_complete,result,error}=f.storageNavigation;
         for(let step=1;step<=steps;step++)
           await recordUiAct(args.operation_id+':nav'+step,{status,cleanup_complete});
+        if(error)throw error;
         return {action_key:name==='dock_storage_list'?'storage.list':'storage.source',operation_id:args.operation_id,
-          status,effect_possible:false,cleanup_complete,output:{}};
+          status,effect_possible:cleanup_complete,cleanup_complete,output:{},...result};
       }
       onWorkflowReturn?.(f.storageReturn);
       return f.storageReceipt;
@@ -1320,13 +1321,21 @@ for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefu
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
 
-for(const [transition,openAgain,history,view] of [
+const ambiguousStorageReturn={status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false};
+for(const [transition,openAgain,history,view,{result,error,steps=4,blocksCleanup=false}={}] of [
   [null,false],['reload',false],['draft replacement',false],['reload',true],['draft replacement',true],
   [null,false,'edit before second Open'],[null,false,'edit after second Open'],
   ['reload',true,'edit before second Open'],[null,false,'confirmed Save'],[null,false,'admitted Save'],
   [null,false,null,'storage list'],[null,false,null,'storage source'],
   [null,false,null,'direct UI action'],[null,false,null,'direct UI action with a storage navigation ID'],
   [null,false,null,'ambiguous storage navigation'],[null,false,null,'incomplete storage navigation'],
+  [null,false,null,'storage list with an unverified workflow return',{result:ambiguousStorageReturn,blocksCleanup:true}],
+  [null,false,null,'storage source with an unverified workflow return',{result:ambiguousStorageReturn,blocksCleanup:true}],
+  [null,false,null,'storage source with an unsettled failure',{
+    result:{status:'FAILED',effect_possible:true,cleanup_complete:false},blocksCleanup:true,
+  }],
+  [null,false,null,'storage list throws after navigation',{error:Error('Storage return interrupted'),blocksCleanup:true}],
+  [null,false,null,'storage list throws before navigation',{error:Error('Storage admission refused'),steps:0}],
 ])
 test(view?'normal shutdown with two open packages after '+view:
   history?'normal shutdown requires native clean state after '+history+(transition?' and '+transition:''):
@@ -1341,8 +1350,8 @@ test(view?'normal shutdown with two open packages after '+view:
   const spoofedUiAction=view==='direct UI action with a storage navigation ID';
   const uncertainStorage=view==='ambiguous storage navigation'||view==='incomplete storage navigation';
   if(view&&(!directUiAction||spoofedUiAction)){
-    f.storageNavigation={steps:uncertainStorage?1:4,status:view==='ambiguous storage navigation'?'AMBIGUOUS':'SUCCEEDED',
-      cleanup_complete:!uncertainStorage};
+    f.storageNavigation={steps:uncertainStorage?1:steps,status:view==='ambiguous storage navigation'?'AMBIGUOUS':'SUCCEEDED',
+      cleanup_complete:!uncertainStorage,result,error};
   }
   if(spoofedUiAction){
     f.storageEntered=Promise.withResolvers();
@@ -1403,7 +1412,7 @@ test(view?'normal shutdown with two open packages after '+view:
       operation_id,observation_id:'own-observation',action:{verb:'click',ref:'own-control'},
     }});
     if(f.storageNavigation){
-      const source=view==='storage source';
+      const source=view.startsWith('storage source');
       const request=client.callTool({name:source?'dock_storage_source':'dock_storage_list',arguments:{
         operation_id:storageId,path:source?'/test-2/table.csv':'/test-2',
       }});
@@ -1415,15 +1424,20 @@ test(view?'normal shutdown with two open packages after '+view:
         }finally{f.finishStorage.resolve();}
       }
       const reply=await request;
-      assert.equal(reply.structuredContent?.status,f.storageNavigation.status,reply.content[0].text);
+      if(error){
+        assert.equal(reply.isError,true,reply.content[0].text);
+        assert.ok(f.failureMessages?.includes(error.message));
+      }else if(result)assert.partialDeepStrictEqual(reply.structuredContent,result);
+      else assert.equal(reply.structuredContent?.status,f.storageNavigation.status,reply.content[0].text);
     }else if(directUiAction){
       const reply=await uiAction('direct-ui');
       assert.equal(JSON.parse(reply.content[0].text).status,'SUCCEEDED',reply.content[0].text);
     }
     const {package_cleanup}=await bridge.close();
-    if(uncertainStorage){
+    if(uncertainStorage||blocksCleanup){
       assert.equal(package_cleanup.status,'BLOCKED');
       assert.equal(package_cleanup.reason,'AMBIGUOUS_OPERATION');
+      assert.equal(package_cleanup.logged_out,false);
       assert.equal(f.events.includes('package-cleanup'),false);
       assert.equal(f.saves,0);
       return;
