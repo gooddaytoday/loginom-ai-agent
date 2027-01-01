@@ -20,9 +20,10 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-5507 documents typed REST URL bindings (+270 full, 0 compact).
  // LAB-8203 adds Firebird warehouse import modes and its closed parameter schema.
  // LAB-8254 requires a connection GUID and ASCII output names (+4 full, 0 compact).
+ // LAB-9767 registers imports.xml (+4750 full, +14 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,215076,'c3a3e659fef7a7f49742db266155391206762ee679bf5749139b1887fb381e4b'],
-  [nodeApiTools.map(userNodeTool),14859,'00fad7c2034f6814853b16a678a938bfb825e8537d9f86e6ab43ba1d57c46cba'],
+  [nodeApiTools,219826,'970aeb5c65202da5919045de7a35b9e35adb443b033fa2758879d8e50935ec16'],
+  [nodeApiTools.map(userNodeTool),14873,'a74599162a39af837dff90e817fd335dbf15abc76763b70bcabb16a2083177be'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);

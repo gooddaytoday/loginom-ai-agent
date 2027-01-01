@@ -163,6 +163,14 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
  }
  const javascript=request.target.type==='programming.javascript';
  const readback=node.configuration?.readback;
+ const xml=request.target.type==='imports.xml';
+ let xmlXsd;
+ if(xml){
+  need(args.execution!=='execute','XML execution requires verified XML and XSD deliveries in dock_node_apply');
+  xmlXsd=readback?.kind==='xml_import'&&readback.reopen_verified===true
+   ?{...readback.xsd_connection_link,connection_id:readback.connection_id}:request.parameters.xml_xsd;
+  need(xmlXsd?.target===node.node.node_id&&xmlXsd.input==='Input_Connection-2','Retained XML XSD link proof required');
+ }
  if(javascript)need(readback?.kind==='javascript', 'JavaScript output reread requires source-bound admission');
  const previews=node.output?.ports?.map(p=>({port:p.port,schema:p.port_kind==='tree'?p.tree.schema:p.schema}))??[];
  // A verified local configuration retains the full mapping even when the
@@ -186,6 +194,7 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(node.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',schemas:structuredClone(schemas.filter(p=>ports.includes(p.port))),
    ...(crossPolicy?{cross_table_policy:crossPolicy}:{}),
+   ...(xml?{xml_xsd:structuredClone(xmlXsd)}:{}),
    ...(javascript?{javascript_source:javascriptReadSourceBinding(readback.source)}:{})},
   mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
@@ -222,10 +231,19 @@ export function nodeReadHandler(handler){
     &&request.finish===(parameters.execution_policy==='existing'?'done':'execute')&&request.read.coverage!== 'full'&&handler.fileOutput!==true,
     'Existing-output reads cannot create nodes, configure ports or export files');
    const javascript=request.target.type==='programming.javascript';
+   const xml=request.target.type==='imports.xml';
+   if(xml){
+    const link=parameters.xml_xsd;
+    need(parameters.execution_policy==='existing'&&link?.input==='Input_Connection-2'&&link.output==='Output_Connection-0'
+     &&link.target===request.target.ref.node_id&&request.read.ports.length===1&&request.read.ports[0]===0
+     &&['connection_id','source','source_port_guid','target_port_guid','native_link_guid'].every(k=>typeof link[k]==='string'&&link[k].length),
+     'XML read requires a verified existing XSD link and output 0');
+   }
    const observed=parameters?.observed_schema===true;
    const releasedTree=Object.hasOwn(parameters??{},'source_execution_id');
    const schemaKeys=releasedTree?'schemas,source_execution_id,source_operation_id':javascript?'javascript_source,schemas,source_operation_id'
-    :parameters?.cross_table_policy?'cross_table_policy,schemas,source_operation_id':observed?'observed_schema,schemas,source_operation_id':'schemas,source_operation_id';
+    :parameters?.cross_table_policy?'cross_table_policy,schemas,source_operation_id'
+    :observed?'observed_schema,schemas,source_operation_id':xml?'schemas,source_operation_id,xml_xsd':'schemas,source_operation_id';
    need(parameters&&(parameters.execution_policy===undefined||['existing','execute'].includes(parameters.execution_policy))
     &&Object.keys(parameters).filter(k=>k!=='execution_policy').sort().join(',')===schemaKeys
     &&typeof parameters.source_operation_id==='string'

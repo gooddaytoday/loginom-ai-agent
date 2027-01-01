@@ -16,7 +16,12 @@ async function fixture({submissionFailure=false,name='sales.csv',bytes=Buffer.fr
   const page=new Page(),elements=page.elements.bind(page),snapshot=page.uiSnapshot.bind(page),locator=page.locator.bind(page);
   const tid=page.prefix+';FileStorageForm;colName_'+name;
   page.elements=()=>[...elements(),page.element(tid,{label:name,kind:'file'})];
-  page.uiSnapshot=()=>({...snapshot(),file_storage:{status:'observed',directory:'/test',listing_complete:false}});
+  page.serverEntry={kind:'file',bytes_source:'native_file_store',path:artifact.upload.destination,bytes:artifact.bytes};
+  page.uiSnapshot=()=>{
+    const observed=snapshot();
+    observed.ui.elements.find(item=>item.tid===tid).storage_entry={...page.serverEntry};
+    return {...observed,file_storage:{status:'observed',directory:'/test',listing_complete:false}};
+  };
   const counts={uploads:0,downloads:0,verifications:0};
   const input={count:async()=>1,isEnabled:async()=>true,elementHandle:async()=>input,dispose:async()=>{},
     evaluate:async fn=>fn({isConnected:true,tagName:'INPUT',type:'file'}),setInputFiles:async path=>{

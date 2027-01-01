@@ -5,10 +5,12 @@ import {journalCopy} from './execution-journal.mjs';
 import {readSavedPackageState} from './package-persistence.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
 import {STUDIO_OPS} from './studio-ops/registry.mjs';
+import {prepareStorageFiles,storageFilesSession} from './studio-ops/storage-files-session.mjs';
+import {verifiedLocalDelivery} from './upload-lineage.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
 import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
 import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
-import {makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePackageUpload,waitArtifactDiscoveryReady,makeLargeUploadCode,guardUploadDebugDialog} from './artifact-discovery.mjs';
+import {makeArtifactDiscoveryDownloadCode,supportsXmlArtifactVerification,verifiedDiscoveryReference,completePackageUpload,waitArtifactDiscoveryReady,makeLargeUploadCode,guardUploadDebugDialog} from './artifact-discovery.mjs';
 import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode } from './node-target.mjs';
@@ -432,6 +434,12 @@ async function browserArtifactDownload(page,task,observe,act,reveal,track) {
         origin:before.output.origin,loginom_build:before.output.loginom_build,workflow_ref:before.output.workflow_ref,
         active_tab_ref:before.output.active_tab_ref,package_identity:before.output.package_identity,directory:before.output.file_storage.directory});
     }
+    if(task.exact_xml_delivery){
+      const entry=target(before.output)?.storage_entry;
+      if(entry?.kind!=='file'||entry.bytes_source!=='native_file_store'||entry.path!==destination.destination
+        ||entry.bytes!==task.artifact.bytes)
+        return result(gesture?'AMBIGUOUS':'NOT_APPLIED','LOGINOM_FILE_CHANGED');
+    }
     if(task.output_binding && target(before.output)?.storage_entry?.bytes!==task.expected_bytes)
       return result(gesture?'AMBIGUOUS':'NOT_APPLIED','DOWNLOAD_OUTPUT_SIZE_CHANGED');
     // Register BEFORE the checked gesture; native download may fire before
@@ -781,22 +789,84 @@ export function makeNativeOutputDownloadCode(options){
 
 // Trusted adapter only: every public reference must additionally be checked
 // against createObservationPages.assertIssued before this code is constructed.
-// This candidate covers CSV/TSV/TXT/XLSX/LGD double-click downloads only; package files require
+// This adapter verifies admitted file deliveries; package files require
 // an explicit download command instead of opening their scenario.
 export function makeArtifactDownloadCode(options) {
   const artifact=options?.artifact,snapshot=options?.snapshot;
   const matches=snapshot?.ui?.elements?.filter(item=>item.ref===options.file_ref) ?? [];
   const suffix=artifact?.name?.replace(/\s/g,'_').replace(/,/g,'');
-  if(!artifact?.upload || !/\.(?:csv|tsv|txt|xls|xlsx|lgd|db|json)$/i.test(artifact.name) || matches.length!==1
+  const exact_xml_delivery=supportsXmlArtifactVerification(artifact);
+  if(!artifact?.upload || !(exact_xml_delivery||/\.(?:csv|tsv|txt|xls|xlsx|lgd|db|json)$/i.test(artifact.name)) || matches.length!==1
     || matches[0].label!==artifact.name || matches[0].tid!==snapshot.workflow_ref?.prefix+';FileStorageForm;colName_'+suffix)
-    throw new Error('Download requires the exact observed authorized CSV/TSV/TXT/XLS/XLSX/LGD/DB/JSON file');
+    throw new Error('Download requires the exact observed authorized CSV/TSV/TXT/XLS/XLSX/LGD/DB/JSON/XML/XSD file');
   const shared={expected_build:options.expected_build,expected_origin:options.expected_origin};
   // Upload may have observed the folder tree. Verification owns the separately
   // issued exact CSV/TSV/TXT/XLSX/LGD ref, so its narrow reads must follow that file, not the
   // earlier upload region. Global context/blocker guards remain in native reads.
   const observe=makeWorkspaceUiCode({mode:'observe',root_ref:options.file_ref,...shared},{downloadToastObservation:true});
   const act=makeWorkspaceUiCode({mode:'act',snapshot,action:{verb:'double_click',ref:options.file_ref},...shared},{snapshotArgument:true});
-  return `async (page) => (${browserArtifactDownload.toString()})(page,${JSON.stringify(options)},${observe},${act},${browserArtifactReveal.toString()})`;
+  return `async (page) => (${browserArtifactDownload.toString()})(page,${JSON.stringify({...options,exact_xml_delivery})},${observe},${act},${browserArtifactReveal.toString()})`;
+}
+
+// Exact file proofs from the XML apply driver only. Hash in the browser so
+// neither the transport nor the journal receives the file bytes.
+async function verifyXmlFilesInBrowser(task,storageSession) {
+  let cleanup_complete=true;
+  const need=condition=>{if(!condition)throw Error('XML file verification refused');};
+  const {guard:guardSession,main,conn}=storageSession({need},task);
+  const workspace=main?.Items?.Workspace;
+  const tab=workspace?.getActiveTab();
+  const controller=tab?.Controller;
+  const workflow=controller?.Node?.data?.node;
+  const guard=()=>{
+    guardSession();
+    need(workflow&&main.Items.Workspace===workspace&&workspace.getActiveTab()===tab
+      &&tab.Controller===controller&&controller.Node?.data?.node===workflow);
+  };
+  const withResource=async(open,read)=>{
+    guard();
+    let resource;
+    try {resource=await open();}
+    catch(error){cleanup_complete=false;throw error;}
+    need(resource);
+    try {return await read(resource);}
+    finally{
+      try {need(await globalThis.ReleaseObject(resource,true)!==false);}
+      catch(error){cleanup_complete=false;throw error;}
+    }
+  };
+  try{
+    guard();
+    const mode=globalThis.bg?.TBGFileOpenMode?.fomRead;
+    const share=globalThis.bg?.TBGShareFileMode?.sfmShareDenyWrite;
+    need(Number.isInteger(mode)&&Number.isInteger(share)&&typeof globalThis.ReleaseObject==='function'
+      &&typeof globalThis.crypto?.subtle?.digest==='function');
+    const storage=await conn.Session.get_FileStorage();
+    for(const {path,bytes,sha256} of task.files){
+      const stamp=()=>withResource(()=>storage.GetFileInfo(path),async info=>{
+        need(await info.Size===bytes);
+        const time=(await info.Time)?.getTime();
+        need(Number.isFinite(time));
+        return time;
+      });
+      const before=await stamp();
+      await withResource(()=>storage.OpenFile(path,mode,share),async stream=>{
+        const content=new Uint8Array(bytes);
+        for(let offset=0;offset<bytes;offset+=16384){
+          guard();
+          const block=content.subarray(offset,offset+16384);
+          // ReadBuffer fills the requested block or fails.
+          const count=await stream.ReadBuffer(block);
+          need(count==null||count===block.length);
+        }
+        need(await stamp()===before);
+        const digest=await globalThis.crypto.subtle.digest('SHA-256',content);
+        need(Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('')===sha256);
+      });
+    }
+    guard();
+    return {verified:true,cleanup_complete};
+  }catch{return {verified:false,cleanup_complete};}
 }
 
 export function rebindNodeTargetLinkEpochs(context,observed) {
@@ -2354,6 +2424,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       ? Array.isArray(value) ? value.map(canonical) : Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
     return createHash('sha256').update(JSON.stringify([actionKey, canonical(parameters)])).digest('hex');
   };
+  const xmlDeliveryOwner = snapshot => snapshot.dom_epoch?.document && fingerprint('artifact.verify.owner',[
+    snapshot.dom_epoch.document,snapshot.workflow_ref,snapshot.active_tab_ref,snapshot.package_identity,
+  ]);
+  const xmlStorageOwner = binding => fingerprint('xml.storage.owner',binding);
   const find = actionKey => {
     if (typeof actionKey !== 'string' || !actionKey.trim()) throw new Error('action_key is required');
     const action = pinned.actions.get(actionKey);
@@ -2601,7 +2675,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const wrapped='async page => {const base={action_key:"node.target.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"observed",effect_possible:false,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+code+')(page)}};}catch(error){return {...base,status:"FAILED",output:{},error:{code:"NODE_TARGET_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
     const response=await execute(wrapped,options);if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node target transport failed');return response.output.value;
   },pinned,origin:targetOrigin,build:targetBuild,record:nodeTargetRecord,
-    requireNoNativeWindow:operation.parameters?.mode===NODE_ADD_ONLY_MODE});
+    requireNoNativeWindow:operation.parameters?.mode===NODE_ADD_ONLY_MODE,
+    ...(operation.parameters?.target?.type==='imports.xml'
+      ?{xsdSourceNodeId:operation.parameters.parameters?.xml_import?.xsd.source_node_id??operation.parameters.parameters?.xml_xsd?.source}:{})});
   const nodeApplyOutcome=(operation,result)=>({status:result.status,action_key:'node.apply',
     action_revision:operation.action.revision,operation_id:operation.id,
     phase:result.status==='SUCCEEDED'?'node_ready':result.checkpoint_kind==='local_node_released'?'node_released':result.pending_phase??'node_incomplete',
@@ -4262,6 +4338,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const operation={id:operationId,signature,uploadLease:lease,action:{action_key:'artifact.upload',revision:'1',capability:'artifact.upload'},
           deliveryOperationId,parameters:{artifact_id:artifactId,upload_grant_id:grantId,observation_id:observationId,destination:artifact.upload.destination,overwrite:artifact.upload.overwrite},
           checkpoint:{workflow_ref:snapshot.workflow_ref,file_storage:snapshot.file_storage,storage_root_ref:snapshot.observation_root?.ref ?? null,artifact},deadline:packageCompletion||largeUpload?deadline:now()+30000};
+        if(supportsXmlArtifactVerification(artifact)){
+          operation.xmlDeliveryOwner=xmlDeliveryOwner(snapshot);
+          const binding=getStorageBinding();
+          operation.xmlDeliveryDocumentId=binding?.document_id;
+          operation.xmlStorageOwner=xmlStorageOwner(binding);
+        }
         try {await lease.verify();signal?.throwIfAborted();await remember(operation,'prepared');signal?.throwIfAborted();}
         catch(error){await lease.release();throw error;}
         operations.set(operationId,operation);pending=operation;observations.clear();
@@ -4462,6 +4544,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         throw new Error('Inspect and confirm the pending upload browser receipt before verifying its file');
       const snapshot=observations.get(observationId);
       if(!snapshot)throw new Error('Observe the authorized file row before verifying');
+      if(supportsXmlArtifactVerification(operation.checkpoint.artifact)
+        &&(!operation.xmlDeliveryOwner||xmlDeliveryOwner(snapshot)!==operation.xmlDeliveryOwner
+          ||xmlStorageOwner(getStorageBinding())!==operation.xmlStorageOwner))
+        throw new Error('XML/XSD delivery owner changed before verifying the server copy');
       if(!discover)observations.assertIssued(observationId,{ref:fileRef});
       const options={operation_id:verificationId,upload_operation_id:operationId,observation_id:observationId,file_ref:fileRef,
         snapshot,artifact:operation.checkpoint.artifact,storage_root_ref:operation.checkpoint.storage_root_ref,
@@ -4500,7 +4586,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       } finally {running=false;}
     },
     preflightDeliveredArtifact(artifact,snapshot) {
-      if(!/\.(?:csv|tsv|txt|xls|xlsx|lgd|db|json)$/i.test(artifact?.name??''))throw Object.assign(Error('Server-copy verification supports only admitted CSV/TSV/TXT/XLS/XLSX/LGD/DB/JSON files; no upload was submitted'),{code:'ARTIFACT_VERIFICATION_UNSUPPORTED'});
+      if(!(supportsXmlArtifactVerification(artifact)||/\.(?:csv|tsv|txt|xls|xlsx|lgd|db|json)$/i.test(artifact?.name??'')))
+        throw Object.assign(Error('Server-copy verification requires an admitted supported file. XML and XSD require exact SHA-256 and at most 16 MiB; no upload was submitted'),{code:'ARTIFACT_VERIFICATION_UNSUPPORTED'});
       if(snapshot)makeArtifactDiscoveryDownloadCode({artifact,snapshot},{download:browserArtifactDownload,reveal:browserArtifactReveal});
     },
     uploadDeliveredArtifact:options=>runtime.upload({...options,decideConflicts:true}),
@@ -4717,6 +4804,62 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
             return response.output.value;
           };
+          const verifyXmlServerBytes=async(parameters,ctx)=>{
+            const phase=ctx.receipt_id?.split(':').at(-1);
+            const refuse=message=>{
+              const error=Error('XML import: '+message);
+              if(!operation.transportUncertain&&operation.cleanupConfirmed!==false&&['source','target'].includes(phase))
+                error.nodePhaseRefusal={phase,status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+              throw error;
+            };
+            let session;
+            try {session=prepareStorageFiles({getStorageBinding,studioWorkspace});}
+            catch {refuse('current prepared storage owner required');}
+            const owner=xmlStorageOwner(session.binding);
+            if(!operation.exclusiveNodeExecution()||session.binding.document_id!==request.document_id
+              ||session.binding.origin!==targetOrigin||session.binding.loginom_build!==targetBuild)
+              refuse('current prepared storage owner required');
+            const workflow={document_id:request.document_id,workflow_ref:request.workflow_ref};
+            const assertWorkflow=async()=>{
+              ctx.signal?.throwIfAborted();
+              const seen=await operation.nodeTargetAdapter.verifyWorkflow(workflow,ctx);
+              ctx.signal?.throwIfAborted();
+              if(now()>=ctx.deadline||xmlStorageOwner(getStorageBinding())!==owner)refuse('storage session or deadline changed');
+              if(seen?.status!=='SUCCEEDED'||seen.verified!==true||seen.cleanup_complete!==true||seen.effect_possible!==false
+                ||seen.document_id!==workflow.document_id||fingerprint('workflow',seen.workflow_ref)!==fingerprint('workflow',workflow.workflow_ref))
+                refuse('prepared workflow changed');
+            };
+            const deliveryFile=(input,extension)=>{
+              const upload=operations.get(input?.upload_operation_id),artifact=upload?.checkpoint?.artifact;
+              if(input?.kind!=='verified_delivery'||upload?.xmlStorageOwner!==owner||upload.cleanupConfirmed!==true
+                ||upload.transportUncertain||upload.outcome?.operation_id!==upload.id||artifact?.artifact_id!==input.artifact_id
+                ||!supportsXmlArtifactVerification(artifact)||!artifact.name.toLowerCase().endsWith(extension))
+                refuse('current XML/XSD delivery required for the exact file');
+              try {
+                const grant=artifactStore.getUploadGrant(input.artifact_id,upload.parameters.upload_grant_id);
+                const proof=verifiedLocalDelivery(artifact,upload.outcome);
+                if(proof.bytes>0&&proof.destination===upload.parameters.destination&&proof.destination===artifact.upload.destination
+                  &&upload.parameters.upload_grant_id===artifact.upload.grant_id&&upload.outcome.output.upload_grant_id===artifact.upload.grant_id
+                  &&fingerprint('artifact',grant)===fingerprint('artifact',artifact)
+                  &&requireStorageDestination(proof.destination,session.binding.directories,'inputs')===proof.destination)
+                  return {path:proof.destination,bytes:proof.bytes,sha256:proof.sha256};
+              }catch{/* An unavailable grant or invalid receipt does not admit a path. */}
+              refuse('current XML/XSD delivery required for the exact file');
+            };
+            const files=[deliveryFile(parameters.source,'.xml'),deliveryFile(parameters.xml_import?.xsd?.source,'.xsd')];
+            await assertWorkflow();
+            const task=JSON.stringify({...session,files,deadline:ctx.deadline});
+            const expression=`(${verifyXmlFilesInBrowser.toString()})(${task},${storageFilesSession.toString()})`;
+            const result=await executeNodeScript('async page=>page.evaluate('+JSON.stringify(expression)+')',
+              {studioConnection:'in-receipt',timeout:Math.max(1,ctx.deadline-now())+5000}).catch(()=>null);
+            if(result?.cleanup_complete!==true){
+              operation.transportUncertain=true;
+              operation.cleanupConfirmed=false;
+              refuse('server file read and closure are unconfirmed');
+            }
+            if(result.verified!==true)refuse('server bytes differ or could not be verified');
+            await assertWorkflow();
+          };
           operation.nodeApplyDrivers=addOnly?{
             verifySource:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),
             verifyContinuation:async state=>state.target_reconciled===true,
@@ -4761,8 +4904,24 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             receiptOptions:(id,key,signature)=>receiptOptions(operation,id,key,signature),
             readReceipt:reference=>readReceipt(operation,reference),
             nodeHistory,
+            ...(request.target.type==='imports.xml'?{verifyXmlServerBytes,xmlXsdCardRead:xsd=>{
+              const card=operations.get(xsd.read_operation_id),value=card?.outcome?.output;
+              const owner=card?.checkpoint,binding=getStorageBinding();
+              if(card?.studioOp?.tool.name!=='dock_connection_xsd'||card.outcome?.status!=='SUCCEEDED'
+                ||card.cleanupConfirmed!==true||card.transportUncertain||value?.action!=='read'
+                ||value.document_id!==request.document_id||value.workflow_id!==request.workflow_ref.workflow_id
+                ||!binding||owner?.sessionId!==binding.session_id||owner.account!==binding.loginom_account
+                ||owner.documentId!==binding.document_id||owner.origin!==binding.origin||owner.build!==binding.loginom_build
+                ||fingerprint('workflow',owner.workflowRef)!==fingerprint('workflow',request.workflow_ref)
+                ||value.connection_id!==xsd.connection_id||value.active!==true||value.settings?.files?.length!==1
+                ||value.settings.use_base_file_storage_icon!==false)return null;
+              const after=[...operations.values()].slice([...operations.keys()].indexOf(card.id)+1);
+              if(after.some(o=>o.studioOp?.tool.name.startsWith('dock_connection_')&&o.outcome?.effect_possible!==false))return null;
+              return {path:value.settings.files[0]};
+            }}:{}),
             uploadHistory:()=>({complete:true,records:[...operations.values()].map((o,sequence)=>({o,sequence})).filter(({o})=>o.action.capability==='artifact.upload')
-              .map(({o,sequence})=>structuredClone({sequence,operation_id:o.id,destination:o.parameters.destination,artifact:o.checkpoint.artifact,outcome:o.outcome,cleanup_confirmed:o.cleanupConfirmed===true,transport_uncertain:o.transportUncertain===true}))}),
+              .map(({o,sequence})=>structuredClone({sequence,operation_id:o.id,destination:o.parameters.destination,artifact:o.checkpoint.artifact,outcome:o.outcome,cleanup_confirmed:o.cleanupConfirmed===true,transport_uncertain:o.transportUncertain===true,
+                ...(o.xmlDeliveryDocumentId?{document_id:o.xmlDeliveryDocumentId,grant_id:o.parameters.upload_grant_id}:{})}))}),
             exclusiveNodeOperation:()=>running===true&&pending===operation&&operation.nodeApply?.pending?.phase==='read',
             verifiedUploads:()=>[...operations.values()].filter(o=>o.action.capability==='artifact.upload'
               && o.outcome?.status==='SUCCEEDED'&&o.cleanupConfirmed===true)
@@ -4820,6 +4979,31 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                 // preflight reads its source port. Workflow activation alone
                 // does not establish the embedded node-context identity.
                 const existingRead=request.mode===NODE_READ_MODE&&request.parameters.execution_policy==='existing';
+                if(request.target.type==='imports.xml'){
+                  preflight=await operation.nodeApplyDrivers.beforeTarget(ctx);
+                  if(existingRead){
+                    const prior=operations.get(request.parameters.source_operation_id);
+                    const source=prior?.xmlInputOperation??prior;
+                    const xsd=source?.parameters?.parameters?.xml_import?.xsd;
+                    const link=request.parameters.xml_xsd;
+                    if(prior?.outcome?.status!=='SUCCEEDED'||prior.cleanupConfirmed!==true||source?.outcome?.status!=='SUCCEEDED'
+                      ||source.parameters.mode!=='xsd'||source.parameters.target.type!=='imports.xml'
+                      ||!xsd||!link||xsd.connection_id!==link.connection_id||xsd.source_node_id!==link.source
+                      ||fingerprint('target',source.outcome?.output?.node)!==fingerprint('target',request.target.ref)
+                      ||fingerprint('workflow',source.parameters.workflow_ref)!==fingerprint('workflow',request.workflow_ref)){
+                      const error=Error('XML import: current XML/XSD delivery required for existing output');
+                      error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+                      throw error;
+                    }
+                    await source.nodeApplyDrivers.verifySource(source.parameters.parameters,ctx).catch(error=>{
+                      error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+                      throw error;
+                    });
+                    await verifyXmlServerBytes(source.parameters.parameters,ctx);
+                    operation.xmlInputOperation=source;
+                  }
+                  return;
+                }
                 if(existingRead)preflight=await operation.nodeApplyDrivers.beforeTarget(ctx);
                 const sourceGraph=await operation.nodeTargetAdapter.observe(graph,ctx.deadline,ctx.signal);
                 if(sourceGraph?.complete!==true||sourceGraph.document_id!==graph.document_id

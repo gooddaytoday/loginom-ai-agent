@@ -134,6 +134,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |XLSX export| [`exports.excel`](references/nodes/exports.excel.md) / xlsx|
 |CSV/TXT export| [`exports.text`](references/nodes/exports.text.md) / delimited|
 |XLSX import| [`imports.excel`](references/nodes/imports.excel.md) / xlsx|
+|XML import| [`imports.xml`](references/nodes/imports.xml.md) / xsd|
 |CSV/TXT import| [`imports.text`](references/nodes/imports.text.md) / delimited|
 |Loginom Data import| [`imports.lgd`](references/nodes/imports.lgd.md) / native|
 |SQLite/PostgreSQL import| [`imports.database`](references/nodes/imports.database.md) / table, sql|
