@@ -1329,18 +1329,43 @@ test('existing conflicting properties prevent test even with PLAINTEXT in the ed
   assert.deepEqual(fixture.submissions, []);
 });
 
-test('wizard connect confirms a quiet return to the same rejected Kafka card', async () => {
-  const fixture = kafkaFixture({}, { initialStatus: 3, wizardConnectResult: 'silent' });
-  const receipt = await fixture.run('connect', { settings: { comment: 'Kafka trial' } });
-  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
-  assert.partialDeepStrictEqual(receipt.output, {
-    status: 'error', settings_applied: true, connected: false, diagnostic: 'KAFKA_STUDIO_REJECTED',
-    package_saved: false,
+for (const [name, initialStatus, wizardConnectResult] of [
+  ['KAFKA-53 / E8007 wizard connect confirms a fresh 0 to 3 rejection', 0, 'silent'],
+  ['wizard connect confirms a 3 to 0 to 3 rejection after reading the intermediate status', 3, 'retry-error'],
+]) {
+  test(name, async () => {
+    const fixture = kafkaFixture({}, { initialStatus, wizardConnectResult });
+    const settings = { brokers: 'next-kafka.example.invalid:9092', comment: 'Kafka trial' };
+    const receipt = await fixture.run('connect', { settings });
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+    assert.partialDeepStrictEqual(receipt.output, {
+      status: 'error', settings_applied: true, connected: false, diagnostic: 'KAFKA_STUDIO_REJECTED',
+      package_saved: false,
+    });
+    if (wizardConnectResult === 'retry-error') {
+      const connection_id = request.connection_id.replace(/[{}]/g, '');
+      assert.partialDeepStrictEqual(fixture.retryRows[0], { connection_id, status: 'untested' });
+      assert.partialDeepStrictEqual(fixture.retryRows.at(-1), { connection_id, status: 'error' });
+    }
+    assert.partialDeepStrictEqual(fixture.stored(), settings);
+    assert.equal(fixture.wizardOpens(), 2);
+    assert.equal(fixture.resultOkClicks(), 0);
+    assert.deepEqual(fixture.submissions, ['connect']);
+    assert.equal(fixture.inScenario(), true);
+    assert.equal(fixture.saveClicks(), 0);
   });
-  assert.equal(fixture.stored().comment, 'Kafka trial');
-  assert.equal(fixture.wizardOpens(), 2);
+}
+
+test('wizard connect treats an unchanged error without busy or a dialog as unconfirmed', async () => {
+  const fixture = kafkaFixture({}, { initialStatus: 3, wizardConnectResult: 'silent' });
+  const result = await fixture.run('connect', { settings: { comment: 'Kafka trial' } });
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.error.code, 'KAFKA_UNCONFIRMED');
+  assert.equal(fixture.networkElapsed(), 45_000);
+  assert.equal(fixture.cards[0].data.ConnectionStatus, 3);
+  assert.equal(fixture.wizardOpens(), 1);
+  assert.equal(fixture.resultOkClicks(), 0);
   assert.deepEqual(fixture.submissions, ['connect']);
-  assert.equal(fixture.inScenario(), true);
   assert.equal(fixture.saveClicks(), 0);
 });
 
@@ -1356,17 +1381,36 @@ test('connection attempt reports applied fields and a current transport failure 
   assert.deepEqual(fixture.submissions, ['connect']);
 });
 
-test('wizard connect prefers fresh ErrorMsg over an early error row', async () => {
-  const fixture = kafkaFixture({}, { initialStatus: 3, wizardConnectResult: 'late-dialog' });
+test('wizard connect waits for late ErrorMsg while the row stays in error', async () => {
+  const fixture = kafkaFixture({}, { initialStatus: 3, wizardConnectResult: 'late-dialog', resultDelay: 500 });
   const result = await fixture.run('connect', { settings: { comment: 'Kafka trial' } });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.diagnostic, 'KAFKA_TRANSPORT_ERROR');
   assert.equal(fixture.resultOkClicks(), 1);
+  assert.equal(fixture.wizardOpensAtNetworkResult(), 1);
+  assert.deepEqual(fixture.submissions, ['connect']);
+});
+
+test('wizard connect leaves a late active connection running even when deactivation is allowed', async () => {
+  const fixture = kafkaFixture({}, { initialStatus: 3, wizardConnectResult: 'late-on', resultDelay: 500 });
+  const result = await fixture.run('connect', { allow_deactivate: true, settings: { comment: 'Kafka trial' } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output, {
+    status: 'on', connected: true, settings_applied: true, package_saved: false,
+  });
+  assert.equal(result.output.deactivated_for_edit, undefined);
+  assert.equal(fixture.cards[0].data.ConnectionStatus, 1);
+  assert.equal(fixture.wizardOpens(), 1);
+  assert.equal(fixture.deactivations(), 0);
+  assert.equal(fixture.resultOkClicks(), 0);
+  assert.deepEqual(fixture.submissions, ['connect']);
 });
 
 test('the result and subsequent quiet list share one network deadline', async () => {
-  for (const [resultDelay, status] of [[240, 'SUCCEEDED'], [42_000, 'AMBIGUOUS']]) {
-    const fixture = kafkaFixture({}, { wizardConnectResult: 'late-dialog', resultDelay, resultMaskMs: 6000 });
+  for (const [wizardConnectResult, resultDelay, status] of [
+    ['error-then-dialog', 240, 'SUCCEEDED'], ['late-dialog', 42_000, 'AMBIGUOUS'],
+  ]) {
+    const fixture = kafkaFixture({}, { wizardConnectResult, resultDelay, resultMaskMs: 6000 });
     const result = await fixture.run('connect', { settings: { comment: 'Kafka trial' } });
     assert.equal(result.status, status, JSON.stringify(result));
     assert.equal(fixture.resultOkClicks(), 1);
@@ -1497,7 +1541,7 @@ function kafkaFixture(initial = {}, {
   workflow.ParentNode = module;
 
   const handlers = new Map(), inputs = new Map(), keyHandlers = new Map(), submissions = [], journal = [];
-  const fieldEdits = [], disabledDoneProtocols = new Set(), propertyGestures = [];
+  const fieldEdits = [], disabledDoneProtocols = new Set(), propertyGestures = [], retryRows = [];
   const add = (root, tid, options = {}) => f.addElement(root, 'div', { tid, ...options });
   const control = (root, tid, text, click, ext = {}) => {
     const el = add(root, tid, { text, ext });
@@ -1512,8 +1556,8 @@ function kafkaFixture(initial = {}, {
   scenario.FDiagram = {};
   class ConnectionsViewWizard {}
   let tick = Date.now(), opId = 0, selected, wizard, draft, pending, listMaskUntil = 0, vendorDoubleClicks = 0;
-  let closeYesClicks = 0, wizardOpens = 0, resultOkClicks = 0, readsAfterListNetwork = 0;
-  let resultDue, resultMask, releaseResultAt, networkStarted;
+  let closeYesClicks = 0, wizardOpens = 0, deactivations = 0, resultOkClicks = 0, readsAfterListNetwork = 0;
+  let resultDue, resultMask, releaseResultAt, networkStarted, wizardOpensAtNetworkResult;
   let ownerChanged = false, gesturesAfterOwnerChange = 0;
   let returnTrials = 0, returnClicks = 0, navigatorClicks = 0, returnMaskObserved = false;
   let dismissNavigator, navigatorOpenTrials = 0, navigatorCloses = 0, navigatorCloseTrials = 0;
@@ -1757,6 +1801,7 @@ function kafkaFixture(initial = {}, {
     normal.cfg = {};
     WindowManager.front = normal;
     handlers.set(yesButton, () => {
+      deactivations++;
       selected.data.ConnectionStatus = 2;
       dialog.remove();
       mask.remove();
@@ -1828,16 +1873,18 @@ function kafkaFixture(initial = {}, {
     }
     if (action === 'apply') return;
     if (action === 'connect' && wizardConnectResult) {
+      networkStarted = tick;
+      if (['late-dialog', 'late-on', 'retry-error', 'error-then-dialog'].includes(wizardConnectResult)) {
+        if (wizardConnectResult === 'retry-error') selected.data.ConnectionStatus = 0;
+        if (wizardConnectResult === 'error-then-dialog') selected.data.ConnectionStatus = 3;
+        resultDue = tick + resultDelay;
+        return;
+      }
       selected.data.ConnectionStatus = wizardConnectResult === 'on' ? 1 : 3;
       if (wizardConnectResult === 'unmatched') selected.data.LongDesc = 'different';
       if (wizardConnectResult === 'foreign-dialog') {
         const dialog = f.showErrorDialog('Не удалось подключится к кластеру Kafka');
         control(dialog, 'msgbox;tlb;ok', 'OK', () => { resultOkClicks++; });
-      }
-      if (wizardConnectResult === 'late-dialog') {
-        networkStarted = tick;
-        resultDue = tick + resultDelay;
-        if (resultDelay >= 300) selected.data.ConnectionStatus = 0;
       }
       return;
     }
@@ -2083,6 +2130,7 @@ function kafkaFixture(initial = {}, {
             selected.data.ConnectionStatus = 1;
           }
           const result = await fn(dispatch, arg);
+          if (wizardConnectResult === 'retry-error' && arg[0] === 'networkRow' && result) retryRows.push(result);
           if (firstMaskedRoute) {
             listRoot.classList.remove('bg-mask-message');
             returnMaskObserved = true;
@@ -2107,8 +2155,9 @@ function kafkaFixture(initial = {}, {
       tick += ms;
       if (resultDue && tick >= resultDue) {
         resultDue = undefined;
-        selected.data.ConnectionStatus = 3;
-        showResult();
+        wizardOpensAtNetworkResult = wizardOpens;
+        selected.data.ConnectionStatus = wizardConnectResult === 'late-on' ? 1 : 3;
+        if (['late-dialog', 'error-then-dialog'].includes(wizardConnectResult)) showResult();
       }
       if (resultMask && tick >= releaseResultAt) {
         resultMask.remove();
@@ -2240,9 +2289,12 @@ function kafkaFixture(initial = {}, {
     now: () => tick, redactor: createRedactor(), onRecord: record => journal.push(record),
     execute: code => runInNewContext(code, { Date: globals.Date })(page),
   });
-  return { submissions, journal, cards, fieldEdits, disabledDoneProtocols, propertyGestures, stored: () => existing.stored,
+  return { submissions, journal, cards, fieldEdits, disabledDoneProtocols, propertyGestures, retryRows,
+    stored: () => existing.stored,
     draftProperties: () => draft.properties,
     wizardOpens: () => wizardOpens,
+    deactivations: () => deactivations,
+    wizardOpensAtNetworkResult: () => wizardOpensAtNetworkResult,
     vendorDoubleClicks: () => vendorDoubleClicks,
     closeYesClicks: () => closeYesClicks,
     resultOkClicks: () => resultOkClicks,

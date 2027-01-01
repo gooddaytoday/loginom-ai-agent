@@ -266,7 +266,7 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     const before = (await currentIfList())?.status ?? (deactivated ? 'off' : target.status);
     const wizardConnect = control === 'connect';
     const match = wizardConnect ? 'draft' : request.scope === 'list' && action !== 'disconnect' ? 'list' : undefined;
-    let busy = false, rejectedSince;
+    let busy = false, changed = false, rejectedSince;
     resultAnswered = false;
     await gesture(control, undefined, { arm: action, mutation: true });
     const deadline = waitDeadline(true);
@@ -279,7 +279,8 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
         return null;
       }
       const row = await read('networkRow', match);
-      if (!row || !expected.includes(row.status) || (!wizardConnect && row.status === before && !busy)) {
+      if (row && row.status !== before) changed = true;
+      if (!row || !expected.includes(row.status) || (!changed && !busy)) {
         rejectedSince = undefined;
         return null;
       }
