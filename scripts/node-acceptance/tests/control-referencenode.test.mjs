@@ -590,7 +590,7 @@ assert.ok(readLoopStart>0&&readLoopEnd>readLoopStart);
 const runCold=new Function('fixture',`return (async()=>{
   const {reference,reads,expected,expectedOutputs,createNodeProcedure,createNodeExecutionProcedure,
     coldProcessObservation,runColdExecution,verifyReferenceTable,state,record}=fixture;
-  const sampling=null,staticSources=null,prepared={},origin='https://example.test';
+  const sampling=null,staticSources=null,execNodeAudit=null,prepared={},origin='https://example.test';
   const execute=()=>{throw Error('Unexpected browser call');};
   ${coldSource.slice(readLoopStart,readLoopEnd)}
   }
