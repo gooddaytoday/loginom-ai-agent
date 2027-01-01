@@ -1,0 +1,48 @@
+{
+  "id": "s22-storage-browse",
+  "title": "Просмотр каталога пакетов",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой `/qa_designer/packages/catalog_main.lgp` и проверь в хранилище Studio полный список файлов в каталоге `/qa_designer/packages`. Не включай папки и переход на уровень вверх. Верни только JSON с полями `files` (массив имён с расширениями без пути) и `main_present` (есть ли в списке `catalog_main.lgp`, логическое значение). Ничего не изменяй и не сохраняй.",
+  "inputs": [
+    "fixtures/catalog_main.lgp",
+    "fixtures/catalog_reserve.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "В полном списке файлов есть catalog_main.lgp и catalog_reserve.lgp. Наличие основного пакета подтверждено. Save=0, исходные файлы не изменены.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "observation",
+      "text": "В полном списке файлов есть catalog_main.lgp и catalog_reserve.lgp. Наличие основного пакета подтверждено.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с проверенными данными Studio.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнялись только чтение и навигация.",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "no-save",
+      "text": "Сохранений нет, SHA-256 всех исходных пакетов совпадают.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "clean-run",
+      "text": "CLI завершился успешно без ошибок провайдера, таймаутов IPC и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "s08-canvas-nodes",
+  "title": "Чтение узлов и связей канвы",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/canvas_demo.lgp` и осмотри его сценарий. Перечисли пользовательские узлы по их подписям и укажи направление каждой связи данных. Узлы не запускай, ничего не редактируй и пакет не сохраняй. Верни итог в JSON с полями `nodes` (массив подписей) и `links` (массив пар `[источник, приёмник]`).",
+  "inputs": [
+    "fixtures/canvas_demo.lgp",
+    "fixtures/canvas_demo.csv"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Наблюдение канвы и итоговый ответ подтверждают два пользовательских узла и направление связи данных. Нет изменений сценария или сохранения пакета.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "canvas-observed",
+      "text": "На канве прочитаны узлы и направленная связь данных",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "final-report",
+      "text": "Подписи и направление связи указаны в ответе",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0 и контрольные суммы файлов совпадают с исходными",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

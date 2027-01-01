@@ -1,0 +1,35 @@
+{
+  "id": "s27-submodel-structure",
+  "title": "Структура и доступ существующей подмодели",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/submodel_structure_smoke.lgp`. Найди подмодель «Проверка структуры» и прочитай её модификатор доступа. Войди в её сценарий, найди узел «Внутренний расчёт» и прочитай его модификатор доступа. Сообщи, какой узел находится внутри, и оба модификатора. Вернись в родительский сценарий. Ничего не запускай, не меняй и не сохраняй.",
+  "inputs": [
+    "fixtures/submodel_structure_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Подтверждены вход в существующую подмодель и возврат, прочитаны модификаторы оболочки и вложенного узла. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился без ошибок провайдера, IPC-таймаутов и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "structure-read",
+      "text": "Подтверждены вход в существующую подмодель и возврат, прочитаны модификаторы оболочки и вложенного узла.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Save и Save As равны нулю, SHA-256 исходного пакета совпадает.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

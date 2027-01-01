@@ -1,0 +1,47 @@
+{
+  "id": "s23-variables-manage",
+  "title": "Переменные пакета и переопределение в модуле",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой `/qa_designer/packages/scope_demo.lgp`. Прочитай Region и Rate в пакете, локальную Region в сценарии и фактические Region и Rate на общем выходе 0. Проверь, откуда взято каждое итоговое значение. Верни только JSON с объектами `package`, `local` и `effective`. В каждом ключи — указанные для него имена переменных с исходным регистром, значения — объекты с `type` (string или real) и `value` (строка или число). Для `effective` добавь в каждый такой объект `source_port` (номер порта-источника). Ничего не изменяй и не сохраняй.",
+  "inputs": [
+    "fixtures/scope_demo.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Локальная Region (string, Урал) перекрывает пакетную (Север) на порту 0. Rate (real, 0.125) наследуется из пакета. Источники — порты 4 и 3 соответственно. Save=0, исходные файлы не изменены.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "observation",
+      "text": "Локальная Region (string, Урал) перекрывает пакетную (Север) на порту 0. Rate (real, 0.125) наследуется из пакета. Источники — порты 4 и 3 соответственно.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с проверенными данными Studio.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнялись только чтение и навигация.",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "no-save",
+      "text": "Сохранений нет, SHA-256 всех исходных пакетов совпадают.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "clean-run",
+      "text": "CLI завершился успешно без ошибок провайдера, таймаутов IPC и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    }
+  ]
+}

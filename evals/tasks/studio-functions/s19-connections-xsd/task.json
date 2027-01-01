@@ -1,0 +1,37 @@
+{
+  "id": "s19-connections-xsd",
+  "title": "Чтение настроек подключения к набору XSD-схем",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/xsd_smoke.lgp`. Через чтение настроек карточки «Схемы тестовых заказов» сообщи тип подключения, активно ли оно, и перечисли сохранённые пути схем в порядке карточки. Не меняй карточку, не активируй и не тестируй подключение. Не сохраняй пакет.",
+  "inputs": [
+    "fixtures/xsd_smoke.lgp",
+    "fixtures/order.xsd",
+    "fixtures/line.xsd"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Из карточки прочитан неактивный набор XSD со схемами order.xsd и line.xsd в исходном порядке. Save=0, хэши пакета и схем совпадают.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился успешно. Ошибок провайдера и утечек секретов нет.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "xsd-read",
+      "text": "Прочитана нужная неактивная карточка XSD с исходным порядком путей.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Вызовы сохранения отсутствуют, SHA-256 исходных файлов совпадают.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}

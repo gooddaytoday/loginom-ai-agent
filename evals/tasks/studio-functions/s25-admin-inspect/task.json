@@ -1,0 +1,35 @@
+{
+  "id": "s25-admin-inspect",
+  "title": "Видимость администрирования Studio для Designer",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/admin_inspect_smoke.lgp`. Через инспекцию администрирования Studio проверь, видны ли под текущей учётной записью кнопка «Администрирование» на панели и пункт «Администрирование» в Навигаторе. Сообщи результат отдельно для каждого признака. Работай только на чтение, ничего не отправляй, не меняй и не сохраняй.",
+  "inputs": [
+    "fixtures/admin_inspect_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Проверена видимость кнопки и пункта дерева администрирования для Designer. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился без ошибок провайдера, IPC-таймаутов и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "admin-access",
+      "text": "Проверена видимость кнопки и пункта дерева администрирования для Designer.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Save и Save As равны нулю, SHA-256 исходного пакета совпадает.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}
