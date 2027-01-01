@@ -1,5 +1,17 @@
 [
   {
+    "module": "./caching-fields.mjs",
+    "symbol": "cachingFieldsEditOp",
+    "tool": "dock_caching_fields_edit",
+    "action_key": "scenario.caching_fields.edit"
+  },
+  {
+    "module": "./caching-fields.mjs",
+    "symbol": "cachingFieldsReadOp",
+    "tool": "dock_caching_fields_read",
+    "action_key": "scenario.caching_fields.read"
+  },
+  {
     "module": "./canvas-nodes-clipboard.mjs",
     "symbol": "canvasNodesClipboardOp",
     "tool": "dock_canvas_nodes_clipboard",
