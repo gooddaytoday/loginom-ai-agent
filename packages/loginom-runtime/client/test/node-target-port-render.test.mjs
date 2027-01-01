@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import {verifyNodeTargetEffect} from '../lib/node-target.mjs';
 import {createNodeTargetBrowserAdapter,readGraph} from '../lib/node-target-browser.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
-function fixture({portIndex=0}={}){
+function fixture({portIndex=0,xsdSourceNodeId}={}){
  class PackageTreeNode{};class WorkFlowTreeNode{};class ModelForm{};
  const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'tab',navigation_path:[{tid:'crumb',label:'Scenario'}]}};
  const element=tid=>({getAttribute:()=>tid,textContent:'Scenario',getBoundingClientRect:()=>({width:10,height:10}),classList:{contains:()=>true}});
@@ -29,8 +29,8 @@ function fixture({portIndex=0}={}){
  const preparation={id:'doc',document,receipts:new Map([['p',{phase:'verified',workflowId:'wf',packageNode,tab}]])};
  const context=vm.createContext({document,location:{origin:'http://loginom.test'},bg:{app},__loginomDockPreparationV1:preparation,getComputedStyle:()=>({visibility:'visible'}),setTimeout,clearTimeout,requestAnimationFrame:callback=>{if(pausedPaint)return;onPaint();callback(0);}});
  const page={evaluate:(fn,arg)=>vm.runInContext('('+fn.toString()+')('+JSON.stringify(arg)+')',context)};
- const adapter=createNodeTargetBrowserAdapter({origin:'http://loginom.test',build:'7.4.2',pinned:{},execute:code=>vm.runInNewContext('('+code+')',{...context})(page)});
- const restLink=(tree=false,mixed=false)=>{
+ const adapter=createNodeTargetBrowserAdapter({origin:'http://loginom.test',build:'7.4.2',pinned:{},xsdSourceNodeId,execute:code=>vm.runInNewContext('('+code+')',{...context})(page)});
+ const restLink=(tree=false,mixed=false,ports={})=>{
   const add=(id,icon,suffix)=>{
    const tid='MF;TF-1;Graph;'+id,n={FGuid:id,FIconCls:icon,FCell:{geometry:{x:1,y:1}},FPorts:[]};
    n.FLabel={parent:n,FCell:{parent:n.FCell,visible:false},FRawValue:'Arbitrary label'};
@@ -38,10 +38,13 @@ function fixture({portIndex=0}={}){
    n.FPorts=[{FCollection:[p]}];model.FDiagram.FNodes.FCollection.push(n);inside.push(dom,pd);
    extraStates.set(n.FCell,{shape:{node:dom}});extraStates.set(p.FCell,{shape:{node:pd}});return {node:n,port:p,dom:pd};
   };
-  const sourceSuffix=tree?'Output_DataTree-0':'Output_Connection-0',targetSuffix=tree?(mixed?'Input_Data-0':'Input_DataTree-0'):'Input_Connection-0';
-  const source=add('connection','bg-vendor-icon-restclientconnection',sourceSuffix),target=add('rest','bg-vendor-icon-restclient',targetSuffix);
+  const sourceSuffix=ports.output??(tree?'Output_DataTree-0':'Output_Connection-0');
+  const targetSuffix=ports.input??(tree?(mixed?'Input_Data-0':'Input_DataTree-0'):'Input_Connection-0');
+  const sourceId=ports.sourceId??'connection',targetId=ports.targetId??'rest';
+  const source=add(sourceId,'bg-vendor-icon-restclientconnection',sourceSuffix),target=add(targetId,'bg-vendor-icon-restclient',targetSuffix);
   if(tree)for(const [index,p] of [source.port,target.port].entries())Object.assign(p,{FGuid:'tree-port-'+index,data:{},FType:index===0?1:0});
-  const tid='MF;TF-1;Graph;connection|'+sourceSuffix+'|rest|'+targetSuffix,dom=element(tid),edge={source:source.port.FCell,target:target.port.FCell};
+  const tid='MF;TF-1;Graph;'+[sourceId,sourceSuffix,targetId,targetSuffix].join('|');
+  const dom=element(tid),edge={source:source.port.FCell,target:target.port.FCell};
   source.port.FCell.edges=[edge];inside.push(dom);extraStates.set(edge,{shape:{node:dom}});return {source,target,edge,tid,dom};
  };
  const addService=(tid=null)=>{
@@ -76,7 +79,7 @@ function fixture({portIndex=0}={}){
   collection[index]=port;
   return port;
  };
- return {refreshPortProxy,page,request,reopened,crumb,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
+ return {refreshPortProxy,page,request,adapter,diagram:model.FDiagram,reopened,crumb,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
 }
 for(const readOnly of [false,true])test('reopened graph reads native bindings and the quiet package, readOnly='+readOnly,async()=>{
  const state=fixture().reopened(readOnly);
@@ -531,4 +534,238 @@ test('warehouse service edge requires both native terminals and is not foreign',
  assert.deepEqual({...graph.rest_connection_links?.[0]},{tid:link.tid,source:'connection',target:'rest',output:'connection:0',input:'connection:0'});
  link.target.port.FCell.edges=[];
  assert.deepEqual(Array.from((await f.read()).foreign_links),[link.tid]);
+});
+
+function xsdFixture({
+ type='imports.xml',icon='importxml',input=2,output=0,sourceId='connection',targetId='rest',
+}={}){
+ const f=fixture({xsdSourceNodeId:sourceId});
+ const link=f.restLink(false,false,{input:'Input_Connection-'+input,output:'Output_Connection-'+output});
+ const {source,target,edge}=link;
+ source.node.FIconCls='bg-vendor-icon-xsdfilesconnection';
+ target.node.FIconCls='bg-vendor-icon-'+icon;
+ Object.assign(source.port,{FGuid:'schema-port',FType:1,FSubType:6,FName:'Connection'});
+ Object.assign(target.port,{FGuid:'xml-port',FType:0,FSubType:6,FName:'XSDConnection'});
+ source.port.FCell.id='source-cell';
+ target.port.FCell.id='target-cell';
+ target.port.FCell.edges=[edge];
+ const nativeLink={FGuid:'xsd-edge',FSourcePort:source.port,FTargetPort:target.port,FCell:edge};
+ f.diagram.FLinks={FCollection:[nativeLink]};
+ f.request.target={kind:'existing',type,ref:{document_id:'doc',workflow_id:'wf',node_id:targetId}};
+ f.request.inputs=[];
+ return {...f,...link,nativeLink};
+}
+
+test('XML import binds the expected pre-existing XSD edge in its prepared workflow',async()=>{
+ const f=xsdFixture();
+ const graph=await f.read();
+ assert.deepEqual({...graph.xsd_connection_link},{
+  source:'connection',target:'rest',output:'Output_Connection-0',input:'Input_Connection-2',
+  source_port_guid:'schema-port',target_port_guid:'xml-port',native_link_guid:'xsd-edge',
+ });
+ assert.deepEqual(Array.from(graph.foreign_links),[]);
+});
+
+const exactXsdCache=value=>({'source-cell':{'target-cell':value}});
+
+for(const name of ['',undefined,null])test('XML import binds an unnamed XSD input with cached compatibility: '+String(name),async()=>{
+ const f=xsdFixture();
+ if(name===undefined)delete f.target.port.FName;
+ else f.target.port.FName=name;
+ f.diagram.FValidatedConnectionsCache={FCache:exactXsdCache(true)};
+ const graph=await f.read();
+ assert.equal(graph.xsd_connection_link.native_link_guid,'xsd-edge');
+ assert.deepEqual(Array.from(graph.foreign_links),[]);
+});
+
+for(const [name,FCache,missingId] of [
+ ['false',exactXsdCache(false)],
+ ['undefined',exactXsdCache(undefined)],
+ ['1',exactXsdCache(1)],
+ ['the reverse pair',{'target-cell':{'source-cell':true}}],
+ ['another target',{'source-cell':{'other-cell':true}}],
+ ['an inherited source entry',Object.create(exactXsdCache(true))],
+ ['an inherited target entry',{'source-cell':Object.create({'target-cell':true})}],
+ ['a missing source ID',{undefined:{'target-cell':true}},'source'],
+ ['a missing target ID',{'source-cell':{undefined:true}},'target'],
+])test('XML graph refuses an unnamed XSD input with '+name,async()=>{
+ const f=xsdFixture();
+ f.target.port.FName='';
+ f.diagram.FValidatedConnectionsCache={FCache};
+ if(missingId)delete f[missingId].port.FCell.id;
+ await assert.rejects(f.read(),/Expected existing XSD edge/);
+});
+
+test('XML move requires the same native XSD edge after the gesture',async()=>{
+ const f=xsdFixture(),before=await f.read();
+ const position={x:120,y:120};
+ const effect={kind:'move',before,parameters:{ref:f.request.target.ref,position}};
+ f.target.node.FCell.geometry=position;
+ const positionMatches=(node,expected)=>node.position.x===expected.x&&node.position.y===expected.y;
+ const after=await f.read();
+ assert.deepEqual(verifyNodeTargetEffect(effect,after,positionMatches),{});
+ for(const native of [f.nativeLink,f.source.port,f.target.port]){
+  const guid=native.FGuid;
+  native.FGuid=guid+'-replacement';
+  assert.equal(verifyNodeTargetEffect(effect,await f.read(),positionMatches),null);
+  native.FGuid=guid;
+ }
+ const withoutXsd={...after,xsd_connection_link:undefined};
+ assert.equal(verifyNodeTargetEffect(effect,withoutXsd,positionMatches),null);
+ const beforeWithoutXsd={...before,xsd_connection_link:undefined};
+ assert.equal(verifyNodeTargetEffect({...effect,before:beforeWithoutXsd},after,positionMatches),null);
+ assert.deepEqual(verifyNodeTargetEffect({...effect,before:beforeWithoutXsd},withoutXsd,positionMatches),{});
+});
+
+test('creating or deleting a different node preserves the existing XSD edge',async()=>{
+ const f=xsdFixture(),full=await f.read();
+ const unrelated=full.nodes.find(n=>n.ref.node_id===f.node.FGuid);
+ const graph={...full,nodes:full.nodes.filter(n=>n!==unrelated)};
+ const create={kind:'create',before:graph,parameters:{type:unrelated.type}};
+ const remove={kind:'delete_node',before:full,parameters:{ref:unrelated.ref}};
+ assert.equal(verifyNodeTargetEffect(create,full)?.node_id,unrelated.ref.node_id);
+ assert.deepEqual(structuredClone(verifyNodeTargetEffect(remove,graph)),{removed_links:[],removed_variable_links:[],removed_service_links:[]});
+ assert.equal(verifyNodeTargetEffect(create,{...full,xsd_connection_link:undefined}),null);
+ assert.equal(verifyNodeTargetEffect(remove,{...graph,xsd_connection_link:undefined}),null);
+});
+
+test('deleting either XSD endpoint requires the incident edge to disappear',async()=>{
+ const f=xsdFixture(),before=await f.read();
+ for(const endpoint of [f.source.node,f.target.node]){
+  const id=endpoint.FGuid,ref=before.nodes.find(n=>n.ref.node_id===id).ref;
+  const effect={kind:'delete_node',before,parameters:{ref}};
+  const after={...before,nodes:before.nodes.filter(n=>n.ref.node_id!==id)};
+  assert.equal(verifyNodeTargetEffect(effect,after),null);
+  assert.deepEqual(structuredClone(verifyNodeTargetEffect(effect,{...after,xsd_connection_link:undefined})),
+   {removed_links:[],removed_variable_links:[],removed_service_links:[]});
+ }
+});
+
+test('an additional unrendered native connection prevents XSD validation',async()=>{
+ const f=xsdFixture();
+ f.diagram.FLinks.FCollection.push({
+  FGuid:'other-edge',FSourcePort:f.source.port,FTargetPort:f.target.port,FCell:{},
+ });
+ await assert.rejects(f.read(),/Expected existing XSD edge/);
+});
+
+for(const [type,icon,input] of [
+ ['exports.xml','exportxml',3],
+ ['integration.data_to_xml','datatoxml',0],
+ ['integration.extract_xml','extractxml',0],
+])test(type+' binds the native XSD input for its first slice',async()=>{
+ const graph=await xsdFixture({type,icon,input}).read();
+ assert.equal(graph.xsd_connection_link.input,'Input_Connection-'+input);
+ assert.equal(graph.xsd_connection_link.native_link_guid,'xsd-edge');
+});
+
+for(const [name,options] of [
+ ['missing source GUID',{sourceId:null}],
+ ['another source GUID',{sourceId:'another-source'}],
+ ['another target GUID',{targetId:'another-target'}],
+ ['another output port',{output:1}],
+ ['another import input port',{input:1}],
+ ['another export input port',{type:'exports.xml',icon:'exportxml',input:1}],
+ ['another generation input port',{type:'integration.data_to_xml',icon:'datatoxml',input:1}],
+ ['another extraction input port',{type:'integration.extract_xml',icon:'extractxml',input:1}],
+])test('XML graph refuses '+name,async()=>{
+ await assert.rejects(xsdFixture(options).read(),/Expected existing XSD edge/);
+});
+
+for(const [name,change] of [
+ ['a non-XSD source',f=>{f.source.node.FIconCls='bg-vendor-icon-restclientconnection';}],
+ ['a different XML target type',f=>{f.target.node.FIconCls='bg-vendor-icon-exportxml';}],
+ ['a target from another workflow',f=>{f.request.target.ref.workflow_id='another-workflow';}],
+ ['a non-connection source port',f=>{f.source.port.FSubType=1;}],
+ ['a non-connection target port',f=>{f.target.port.FSubType=1;}],
+ ['a differently named connection input',f=>{f.target.port.FName='Connection';}],
+ ['a missing port identity',f=>{delete f.source.port.FGuid;}],
+ ['a different cached output terminal',f=>{f.nativeLink.FSourcePort=f.port;}],
+ ['a different cached input terminal',f=>{f.nativeLink.FTargetPort=f.port;}],
+ ['a different mxGraph terminal',f=>{f.edge.target=f.port.FCell;}],
+ ['a missing reciprocal terminal',f=>{f.target.port.FCell.edges=[];}],
+ ['a missing edge',f=>{f.diagram.FLinks.FCollection=[];f.removeLink(f);}],
+])test('XML graph refuses '+name,async()=>{
+ for(const cached of [false,true]){
+  const f=xsdFixture();
+  if(cached){
+   f.target.port.FName='';
+   f.diagram.FValidatedConnectionsCache={FCache:exactXsdCache(true)};
+  }
+  change(f);
+  await assert.rejects(f.read(),/Expected existing XSD edge/);
+ }
+});
+
+test('XML graph refuses another rendered foreign link even in the same workflow',async()=>{
+ const f=xsdFixture();
+ const other=f.restLink(false,false,{sourceId:'other-service',targetId:'other-consumer'});
+ f.diagram.FLinks.FCollection.push({
+  FGuid:'other-edge',FSourcePort:other.source.port,FTargetPort:other.target.port,FCell:other.edge,
+ });
+ await assert.rejects(f.read(),/Expected existing XSD edge/);
+});
+
+test('XML graph refuses a second service connection already classified by the graph reader',async()=>{
+ const f=xsdFixture();
+ const other=f.restLink(false,false,{sourceId:'warehouse',targetId:'warehouse-import'});
+ other.source.node.FIconCls='bg-vendor-icon-fbddwconnection';
+ other.target.node.FIconCls='bg-vendor-icon-ddwimport';
+ other.target.port.FCell.edges=[other.edge];
+ f.diagram.FLinks.FCollection.push({
+  FGuid:'warehouse-edge',FSourcePort:other.source.port,FTargetPort:other.target.port,FCell:other.edge,
+ });
+ await assert.rejects(f.read(),/Expected existing XSD edge/);
+});
+
+test('table link creation and removal preserve the observed XSD edge',async()=>{
+ const f=xsdFixture();
+ const table=f.restLink(false,false,{
+  sourceId:'data-source',targetId:'data-consumer',output:'Output_Data-0',input:'Input_Data-0',
+ });
+ const links=f.diagram.FLinks.FCollection;
+ links.push({FGuid:'data-edge',FSourcePort:table.source.port,FTargetPort:table.target.port,FCell:table.edge});
+ const connected=await f.read(),[edge]=connected.links;
+ assert.deepEqual({...edge},{source:'data-source',output:0,target:'data-consumer',input:0});
+ assert.equal(connected.xsd_connection_link.target,'rest');
+ const guid=f.nativeLink.FGuid;
+ f.nativeLink.FGuid=guid+'-replacement';
+ const changedConnected=await f.read();
+ f.removeLink(table);
+ links.pop();
+ const changedDisconnected=await f.read();
+ f.nativeLink.FGuid=guid;
+ const disconnected=await f.read();
+ const connect={kind:'connect',before:disconnected,parameters:{edge}};
+ const remove={kind:'remove_link',before:connected,parameters:{edge}};
+ assert.deepEqual(verifyNodeTargetEffect(connect,connected),{});
+ assert.deepEqual(verifyNodeTargetEffect(remove,disconnected),{});
+ assert.equal(verifyNodeTargetEffect(connect,changedConnected),null);
+ assert.equal(verifyNodeTargetEffect(remove,changedDisconnected),null);
+});
+
+test('an unrelated target type still sees the XSD edge as foreign',async()=>{
+ const f=xsdFixture();
+ f.request.target.type='transform.calculator';
+ const graph=await f.read();
+ assert.equal(graph.xsd_connection_link,undefined);
+ assert.deepEqual(Array.from(graph.foreign_links),[f.tid]);
+});
+
+for(const [name,change,error] of [
+ ['the source node changes',f=>{f.source.node.FGuid='different-source';},/Expected existing XSD edge/],
+ ['the port GUID changes',f=>{f.target.port.FGuid='different-port';},/Graph changed before gesture/],
+])test('XML target refuses a move before any UI gesture when '+name,async()=>{
+ const f=xsdFixture();
+ const before=await f.read(), interactions=[];
+ f.page.locator=()=>{interactions.push('locator');throw Error('Unexpected locator');};
+ change(f);
+ const receipt=await f.adapter.mutate({
+  id:'xml-move',kind:'move',before,parameters:{ref:f.request.target.ref,position:{x:120,y:120}},
+ },Date.now()+1000);
+ assert.equal(receipt.status,'NOT_APPLIED');
+ assert.equal(receipt.effect_possible,false);
+ assert.equal(receipt.cleanup_complete,true);
+ assert.match(receipt.error,error);
+ assert.deepEqual(interactions,[]);
 });

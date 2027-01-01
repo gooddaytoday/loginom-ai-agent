@@ -226,6 +226,14 @@ export async function readGraph(page, task, inspectClone) {
         position:{x:n.FCell.geometry.x,y:n.FCell.geometry.y},inputs:inputs.map((_,i)=>i),outputs:outputs.map((_,i)=>i),...kinds,...variablePorts,
         other_ports:allPorts.filter(p=>! /^(Input|Output)_Data(?:Tree)?-\d+$/.test(p)).sort(),locked:n.FLocked===true};
     }).sort((a,b)=>a.ref.node_id.localeCompare(b.ref.node_id));
+    const targetRequest=request.target;
+    const xmlPort=targetRequest?.kind==='existing'&&[
+      ['imports.xml','bg-vendor-icon-importxml','Input_Connection-2'],
+      ['exports.xml','bg-vendor-icon-exportxml','Input_Connection-3'],
+      ['integration.data_to_xml','bg-vendor-icon-datatoxml','Input_Connection-0'],
+      ['integration.extract_xml','bg-vendor-icon-extractxml','Input_Connection-0'],
+    ].find(([type])=>type===targetRequest.type);
+    const linkDrawings=xmlPort?new Set():null;
     const links=[],variable_links=[],foreign_links=[],rest_connection_links=[];
     const linkGuids=new Map();
     // Resolve native Clone links with the port identities proven in this read.
@@ -247,6 +255,7 @@ export async function readGraph(page, task, inspectClone) {
     for(const e of containers[0].querySelectorAll('[data-tid]')) {
       const tid=e.getAttribute('data-tid'), parts=tid.split(';Graph;'); if(parts.length!==2)continue;
       const body=parts[1];if(!/^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body))continue;
+      linkDrawings?.add(e);
       const pendingId=pendingTids.get(tid);
       // Exact native terminals identify a candidate drawing, while only getState can bind it.
       if (pendingId && !linkGuids.has(e)) {
@@ -282,10 +291,56 @@ export async function readGraph(page, task, inspectClone) {
     variable_links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
     if(links.length+variable_links.length+foreign_links.length+rest_connection_links.filter(edge=>!foreign_links.includes(edge.tid)).length+unboundLinkIds.length>400)fail('Graph link bound exceeded');
     rest_connection_links.sort((a,b)=>a.tid.localeCompare(b.tid));
+    let xsd_connection_link;
+    if(xmlPort){
+      const [,targetIcon,input]=xmlPort,output='Output_Connection-0';
+      const sourceId=task.xsd_source_node_id,targetRef=targetRequest.ref,targetId=targetRef?.node_id;
+      const refuse=()=>fail('Expected existing XSD edge in the prepared workflow');
+      if(!sourceId||!targetId||targetRef.document_id!==request.document_id||targetRef.workflow_id!==request.workflow_ref.workflow_id
+        ||foreign_links.length!==1||rest_connection_links.length||!Array.isArray(nativeLinks)||nativeLinks.length>400)refuse();
+      const drawing=cell=>cell&&graph.view.getState(cell)?.shape?.node;
+      const nativeDrawings=new Set(nativeLinks.map(link=>drawing(link.FCell)));
+      if(nativeDrawings.size!==nativeLinks.length||nativeDrawings.size!==linkDrawings.size
+        ||[...nativeDrawings].some(element=>!linkDrawings.has(element)))refuse();
+      const [tid]=foreign_links;
+      const matches=nativeLinks.filter(link=>drawing(link.FCell)?.getAttribute('data-tid')===tid);
+      if(matches.length!==1)refuse();
+      const {FGuid:linkId,FSourcePort:from,FTargetPort:to,FCell:cell}=matches[0];
+      const boundPort=(port,id,icon,suffix,direction)=>{
+        const owners=collection.filter(node=>node.FGuid===id);
+        const owner=owners[0],nodeTid=drawing(owner?.FCell)?.getAttribute('data-tid');
+        const prefix=request.workflow_ref.prefix+';Graph;';
+        if(owners.length!==1||owner.FIconCls!==icon||!nodeTid?.startsWith(prefix)
+          ||!port?.FGuid||port.parent!==owner||!owner.FPorts?.some(group=>group.FCollection.includes(port))
+          ||port.FType!==direction||port.FSubType!==6||port.FCell?.parent!==owner.FCell)return null;
+        const portTid=nodeTid+';'+suffix;
+        const rendered=[...exact(portTid)].filter(element=>containers[0].contains(element));
+        return rendered.length===1&&rendered[0]===drawing(port.FCell)?nodeTid.slice(prefix.length):null;
+      };
+      const source=boundPort(from,sourceId,'bg-vendor-icon-xsdfilesconnection',output,1);
+      const target=boundPort(to,targetId,targetIcon,input,0);
+      if(!linkId||!source||!target)refuse();
+      const targetName=to.FName;
+      if(targetName!=='XSDConnection'){
+        if(targetName!=null&&targetName!=='')refuse();
+        const fromId=from.FCell.id,toId=to.FCell.id;
+        if(fromId==null||fromId===''||toId==null||toId==='')refuse();
+        const cache=diagram.FValidatedConnectionsCache?.FCache;
+        const targets=cache!=null&&Object.hasOwn(cache,fromId)?cache[fromId]:null;
+        if(targets==null||!Object.hasOwn(targets,toId)||targets[toId]!==true)refuse();
+      }
+      if(tid!==request.workflow_ref.prefix+';Graph;'+[source,output,target,input].join('|')
+        ||cell.source!==from.FCell||cell.target!==to.FCell
+        ||!from.FCell.edges?.includes(cell)||!to.FCell.edges?.includes(cell)
+        ||nativeLinks.some(link=>link!==matches[0]&&link.FTargetPort===to))refuse();
+      xsd_connection_link={source:sourceId,target:targetId,output,input,
+        source_port_guid:from.FGuid,target_port_guid:to.FGuid,native_link_guid:linkId};
+      foreign_links.pop();
+    }
     for(const [port,identity] of stepPorts)portIdentities.set(port,identity);
     const cloneGraph=clone ? {nativeLinks:clone.links.map(({drawing,...link})=>link),annotations:clone.annotations,
       unboundLinkIds,sourceSelected:clone.sourceSelected} : {};
-    return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),...cloneGraph,
+    return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(xsd_connection_link?{xsd_connection_link}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),...cloneGraph,
       interaction_ready:model.FCreateDraggedNodeStarted===false && model.FDraggingOverGraph===false && !model.FDraggedNode};
   };
   // The fixed Clone reader and the SVG projection must run in the same browser turn.
@@ -958,12 +1013,13 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
   return after;
 }
 
-export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,record=async()=>{},requireNoNativeWindow=false}) {
+export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,record=async()=>{},requireNoNativeWindow=false,xsdSourceNodeId}) {
   if(build!=='7.4.2')throw new Error('Node target browser profile is verified only for Loginom 7.4.2');
   let request;
   const graphBlockers='[role="dialog"],.bg-mask-message,.x-mask-msg';
   const nativeWindowBlockers='[role="dialog"],.x-window,[role="alertdialog"],[aria-modal="true"],[data-tid$=";WizrdMCF"]';
-  const task = extra => ({request,types:NODE_TYPES,origin,build,
+  // The XML caller supplies the source GUID from the separate XSD link step.
+  const task = extra => ({request,types:NODE_TYPES,origin,build,xsd_source_node_id:xsdSourceNodeId,
     ...(requireNoNativeWindow?{window_blocker_selector:nativeWindowBlockers,track_link_guids:true}:{}),...extra});
   const readCode = t => `async page => (${readGraph.toString()})(page,${JSON.stringify(t)})`;
   const call = (code,deadline) => execute(code,{timeout:Math.max(1,deadline-Date.now())});
