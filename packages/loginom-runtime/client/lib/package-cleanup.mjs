@@ -6,6 +6,10 @@ import {withBrowserReceipt} from './executor.mjs';
 // enabled: CloseAllPackages(true, false) from E2E would bypass that guard.
 export function makePackageCleanupCode(options) {
   const {sessionId, documentId, account, packagePath, loginomUrl, loginomBuild, tabTid, timeoutMs = 8000, diagnosticDiscard = false, diagnosticReadOnly = false, diagnosticWaitForIdle = false, unsavedDraft = false, cliDiscard, ownedPackages} = options;
+  if (ownedPackages !== undefined && (unsavedDraft || diagnosticDiscard || !['require_clean','no_mutations'].includes(cliDiscard)
+      || !Array.isArray(ownedPackages) || ownedPackages.length < 2
+      || ownedPackages.some(p => !p?.operationId || !p.tabTid || !p.packagePath || typeof p.readOnly !== 'boolean')))
+    throw Error('Exact opened package inventory required');
   if (![sessionId, documentId, account, tabTid].every(v => typeof v === 'string' && v.length > 0 && v.length <= 200)
       || (unsavedDraft ? packagePath !== null : typeof packagePath !== 'string' || !/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/.test(packagePath)
       || packagePath.split('/').some(p => p === '.' || p === '..')) || loginomBuild !== '7.4.2'
@@ -14,10 +18,6 @@ export function makePackageCleanupCode(options) {
       || cliDiscard !== undefined && (diagnosticDiscard || !['require_clean','no_mutations','unsaved_mutations'].includes(cliDiscard))
       || typeof diagnosticWaitForIdle !== 'boolean' || diagnosticWaitForIdle && !diagnosticDiscard
       || !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 15000) throw Error('Exact isolated cleanup identity required');
-  if (ownedPackages !== undefined && (unsavedDraft || cliDiscard !== 'require_clean'
-      || !Array.isArray(ownedPackages) || ownedPackages.length < 2
-      || ownedPackages.some(p => !p?.operationId || !p.tabTid || !p.packagePath || typeof p.readOnly !== 'boolean')))
-    throw Error('Exact opened package inventory required');
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error('Invalid cleanup origin');
   // Match the existing bridge cleanup call's 30000 ms budget, including dispatch.
@@ -312,8 +312,9 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       }
       const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
       // Studio can retain laid-out children of the native-hidden Open picker.
-      const blockingDialog = (selector, node) => [...document.querySelectorAll(selector)].some(e=>{
+      const blockingDialog = (selector, node, allowedDialog = null) => [...document.querySelectorAll(selector)].some(e=>{
         if(!visible(e))return false;
+        if(allowedDialog && e===allowedDialog)return false;
         if(!o.cliDiscard || !node && !o.ownedPackages)return true;
         const picker=e.closest?.('[data-tid="OpenDialogForm"]')??e;
         if(picker.getAttribute('data-tid')!=='OpenDialogForm')return true;
@@ -532,21 +533,29 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
         state.hasCloseDialog=()=>blockingDialog(closeDialogs,node);
       }
       if (o.cliDiscard && modified === true) state.confirmDiscard = () => {
+        if (binding && !inventoryBound(packageIndex)) return 'PACKAGE_INVENTORY_CHANGED';
         if (!ownerBound() || globalThis.__loginomDockPreparationV1 !== prep || prep.id !== o.documentId
             || m.FServerConnection.UserName !== o.account || m.FServerConnection.Connected !== true
-            || m.PackageNodes.Count !== 1 || m.PackageNodes.Items(0) !== node || !tabBound()
-            || normalized(node.PackageFileName) !== o.packagePath || node.ReadOnly !== o.diagnosticReadOnly)
+            || (!binding && (m.PackageNodes.Count !== 1 || m.PackageNodes.Items(0) !== node)) || !tabBound()
+            || normalized(node.PackageFileName) !== packagePath || node.ReadOnly !== readOnly)
           return 'PACKAGE_CHANGED_DURING_CHECK';
         if (node.HasRunningNodes() !== false || m.HasRunningNodes() !== false) return 'RUNNING_NODES';
         const messages=[...document.querySelectorAll('[data-tid^="msgbox"][data-tid$="cnt;cnt;cmp"]')].filter(visible);
         const buttons=[...document.querySelectorAll('[data-tid^="msgbox"][data-tid$="tlb;no"]')].filter(visible);
         if(messages.length!==1||buttons.length!==1)return 'CLI_SAVE_PROMPT_MISSING';
         const [message]=messages,[button]=buttons;
+        const promptTid=message.getAttribute('data-tid').replace(/;cnt;cnt;cmp$/,'');
         const text=message.innerText.trim();
-        if(message.getAttribute('data-tid').replace(/;cnt;cnt;cmp$/,'')!==button.getAttribute('data-tid').replace(/;tlb;no$/,'')
+        if(promptTid!==button.getAttribute('data-tid').replace(/;tlb;no$/,'')
           || !/сохранить изменения в пакете/i.test(text) || typeof node.DisplayName!=='string' || !node.DisplayName
           || !text.includes(node.DisplayName) || /заблокирован|отменить активные процессы/i.test(text)
           || button.disabled || button.getAttribute('aria-disabled')==='true')return 'CLI_SAVE_PROMPT_CHANGED';
+        if (binding) {
+          const promptSelector = '.x-message-box,[role="dialog"],[role="alertdialog"]';
+          const promptDialog = message.closest?.(promptSelector);
+          if (!promptDialog || promptDialog !== button.closest?.(promptSelector)) return 'CLI_SAVE_PROMPT_CHANGED';
+          if (blockingDialog(operationBlockers, node, promptDialog)) return 'DIALOG_OR_OPERATION_OPEN';
+        }
         if (Date.now() >= deadline) return 'CLEANUP_DEADLINE_EXCEEDED';
         // Check the current owner, both running states and this exact prompt in
         // the same browser turn as the sole No click.

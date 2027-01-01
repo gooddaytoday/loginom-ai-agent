@@ -140,7 +140,7 @@ function fixture(overrides = {}) {
   }};
 }
 
-function multiPackageFixture() {
+function multiPackageFixture(role = 'dialog') {
   const f = fixture();
   const {document, __loginomDockPreparationV1:prep} = f.context;
   const map = f.context.bg.app.Application.FInstance.FMainForm.FMapTree;
@@ -148,8 +148,10 @@ function multiPackageFixture() {
   connection.FRemoteSession = {};
   connection.FSession = {};
   const first = map.PackageNodes.Items(0);
-  const second = {...first, PackageFileName:'/test-2/packages/other.lgp', DisplayName:'other', Package:{}};
+  const second = {...first, PackageFileName:'/test-2/packages/other.lgp', DisplayName:'other', ReadOnly:true, Package:{}};
   const nativePackages = [first, second];
+  const modifiedPackages = new Set();
+  const discardedNames = [];
   const ownedPackages = [first, second].map((node, index) => {
     const operationId = index === 0 ? 'prepare' : 'prepare-other';
     const tabTid = index === 0 ? options.tabTid : 'other-tab';
@@ -160,26 +162,102 @@ function multiPackageFixture() {
       stepSession:{account:options.account, connection, nativeSession:connection.Session,
         remote:connection.FRemoteSession, local:connection.FSession},
     });
-    return {operationId, tabTid, packagePath:node.PackageFileName, readOnly:false};
+    return {operationId, tabTid, packagePath:node.PackageFileName, readOnly:node.ReadOnly};
   });
+  connection.Session.IsPackageModified = async pkg => {
+    f.events.push('modified-read');
+    return modifiedPackages.has(pkg) || f.state.modified;
+  };
   document.contains = tab => [...prep.receipts.values()].some(r => r.tab === tab && nativePackages.includes(r.packageNode));
+  const querySelectorAll = document.querySelectorAll;
+  const dialogSelectors = ['.x-message-box', '[role="'+role+'"]'];
+  const saveDialog = {
+    getBoundingClientRect:() => ({width:10,height:10}),
+    getAttribute:name => name === 'role' ? role : null,
+    closest:selector => selector.split(',').some(part => dialogSelectors.includes(part)) ? saveDialog : null,
+  };
+  const otherDialog = {...saveDialog,closest:selector => saveDialog.closest(selector) ? otherDialog : null};
+  document.querySelectorAll = query => {
+    if (!f.state.dialog) return querySelectorAll(query);
+    const isMessage = query.includes('cnt;cnt;cmp');
+    const isButton = query.includes('tlb;no');
+    if (isMessage || isButton)
+      return querySelectorAll(query).map(element => {
+        element.closest = selector => {
+          if ((isMessage && f.state.containerFault === 'missing message container')
+            || (isButton && f.state.containerFault === 'missing button container')) return null;
+          const ancestor = saveDialog.closest(selector);
+          if (ancestor && isButton && f.state.containerFault === 'different button container') return otherDialog;
+          return ancestor;
+        };
+        return element;
+      });
+    if (query.includes('data-tid')) return querySelectorAll(query);
+    const dialogs = saveDialog.closest(query) ? [saveDialog] : [];
+    const selectors = query.split(',');
+    if (selectors.includes(f.state.foreignDialog)) dialogs.push(otherDialog);
+    if (selectors.includes(f.state.promptBlocker))
+      dialogs.push({...saveDialog,getAttribute:() => null});
+    if (f.state.pickerMask && selectors.includes('.x-mask-msg')) dialogs.push(f.state.pickerMask);
+    return dialogs;
+  };
   map.PackageNodes = {get Count(){return nativePackages.length;}, Items:index => nativePackages[index]};
   map.ClosePackage = async (target, suppressEvents, processAfterCall) => {
     assert.equal(suppressEvents,false);
     assert.equal(processAfterCall,true);
     assert.ok(nativePackages.includes(target));
     f.events.push('close:'+target.DisplayName);
-    nativePackages.splice(nativePackages.indexOf(target),1);
-    if (target === first) f.state.tab = false;
-    return true;
+    const close = () => {
+      nativePackages.splice(nativePackages.indexOf(target),1);
+      if (target === first) f.state.tab = false;
+      return true;
+    };
+    if (!modifiedPackages.has(target.Package)) return close();
+    f.state.dialog = true;
+    f.state.prompt ??= 'Сохранить изменения в пакете "'+target.DisplayName+'"?';
+    return new Promise(resolve => {
+      f.state.confirm = () => {
+        discardedNames.push(target.DisplayName);
+        f.state.dialog = false;
+        delete f.state.prompt;
+        resolve(close());
+      };
+      f.state.onSavePrompt?.();
+    });
   };
   const locator = f.page.locator;
   f.page.locator = query => query.includes('other-tab') ? {async waitFor(){
     assert.equal(nativePackages.includes(second),false);
     f.events.push('other-tab-detached');
   }} : locator(query);
-  return {...f, nativePackages, prep, runMulti:() => f.run({ownedPackages, cliDiscard:'require_clean'})};
+  return {...f, nativePackages, prep, ownedPackages, modifiedPackages, discardedNames,
+    runMulti:(cliDiscard='require_clean') => f.run({ownedPackages, cliDiscard})};
 }
+
+for (const role of ['dialog','alertdialog']) {
+  for (const index of [0,1]) {
+    test('multi-package confirmation accepts role '+role+' without root data-tid at index '+index, async () => {
+      const f = multiPackageFixture(role);
+      const node = f.nativePackages[index];
+      f.modifiedPackages.add(node.Package);
+      const receipt = await f.runMulti('no_mutations');
+      assert.equal(receipt.status,'SUCCEEDED',receipt.reason);
+      assert.deepEqual(f.discardedNames,[node.DisplayName]);
+      assert.equal(receipt.logged_out,true);
+    });
+  }
+}
+
+test('multi-package CLI admits only require_clean or no_mutations with an exact owned inventory', () => {
+  const {ownedPackages} = multiPackageFixture();
+  for (const cliDiscard of ['require_clean','no_mutations'])
+    assert.doesNotThrow(() => makePackageCleanupCode({...options,ownedPackages,cliDiscard}));
+  for (const change of [{cliDiscard:undefined},{cliDiscard:'unsaved_mutations'},
+    {unsavedDraft:true,packagePath:null},{diagnosticDiscard:true},
+    {ownedPackages:ownedPackages.slice(0,1)}])
+    assert.throws(() => makePackageCleanupCode({...options,ownedPackages,cliDiscard:'no_mutations',...change}),
+      /Exact opened package inventory required/);
+});
 
 test('CLI closes both owned opens before logging out once', async () => {
   const f = multiPackageFixture();
@@ -195,6 +273,99 @@ test('CLI closes both owned opens before logging out once', async () => {
     'avatar','logout','login-visible',
   ]);
 });
+
+for (const dirtyNames of [[],['result'],['other'],['result','other']]) {
+  test('multi-package no_mutations closes both Opens with dirty packages: '+(dirtyNames.join(', ') || 'none'), async () => {
+    const f = multiPackageFixture();
+    for (const node of f.nativePackages)
+      if (dirtyNames.includes(node.DisplayName)) f.modifiedPackages.add(node.Package);
+    // The bridge uses the current Open for the top-level receipt.
+    const expected = {...options,packagePath:f.ownedPackages[1].packagePath,tabTid:f.ownedPackages[1].tabTid,
+      cliDiscard:'no_mutations',ownedPackages:f.ownedPackages};
+    const raw = await f.run(expected);
+    const receipt = parsePackageCleanupResult({content:[{type:'text',text:JSON.stringify(raw)}]},expected);
+    assert.equal(receipt.status,'SUCCEEDED',receipt.reason);
+    assert.equal(receipt.packages_before,2);
+    assert.equal(receipt.packages_after,0);
+    assert.equal(receipt.logged_out,true);
+    assert.equal(receipt.unsaved_changes_discarded,dirtyNames.length > 0);
+    assert.equal(receipt.unsaved_mutations_discarded,false);
+    assert.deepEqual(f.discardedNames,dirtyNames);
+    assert.deepEqual(f.events.filter(event => event.startsWith('close:') || event === 'logout'),
+      ['close:result','close:other','logout']);
+  });
+}
+
+for (const index of [0,1]) {
+  test('multi-package require_clean refuses a dirty Open at index '+index, async () => {
+    const f = multiPackageFixture();
+    f.modifiedPackages.add(f.nativePackages[index].Package);
+    const receipt = await f.runMulti();
+    assert.deepEqual([receipt.status,receipt.reason],['BLOCKED','UNSAVED_CHANGES']);
+    assert.equal(f.events.includes('discard'),false);
+    assert.equal(f.events.includes('logout'),false);
+  });
+}
+
+for (const index of [0,1]) {
+  for (const pickerState of ['own hidden','own active','foreign']) {
+    test('multi-package confirmation with '+pickerState+' OpenDialogForm at index '+index, async () => {
+      const f = multiPackageFixture();
+      const node = f.nativePackages[index];
+      f.modifiedPackages.add(node.Package);
+      const picker = {id:'open-picker',getAttribute:name => name === 'data-tid' ? 'OpenDialogForm' : null};
+      const component = {$className:'bg.filedialog.view.OpenDialogForm',el:{dom:picker},hidden:pickerState !== 'own active'};
+      const open = f.prep.receipts.get('prepare');
+      const pickerBinding = {openDialogElement:picker,openDialog:component};
+      if (pickerState === 'foreign') f.prep.receipts.set('foreign-open',{...open,...pickerBinding});
+      else Object.assign(open,pickerBinding);
+      f.context.Ext = {getCmp:id => id === picker.id ? component : undefined};
+      f.state.onSavePrompt = () => {
+        f.state.pickerMask = {
+          closest:selector => selector === '[data-tid="OpenDialogForm"]' ? picker : null,
+          getAttribute:() => null,
+          getBoundingClientRect:() => ({width:10,height:10}),
+        };
+      };
+      const receipt = await f.runMulti('no_mutations');
+      if (pickerState === 'own hidden') {
+        assert.equal(receipt.status,'SUCCEEDED',receipt.reason);
+        assert.deepEqual(f.discardedNames,[node.DisplayName]);
+        assert.equal(receipt.logged_out,true);
+      } else {
+        assert.deepEqual([receipt.status,receipt.stage,receipt.reason],['BLOCKED','discard_prompt','DIALOG_OR_OPERATION_OPEN']);
+        assert.deepEqual(f.discardedNames,[]);
+        assert.equal(receipt.logged_out,false);
+      }
+    });
+  }
+
+  const faults = [
+    ['inventory change','PACKAGE_INVENTORY_CHANGED',f => {
+      const last = f.nativePackages.length - 1;
+      f.nativePackages[last] = {...f.nativePackages[last]};
+    }],
+    ['foreign name','CLI_SAVE_PROMPT_CHANGED',f => { f.state.prompt = 'Сохранить изменения в пакете "foreign"?'; }],
+    ['locked','CLI_SAVE_PROMPT_CHANGED',f => { f.state.prompt += ' Пакет заблокирован.'; }],
+    ...['missing message container','missing button container','different button container']
+      .map(fault => [fault,'CLI_SAVE_PROMPT_CHANGED',f => { f.state.containerFault = fault; }]),
+    ...['[role="alertdialog"]','[role="dialog"]','.x-message-box']
+      .map(selector => [selector,'DIALOG_OR_OPERATION_OPEN',f => { f.state.foreignDialog = selector; }]),
+    ...['.bg-error-messages','.bg-mask-message','.x-mask-msg']
+      .map(selector => [selector+' inside the prompt','DIALOG_OR_OPERATION_OPEN',f => { f.state.promptBlocker = selector; }]),
+  ];
+  for (const [fault,reason,changePrompt] of faults) {
+    test('multi-package confirmation refuses '+fault+' at index '+index+' before clicking No', async () => {
+      const f = multiPackageFixture();
+      f.modifiedPackages.add(f.nativePackages[index].Package);
+      f.state.onSavePrompt = () => changePrompt(f);
+      const receipt = await f.runMulti('no_mutations');
+      assert.deepEqual([receipt.status,receipt.stage,receipt.reason],['BLOCKED','discard_prompt',reason]);
+      assert.deepEqual(f.discardedNames,[]);
+      assert.equal(receipt.logged_out,false);
+    });
+  }
+}
 
 test('CLI closes a verified Share replacement together with a later Open', async () => {
   const f = multiPackageFixture();

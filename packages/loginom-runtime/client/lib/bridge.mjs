@@ -357,6 +357,8 @@ export async function createBridge(config, session, { browserTransport: managedB
   let packageSequence=0;
   let lastSavedPackage = null;
   const mutationOrder = new Map(), mutationReceipts = new Set();
+  const storageNavigationOps = new Map();
+  const directUiActOps = new Set();
   const uncertainOperations = new Map();
   const ownedOpens = new Map();
   let ownedOpenedPackage = null;
@@ -378,7 +380,15 @@ export async function createBridge(config, session, { browserTransport: managedB
   // Count each verified effect once, including effects recovered by inspection.
   const recordActionExecution = normalCleanup ? async event => {
     const recorded=await recordExecution(event);
-    const receipt=packageMutationReceipt(event);
+    const storageNavParent = event.action_key === 'ui.act' && typeof event.operation_id === 'string'
+      && !directUiActOps.has(event.operation_id)
+      ? event.operation_id.match(/^(.+):nav[1-9]\d*$/)?.[1] : null;
+    const storageNavState = storageNavParent ? storageNavigationOps.get(storageNavParent) : null;
+    const readOnlyStorageNav = !!storageNavState && event.outcome?.operation_id === event.operation_id
+      && event.outcome.action_key === 'ui.act' && event.outcome.status === 'SUCCEEDED'
+      && event.outcome.cleanup_complete === true;
+    if (readOnlyStorageNav) storageNavState.stepped = true;
+    const receipt = readOnlyStorageNav ? undefined : packageMutationReceipt(event);
     const documentId=event.target_state?.last_graph?.document_id ?? event.parameters?.document_id
       ?? event.checkpoint?.documentId ?? event.checkpoint?.document_id ?? session.metadata.workspacePreparation?.state?.document_id;
     if(receipt&&documentId&&!mutationReceipts.has(receipt)){
@@ -903,9 +913,32 @@ export async function createBridge(config, session, { browserTransport: managedB
             requirePreparedWorkspace(session.metadata);
             const args=request.params.arguments??{};
             validateActionParameters(actionRuntime.tools.find(t=>t.name===request.params.name).inputSchema,args);
-            let workflowReturn;
-            const result=await actionRuntime.serverDownload(args,request.params.name,{signal:extra.signal,
-              onWorkflowReturn:state=>{workflowReturn=state;}});
+            let workflowReturn, result;
+            const storageDocId = session.metadata.workspacePreparation?.state?.document_id;
+            // A rejected concurrent call with the same ID must leave the active call tracked.
+            const trackNavigation = ['dock_storage_list', 'dock_storage_source'].includes(request.params.name)
+              && typeof args.operation_id === 'string' && args.operation_id && !storageNavigationOps.has(args.operation_id);
+            const navState = trackNavigation ? {stepped:false} : null;
+            if (navState) storageNavigationOps.set(args.operation_id, navState);
+            let storageThrown = false;
+            try {
+              result=await actionRuntime.serverDownload(args,request.params.name,{signal:extra.signal,
+                onWorkflowReturn:state=>{workflowReturn=state;}});
+            } catch (error) {
+              storageThrown = true;
+              throw error;
+            } finally {
+              if (navState) {
+                storageNavigationOps.delete(args.operation_id);
+                if (normalCleanup && (result?.status === 'AMBIGUOUS'
+                  || (result?.effect_possible === true && result?.cleanup_complete !== true)
+                  || (storageThrown && navState.stepped))) {
+                  const docId = session.metadata.workspacePreparation?.state?.document_id ?? storageDocId;
+                  if (docId && !uncertainOperations.has(args.operation_id))
+                    uncertainOperations.set(args.operation_id, {documentId: docId, sequence: packageSequence++});
+                }
+              }
+            }
             await logResult(request.params.name,result);
             const content=[{type:'text',text:JSON.stringify(result)}];
             if(workflowReturn==='restored')content.push({type:'text',text:'Returned to the original workflow tab.'});
@@ -1071,17 +1104,27 @@ export async function createBridge(config, session, { browserTransport: managedB
             const saveAdmission=newSave?{
               sequence:packageSequence++,action_key:args.action_key,path:args.parameters?.path,
               document_id:session.metadata.workspacePreparation?.state?.document_id}:null;
-            const outcome = request.params.name === 'dock_workspace_observe' ? await actionRuntime.observe({ signal: extra.signal, scope: args.scope, cursor: args.cursor, rootRef: args.root_ref, observationId: args.observation_id, storageName: args.storage_name })
-              : request.params.name === 'dock_operation_inspect' ? await actionRuntime.inspect({ operationId: args.operation_id, signal: extra.signal })
-                : request.params.name === 'dock_operation_recover' ? await actionRuntime.recover(args.operation_id,
-                  { strategy: args.strategy, recoveryOperationId: args.recovery_operation_id, observationId: args.observation_id, signal: extra.signal })
+            let outcome;
+            if (request.params.name === 'dock_ui_action') {
+              const uiActId = typeof args.operation_id === 'string' && args.operation_id;
+              if (uiActId) directUiActOps.add(uiActId);
+              try {
+                outcome = await actionRuntime.uiAct(args.action, { observationId: args.observation_id,
+                  operationId: args.operation_id, recoveryOperationId: args.recovery_operation_id, signal: extra.signal });
+              } finally {
+                if (uiActId) directUiActOps.delete(uiActId);
+              }
+            } else {
+              outcome = request.params.name === 'dock_workspace_observe' ? await actionRuntime.observe({ signal: extra.signal, scope: args.scope, cursor: args.cursor, rootRef: args.root_ref, observationId: args.observation_id, storageName: args.storage_name })
+                : request.params.name === 'dock_operation_inspect' ? await actionRuntime.inspect({ operationId: args.operation_id, signal: extra.signal })
+                  : request.params.name === 'dock_operation_recover' ? await actionRuntime.recover(args.operation_id,
+                    { strategy: args.strategy, recoveryOperationId: args.recovery_operation_id, observationId: args.observation_id, signal: extra.signal })
                   : request.params.name === 'dock_artifact_verify' ? await actionRuntime.verifyArtifact({operationId:args.operation_id,verificationId:args.verification_id,
                     observationId:args.observation_id,fileRef:args.file_ref,signal:extra.signal})
-                  : request.params.name === 'dock_artifact_upload' ? await actionRuntime.upload({artifactId:args.artifact_id,grantId:args.upload_grant_id,
-                    observationId:args.observation_id,operationId:args.operation_id,signal:extra.signal})
-                  : request.params.name === 'dock_ui_action' ? await actionRuntime.uiAct(args.action,
-                    { observationId: args.observation_id, operationId: args.operation_id, recoveryOperationId: args.recovery_operation_id, signal: extra.signal })
-                    : await actionRuntime.run(args.action_key, args.parameters, { signal: extra.signal, operationId });
+                    : request.params.name === 'dock_artifact_upload' ? await actionRuntime.upload({artifactId:args.artifact_id,grantId:args.upload_grant_id,
+                      observationId:args.observation_id,operationId:args.operation_id,signal:extra.signal})
+                      : await actionRuntime.run(args.action_key, args.parameters, { signal: extra.signal, operationId });
+            }
             // Validation throws, earlier reconciliation and proven no-effect
             // refusals do not admit this Save. Bind only its returned receipt;
             // an ambiguous admitted result can still be confirmed by inspection.
@@ -1384,7 +1427,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           const documentId=cleanupState?.document_id;
           const saveSequence=lastSavedPackage?.document_id===documentId?lastSavedPackage?.sequence??-1:-1;
           const uncertain=[...uncertainOperations.values()].some(entry=>entry.documentId===documentId&&entry.sequence>saveSequence);
-          if (normalCleanup && (unsettled || uncertain)) return {status:'BLOCKED',reason:'AMBIGUOUS_OPERATION'};
+          if (normalCleanup && (unsettled || uncertain)) return {status:'BLOCKED',reason:'AMBIGUOUS_OPERATION',logged_out:false};
           actionRuntime.assertPreparationAllowed();
           if (unsettled || clipboardUncertain || heldLeases.size > 0) throw Error('Unsettled work prevents package cleanup');
         };
@@ -1467,8 +1510,11 @@ export async function createBridge(config, session, { browserTransport: managedB
                     edited?'unsaved_mutations':'no_mutations';
                 }
                 if (multipleOpens) {
-                  // Mutation evidence is scoped to the document, so it cannot authorize discard on a specific package.
-                  cleanupOptions.cliDiscard='require_clean';
+                  // A multi-package discard needs a clean history across the whole session.
+                  const cleanSession = normalCleanup && cleanupState.status === 'READY'
+                    && !lastSavedPackage && !reopenedSave && savedPackages.size === 0 && saveAdmissions.size === 0
+                    && mutationOrder.size === 0 && mutationReceipts.size === 0 && uncertainOperations.size === 0;
+                  cleanupOptions.cliDiscard = cleanSession ? 'no_mutations' : 'require_clean';
                   cleanupOptions.ownedPackages=opens.map(open => ({
                     operationId:open.operation_id, packagePath:open.package_ref.path,
                     tabTid:open.package_tab_tid ?? open.workflow_ref.tab_tid, readOnly:open.package_ref.read_only === true,
