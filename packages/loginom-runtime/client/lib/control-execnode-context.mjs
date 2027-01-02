@@ -74,7 +74,15 @@ export async function readExecNodeNative({binding,origin,build,deadline,calculat
  for(const id of calculator_ids){
   const matches=candidates.filter(n=>n.FGuid===id);
   need(matches.length===1,'Calculator identity changed');
-  const description=await dataFor(matches[0]).Description;
+  const rawDescription=await dataFor(matches[0])?.Description;
+  const noteComment=matches[0].Comment?.GetNote?.()?.FRawValue;
+  const description=typeof rawDescription==='string'&&rawDescription
+   ?rawDescription
+   :typeof noteComment==='string'
+    ?noteComment
+    :typeof rawDescription==='string'
+     ?rawDescription
+     :null;
   need(typeof description==='string','Calculator description unavailable');
   calculators.push({node:{...binding.node,node_id:id},description});
  }

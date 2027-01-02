@@ -8,7 +8,7 @@ import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {nodeJobResultSchema} from '../lib/node-result-schema.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
-import {requireExecNodeBase} from '../lib/control-execnode-context.mjs';
+import {makeExecNodeReadCode,requireExecNodeBase} from '../lib/control-execnode-context.mjs';
 import {execNodeConfigurationReadback} from '../lib/control-execnode-readback.mjs';
 
 const ref=(node_id,workflow_id='workflow')=>({document_id:'document',workflow_id,node_id});
@@ -225,4 +225,63 @@ test('completed ExecNode configuration readback matches the job result schema',(
 
  readback.save_own_configuration=true;
  assert.equal(validateJob(job).valid,false);
+});
+
+test('readExecNodeNative resolves Calculator description from Description or Comment.GetNote().FRawValue',async()=>{
+ const node=ref('exec');
+ const binding={document_id:node.document_id,workflow_ref:request.workflow_ref,node};
+ const readCalculators=async calculators=>{
+  const baseComponent={};
+  const base={FGuid:'base',FIconCls:'bg-vendor-icon-calcdata',data:{Component:baseComponent}};
+  const extra=calculators.map(({id,data={},Comment})=>({
+   FGuid:id,FIconCls:'bg-vendor-icon-calcdata',data,...(Comment!==undefined?{Comment}:{}),
+  }));
+  const exec={FGuid:node.node_id,FIconCls:'bg-vendor-icon-execnode',data:{Component:{
+   ReferencedVendor:{BaseComponent:baseComponent,Guid:'00000000-0000-0000-0000-000000000001'},
+   SaveOwnConfiguration:false,
+  }}};
+  exec.FPorts=[{FCollection:['Input','Output'].map((direction,FType)=>({
+   FType,FSubType:1,parent:exec,data:{},FGuid:direction,FCell:{getAttribute:()=>';'+direction+'_Data-0'},
+  }))}];
+  class ModelForm {}
+  const form=Object.assign(new ModelForm(),{FDiagram:{FNodes:{FCollection:[base,...extra,exec]},FmxGraph:{
+   view:{getState:cell=>({shape:{node:cell}})},container:{contains:()=>true},
+  }}});
+  const bg={IBGExecNodeComponent:{},IBGDerivedModelComponentVendor:{},ObjectEquals:(a,b)=>a===b,app:{
+   Version:studio.targetBuild,ModelForm,Application:{FInstance:{FMainForm:{Items:{Workspace:{
+    getActiveTab:()=>({Controller:{FController:form}}),
+   }}}}},
+  }};
+  const code=makeExecNodeReadCode(binding,{origin:studio.targetOrigin,build:studio.targetBuild,
+   deadline:Date.now()+10000,calculator_ids:calculators.map(c=>c.id)});
+  const page={evaluate:(fn,arg)=>arg.binding
+   ?vm.runInNewContext('('+fn.toString()+')(arg)',{arg,bg,location:{origin:studio.targetOrigin},cast:value=>value})
+   :{...node,verified:true,surface:'graph',locked:false}};
+  return (await vm.runInNewContext(code)(page)).calculators;
+ };
+
+ const resolved=await readCalculators([
+  {id:'desc-only',data:{Description:'Прямое описание'}},
+  {id:'desc-priority',data:{Description:'Прямое описание'},Comment:{GetNote:()=>({FRawValue:'Комментарий'})}},
+  {id:'note-when-undef',data:{Description:undefined},Comment:{GetNote:()=>({FRawValue:'Основной источник'})}},
+  {id:'note-when-empty',data:{Description:''},Comment:{GetNote:()=>({FRawValue:'Контрольный дубль'})}},
+  {id:'empty-no-note',data:{Description:''}},
+  {id:'empty-non-string-note',data:{Description:''},Comment:{GetNote:()=>({FRawValue:null})}},
+ ]);
+ assert.deepEqual(Array.from(resolved,c=>[c.node.node_id,c.description]),[
+  ['desc-only','Прямое описание'],
+  ['desc-priority','Прямое описание'],
+  ['note-when-undef','Основной источник'],
+  ['note-when-empty','Контрольный дубль'],
+  ['empty-no-note',''],
+  ['empty-non-string-note',''],
+ ]);
+
+ for(const missing of [
+  {id:'missing-both',data:{}},
+  {id:'missing-note-value',data:{Description:undefined},Comment:{GetNote:()=>({FRawValue:null})}},
+  {id:'missing-note-object',data:{Description:undefined},Comment:{GetNote:()=>null}},
+ ]){
+  await assert.rejects(()=>readCalculators([missing]),/ExecNode: Calculator description unavailable/);
+ }
 });
