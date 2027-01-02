@@ -1,9 +1,11 @@
-# Прототип веб-сервиса на одного человека. Порядок сборки и запуска — README.md.
+# Место владельца: в отличие от мест из places.compose.yaml, у него есть выход к модели через VPN. Работает и без портала.
+# Порядок сборки и запуска — README.md.
 name: loginom-web
 services:
   agent:
     image: loginom-web-proto:0.5.0-4
-    container_name: loginom-web-proto
+    # Под этим именем его знает помощник портала.
+    container_name: agent-place-1
     init: true
     env_file: ${LOGINOM_WEB_SECRETS:?каталог с секретами вне Git}/agent.env
     ports:
@@ -24,6 +26,16 @@ services:
     shm_size: 256m
     pids_limit: 1024
     restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - /opt/loginom/resources/loginom/bin/node
+        - -e
+        - 'fetch("http://127.0.0.1:4096/").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))'
+      interval: 60s
+      timeout: 10s
+      start_period: 120s
+      start_interval: 1s
     # serve сам ограничивает закрытие десятью секундами.
     stop_grace_period: 20s
 volumes:

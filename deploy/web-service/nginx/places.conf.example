@@ -3,16 +3,19 @@
 # Пароль: printf 'loginom-ai-agent:%s' "$LOGINOM_AI_AGENT_PASSWORD" | base64 -w0
 map $agent_place $agent_web {
     volatile;
+    1 127.0.0.1:18100;
     2 127.0.0.1:18120;
     3 127.0.0.1:18130;
 }
 map $agent_place $agent_live {
     volatile;
+    1 127.0.0.1:18101;
     2 127.0.0.1:18121;
     3 127.0.0.1:18131;
 }
 map $agent_place $agent_authorization {
     volatile;
+    1 "Basic REPLACE_WITH_BASE64";
     2 "Basic REPLACE_WITH_BASE64";
     3 "Basic REPLACE_WITH_BASE64";
 }

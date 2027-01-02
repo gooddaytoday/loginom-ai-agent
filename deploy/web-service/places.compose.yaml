@@ -1,4 +1,4 @@
-# Портал, помощник и места. Нынешнее место владельца описано в compose.yaml.
+# Портал, помощник и места. Место 1, владельца, описано в compose.yaml.
 name: loginom-web-places
 
 x-logging: &logging
@@ -51,7 +51,7 @@ services:
     env_file: ${LOGINOM_WEB_SECRETS:?каталог с секретами вне Git}/portal.env
     environment: &portal
       PORTAL_DATABASE: /data/portal.sqlite
-      PORTAL_PLACES: "2,3"
+      PORTAL_PLACES: "1,2,3"
       PORTAL_CAPACITY: ${PORTAL_CAPACITY:-1}
       PORTAL_ORIGIN: https://agent.loginom.ai
       HELPER_SOCKET: /run/places/helper.sock

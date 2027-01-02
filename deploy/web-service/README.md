@@ -87,7 +87,12 @@ docker build -t loginom-web-portal:0.1.0 -f deploy/web-service/portal/Dockerfile
 ```
 
 В `$LOGINOM_WEB_SECRETS` лежат `portal.env` (`PORTAL_SMTP_URL`, `PORTAL_MAIL_FROM`) и `place-N.env`
-(`LOGINOM_AI_AGENT_PASSWORD`), в `/etc/nginx/loginom-agent/` — `places.conf` с теми же паролями.
+(`LOGINOM_AI_AGENT_PASSWORD`), в `/etc/nginx/loginom-agent/` — `places.conf` с теми же паролями. Сколько мест работает
+одновременно, задаёт `PORTAL_CAPACITY` в файле `.env` рядом с compose: на сервере с 6 ГБ — одно. Пока почты нет, вместо
+`PORTAL_SMTP_URL` указывают `PORTAL_MAIL_DIR`, каталог внутри контейнера портала, и письма складываются туда.
+
+Место 1 — то, что описано в `compose.yaml`, с выходом к модели. Свободные места раздаются по порядку номеров, поэтому
+владелец регистрируется первым.
 
 ```sh
 install -m 644 places-firewall.service /etc/systemd/system/loginom-places-firewall.service
