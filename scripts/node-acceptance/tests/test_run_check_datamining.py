@@ -746,13 +746,147 @@ class DataminingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
             runner.datamining_warm(case, tr_j.events, '/test/model.lgp')
 
-        # tid=None on 'Обучить узел' must not crash with AttributeError.
+        # tid=None on 'Обучить узел' must not crash with AttributeError (in both observation phases).
         null_tid_j = base_journal()
         null_tid_j.events.append(dict(session_id='s', operation_id='obs-n', phase='observation_completed',
                                       outcome=dict(output=dict(ui=dict(elements=[
                                           dict(ref='ui-n', label='Обучить узел', tid=None, allowed_actions=['click'])])))))
+        null_tid_j.events.append(dict(session_id='s', operation_id='obs-n2', phase='node_observation_completed',
+                                      outcome=dict(output=dict(node_training_read=True, ui=dict(elements=[
+                                          dict(ref='ui-n2', label='Обучить узел', tid=None, allowed_actions=['click'])])))))
         null_tid_j.save('/test/model.lgp')
         runner.datamining_warm(case, null_tid_j.events, '/test/model.lgp')
+
+        # right_click ui.act returning 'Обучить узел' in outcome.output.ui.elements followed by click must fail.
+        rc_j = base_journal()
+        rc_j.events.append(dict(session_id='s', operation_id='rc-1', action_key='ui.act', phase='completed',
+                                outcome=dict(operation_id='rc-1', status='SUCCEEDED', effect_possible=False,
+                                             cleanup_complete=True, output=dict(ui=dict(elements=[
+                                                 dict(ref='ui-rc-tr', label='Обучить узел', tid='mn;mniTeachNode',
+                                                      allowed_actions=['click'])])))))
+        rc_j.events.append(dict(session_id='s', operation_id='rc-2', action_key='ui.act', phase='prepared',
+                                parameters=dict(action=dict(verb='click', ref='ui-rc-tr'))))
+        rc_j.events.append(dict(session_id='s', operation_id='rc-2', action_key='ui.act', phase='completed',
+                                outcome=dict(operation_id='rc-2', status='SUCCEEDED', effect_possible=True,
+                                             cleanup_complete=True, trace=[dict(event='ui_gesture_applied')])))
+        rc_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
+            runner.datamining_warm(case, rc_j.events, '/test/model.lgp')
+
+        # Nested ARIA menuitem with tid=None for 'Обучить узел' clicked via ui.act must fail.
+        mi_j = base_journal()
+        mi_j.events.append(dict(session_id='s', operation_id='obs-mi', phase='observation_completed',
+                                outcome=dict(output=dict(ui=dict(elements=[
+                                    dict(ref='ui-mi', role='menuitem', label='Обучить узел', tid=None,
+                                         allowed_actions=['click'])])))))
+        mi_j.events.append(dict(session_id='s', operation_id='mi-click', action_key='ui.act', phase='prepared',
+                                parameters=dict(action=dict(verb='click', ref='ui-mi'))))
+        mi_j.events.append(dict(session_id='s', operation_id='mi-click', action_key='ui.act', phase='completed',
+                                outcome=dict(operation_id='mi-click', status='SUCCEEDED', effect_possible=True,
+                                             cleanup_complete=True, trace=[dict(event='ui_gesture_applied')])))
+        mi_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
+            runner.datamining_warm(case, mi_j.events, '/test/model.lgp')
+
+        # Toolbar btnRetrain click recorded via checkpoint.target_tids must fail.
+        tb_j = base_journal()
+        tb_j.events.append(dict(session_id='s', operation_id='tb-retrain', action_key='ui.act', phase='prepared',
+                                checkpoint=dict(target_tids=['MF;TF-1;ModelForm;btnRetrain']),
+                                parameters=dict(action=dict(verb='click', ref='ui-tb'))))
+        tb_j.events.append(dict(session_id='s', operation_id='tb-retrain', action_key='ui.act', phase='completed',
+                                checkpoint=dict(target_tids=['MF;TF-1;ModelForm;btnRetrain']),
+                                outcome=dict(operation_id='tb-retrain', status='SUCCEEDED', effect_possible=True,
+                                             cleanup_complete=True, trace=[dict(event='ui_gesture_applied')])))
+        tb_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
+            runner.datamining_warm(case, tb_j.events, '/test/model.lgp')
+
+        # ui.act launch with ui_gesture_applied cannot be masked by a sibling NOT_APPLIED event.
+        mask_j = base_journal()
+        mask_j.events.append(dict(session_id='s', operation_id='ui-mask', action_key='ui.act', phase='prepared',
+                                  parameters=dict(action=dict(verb='execute_graph_node'))))
+        mask_j.events.append(dict(session_id='s', operation_id='ui-mask', action_key='ui.act', phase='completed',
+                                  outcome=dict(operation_id='ui-mask', status='NOT_APPLIED', effect_possible=False,
+                                               cleanup_complete=True)))
+        mask_j.events.append(dict(session_id='s', operation_id='ui-mask', action_key='ui.act', phase='completed',
+                                  outcome=dict(operation_id='ui-mask', status='SUCCEEDED', effect_possible=True,
+                                               cleanup_complete=True, trace=[dict(event='ui_gesture_applied')])))
+        mask_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
+            runner.datamining_warm(case, mask_j.events, '/test/model.lgp')
+
+        # Standalone ui.act reusing an internal node_step_prepared id in the same session must still fail.
+        reuse_j = base_journal()
+        internal_step = next(e['internal_operation_id'] for e in reuse_j.events if e.get('phase') == 'node_step_prepared')
+        reuse_session = next(e.get('session_id') for e in reuse_j.events if e.get('phase') == 'node_step_prepared')
+        reuse_j.events.append(dict(session_id=reuse_session, operation_id=internal_step, action_key='ui.act', phase='prepared',
+                                   parameters=dict(action=dict(verb='execute_graph_node'))))
+        reuse_j.events.append(dict(session_id=reuse_session, operation_id=internal_step, action_key='ui.act', phase='completed',
+                                   outcome=dict(operation_id=internal_step, status='SUCCEEDED', effect_possible=True,
+                                                cleanup_complete=True, trace=[dict(event='ui_gesture_applied')])))
+        reuse_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
+            runner.datamining_warm(case, reuse_j.events, '/test/model.lgp')
+
+        # scenario.execution completed(effect_possible=True) followed by receipt_recovered(unchanged) must fail.
+        sc_ord_j = base_journal()
+        sc_params = dict(document_id='warm', workflow_id='warm-flow', mode='activate_node', node_id='n1')
+        sc_ord_j.events.append(dict(session_id='s', operation_id='sc-ord', action_key='scenario.execution',
+                                    action_revision='1', phase='studio_op_admitted', parameters=sc_params))
+        sc_ord_j.events.append(dict(session_id='s', operation_id='sc-ord', action_key='scenario.execution',
+                                    action_revision='1', phase='studio_op_completed', parameters=sc_params,
+                                    outcome=dict(operation_id='sc-ord', action_key='scenario.execution', action_revision='1',
+                                                 status='SUCCEEDED', effect_possible=True, cleanup_complete=True,
+                                                 output=dict(sc_params, result='completed'))))
+        sc_ord_j.events.append(dict(session_id='s', operation_id='sc-ord', action_key='scenario.execution',
+                                    action_revision='1', phase='receipt_recovered', parameters=sc_params,
+                                    outcome=dict(operation_id='sc-ord', action_key='scenario.execution', action_revision='1',
+                                                 status='SUCCEEDED', effect_possible=False, cleanup_complete=True,
+                                                 output=dict(sc_params, result='unchanged'))))
+        sc_ord_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
+            runner.datamining_warm(case, sc_ord_j.events, '/test/model.lgp')
+
+        # Forged scenario.execution with mismatched parameters must fail.
+        sc_pm_j = base_journal()
+        sc_pm_j.events.append(dict(session_id='s', operation_id='sc-pm', action_key='scenario.execution',
+                                   action_revision='1', phase='studio_op_admitted', parameters=sc_params))
+        sc_pm_j.events.append(dict(session_id='s', operation_id='sc-pm', action_key='scenario.execution',
+                                   action_revision='1', phase='studio_op_completed',
+                                   parameters=dict(sc_params, node_id='other'),
+                                   outcome=dict(operation_id='sc-pm', action_key='scenario.execution', action_revision='1',
+                                                status='SUCCEEDED', effect_possible=False, cleanup_complete=True,
+                                                output=dict(sc_params, result='unchanged'))))
+        sc_pm_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
+            runner.datamining_warm(case, sc_pm_j.events, '/test/model.lgp')
+
+        # AMBIGUOUS save followed by completed(SUCCEEDED) (not reconciled/recovered) must fail.
+        amb_done = NativeJournal()
+        amb_done.add('final-read', 'node_checkpoint')
+        amb_done.events.append(dict(operation_id='s1', action_key='package.save_as', action_revision='2',
+                                    session_id='warm-session', checkpoint={'path': '/test/model.lgp'}, phase='prepared'))
+        amb_done.events.append(dict(operation_id='s1', action_key='package.save_as', action_revision='2',
+                                    session_id='warm-session', checkpoint={'path': '/test/model.lgp'}, phase='completed',
+                                    outcome=dict(operation_id='s1', action_key='package.save_as', action_revision='2',
+                                                 status='AMBIGUOUS', effect_possible=True)))
+        amb_done.events.append(dict(operation_id='s1', action_key='package.save_as', action_revision='2',
+                                    session_id='warm-session', checkpoint={'path': '/test/model.lgp'}, phase='completed',
+                                    outcome=dict(operation_id='s1', action_key='package.save_as', action_revision='2',
+                                                 status='SUCCEEDED', effect_possible=True, cleanup_complete=True,
+                                                 output=dict(path='/test/model.lgp', saved=True))))
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER_OR_REPEAT'):
+            runner.datamining_save(case, amb_done.events, '/test/model.lgp', 0)
+
+        # NeuralNetReg mode='apply' on train round and bool-vs-int (False vs 0) must fail.
+        nnr_case = runner.scenario('datamining-neuralnetreg')
+        nnr_node = dict(node_id='n1', node_tid='n1', name='NNR')
+        nnr_settings = runner.datamining_settings('neuralnetreg', runner.read(nnr_case['source'] / 'expected.json'))
+        nnr_rb = dict(nnr_settings, mode='apply', regularization=0, node=nnr_node, values_are='observed_ui_values')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SETTINGS_READBACK'):
+            runner.datamining_verify_settings(nnr_rb, nnr_node, dict(nnr_settings, mode='manual', regularization=0))
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SETTINGS_READBACK'):
+            runner.datamining_verify_settings(dict(nnr_rb, mode='manual', regularization=False), nnr_node, dict(nnr_settings, mode='manual', regularization=0))
 
         # Forged scenario.execution with mismatched identity must fail.
         bad_sc_j = base_journal()

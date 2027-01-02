@@ -3425,11 +3425,11 @@ def datamining_history(case, evidence):
         elif phase == 'node_target_checkpoint' and event['target_state'].get('completed') is True:
             op['graph'] = event['target_state']['final_graph']
         elif phase == 'node_observation_completed':
-            snapshot = event.get('outcome', {}).get('output', {})
+            snapshot = (event.get('outcome') or {}).get('output') or {}
             if snapshot.get('node_training_read') is True:
-                op['train_refs'].update(el['ref'] for el in snapshot.get('ui', {}).get('elements', [])
-                    if el.get('label') == 'Обучить узел' and el.get('tid', '').startswith('mn;')
-                    and 'click' in el.get('allowed_actions', []))
+                op['train_refs'].update(
+                    el['ref'] for el in (snapshot.get('ui') or {}).get('elements', [])
+                    if isinstance(el, dict) and isinstance(el.get('ref'), str) and datamining_train_element(el))
         elif phase == 'node_step_prepared':
             action = event.get('action', {})
             verb = action.get('verb')
@@ -3460,23 +3460,44 @@ def datamining_launches(op):
     return launches
 
 
-def datamining_check_standalone_launches(evidence, known_launch_steps):
+def datamining_launch_tid(tid):
+    if not isinstance(tid, str):
+        return False
+    return tid.split(';')[-1] in (
+        'btnRetrain', 'mniTeachNode', 'btnActivateAll',
+        'btnToggleActivateCurrent', 'mniActivateNode', 'mniActivateFrom',
+    )
+
+
+def datamining_train_element(el):
+    if not isinstance(el, dict) or 'click' not in (el.get('allowed_actions') or []):
+        return False
+    tid = el.get('tid')
+    if datamining_launch_tid(tid):
+        return True
+    return (el.get('label') == 'Обучить узел'
+            and ((tid or '').startswith('mn;') or el.get('role') == 'menuitem'))
+
+
+def datamining_check_standalone_launches(evidence):
     train_refs = set()
     scenario_ops, ui_ops = {}, {}
     for event in evidence:
         phase = event.get('phase')
-        if phase in ('node_observation_completed', 'observation_completed'):
-            snapshot = (event.get('outcome') or {}).get('output') or {}
-            if phase == 'observation_completed' or snapshot.get('node_training_read') is True:
-                train_refs.update(el['ref'] for el in (snapshot.get('ui') or {}).get('elements', [])
-                    if el.get('label') == 'Обучить узел' and (el.get('tid') or '').startswith('mn;')
-                    and 'click' in el.get('allowed_actions', []))
         action = event.get('action_key')
+        session_id = event.get('session_id')
+        if phase in ('node_observation_completed', 'observation_completed') or (action == 'ui.act' and phase == 'completed'):
+            snapshot = (event.get('outcome') or {}).get('output') or {}
+            if phase != 'node_observation_completed' or snapshot.get('node_training_read') is True:
+                train_refs.update(
+                    (session_id, el['ref'])
+                    for el in (snapshot.get('ui') or {}).get('elements', [])
+                    if isinstance(el, dict) and isinstance(el.get('ref'), str) and datamining_train_element(el))
         token = event.get('operation_id')
-        key = (event.get('session_id'), token)
+        key = (session_id, token)
         if action == 'scenario.execution':
             scenario_ops.setdefault(key, []).append(event)
-        elif action == 'ui.act' and key not in known_launch_steps:
+        elif action == 'ui.act':
             ui_ops.setdefault(key, []).append(event)
     for entries in scenario_ops.values():
         if not any((e.get('parameters') or {}).get('mode') in ('activate_node', 'activate_from', 'activate_all')
@@ -3505,16 +3526,19 @@ def datamining_check_standalone_launches(evidence, known_launch_steps):
                         and outcome.get('cleanup_complete') is True
                         and (safe_refused or safe_unchanged), 'UNTRACKED_LAUNCH')
     for (session_id, token), entries in ui_ops.items():
-        if (session_id, token) in known_launch_steps:
-            continue
         def launch_action(act):
             verb = (act or {}).get('verb')
-            return verb in ('execute_graph_node', 'execute_wizard') or (verb == 'click' and act.get('ref') in train_refs)
+            return verb in ('execute_graph_node', 'execute_wizard') or (
+                verb == 'click' and (session_id, act.get('ref')) in train_refs)
+        launch_target = any(
+            datamining_launch_tid(tid)
+            for e in entries
+            for tid in ((e.get('checkpoint') or {}).get('target_tids') or []))
         applied_gesture = any(
             step.get('event') == 'ui_gesture_applied'
             for e in entries
             for step in ((e.get('outcome') or {}).get('trace') or []))
-        is_launch = any(
+        is_launch = launch_target or any(
             (e.get('phase') == 'prepared' and launch_action((e.get('parameters') or {}).get('action')))
             for e in entries) or (applied_gesture and any(
                 launch_action((e.get('parameters') or {}).get('action'))
@@ -3644,14 +3668,6 @@ def datamining_warm(case, evidence, package):
     seen_ids, fit_source = set(), None
     node, final_position = None, -1
     history = datamining_history(case, evidence)
-    known_launch_steps = {
-        (op.get('session_id'), step)
-        for op in history
-        for step, (_, proof) in op['launches'].items()
-        if isinstance(proof, dict) and proof.get('status') == 'SUCCEEDED'
-        and proof.get('cleanup_complete') is True
-        and (proof.get('output') or {}).get('gesture_applied') is True
-    }
     for op in history:
         phases = op['phases']
         finish = phases.get('finish', {})
@@ -3786,7 +3802,7 @@ def datamining_warm(case, evidence, package):
             continue
         tables, summary = datamining_read_ports(kind, outputs, capture['execution_id'])
         capture.update(tables=tables, summary=summary)
-    datamining_check_standalone_launches(evidence, known_launch_steps)
+    datamining_check_standalone_launches(evidence)
     datamining_save(case, evidence, package, final_position)
     datamining_values(case, rounds)
     return rounds
