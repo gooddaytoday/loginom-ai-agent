@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Loginom AI Agent</title>
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="studio.css" />
+    <script>
+      // Чат по умолчанию берёт тему системы, а эта страница и Loginom светлые. Выбор человека в настройках чата сильнее.
+      localStorage["opencode-color-scheme"] ??= "light"
+    </script>
+    <script type="module" src="studio.js"></script>
+  </head>
+  <body>
+    <header>
+      <button class="toggle" type="button" aria-controls="chat">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true">
+          <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+          <path d="M6.5 3v10" />
+        </svg>
+        Чат
+      </button>
+      <div class="brand"><img src="/favicon.svg" alt="" width="28" height="28" onerror="this.remove()" />Loginom AI Agent</div>
+      <p class="status" role="status"></p>
+    </header>
+
+    <main>
+      <section class="live" aria-label="Окно Loginom">
+        <div class="screen"></div>
+        <div class="notice">
+          <svg viewBox="0 0 168 104" width="168" height="104" fill="none" aria-hidden="true">
+            <rect x="1" y="1" width="166" height="102" rx="10" fill="#fff" stroke="#dde0e5" stroke-width="1.5" />
+            <path d="M1 19h166" stroke="#e6e8ed" stroke-width="1.5" />
+            <path d="M11 10h.01M18 10h.01M25 10h.01" stroke="#c3c8d1" stroke-width="3.5" stroke-linecap="round" />
+            <path d="M54 61h12c8 0 6-18 14-18h8M54 61h12c8 0 6 18 14 18h8" stroke="#b5bdcb" stroke-width="1.5" />
+            <rect x="26" y="50" width="28" height="22" rx="5" fill="#f7eeef" stroke="#a23938" stroke-width="1.5" />
+            <rect x="88" y="32" width="28" height="22" rx="5" fill="#f8f9fb" stroke="#b5bdcb" stroke-width="1.5" />
+            <rect x="88" y="68" width="28" height="22" rx="5" fill="#f8f9fb" stroke="#b5bdcb" stroke-width="1.5" />
+            <path d="M34 61h12M96 43h12M96 79h12" stroke="#8a94a3" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <h1></h1>
+          <p></p>
+        </div>
+      </section>
+      <div class="chat" id="chat">
+        <iframe src="/" title="Чат с агентом"></iframe>
+        <div
+          class="divider"
+          role="separator"
+          tabindex="0"
+          aria-orientation="vertical"
+          aria-label="Ширина чата"
+        ></div>
+      </div>
+    </main>
+  </body>
+</html>

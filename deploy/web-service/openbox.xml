@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Каждое обычное окно занимает весь экран без рамки, последнее открытое — сверху. Сочетаний клавиш у менеджера нет:
+     все они достаются Loginom. -->
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <focus>
+    <focusNew>yes</focusNew>
+    <focusLast>yes</focusLast>
+  </focus>
+  <desktops>
+    <number>1</number>
+    <popupTime>0</popupTime>
+  </desktops>
+  <mouse>
+    <!-- Кнопку «Свернуть» у Chromium не убрать. Свёрнутое окно возвращает щелчок по пустому экрану. -->
+    <context name="Root">
+      <mousebind button="Left" action="Press">
+        <action name="NextWindow">
+          <dialog>none</dialog>
+          <interactive>no</interactive>
+        </action>
+      </mousebind>
+    </context>
+    <context name="Client">
+      <mousebind button="Left" action="Press">
+        <action name="Focus"/>
+        <action name="Raise"/>
+      </mousebind>
+    </context>
+  </mouse>
+  <applications>
+    <application type="normal">
+      <decor>no</decor>
+      <maximized>yes</maximized>
+      <focus>yes</focus>
+    </application>
+  </applications>
+</openbox_config>

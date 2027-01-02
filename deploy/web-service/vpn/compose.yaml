@@ -1,0 +1,17 @@
+# Посредник VPN для модели. Подключается к основному файлу:
+#   docker compose -f compose.yaml -f vpn/compose.yaml up -d
+# Настройки собирает vpn/render.py, в них ключи узлов: файл лежит вне Git.
+services:
+  vpn:
+    image: ghcr.io/sagernet/sing-box:v1.12.12
+    container_name: loginom-web-vpn
+    command: ["run", "-c", "/etc/sing-box/config.json"]
+    volumes:
+      - ${LOGINOM_WEB_SECRETS:?каталог с секретами вне Git}/vpn.json:/etc/sing-box/config.json:ro
+    expose: ["2080"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 128
+    restart: unless-stopped

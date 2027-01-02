@@ -20,5 +20,7 @@ export const windowsRpc = Rpc.define({
     changed: { schema: empty },
     // «Открыть чат» in the panel of the Loginom window: one application window shows the conversation and comes forward.
     openChat: { schema: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.NonEmptyString })) },
+    // A link of Loginom in the web service, whose page opens it in the person's own browser.
+    openLink: { schema: Schema.toStandardSchemaV1(Schema.Struct({ url: Schema.NonEmptyString })) },
   },
 })

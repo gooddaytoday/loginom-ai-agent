@@ -1937,7 +1937,8 @@ export default (
     const unsubscribePanel = ServiceHost.windows.onPanelAction(async (sessionID, action, adopted) => {
       if (!adopted && !(await ownsSession(sessionID))) return false
       if (action === "stop") await panels.stop(sessionID)
-      else await windows.events.emit("openChat", { sessionID: await conversation(sessionID) })
+      else if (action === "chat") await windows.events.emit("openChat", { sessionID: await conversation(sessionID) })
+      else await windows.events.emit("openLink", { url: action.link })
       return true
     })
     const unsubscribeApplication = ServiceHost.connectionSettings.onApplication((outcome, event) => {

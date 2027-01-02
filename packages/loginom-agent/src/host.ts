@@ -461,7 +461,7 @@ export async function windowRequest(method: "window.place" | "window.show", inpu
 async function panelClicked(sessionID: string, action: WindowPanelAction) {
   const listeners = [...panelActions]
   const own = await Promise.all(listeners.map((listener) => listener(sessionID, action, false).catch(() => false)))
-  if (action === "chat" && !own.includes(true)) await listeners[0]?.(sessionID, action, true).catch(() => false)
+  if (action !== "stop" && !own.includes(true)) await listeners[0]?.(sessionID, action, true).catch(() => false)
 }
 
 /** Shows the panel in the conversation's window and tells whether the window still carries out something. */
@@ -628,7 +628,9 @@ function nodeHost(root: string, resources: string, browserRecovery?: boolean, ne
       // recovery holds for a server of a CLI profile started with it, as for each process of 0.4's CLI; never for
       // Desktop's (`loginom-host/AGENTS.md`).
       headless: process.env.LOGINOM_AI_AGENT_HEADLESS === "1",
-      desktopWindow: process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop",
+      // The web service shows this window to a person too, over VNC, so it needs the same guard and panel.
+      desktopWindow:
+        process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop" || process.env.LOGINOM_AI_AGENT_LIVE_WINDOW === "1",
       // Desktop's service gets the application version (B4.9), as 0.4's Desktop Host did; a built CLI's Host reads its
       // version from `cli-manifest.json`, so a profile's service ignores the value a Desktop terminal passed down.
       resourceVersion:

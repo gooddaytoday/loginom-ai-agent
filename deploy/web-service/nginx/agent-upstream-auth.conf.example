@@ -1,0 +1,4 @@
+# Учётные данные сервера агента. nginx подставляет их вместо пароля человека.
+# Настоящий файл: /etc/nginx/loginom-agent/upstream-auth.conf, root:root 0600, вне Git.
+# Значение: printf 'loginom-ai-agent:%s' "$LOGINOM_AI_AGENT_PASSWORD" | base64 -w0
+set $loginom_agent_authorization "Basic REPLACE_WITH_BASE64";

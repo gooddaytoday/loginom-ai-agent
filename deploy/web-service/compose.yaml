@@ -1,0 +1,30 @@
+# Прототип веб-сервиса на одного человека. Порядок сборки и запуска — README.md.
+name: loginom-web
+services:
+  agent:
+    image: loginom-web-proto:0.5.0-3
+    container_name: loginom-web-proto
+    init: true
+    env_file: ${LOGINOM_WEB_SECRETS:?каталог с секретами вне Git}/agent.env
+    ports:
+      - 127.0.0.1:18100:4096
+      - 127.0.0.1:18101:6080
+    volumes:
+      - data:/data
+      # Человек у окна не открывает инструменты разработчика и файлы контейнера.
+      - ./chromium-policy.json:/etc/opt/chrome_for_testing/policies/managed/loginom.json:ro
+    tmpfs: /tmp:size=512m,mode=1777
+    # Песочнице Chromium нужны пространства имён пользователя. Профиль AppArmor остаётся стандартным: с apparmor=unconfined
+    # Ubuntu 24.04+ их запрещает. no-new-privileges не ставить: он отключит chrome-sandbox.
+    security_opt:
+      - seccomp=seccomp.json
+    cap_drop: [ALL]
+    mem_limit: 3g
+    cpus: 3
+    shm_size: 256m
+    pids_limit: 1024
+    restart: unless-stopped
+    # serve сам ограничивает закрытие десятью секундами.
+    stop_grace_period: 20s
+volumes:
+  data:

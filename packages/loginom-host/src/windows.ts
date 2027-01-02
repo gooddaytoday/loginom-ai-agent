@@ -35,6 +35,12 @@ export const WindowPanel = Schema.Struct({
 })
 export type WindowPanel = typeof WindowPanel.Type
 
-/** A person's click in the panel: end the turn, or show the conversation in the application. */
-export const WindowPanelAction = Schema.Literals(["stop", "chat"])
+/**
+ * A person's click in the window: end the turn or show the conversation, both from the panel. In the web service a link
+ * too: it opens in the person's own browser.
+ */
+export const WindowPanelAction = Schema.Union([
+  Schema.Literals(["stop", "chat"]),
+  Schema.Struct({ link: Schema.String }),
+])
 export type WindowPanelAction = typeof WindowPanelAction.Type

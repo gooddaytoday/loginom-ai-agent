@@ -128,6 +128,7 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
     "no_proxy",
     "NODE_USE_ENV_PROXY",
     "LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT",
+    "LOGINOM_AI_AGENT_LIVE_WINDOW",
   ]
   const runtimeNoProxy = environment[runtimeNoProxyKey]
   const runtimeProxy = () => {
