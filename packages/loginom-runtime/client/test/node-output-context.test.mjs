@@ -80,6 +80,54 @@ test('output activity with icon '+state+suffix,async()=>{
  const r=await readOutputContext(f.page,f.binding,f.readNode);assert.equal(r.verified,true);assert.equal(r.ports[0].active,state==='active');
 });
 
+for(const [label,href,status,wantIcon,wantActive,wantState] of [
+ ['active+1','/output_table_active.svg',1,'output_table_active.svg',true,'active'],
+ ['active_no_automapping+1','/output_table_active_no_automapping.svg',1,'output_table_active_no_automapping.svg',true,'active'],
+ ['warning+2','/output_table_warning.svg',2,'output_table_warning.svg',false,'partial_warning'],
+ ['warning_no_automapping+2','/output_table_warning_no_automapping.svg',2,'output_table_warning_no_automapping.svg',false,'partial_warning'],
+ ['warning+1 contradiction','/output_table_warning.svg',1,'output_table_warning.svg',false,'inconsistent'],
+ ['active+2 contradiction','/output_table_active.svg',2,'output_table_active.svg',true,'inconsistent'],
+ ['unknown+1','/unknown.svg',1,'unknown.svg',false,'unknown'],
+ ['unknown+2','/unknown.svg',2,'unknown.svg',false,'unknown'],
+ ['missing href/xlink:href',null,2,null,false,'unknown'],
+ ['empty href','',2,null,false,'unknown'],
+ ['active without FStatus','/output_table_active.svg',undefined,'output_table_active.svg',true,'unknown'],
+ ['inactive+0','/output_table_inactive.svg',0,'output_table_inactive.svg',false,'inactive'],
+ ['inactive+1 contradiction','/output_table_inactive.svg',1,'output_table_inactive.svg',false,'inconsistent'],
+ ['error+3','/output_table_error.svg',3,'output_table_error.svg',false,'error'],
+ ['error+1 contradiction','/output_table_error.svg',1,'output_table_error.svg',false,'inconsistent'],
+ ['hover+0','/output_table_hover.svg',0,'output_table_hover.svg',false,'hover'],
+ ['hover+1 contradiction','/output_table_hover.svg',1,'output_table_hover.svg',false,'inconsistent'],
+])test('output table_state classifies '+label,async()=>{
+ const f=fixture();
+ f.node.FPorts[0].FCollection[0].FStatus=status;
+ f.port.querySelectorAll=()=>[{getAttribute:k=>k==='href'?href:null}];
+ const r=await readOutputContext(f.page,f.binding,f.readNode);
+ assert.equal(r.verified,true);
+ assert.equal(r.ports[0].port_icon,wantIcon);
+ assert.equal(r.ports[0].native_status,status===undefined?null:status);
+ assert.equal(r.ports[0].active,wantActive);
+ assert.equal(r.ports[0].table_state,wantState);
+});
+
+test('makeNodeOutputContextCode executes cleanly in a fresh VM without external helpers',async()=>{
+ const f=fixture();
+ f.node.FPorts[0].FCollection[0].FStatus=2;
+ f.port.querySelectorAll=()=>[{getAttribute:k=>k==='xlink:href'?'/icons/output_table_warning.svg':null}];
+ const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'x',label:'Flow'}]},node:{document_id:'doc',workflow_id:'flow',node_id:'node'}};
+ const code=makeNodeOutputContextCode(binding);
+ const fn=new Function('return ('+code+')')();
+ const origEval=f.page.evaluate;
+ const r=await fn({evaluate:async(inner,arg)=>{
+  if(inner.toString().includes('tableIconStates'))return origEval(inner,arg);
+  return {...f.base};
+ }});
+ assert.equal(r.verified,true);
+ assert.equal(r.ports[0].port_icon,'output_table_warning.svg');
+ assert.equal(r.ports[0].native_status,2);
+ assert.equal(r.ports[0].table_state,'partial_warning');
+});
+
 for(const inside of [false,true])test('graph output inventory '+(inside?'rejects a duplicate inside the native canvas':'ignores an outline copy outside the native canvas'),async()=>{
  const f=fixture(),copy={getAttribute:k=>f.port.getAttribute(k)};f.copies.push(copy);
  f.d.FmxGraph.container.contains=e=>e===f.port||(inside&&e===copy);

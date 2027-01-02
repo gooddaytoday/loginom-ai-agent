@@ -127,12 +127,31 @@ export async function readOutputContext(page,binding,readNode=readPreparedNodeCo
           if(!/^[0-9]{1,2}$/.test(index) || !guid(p.FGuid) || [...exact(tid)].filter(candidate=>d.FmxGraph.container.contains(candidate)).length!==1 || !d.FmxGraph.container.contains(el))return fail('port_identity');
           const images=[...el.querySelectorAll('image')];
           if(images.length!==1)return fail('port_icon');
-          const href=images[0].getAttribute('href')??images[0].getAttribute('xlink:href');
-          const icon=href?.split('/').at(-1);
+          const rawHref=images[0].getAttribute('href')??images[0].getAttribute('xlink:href');
+          const trimmedHref=typeof rawHref==='string'?rawHref.trim():'';
+          const icon=trimmedHref?(trimmedHref.split('/').at(-1)||null):null;
+          const nativeStatus=Number.isInteger(p.FStatus)?p.FStatus:null;
+          const tableIconStates={
+            'output_table_active.svg':'active',
+            'output_table_active_no_automapping.svg':'active',
+            'output_table_warning.svg':'warning',
+            'output_table_warning_no_automapping.svg':'warning',
+            'output_table_inactive.svg':'inactive',
+            'output_table_inactive_no_automapping.svg':'inactive',
+            'output_table_error.svg':'error',
+            'output_table_error_no_automapping.svg':'error',
+            'output_table_hover.svg':'hover',
+            'output_table_hover_no_automapping.svg':'hover',
+          };
+          const iconState=icon&&Object.hasOwn(tableIconStates,icon)?tableIconStates[icon]:null;
+          const tableState=!iconState?'unknown'
+            :iconState==='active'?(nativeStatus===1?'active':nativeStatus===null?'unknown':'inconsistent')
+            :iconState==='warning'?(nativeStatus===2?'partial_warning':nativeStatus===null?'unknown':'inconsistent')
+            :(nativeStatus===1?'inconsistent':iconState);
           if(tree&&(!p.data||p.parent!==node[0]||p.FCell.parent!==node[0].FCell||p.FType!==1||!Number.isInteger(p.FSubType)))return fail('tree_port_identity');
           ports.push({native_index:Number(index),port_guid:p.FGuid,tid,label:p.FDisplayName,
             ...(tree?{kind:'tree',native_subtype:p.FSubType,active:p.FStatus===1,activity_source:'native_port_status'}:
-             {active:['output_table_active.svg','output_table_active_no_automapping.svg'].includes(icon),activity_source:'rendered_port_icon'})});
+             {active:iconState==='active',port_icon:icon,native_status:nativeStatus,table_state:tableState,activity_source:'rendered_port_icon'})});
         }
       }
       if(new Set(ports.map(p=>p.native_index)).size!==ports.length || new Set(ports.map(p=>p.port_guid)).size!==ports.length)return fail('duplicate_ports');

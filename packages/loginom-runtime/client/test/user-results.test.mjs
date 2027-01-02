@@ -289,3 +289,41 @@ test('a verified delivery receipt names the exact upload ID for the node source'
   {...settled,outcome:{...settled.outcome,upload_completion_verified:false}}])
   assert.doesNotMatch(JSON.stringify(compactNodeResult(unverified).next_step??null),/deliver-sales:upload/);
 });
+
+test('nodeResultReply preserves public branch_activity for dock_node_apply and dock_node_wait without leaking internals',()=>{
+ const schema=[{index:0,name:'OrderID',label:'OrderID',type:'integer'},{index:1,name:'Region',label:'Region',type:'string'},
+  {index:2,name:'Amount',label:'Amount',type:'real'},{index:3,name:'Paid',label:'Paid',type:'boolean'},{index:4,name:'Note',label:'Note',type:'string'}];
+ const sample=[
+  [{type:'integer',value:'101',precision:'exact_integer',is_null:false},{type:'string',value:'North',precision:'source_text',is_null:false},{type:'real',value:12.5,decimal:'12.5',precision:'17_significant_digits',is_null:false},{type:'boolean',value:true,precision:'exact_boolean',is_null:false},{type:'string',value:'first',precision:'source_text',is_null:false}],
+  [{type:'integer',value:'102',precision:'exact_integer',is_null:false},{type:'string',value:'South',precision:'source_text',is_null:false},{type:'real',value:null,precision:'exact_null',is_null:true},{type:'boolean',value:false,precision:'exact_boolean',is_null:false},{type:'string',value:'',precision:'source_text',is_null:false}],
+  [{type:'integer',value:'103',precision:'exact_integer',is_null:false},{type:'string',value:'North',precision:'source_text',is_null:false},{type:'real',value:-3.25,decimal:'-3.25',precision:'17_significant_digits',is_null:false},{type:'boolean',value:null,precision:'exact_null',is_null:true},{type:'string',value:null,precision:'exact_null',is_null:true}],
+  [{type:'integer',value:'104',precision:'exact_integer',is_null:false},{type:'string',value:null,precision:'exact_null',is_null:true},{type:'real',value:0,decimal:'0',precision:'17_significant_digits',is_null:false},{type:'boolean',value:true,precision:'exact_boolean',is_null:false},{type:'string',value:'last',precision:'source_text',is_null:false}],
+ ];
+ for(const [port,execId,active] of [[0,'e1',[true,false]],[1,'e2',[false,true]]]){
+  const expectedActivity=[{port:0,label:'Detailed - Порт1',executed:active[0]},{port:1,label:'Иначе - Порт1',executed:active[1]}];
+  const raw={operation_id:'cond-'+execId,attempt:1,state:'settled',progress:null,error:null,
+   outcome:{status:'SUCCEEDED',action_key:'node.apply',effect_possible:true,cleanup_complete:true,
+    output:{node:{document_id:'d',workflow_id:'w',node_id:'c'},execution:{status:'completed',execution_id:execId},
+     output:{status:'complete',evidence_ref:'cond-'+execId+':read',execution_id:execId,
+      branch_activity:expectedActivity.map(b=>({...b,port_guid:'secret-guid-'+b.port,table_state:b.executed?'active':'partial_warning',native_status:b.executed?1:2})),
+      ports:[{port,port_guid:'port-guid-'+port,fresh:true,execution_id:execId,freshness_basis:'completed_execution_port_source',
+       schema,row_count:4,sample,sample_rows:4,sample_complete:true,precision:{numbers_verified:true,limitations:[]}}]}}}};
+  for(const tool of ['dock_node_apply','dock_node_wait']){
+   const reply=nodeResultReply(raw,{userProfile:true,tool});
+   const textBody=JSON.parse(reply.content[0].text);
+   assert.equal(validate(textBody).valid,true,tool+' text schema: '+JSON.stringify(validate(textBody).error));
+   assert.equal(validate(reply.structuredContent).valid,true,tool+' structured schema');
+   assert.equal(textBody.output.execution_id,execId);
+   assert.equal(reply.structuredContent.output.execution_id,execId);
+   assert.deepEqual(textBody.output.branch_activity,expectedActivity,tool+' content branch_activity');
+   assert.deepEqual(reply.structuredContent.output.branch_activity,expectedActivity,tool+' structured branch_activity');
+   if(tool==='dock_node_wait'){
+    assert.equal(textBody.output.ports.length,1);
+    assert.equal(Object.hasOwn(reply.structuredContent.output,'ports'),false);
+   }
+  }
+ }
+ // Non-condition results do not gain branch_activity.
+ const ordinary=compactNodeResult({operation_id:'ord',outcome:{status:'SUCCEEDED',output:{output:{status:'complete',evidence_ref:'r',ports:[]}}}});
+ assert.equal(Object.hasOwn(ordinary.output,'branch_activity'),false);
+});
