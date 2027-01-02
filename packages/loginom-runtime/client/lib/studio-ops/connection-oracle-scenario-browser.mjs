@@ -4,6 +4,8 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
   const { action, document_id, workflow_id } = request;
   const consumerAction = action === 'inspect_consumer' || action === 'update_consumer';
   let handle, abortedGraph, clean = true, failure, output = {}, restoring = false, pending = false, changed = false;
+  const trace = [];
+  const mark = phase => { if (trace.length < 64) trace.push(phase); };
   const send = (name, value) => handle.evaluate((dispatch, args) => dispatch(...args), [name, value]);
   const wait = (step, ms = 4500) => poll(page, Math.min(Date.now() + ms, task.deadline - (restoring ? 0 : 8000)), step);
   const until = (name, value) => wait(() => send(name, value));
@@ -19,24 +21,41 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
   };
   const open = async () => {
     const point = await until('setup');
+    mark('open:setup');
     await page.mouse.click(point.x, point.y);
     const next = await wait(async () => await send('missingBaseOK') ? 'base_missing'
       : await send('wizard') ? 'wizard' : null);
     if (next === 'base_missing') {
+      mark('open:base_missing');
       await click('missingBaseOK');
       await until('graph');
       throw Error('ORACLE_SCENARIO_BASE_MISSING');
     }
-    if (!consumerAction) await until('oracleReady');
+    mark('open:wizard');
+    if (!consumerAction) {
+      await until('oracleReady');
+      mark('open:ready');
+    }
   };
-  const close = async () => {
-    await click('wizardButton', 'btnClose');
-    const next = await wait(async () => await send('graph') ? 'closed' : await send('closeYes') ? 'confirm' : null);
-    if (next === 'confirm') await click('closeYes');
+  const close = async (restore = false) => {
+    const mode = restore ? 'restore' : undefined;
+    if (await send('closeYes', mode)) {
+      mark('close:confirm');
+      await click('closeYes', mode);
+    } else {
+      mark('close:btnClose');
+      await click('wizardButton', 'btnClose');
+      const next = await wait(async () => await send('graph') ? 'closed' : await send('closeYes', mode) ? 'confirm' : null);
+      if (next === 'confirm') {
+        mark('close:confirm');
+        await click('closeYes', mode);
+      }
+    }
     await until('graph');
   };
   const inherited = async () => {
     let snapshot = await until('oracleSnapshot');
+    mark('snapshot');
     if (action === 'update_inherited') {
       if (!snapshot.editable.connection_string) throw Error('ORACLE_SCENARIO_ADDRESS_DISABLED');
       const selector = await until('oracleInput', 'connection_string');
@@ -48,6 +67,7 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
       await until('graph');
       await open();
       snapshot = await until('oracleSnapshot');
+      mark('snapshot:verify');
       if (snapshot.values.connection_string !== request.address) throw Error('ORACLE_SCENARIO_UNCONFIRMED');
     }
     const { values, ...state } = snapshot;
@@ -281,6 +301,7 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
   try {
     handle = await page.evaluateHandle(`(${bind})(${JSON.stringify(task)},${runtime},${canvasSurface},${canvasNodeBody},${bindEditors},${consumerSurface},${variableSurface},${bindTest},${guid},${JSON.stringify(spec)})`);
     const before = await until('graph');
+    mark('graph');
     if (action === 'link_consumer') output = await linkConsumer(before);
     else {
       if (action === 'reset_inherited') {
@@ -296,7 +317,9 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
       else if (action === 'bind_direct') output = await bindDirect();
       else output = await inherited();
       await close();
-      if (JSON.stringify(await until('graph')) !== JSON.stringify(before)) throw Error('ORACLE_SCENARIO_UNCONFIRMED');
+      const after = await until('graph');
+      mark('graph:after');
+      if (JSON.stringify(after) !== JSON.stringify(before)) throw Error('ORACLE_SCENARIO_UNCONFIRMED');
       changed = pending;
       pending = false;
     }
@@ -305,17 +328,20 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
   } finally {
     restoring = true;
     if (handle) {
-      try {
-        if (abortedGraph) await until('linkAbortVerified', abortedGraph);
-        if (await send('oracleTestCancel')) await click('oracleTestCancel');
-        if (await send('oracleTestOK')) await click('oracleTestOK');
-        if (await send('resetMenuOpen')) await page.keyboard.press('Escape');
-        await dismissVariablePicker();
-        if (await send('missingBaseOK')) await click('missingBaseOK');
-        if (await send('closeYes')) await click('closeYes');
-        else if (await send('wizard')) await close();
-        await until('graph');
-      } catch { clean = false; }
+      const cleanup = async step => { try { await step(); } catch { clean = false; } };
+      await cleanup(async () => { if (abortedGraph) await until('linkAbortVerified', abortedGraph); });
+      await cleanup(async () => { if (await send('oracleTestCancel')) await click('oracleTestCancel'); });
+      await cleanup(async () => { if (await send('oracleTestOK')) await click('oracleTestOK'); });
+      await cleanup(async () => { if (await send('resetMenuOpen')) await page.keyboard.press('Escape'); });
+      await cleanup(async () => { await dismissVariablePicker(); });
+      await cleanup(async () => { if (await send('missingBaseOK')) await click('missingBaseOK'); });
+      await cleanup(async () => {
+        if (await send('closeYes', 'restore') || await send('wizard')) {
+          mark('cleanup:wizard');
+          await close(true);
+        }
+      });
+      await cleanup(async () => { await until('graph'); });
       await handle.dispose().catch(() => {});
     }
   }
@@ -325,6 +351,7 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
     status: ambiguous ? 'AMBIGUOUS' : failure ? 'NOT_APPLIED' : 'SUCCEEDED',
     output: failure || ambiguous ? {} : { ...output, document_id, workflow_id, action, node_id: guid(request.node_id) },
     effectPossible: changed || ambiguous, cleanupComplete: clean, code: ambiguous ? 'ORACLE_SCENARIO_UNCONFIRMED' : failure,
+    trace,
   });
 }
 
@@ -390,13 +417,31 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
   };
   const errorBox = () => globalThis.bg.ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
   let armed, closing, resetNode, priorSetupError;
+  const sameProxy = (a, b) => a != null && b != null && (a === b || globalThis.bg?.ObjectEqualsCached?.(a, b) === true);
+  const isOwnedMask = (mask, root) => Boolean(mask?.matches?.('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
+    && (mask === root || mask === initial.card.el?.dom || mask === model.FView?.el?.dom);
+  const closeConfirmButton = (current, root) => {
+    const direct = ui.findCloseConfirmDialog({ prep: current.prep, ownedWizard: root })?.yesButton;
+    if (direct) return direct;
+    const { dialogs } = ui.classifyOverlays({ prep: current.prep, ownedWizard: root });
+    if (dialogs.length !== 1) return null;
+    const [dialog] = dialogs;
+    const messageEl = exact('msgbox;cnt;cnt', dialog) ?? exact('msgbox;cnt;cnt;cmp', dialog);
+    const yesButton = exact('msgbox;tlb;yes', dialog);
+    if (!yesButton || ui.text(yesButton) !== 'Да'
+      || !ui.text(messageEl ?? dialog).includes('Вы действительно хотите закрыть мастер настройки?')) return null;
+    const verified = ui.classifyOverlays({ prep: current.prep, ownedWizard: root, expectedModal: dialog });
+    if (verified.foreignDialogs.length || verified.menus.length
+      || verified.blockingMasks.some(mask => !isOwnedMask(mask, root))) return null;
+    return yesButton;
+  };
   const modalOwner = () => [initial.card.el?.dom, model.FView?.el?.dom, initial.card.Controller.FController?.FView?.el?.dom];
   const test = bindTest(ui, command => command === 'ownedWizard' ? dispatch('wizard') : null, locator, wizardTid, modalOwner);
   function dispatch(command, value) {
     if (command.startsWith('oracleTest')) return test(command, value);
     const current = ui.requireSession({ allowNested: true });
     if (command === 'missingBaseOK') {
-      if (!armed || consumerAction || node() !== armed || current.active !== workflow && current.active.FGuid !== nodeId) return null;
+      if (!armed || consumerAction || node() !== armed || current.active !== workflow && guid(current.active?.FGuid) !== nodeId) return null;
       const modal = exact('msgbox-1');
       const box = errorBox();
       if (!modal || !box || ui.native(modal) !== box || box.cfg === priorSetupError
@@ -474,16 +519,26 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
       }
       return point;
     }
-    if (current.active?.FGuid === nodeId && current.active.ParentNode === workflow) return null;
+    if (guid(current.active?.FGuid) === nodeId && current.active.ParentNode === workflow) return null;
     const owner = current.active?.ParentNode;
     ui.need(armed && node() === armed && current.active instanceof app.WizardTreeNode && owner?.ParentNode === workflow
-      && guid(owner.FGuid) === nodeId && owner.FModelNode && owner.FModelNode === current.model?.FModelNode,
+      && guid(owner.FGuid) === nodeId && owner.FModelNode,
     'Unowned Oracle scenario wizard');
+    if (!current.model?.FModelNode) return null;
+    ui.need(sameProxy(owner.FModelNode, current.model.FModelNode), 'Unowned Oracle scenario wizard');
     const root = exact(wizardTid);
     if (!root || root !== current.model.FView?.el?.dom) return null;
     if (command === 'wizard') return true;
     if (command === 'closeYes') {
-      return closing === root && locator(ui.findCloseConfirmDialog({ prep: current.prep, ownedWizard: root })?.yesButton);
+      return (closing === root || value === 'restore') && locator(closeConfirmButton(current, root));
+    }
+    if (command === 'wizardButton' && value === 'btnClose') {
+      const overlays = ui.classifyOverlays({ prep: current.prep, ownedWizard: root, expectedModal: root });
+      if (overlays.foreignDialogs.length || overlays.menus.length
+        || overlays.blockingMasks.some(mask => !isOwnedMask(mask, root))) return null;
+      const close = locator(exact(wizardTid + ';btnClose', root));
+      if (close) closing = root;
+      return close;
     }
     if (command.startsWith('variable')) {
       if (consumerAction) return consumerSurface(ui, root, wizardTid, locator, task.parameters, variableSurface, spec)(command, value);
@@ -491,21 +546,25 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
       return panel && variableSurface(ui, root, panel, locator, spec, task.parameters, command, value);
     }
     if (ui.classifyOverlays({ prep: current.prep, ownedWizard: root, expectedModal: root }).hasBlockingOverlay) return null;
-    if (command === 'wizardButton' && value === 'btnClose') {
-      const close = locator(exact(wizardTid + ';btnClose', root));
-      if (close) closing = root;
-      return close;
-    }
     if (consumerAction) return consumerSurface(ui, root, wizardTid, locator, task.parameters, variableSurface, spec)(command, value);
     const panel = exact(wizardTid + ';OracleUniDACDBConnectionWizard', root);
     if (!ui.native(panel)) return null;
     if (command === 'oracleReady') {
       // Visible editors can still contain defaults while the native wizard queue is busy.
-      const wizard = ui.native(root);
-      if (!wizard || !ui.visible(panel)) return null;
-      const locks = Object.getOwnPropertySymbols(wizard).filter(symbol => symbol.description === 'LockQueue');
-      const queue = locks.length === 1 ? wizard[locks[0]] : null;
-      return queue?.IsEmpty === true && !queue.FLast;
+      const form = current.model.GetUserFormView?.() ?? current.model.View ?? current.model.FView ?? ui.native(root);
+      if (!form || !ui.visible(panel) || root.matches?.('.bg-mask-message')) return null;
+      const locks = Object.getOwnPropertySymbols(form).filter(symbol => symbol.description === 'LockQueue');
+      const queue = locks.length === 1 ? form[locks[0]] : null;
+      if (!(queue?.IsEmpty === true && !queue.FLast)) return false;
+      const queuesSymbols = Object.getOwnPropertySymbols(form).filter(symbol => symbol.description === 'LockQueues');
+      if (queuesSymbols.length > 1) return false;
+      const queues = queuesSymbols.length === 1 ? form[queuesSymbols[0]] : null;
+      const modelQueueSymbols = queues && typeof queues === 'object'
+        ? Object.getOwnPropertySymbols(queues).filter(symbol => symbol.description === 'ModelFormQueue')
+        : [];
+      if (modelQueueSymbols.length > 1) return false;
+      const modelQueue = modelQueueSymbols.length === 1 ? queues[modelQueueSymbols[0]] : null;
+      return modelQueue?.IsEmpty !== false && !modelQueue?.FLast;
     }
     if (command === 'wizardButton' && value === 'btnDone') {
       const done = exact(wizardTid + ';btnDone', root);

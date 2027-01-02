@@ -9,6 +9,8 @@ const id = suffix => '10000000-0000-4000-8000-' + String(suffix).padStart(12, '0
 
 function scenarioFixture(kind = 'inherited', {
   missingBase = false, compatibility = true, markerDelay = 240, wizardLoad = 'immediate', liveAuth,
+  transitionRace = false, intermediateGuid = null, loadingMask = false, modelFormMask = false,
+  closeConfirm = false, modelFormQueueBusy = false, failEarlyCleanup = false,
 } = {}) {
   const ui = createStudioFixture();
   const { globals, controller, components, document, workflow, workspaceContext } = ui;
@@ -77,32 +79,86 @@ function scenarioFixture(kind = 'inherited', {
     ConnectionTimeout: 20, BusyTimeout: 0,
   };
 
-  let directBound = false, boundName = '', ignoreErrors = false, advanceWizard;
+  let directBound = false, boundName = '', ignoreErrors = false, advanceWizard, advanceTransition;
   function open() {
     if (missingBase) {
+      if (intermediateGuid) controller.Node.data.node = { FGuid: intermediateGuid, ParentNode: workflow };
       const dialog = el(document.body, 'msgbox-1', '', undefined, 'x-message-box');
       const message = el(dialog, 'msgbox-1;cnt;cnt;cmp',
         'При переходе на «synthetic.Настройка» возникла ошибка. У узла «synthetic» не задан компонент');
       const box = Object.assign(cmp(dialog), { cfg: { title: 'Loginom 7.4.2' }, msg: { el: { dom: message } } });
       globals.bg.ext = { errormessage: { ErrorMsg: { FInstance: { FMessageBox: box } } } };
-      el(dialog, 'msgbox-1;tlb;ok', 'OK', () => dialog.remove());
+      el(dialog, 'msgbox-1;tlb;ok', 'OK', () => {
+        dialog.remove();
+        if (intermediateGuid) controller.Node.data.node = workflow;
+      });
       return;
     }
     const wTid = prefix + ';WizrdMCF';
     const root = el(document.body, wTid);
-    form.style.display = 'none';
+    if (modelFormMask) form.classList.add('bg-mask-message');
+    else form.style.display = 'none';
     const app = globals.bg.app;
-    const owner = { FGuid: node.FGuid, ParentNode: workflow, FModelNode: {} };
-    controller.Node.data.node = Object.assign(new app.WizardTreeNode(), { ParentNode: owner });
-    controller.FController = { FModelNode: owner.FModelNode, FView: { el: { dom: root } } };
+    if (transitionRace) {
+      globals.bg.ObjectEqualsCached = (a, b) => a === b || (Boolean(a?.proxyId) && a.proxyId === b?.proxyId);
+    }
+    const ownerModelNode = transitionRace ? { proxyId: 'oracle-node-1' } : {};
+    const wizardModelNode = transitionRace === 'match' ? { proxyId: 'oracle-node-1' }
+      : transitionRace === 'conflict' ? { proxyId: 'oracle-node-other' } : ownerModelNode;
+    const owner = { FGuid: node.FGuid, ParentNode: workflow, FModelNode: ownerModelNode };
+    const wizardNode = Object.assign(new app.WizardTreeNode(), { ParentNode: owner });
+    const wizardController = { FModelNode: wizardModelNode, FView: cmp(root) };
+    if (intermediateGuid) {
+      controller.Node.data.node = { FGuid: intermediateGuid, ParentNode: workflow };
+      controller.FController = model;
+      advanceTransition = () => {
+        controller.Node.data.node = wizardNode;
+        if (transitionRace) {
+          controller.FController = model;
+          advanceTransition = () => {
+            controller.FController = wizardController;
+            advanceTransition = null;
+          };
+        } else {
+          controller.FController = wizardController;
+          advanceTransition = null;
+        }
+      };
+    } else if (transitionRace) {
+      controller.Node.data.node = wizardNode;
+      controller.FController = model;
+      advanceTransition = () => {
+        controller.FController = wizardController;
+        advanceTransition = null;
+      };
+    } else {
+      controller.Node.data.node = wizardNode;
+      controller.FController = wizardController;
+    }
     const close = () => {
       advanceWizard = null;
+      advanceTransition = null;
       root.remove();
+      form.classList.remove('bg-mask-message');
       controller.Node.data.node = workflow;
       controller.FController = model;
       form.style.display = '';
     };
-    el(root, wTid + ';btnClose', 'Закрыть', close);
+    const requestClose = () => {
+      if (!closeConfirm) {
+        close();
+        return;
+      }
+      const { mask, dialog, yesButton } = ui.showCloseConfirm(root, { dualMask: true });
+      handlers.set(yesButton, () => {
+        mask.remove();
+        dialog.remove();
+        ui.WindowManager.front = null;
+        ui.WindowManager.mask = null;
+        close();
+      });
+    };
+    el(root, wTid + ';btnClose', 'Закрыть', requestClose);
     if (kind === 'export') {
       const pTid = wTid + ';DBExportParamsWizard';
       const panel = el(root, pTid);
@@ -241,8 +297,11 @@ function scenarioFixture(kind = 'inherited', {
     }
     const loading = wizardLoad === 'staged' || wizardLoad === 'stalled';
     const queue = { IsEmpty: !loading, FLast: loading ? {} : null };
+    const modelFormQueue = modelFormQueueBusy ? { IsEmpty: !loading, FLast: loading ? {} : null } : null;
     if (wizardLoad !== 'missing_queue') cmp(root)[Symbol('LockQueue')] = queue;
     if (wizardLoad === 'ambiguous_queue') cmp(root)[Symbol('LockQueue')] = queue;
+    if (modelFormQueue) cmp(root)[Symbol('LockQueues')] = { [Symbol('ModelFormQueue')]: modelFormQueue };
+    if (loadingMask && loading) root.classList.add('bg-mask-message');
     const draft = { ...values };
     if (loading) Object.assign(draft, { DatabasePath: '', WithoutClient: false, ConnectionTimeout: null, LoginPrompt: false });
     const pTid = wTid + ';OracleUniDACDBConnectionWizard';
@@ -273,10 +332,16 @@ function scenarioFixture(kind = 'inherited', {
         if (elapsed >= 240) {
           inputs.ConnectionTimeout.value = values.ConnectionTimeout;
           queue.IsEmpty = true;
+          if (loadingMask) queue.FLast = null;
         }
         if (elapsed >= 320) {
           inputs.LoginPrompt.value = values.LoginPrompt;
           queue.FLast = null;
+          if (modelFormQueue) {
+            modelFormQueue.IsEmpty = true;
+            modelFormQueue.FLast = null;
+          }
+          if (loadingMask) root.classList.remove('bg-mask-message');
           advanceWizard = null;
         }
       };
@@ -293,6 +358,9 @@ function scenarioFixture(kind = 'inherited', {
     const combo = el(panel, pickerTid);
     cmp(combo).getRawValue = () => variable ? variable + ' ( true )' : '';
     cmp(combo).getPicker = () => expanded ? cmp(expanded) : null;
+    if (failEarlyCleanup) {
+      Object.defineProperty(cmp(combo), 'isExpanded', { get() { throw Error('SYNTHETIC_PICKER_CLEANUP_FAILURE'); } });
+    }
     const optionRows = [{ data: { name: 'SYNTHETIC_MODE', display: 'SYNTHETIC_MODE ( true )' },
       get(key) { return this.data[key]; } }];
     Object.assign(cmp(combo), { valueField: 'name', displayField: 'display',
@@ -336,6 +404,7 @@ function scenarioFixture(kind = 'inherited', {
     },
     async waitForTimeout(ms) {
       tick += ms;
+      advanceTransition?.();
       advanceWizard?.();
       if (validateAt && tick >= validateAt) cache[output.FCell.id][importerInput.FCell.id] = compatibility;
       if (markAt && tick >= markAt && pointer.x === 250) {
@@ -408,15 +477,18 @@ function scenarioFixture(kind = 'inherited', {
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page) });
-  return { values, clicks, fills, edges, otherEdge, releases, elapsed: () => tick - started, async run(action, args = {}) {
+  return { values, clicks, fills, edges, otherEdge, releases, document, elapsed: () => tick - started, async run(action, args = {}, { expectClean = true, expectClosed = true } = {}) {
     const op = findStudioOp('dock_connection_oracle_scenario');
     assert.ok(op, 'Oracle scenario operation must be registered');
     const result = await runtime.runStudioOp(op, {
       document_id: 'doc-1', workflow_id: 'wf-1', node_id: node.FGuid, action, operation_id: 'oracle-scenario-' + ++index,
       ...args,
     });
-    assert.equal(result.cleanup_complete, true, JSON.stringify(result));
-    assert.equal(controller.Node.data.node, workflow);
+    assert.equal(result.cleanup_complete, expectClean, JSON.stringify(result));
+    if (expectClosed) {
+      assert.equal(controller.Node.data.node, workflow);
+      assert.equal(document.querySelectorAll('[data-tid="' + prefix + ';WizrdMCF"]').length, 0);
+    }
     assert.ok(!clicks.some(tid => /;(btnSave|btnSaveAs)$/.test(tid)));
     return result;
   } };
@@ -709,4 +781,91 @@ test('returns to the canvas after the native error for a missing inherited base'
   assert.equal(result.error.code, 'ORACLE_SCENARIO_BASE_MISSING');
   assert.ok(fixture.clicks.includes('msgbox-1;tlb;ok'));
   assert.doesNotMatch(JSON.stringify(result), /synthetic.Настройка/);
+});
+
+test('waits through WizardTreeNode transition race and compares FModelNode via ObjectEqualsCached', async () => {
+  const matching = scenarioFixture('inherited', { wizardLoad: 'staged', transitionRace: 'match', closeConfirm: true });
+  const ok = await matching.run('read_inherited', { expect_address: 'SYNTHETIC_TNS' });
+  assert.equal(ok.status, 'SUCCEEDED', JSON.stringify(ok));
+  assert.equal(ok.output.address_matched, true);
+  for (const phase of ['graph', 'open:setup', 'open:wizard', 'open:ready', 'snapshot', 'close:btnClose', 'close:confirm', 'graph:after']) {
+    assert.ok(ok.trace.includes(phase), `Expected trace phase ${phase} in ${JSON.stringify(ok.trace)}`);
+  }
+
+  const conflict = scenarioFixture('inherited', { wizardLoad: 'immediate', transitionRace: 'conflict' });
+  const rejected = await conflict.run('read_inherited', {}, { expectClean: false, expectClosed: false });
+  assert.equal(rejected.status, 'AMBIGUOUS', JSON.stringify(rejected));
+  assert.equal(rejected.error.code, 'ORACLE_SCENARIO_UNCONFIRMED');
+  assert.equal(rejected.cleanup_complete, false);
+  assert.ok(!conflict.clicks.some(tid => /;(btnClose|btnDone)$/.test(tid)));
+});
+
+test('normalizes uppercase braced active.FGuid during intermediate node transitions', async () => {
+  const braced = '{' + id(1).toUpperCase() + '}';
+  const fixture = scenarioFixture('inherited', { intermediateGuid: braced, wizardLoad: 'staged' });
+  const result = await fixture.run('read_inherited', { expect_address: 'SYNTHETIC_TNS' });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.address_matched, true);
+
+  const missing = scenarioFixture('inherited', { missingBase: true, intermediateGuid: braced });
+  const missingResult = await missing.run('read_inherited');
+  assert.equal(missingResult.status, 'NOT_APPLIED', JSON.stringify(missingResult));
+  assert.equal(missingResult.error.code, 'ORACLE_SCENARIO_BASE_MISSING');
+  assert.ok(missing.clicks.includes('msgbox-1;tlb;ok'));
+});
+
+test('waits for .bg-mask-message to clear before reading and closes WizrdMCF through confirm when stalled', async () => {
+  const staged = scenarioFixture('inherited', {
+    wizardLoad: 'staged', loadingMask: true, modelFormQueueBusy: true, closeConfirm: true,
+  });
+  const loaded = await staged.run('read_inherited', { expect_address: 'SYNTHETIC_TNS' });
+  assert.equal(loaded.status, 'SUCCEEDED', JSON.stringify(loaded));
+  assert.equal(loaded.output.settings.login_prompt, true);
+  assert.ok(staged.elapsed() >= 320, `Expected wait past loading mask, got ${staged.elapsed()}ms`);
+  assert.ok(staged.clicks.some(tid => tid.endsWith(';btnClose')));
+  assert.ok(staged.clicks.includes('msgbox;tlb;yes'));
+
+  const stalled = scenarioFixture('inherited', {
+    wizardLoad: 'stalled', loadingMask: true, modelFormMask: true, closeConfirm: true,
+  });
+  const failed = await stalled.run('read_inherited', { expect_address: 'SYNTHETIC_TNS' });
+  assert.equal(failed.status, 'NOT_APPLIED', JSON.stringify(failed));
+  assert.equal(failed.cleanup_complete, true);
+  assert.ok(stalled.clicks.some(tid => tid.endsWith(';btnClose')));
+  assert.ok(stalled.clicks.includes('msgbox;tlb;yes'));
+  for (const phase of ['cleanup:wizard', 'close:btnClose', 'close:confirm']) {
+    assert.ok(failed.trace.includes(phase), `Expected trace phase ${phase} in ${JSON.stringify(failed.trace)}`);
+  }
+});
+
+test('isolates early finally failures so WizrdMCF still closes back to the workflow', async () => {
+  const fixture = scenarioFixture('inherited', {
+    wizardLoad: 'stalled', failEarlyCleanup: true, closeConfirm: true,
+  });
+  const result = await fixture.run('read_inherited', { expect_address: 'SYNTHETIC_TNS' }, { expectClean: false });
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+  assert.ok(fixture.clicks.some(tid => tid.endsWith(';btnClose')));
+  assert.ok(fixture.clicks.includes('msgbox;tlb;yes'));
+  assert.ok(result.trace.includes('cleanup:wizard'));
+});
+
+test('records static phase trace without leaking private Oracle values', async () => {
+  const address = 'oracle.example.test:1521/PRIVATE_SVC';
+  const fixture = scenarioFixture('inherited', { wizardLoad: 'staged' });
+  fixture.values.DatabasePath = address;
+  const ok = await fixture.run('read_inherited', { expect_address: address });
+  assert.equal(ok.status, 'SUCCEEDED', JSON.stringify(ok));
+  assert.ok(Array.isArray(ok.trace) && ok.trace.length > 0);
+  assert.ok(ok.trace.every(entry => typeof entry === 'string' && /^[a-z]+(?::[a-zA-Z]+)?$/.test(entry)));
+  assert.ok(!JSON.stringify(ok.trace).includes('PRIVATE_SVC'));
+  assert.ok(!JSON.stringify(ok.trace).includes('oracle.example.test'));
+
+  const stalled = scenarioFixture('inherited', { wizardLoad: 'stalled', closeConfirm: true });
+  stalled.values.DatabasePath = address;
+  const fail = await stalled.run('read_inherited', { expect_address: address });
+  assert.equal(fail.status, 'NOT_APPLIED', JSON.stringify(fail));
+  assert.ok(Array.isArray(fail.trace) && fail.trace.length > 0);
+  assert.ok(!JSON.stringify(fail.trace).includes('PRIVATE_SVC'));
+  assert.ok(!JSON.stringify(fail.trace).includes('oracle.example.test'));
 });
