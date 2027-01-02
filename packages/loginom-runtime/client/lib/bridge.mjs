@@ -1203,10 +1203,10 @@ export async function createBridge(config, session, { browserTransport: managedB
             }
             if (userProfile && savedOutcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key))
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);
+            let verification = null;
             let verificationBlock;
             try {
-              const verification = outcomeVerification(outcome, pinnedActions.actions.get(outcome.action_key));
-              await recordExecution({ phase: 'verification_delivered', operation_id: outcome.operation_id, verification });
+              verification = outcomeVerification(outcome, pinnedActions.actions.get(outcome.action_key));
               verificationBlock = { type: 'text', text: JSON.stringify(verification) };
             } catch {
               verificationBlock = { type: 'text', text: 'Verification explanation unavailable; retain the original operation receipt. This does not establish goal completion.' };
@@ -1248,6 +1248,13 @@ export async function createBridge(config, session, { browserTransport: managedB
                   instruction:'The save receipt remains valid, but the current open package dirty state could not be verified. Do not claim that session cleanup is confirmed.',
                   ...(recovery.enabled?{next_step:{tool:'dock_browser_recovery',arguments:{action:'start',operation_id:savedOutcome.operation_id},
                     reason:'SAVE_STATE_UNCONFIRMED',instruction:'Start browser recovery for this save yourself; do not ask the user to act in the interface.'}}:{})})});
+              }
+            }
+            if (verification !== null) {
+              try {
+                await recordExecution({ phase: 'verification_delivered', operation_id: outcome.operation_id, verification });
+              } catch {
+                verificationBlock = { type: 'text', text: 'Verification explanation unavailable; retain the original operation receipt. This does not establish goal completion.' };
               }
             }
             reply.content.push(verificationBlock);
