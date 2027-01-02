@@ -20,9 +20,10 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-5507 documents typed REST URL bindings (+270 full, 0 compact).
  // LAB-8203 adds Firebird warehouse import modes and its closed parameter schema.
  // LAB-8254 requires a connection GUID and ASCII output names (+4 full, 0 compact).
+ // LAB-9903 adds the fixed EM request shape and its two model flags.
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,215076,'c3a3e659fef7a7f49742db266155391206762ee679bf5749139b1887fb381e4b'],
-  [nodeApiTools.map(userNodeTool),14859,'00fad7c2034f6814853b16a678a938bfb825e8537d9f86e6ab43ba1d57c46cba'],
+  [nodeApiTools,218550,'0584067c966e62a8170f6466c1ffb3382585cc5db9c29328ff6605dca3900b7a'],
+  [nodeApiTools.map(userNodeTool),14881,'6ac4b3e5dd25aa5f704023c229239808ab3128d661f9261164be1f0316dcada3'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);
@@ -105,6 +106,36 @@ test('g-means public schema reaches the production handler with bounded automati
  await assert.rejects(dispatchNodeApi(runtime,'dock_node_apply',{...apply,parameters:{seed:42}}),/apply/);
  await assert.rejects(dispatchNodeApi(runtime,'dock_node_apply',{...request,parameters:{...request.parameters,clusters:3}}),/unsupported parameter/);
  await assert.rejects(dispatchNodeApi(runtime,'dock_node_apply',{...request,target:{...request.target,type:'transform.calculator'}}),/Unsupported node configuration mode/);
+});
+test('EM fixed and Apply requests admit the fixed slice at the public schema boundary',async()=>{
+ const {runtime,calls}=fixture();
+ const workflow_ref={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
+ const ref={document_id:'doc',workflow_id:'wf',node_id:'source'};
+ const fixed={operation_id:'em-fixed',contract_revision:'1.0.0',document_id:'doc',workflow_ref,
+  target:{kind:'new',type:'datamining.em_clust'},inputs:[{source:ref,output:0,input:0}],mode:'fixed',
+  parameters:{features:['X','Y'].map(name=>({kind:'input_field',name})),clusters:2,seed:42,independent_variables:true,median_modification:false},
+  mappings:[],finish:'execute',read:{ports:[0,1],sample_rows:10,require_exact_numbers:true},
+  budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
+ const apply={...fixed,operation_id:'em-apply',target:{kind:'existing',type:fixed.target.type,ref},mode:'apply',parameters:{},inputs:[]};
+ await dispatchNodeApi(runtime,'dock_node_apply',fixed);
+ await dispatchNodeApi(runtime,'dock_node_apply',apply);
+ assert.deepEqual(calls.map(call=>call.args[0]),[fixed,apply]);
+ await assert.rejects(dispatchNodeApi(runtime,'dock_node_apply',{...fixed,mode:'g_means'}),/mode/);
+ await assert.rejects(dispatchNodeApi(runtime,'dock_node_apply',{...fixed,parameters:{...fixed.parameters,normalization:'standardize'}}),/normalization/);
+ await assert.rejects(dispatchNodeApi(runtime,'dock_node_apply',{...apply,parameters:{clusters:2}}),/parameters/);
+ await assert.rejects(dispatchNodeApi(runtime,'dock_node_apply',{...apply,inputs:fixed.inputs}),/unchanged links/);
+ await assert.rejects(dispatchNodeApi(runtime,'dock_node_apply',{...fixed,parameters:{clusters:2}}),/require features and clusters/);
+ assert.equal(calls.length,2);
+});
+test('compact EM Execute defaults to both observed table ports',()=>{
+ const bindings=createUserWorkflowBindings();
+ const workflow_ref={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
+ bindings.remember({document_id:'doc',workflow_ref});
+ const target={kind:'existing',type:'datamining.em_clust',ref:{document_id:'doc',workflow_id:'wf',node_id:'em'}};
+ const request={document_id:'doc',workflow_ref:{workflow_id:'wf'},target,inputs:[],mode:'apply',parameters:{},finish:'execute'};
+ assert.deepEqual(bindings.expandNode(request).read.ports,[0,1]);
+ assert.deepEqual(bindings.expandNode({...request,read:{ports:[1]}}).read.ports,[1]);
+ assert.deepEqual(bindings.expandNode({...request,mode:'fixed',finish:'done'}).read.ports,[]);
 });
 test('lifecycle dispatch retains ID, local cancellation and independent server stop',async()=>{
  const {runtime,calls}=fixture(),signal=new AbortController().signal;

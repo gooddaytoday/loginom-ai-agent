@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createNodeExecutionProcedure,trainConfiguredNode} from '../lib/node-execution-procedure.mjs';
+import {trainEmClustBeforeExecute} from '../lib/em-clust-procedure.mjs';
 const node={document_id:'doc',workflow_id:'flow',node_id:'node'};
 const button='MF;cntMain;tlbMainToolbar;btnProgress',grid='ConsoleForm;ProgressForm;trpProgress;grd;tbl';
 
@@ -104,10 +105,25 @@ async function fixture({hide=true,replace=false,lost=false,failure=false,closeFa
   if(a.ref==='ConsoleForm;btnClose'){opened=false;if(launched&&closeFault)throw Error('Lost cleanup reply');}
   return {status:'SUCCEEDED'};
  }};
- if(training)return {actions,run:()=>trainConfiguredNode(channel,node)};
+ if(training)return {actions,channel,run:()=>trainConfiguredNode(channel,node)};
  const driver=createNodeExecutionProcedure(channel,node,{verifyFailedChild});await driver.prepare();launched=true;await driver.identify();actions.length=0;
  return {driver,actions,observations};
 }
+test('EM fixed mode refuses to accept Teach if its node leaves the prepared graph',async()=>{
+ const f=await fixture({training:true});
+ const source={...node,node_id:'source'};
+ const document_id=node.document_id,workflow_ref={workflow_id:node.workflow_id};
+ const graph={complete:true,document_id,workflow_ref,nodes:[{ref:node},{ref:source}],
+  links:[{source:source.node_id,target:node.node_id,output:0,input:0}]};
+ let before=true;
+ const adapter={async observe(){
+  if(before){before=false;return graph;}
+  return {...graph,nodes:[{ref:source}]};
+ }};
+ await assert.rejects(trainEmClustBeforeExecute('fixed',{node,document_id,workflow_ref,deadline:Date.now()+10000},
+  adapter,f.channel),/prepared node/);
+ assert.equal(f.actions.filter(action=>action.ref==='mn;mniTrain').length,1);
+});
 for(const hide of [false,true])test('completion verifies the same process after Show Node, hidden console: '+hide,async()=>{
  const f=await fixture({hide}),r=await f.driver.waitCompleted();assert.equal(r.execution_id,'doc:root:1');assert.equal(r.owner_verified,true);
  assert.equal(f.actions.filter(a=>a.ref===button).length,hide?1:0);
