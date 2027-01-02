@@ -12,6 +12,7 @@ function scenarioFixture(kind = 'inherited', {
   transitionRace = false, intermediateGuid = null, loadingMask = false, modelFormMask = false,
   closeConfirm = false, modelFormQueueBusy = false, failEarlyCleanup = false,
   rehoverRequired = false, stickyDrag = false, offscreenTarget = false, disableScroll = false,
+  stripOutputTidOnDrag = false, parallelConnectionEdge = false,
 } = {}) {
   const ui = createStudioFixture();
   const { globals, controller, components, document, workflow, workspaceContext } = ui;
@@ -54,12 +55,22 @@ function scenarioFixture(kind = 'inherited', {
     return { FCell: portCell, parent: owner };
   };
   const output = port(kind === 'inherited' ? node : connection, 'Output_Connection-0');
+  const outputShape = portCells.get(output.FCell);
+  const savedOutputTid = outputShape.getAttribute('data-tid');
   if (kind === 'inherited') node.FPorts = [{ FCollection: [output] }, { FCollection: [port(node, 'Input_Var-0')] }];
   let importerInput;
   if (kind !== 'inherited') {
     connection.FPorts = [{ FCollection: [output] }];
     importerInput = port(node, 'Input_Connection-0');
     node.FPorts = [{ FCollection: [importerInput] }];
+  }
+  const siblingConsumer = parallelConnectionEdge ? { FGuid: id(5), FCell: {} } : null;
+  let siblingInput;
+  if (siblingConsumer) {
+    graphNodes.push(siblingConsumer);
+    siblingInput = port(siblingConsumer, 'Input_Connection-0');
+    portCells.get(siblingInput.FCell).rect = { x: 240, y: 110, width: 10, height: 10 };
+    siblingConsumer.FPorts = [{ FCollection: [siblingInput] }];
   }
   const graph = {
     container: canvas, getSelectionCells: () => [cell], getCellAt: () => cell,
@@ -89,6 +100,11 @@ function scenarioFixture(kind = 'inherited', {
     FGuid: id(4), FSourcePort: port(connection, 'Output_Data-0'), FTargetPort: port(node, 'Input_Data-1'),
   } : null;
   if (otherEdge) edges.push(otherEdge);
+  const parallelEdge = siblingInput ? {
+    FGuid: id(6), FSourcePort: output, FTargetPort: siblingInput,
+    FCell: { source: output.FCell, target: siblingInput.FCell },
+  } : null;
+  if (parallelEdge) edges.push(parallelEdge);
   const setup = el(form, formTid + ';btnSetup', 'Настроить', open);
   setup.rect = { x: 440, y: 40, width: 30, height: 20 };
   const values = {
@@ -457,6 +473,7 @@ function scenarioFixture(kind = 'inherited', {
       async move(x, y) {
         pointer = { x, y };
         moves.push({ x, y });
+        if (stripOutputTidOnDrag && x === 35 && y === 35) delete outputShape.attrs['data-tid'];
         if (down && x === 245 && importerInput) {
           validateAt = tick + 120;
           portCells.get(importerInput.FCell).rect.width = 20;
@@ -474,6 +491,7 @@ function scenarioFixture(kind = 'inherited', {
       },
       async down() {
         down = pointer;
+        if (stripOutputTidOnDrag) delete outputShape.attrs['data-tid'];
         graph.isMouseDown = true;
         graph.connectionHandler.first = pointer;
         graph.connectionHandler.previous = { cell: output.FCell };
@@ -481,6 +499,7 @@ function scenarioFixture(kind = 'inherited', {
       async up() {
         dragEvents.push('up');
         releases.push(pointer);
+        if (stripOutputTidOnDrag) outputShape.setAttribute('data-tid', savedOutputTid);
         if (down.x === 35 && pointer.x === 250 && cache[output.FCell.id][importerInput.FCell.id] === true
           && graph.connectionHandler.marker.validState?.cell === importerInput.FCell) {
           const FCell = { source: output.FCell, target: importerInput.FCell };
@@ -510,7 +529,7 @@ function scenarioFixture(kind = 'inherited', {
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page) });
-  return { values, clicks, fills, moves, dragEvents, scrolledCells, edges, otherEdge, releases, document, elapsed: () => tick - started, async run(action, args = {}, { expectClean = true, expectClosed = true } = {}) {
+  return { values, clicks, fills, moves, dragEvents, scrolledCells, edges, otherEdge, parallelEdge, outputShape, releases, document, elapsed: () => tick - started, async run(action, args = {}, { expectClean = true, expectClosed = true } = {}) {
     const op = findStudioOp('dock_connection_oracle_scenario');
     assert.ok(op, 'Oracle scenario operation must be registered');
     const result = await runtime.runStudioOp(op, {
@@ -958,4 +977,32 @@ test('scrolls offscreen ports into view and reports static phase tags in error.m
   assert.equal(stalledFail.error.message, 'ORACLE_SCENARIO_UNAVAILABLE (open:wizard)');
   assert.ok(!JSON.stringify(stalledFail).includes('PRIVATE_PHASE_SVC'));
   assert.ok(!JSON.stringify(stalledFail).includes('oracle.example.test'));
+});
+
+test('verifies link_consumer ports natively when Studio strips Output_Connection-0 data-tid during drag', async () => {
+  const fixture = scenarioFixture('unlinked', { stripOutputTidOnDrag: true, parallelConnectionEdge: true });
+  const result = await fixture.run('link_consumer', { source_node_id: id(2) });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.output.link_id, id(3));
+  assert.equal(result.output.source_node_id, id(2));
+  assert.equal(fixture.edges.length, 3);
+  assert.equal(fixture.edges[0], fixture.otherEdge);
+  assert.equal(fixture.edges[1], fixture.parallelEdge);
+  assert.equal(fixture.edges[2].FSourcePort.parent.FGuid, id(2));
+  assert.equal(fixture.edges[2].FTargetPort.parent.FGuid, id(1));
+  assert.ok(fixture.outputShape.getAttribute('data-tid')?.endsWith(';Output_Connection-0'));
+
+  const rejected = scenarioFixture('unlinked', {
+    stripOutputTidOnDrag: true, parallelConnectionEdge: true, compatibility: false,
+  });
+  const fail = await rejected.run('link_consumer', { source_node_id: id(2) });
+  assert.equal(fail.status, 'NOT_APPLIED', JSON.stringify(fail));
+  assert.equal(fail.cleanup_complete, true);
+  assert.equal(fail.effect_possible, false);
+  assert.equal(fail.error.code, 'ORACLE_SCENARIO_LINK_INCOMPATIBLE');
+  assert.equal(fail.error.message, 'ORACLE_SCENARIO_LINK_INCOMPATIBLE (link:drop)');
+  assert.deepEqual(rejected.edges, [rejected.otherEdge, rejected.parallelEdge]);
+  assert.ok(rejected.outputShape.getAttribute('data-tid')?.endsWith(';Output_Connection-0'));
 });

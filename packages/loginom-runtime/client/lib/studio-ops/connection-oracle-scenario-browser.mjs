@@ -273,7 +273,7 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
       let rehovers = 0, lastRehoverAt = Date.now();
       mark('link:drop');
       await wait(async () => {
-        const drop = await send('dropReady', before);
+        const drop = await send('dropReady');
         if (!drop) return false;
         if (drop.incompatible) throw Error('ORACLE_SCENARIO_LINK_INCOMPATIBLE');
         const { targetCenter, ready, rehover } = drop;
@@ -408,6 +408,11 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
     edges: nativeEdges().map(link => [guid(link.FGuid), guid(link.FSourcePort?.parent?.FGuid),
       portName(link.FSourcePort), guid(link.FTargetPort?.parent?.FGuid), portName(link.FTargetPort)]).sort(),
   });
+  const nativeStamp = () => ({
+    nodes: diagram.FNodes.FCollection.map(item => guid(item.FGuid)).sort(),
+    edges: nativeEdges().map(link => [guid(link.FGuid), guid(link.FSourcePort?.parent?.FGuid),
+      link.FSourcePort?.FCell?.id ?? null, guid(link.FTargetPort?.parent?.FGuid), link.FTargetPort?.FCell?.id ?? null]).sort(),
+  });
   const matchesStamp = before => JSON.stringify(stamp()) === JSON.stringify(before);
   const findSource = () => ui.one(diagram.FNodes.FCollection.filter(item => guid(item.FGuid) === sourceId));
   const graphPort = (item, name) => ui.one(portsOf(item).filter(port => portName(port) === name));
@@ -418,7 +423,9 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
     const source = findSource(), target = node();
     if (source?.FIconCls !== icon || source.FRunning || source.FLocked || !target || target.FLocked || target.FRunning) return null;
     const output = graphPort(source, 'Output_Connection-0'), input = graphPort(target, 'Input_Connection-0');
-    if (!output || !input) return null;
+    if (!output || !input || !source.FCell || !target.FCell
+      || output.FCell?.id == null || output.FCell.id === ''
+      || input.FCell?.id == null || input.FCell.id === '') return null;
     for (const port of [output, input]) {
       const el = shape(port.FCell);
       if (!onCanvas(el) || !ui.hitPoint(el)) graph.scrollCellToVisible?.(port.FCell);
@@ -427,7 +434,17 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
     if (!onCanvas(outputEl) || !onCanvas(inputEl)) return null;
     const from = ui.hitPoint(outputEl), to = ui.hitPoint(inputEl);
     if (!from || !to) return null;
-    drag = { output, input, from: output.FCell, to: input.FCell };
+    drag = {
+      output,
+      input,
+      from: output.FCell,
+      to: input.FCell,
+      sourceCell: source.FCell,
+      targetCell: target.FCell,
+      fromId: output.FCell.id,
+      toId: input.FCell.id,
+      nativeStamp: JSON.stringify(nativeStamp()),
+    };
     return { from, to };
   };
   const renderedLink = id => {
@@ -487,13 +504,17 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
     if (current.active === workflow) {
       if (command === 'dropReady') {
         if (current.model !== model || model.FDiagram !== diagram || diagram.FmxGraph !== graph || !drag
-          || !matchesStamp(value) || ui.classifyOverlays({ prep: current.prep }).hasBlockingOverlay) return null;
+          || JSON.stringify(nativeStamp()) !== drag.nativeStamp
+          || ui.classifyOverlays({ prep: current.prep }).hasBlockingOverlay) return null;
         const source = findSource(), target = node();
-        if (!source || !target || source.FRunning || source.FLocked || target.FRunning || target.FLocked
-          || graphPort(source, 'Output_Connection-0') !== drag.output
-          || graphPort(target, 'Input_Connection-0') !== drag.input) return null;
+        if (!source || !target || source.FIconCls !== icon || source.FRunning || source.FLocked || target.FRunning || target.FLocked
+          || source.FCell !== drag.sourceCell || target.FCell !== drag.targetCell
+          || !portsOf(source).includes(drag.output) || !portsOf(target).includes(drag.input)
+          || (drag.output.parent && drag.output.parent !== source)
+          || (drag.input.parent && drag.input.parent !== target)) return null;
         const { from, to } = drag, handler = graph.connectionHandler;
-        if (drag.output.FCell !== from || drag.input.FCell !== to) return null;
+        if (drag.output.FCell !== from || drag.input.FCell !== to
+          || from.id !== drag.fromId || to.id !== drag.toId) return null;
         if (!graph.isMouseDown || !handler?.first || handler.previous?.cell !== from) return null;
         const compatible = diagram.FValidatedConnectionsCache?.FCache?.[from.id]?.[to.id];
         if (compatible === false) return { incompatible: true };
