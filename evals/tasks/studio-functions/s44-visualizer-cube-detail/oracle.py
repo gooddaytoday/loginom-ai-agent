@@ -179,10 +179,11 @@ def readback(calls, workspace):
             continue
         cell = obj(output.get("cell"))
         indices = cell.get("row_index"), cell.get("col_index")
+        path_spec = None
         if tool in (RECORDS, STATS):
             if not all(type(index) is int and index >= 0 for index in indices):
                 continue
-            if tool == STATS and "cell" in args:
+            if "cell" in args:
                 requested = obj(args["cell"])
                 requested_indices = requested.get("row_index"), requested.get("col_index")
                 if ("cell_path" in args or not all(type(index) is int for index in requested_indices)
@@ -192,13 +193,23 @@ def readback(calls, workspace):
                 path = obj(args.get("cell_path"))
                 if path.get("row_path") != ["North"] or path.get("col_path") != [] or path.get("fact") != "Value":
                     continue
+                path_spec = (path.get("agg"), path.get("display"))
         if tool == RECORDS and read_records(output, regions_in_cell):
-            records.add((binding, indices))
+            records.add((binding, indices, path_spec))
         if tool == STATS and read_stats(output, regions_in_cell.total()):
-            statistics.add((binding, indices))
+            statistics.add((binding, indices, path_spec))
         if tool == FILTERS and args.get("dimension") == "Region" and read_filters(output, regions):
             filters.add(binding)
-    same_cell = records & statistics
+
+    def same_path(left, right):
+        return left is None or right is None or all(a is None or b is None or a == b for a, b in zip(left, right))
+
+    same_cell = {
+        (r_binding, r_indices)
+        for r_binding, r_indices, r_path in records
+        for s_binding, s_indices, s_path in statistics
+        if r_binding == s_binding and r_indices == s_indices and same_path(r_path, s_path)
+    }
     return [
         oc.make_check("cube-records", bool(records), "records on the configured Cube match both North rows from the CSV"),
         oc.make_check("cube-statistics", bool(same_cell), "statistics cover the same cell and its two source rows"),

@@ -12,6 +12,15 @@ METADATA = {
     "skill", "read", "grep", "glob", "todowrite", "dock_diagnostics", "dock_action_describe",
     "dock_workspace_observe", "dock_operation_inspect", "dock_node_status", "dock_node_wait",
     "dock_module_scenario_open", "dock_storage_list", "dock_storage_source", "dock_canvas_ports_read",
+    "dock_ports_inspect",
+}
+READ_ONLY_ACTIONS = {
+    "dock_canvas_nodes_view": frozenset({
+        "inspect", "graph", "table", "select_nodes", "reveal_node", "show_inspector", "hide_inspector",
+    }),
+    "dock_canvas_nodes_inspector": frozenset({
+        "read", "expand", "collapse", "expand_all", "collapse_all",
+    }),
 }
 BROWSE = {
     "open", "inspect", "navigate", "refresh", "search", "sort", "full_paths", "return", "select",
@@ -37,6 +46,9 @@ def is_read_only(name, args, package):
         return args.get("execution") in (None, "existing")
     if name == "dock_scenario_execution":
         return args.get("mode") == "read_error"
+    if name in READ_ONLY_ACTIONS:
+        action = args.get("action")
+        return isinstance(action, str) and action in READ_ONLY_ACTIONS[name]
     return name in METADATA
 
 

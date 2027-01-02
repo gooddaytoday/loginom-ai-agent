@@ -296,3 +296,35 @@ class TestOracle(unittest.TestCase):
         ):
             with self.subTest(criteria=criteria):
                 self.assert_failed("final-report", final_text=prefix + criteria)
+
+    def test_final_report_allows_training_noun_and_numbered_criteria_list(self):
+        for text in (
+            "Тип отчёта: линейная регрессия (linear).\n"
+            "Состояние обучения: модель не обучена (trained: false).\n"
+            "Доступные критерии:\n1. f_pvalue\n2. r2\n3. adj_r2\n4. aic\n5. aicc\n6. bic\n7. hqc",
+            "Линейная регрессия. Обучение не проводилось (модель не обучена). "
+            "Доступные критерии: 1. f_pvalue, 2. r2, 3. adj_r2, 4. aic, 5. aicc, 6. bic, 7. hqc.",
+            "Линейная регрессия. Состояние обучения: модель не обучена. "
+            "Доступные критерии: 1) f_pvalue, 2) r2, 3) adj_r2, 4) aic, 5) aicc, 6) bic, 7) hqc.",
+            "Линейная регрессия. Состояние обучения: модель не обучена (trained: false).\n"
+            "Доступные критерии (7):\n1. f_pvalue\n2. r2\n3. adj_r2\n4. aic\n5. aicc\n6. bic\n7. hqc",
+        ):
+            with self.subTest(text=text):
+                result = self.run_case(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_final_report_rejects_trained_claims_missing_hqc_and_wrong_counts(self):
+        for text in (
+            "Тип отчёта: линейная регрессия. Состояние обучения: модель обучена (trained: true). "
+            "Доступные критерии: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия. Состояние обучения: модель не обучена, trained: true. Доступно 7 критериев.",
+            "Линейная регрессия. Состояние обучения: модель не обучена, модель обучена. Доступно 7 критериев.",
+            "Тип отчёта: линейная регрессия.\nСостояние обучения: модель не обучена.\n"
+            "Доступные критерии:\n1. f_pvalue\n2. r2\n3. adj_r2\n4. aic\n5. aicc\n6. bic",
+            "Линейная регрессия. Состояние обучения: модель не обучена.\n"
+            "Доступные критерии (6):\n1. f_pvalue\n2. r2\n3. adj_r2\n4. aic\n5. aicc\n6. bic\n7. hqc",
+            "Линейная регрессия. Состояние обучения: модель не обучена. Доступные критерии: 1.",
+            "Линейная регрессия, модель не обучена. Критериев: 8. Возврат выполнен.",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)

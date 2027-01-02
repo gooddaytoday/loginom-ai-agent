@@ -88,16 +88,10 @@ def verified_readback(events):
     return outcome is not None and expected_readback(*outcome)
 
 
-TRAINED = r"(?:trained|обучен\w*)"
+TRAINED = r"(?:trained|обучен(?:[аоы]|н\w*)?)"
 UNTRAINED = (
     rf"\b(?:untrained|not (?:yet )?{TRAINED}|not been trained|"
     rf"не\s*{TRAINED}|{TRAINED}\s*[:=—-]\s*(?:no|false|нет)|без обучения)\b"
-)
-CRITERION = r"(?:criteria|критери\w*)"
-COUNT = r"(?:\d+|seven|семь)"
-CRITERION_COUNT = (
-    rf"\b{CRITERION}(?:\s*[:=—(–-]\s*|\s+)({COUNT})\b|"
-    rf"\b(?:({COUNT})\s+(?:of|из)\s+)?({COUNT})\s+(?:(?:available|доступн\w*)\s+)?{CRITERION}\b"
 )
 R_SQUARED = r"(?:r\s*(?:\^?\s*2|²|[- ]?squared))"
 ADJUSTED_R_SQUARED = rf"(?:adj(?:usted)?[_. -]+|скорректированн\w*\s+){R_SQUARED}"
@@ -107,19 +101,33 @@ CRITERION_LABELS = (
     ADJUSTED_R_SQUARED,
     r"aic", r"aicc", r"bic", r"hqc",
 )
+CRITERION_ANY_LABEL = "(?:" + "|".join(CRITERION_LABELS) + ")"
+CRITERION = r"(?:criteria|критери\w*)"
+COUNT = r"(?:\d+|seven|семь)"
+CRITERION_COUNT = (
+    rf"\b{CRITERION}[ \t]*\([ \t]*({COUNT})[ \t]*\)"
+    rf"|\b{CRITERION}(?:[ \t]*[:=—–-][ \t]*|[ \t]+)({COUNT})\b(?![ \t]*\)|(?<=\b[01])\.[ \t]+{CRITERION_ANY_LABEL})"
+    rf"|\b(?:({COUNT})[ \t]+(?:of|из)[ \t]+)?({COUNT})[ \t]+(?:(?:available|доступн\w*)[ \t]+)?{CRITERION}\b"
+)
 OTHER_METRIC = r"\b(?:rmse|mae|mse|mape|smape|msle|wape|mase|medae)\b"
 
 
+def normalize_lines(text):
+    cleaned = text.translate(str.maketrans("", "", "*`")).casefold().replace("ё", "е")
+    return "\n".join(re.sub(r"[ \t]+", " ", line).strip() for line in cleaned.splitlines())
+
+
 def final_report_matches(text):
+    lines = normalize_lines(text)
     text = plain_report(text)
-    counts = {count for match in re.findall(CRITERION_COUNT, text) for count in match if count}
+    counts = {count for match in re.findall(CRITERION_COUNT, lines) for count in match if count}
     without_adjusted = re.sub(ADJUSTED_R_SQUARED, "", text)
     labels = {
         label
         for label in CRITERION_LABELS
         if re.search(rf"(?<!\w){label}(?!\w)", without_adjusted if label == R_SQUARED else text)
     }
-    has_list = labels or re.search(rf"(?:{CRITERION_COUNT})\s*:", text)
+    has_list = labels or re.search(rf"(?:{CRITERION_COUNT})[ \t]*:", lines)
     return (
         re.search(r"\b(?:linear|линейн\w*)\b", text)
         and re.search(r"\b(?:regression|регресси\w*)\b", text)

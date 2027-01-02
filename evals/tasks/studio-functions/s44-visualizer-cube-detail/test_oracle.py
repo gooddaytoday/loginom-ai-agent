@@ -259,3 +259,76 @@ class CubeDetailOracleTest(OracleTest):
 
     def test_rejects_clipboard_write_disguised_as_read(self):
         self.reject_tool("dock_visualizer_cube_filters", {"action": "read", "dimension": "Region", "copy_selected": True})
+
+    def test_accepts_records_and_stats_addressed_by_cell(self):
+        records_state = self.events[-4]["part"]["state"]
+        stats_state = self.events[-3]["part"]["state"]
+        records_cell = json.loads(records_state["output"])["output"]["cell"]
+        del records_state["input"]["cell_path"]
+        records_state["input"]["cell"] = records_cell
+        del stats_state["input"]["cell_path"]
+        stats_state["input"]["cell"] = records_cell
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+
+    def test_accepts_records_by_cell_and_stats_by_cell_path(self):
+        records_state = self.events[-4]["part"]["state"]
+        records_cell = json.loads(records_state["output"])["output"]["cell"]
+        del records_state["input"]["cell_path"]
+        records_state["input"]["cell"] = records_cell
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+
+    def test_accepts_compatible_agg_display_in_cell_path(self):
+        stats_args = self.events[-3]["part"]["state"]["input"]
+        stats_args["cell_path"] = {**stats_args["cell_path"], "agg": 0, "display": 0}
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+
+    def test_rejects_invalid_or_mismatched_records_cell(self):
+        records_state = self.events[-4]["part"]["state"]
+        original_input = dict(records_state["input"])
+        for override in (
+            {"cell": {"row_index": 0, "col_index": 1}},
+            {"cell": {"row_index": 0, "col_index": 0}},
+            {"cell": {"row_index": True, "col_index": 0}},
+            {"cell": {"row_index": -1, "col_index": 0}},
+        ):
+            with self.subTest(override=override):
+                new_input = dict(original_input)
+                if override == {"cell": {"row_index": 0, "col_index": 1}}:
+                    del new_input["cell_path"]
+                elif "row_index" in override["cell"] and override["cell"]["row_index"] != 0:
+                    del new_input["cell_path"]
+                new_input.update(override)
+                records_state["input"] = new_input
+                self.assert_rejected("cube-records")
+        records_state["input"] = original_input
+
+    def test_rejects_mismatched_cell_indices_between_records_and_stats(self):
+        records_state = self.events[-4]["part"]["state"]
+        stats_state = self.events[-3]["part"]["state"]
+        del records_state["input"]["cell_path"]
+        records_state["input"]["cell"] = {"row_index": 0, "col_index": 0}
+        del stats_state["input"]["cell_path"]
+        for bad_cell in ({"row_index": 1, "col_index": 0}, {"row_index": 0, "col_index": 1}):
+            with self.subTest(bad_cell=bad_cell):
+                stats_state["input"]["cell"] = bad_cell
+                receipt = json.loads(stats_state["output"])
+                receipt["output"]["cell"] = bad_cell
+                stats_state["output"] = json.dumps(receipt)
+                self.assert_rejected("cube-statistics", "cube-filters")
+
+    def test_rejects_conflicting_cell_paths_for_same_output_indices(self):
+        records_state = self.events[-4]["part"]["state"]
+        stats_state = self.events[-3]["part"]["state"]
+        base_path = dict(records_state["input"]["cell_path"])
+        for records_extra, stats_extra in (
+            ({"agg": 0}, {"agg": 1}),
+            ({"display": 0}, {"display": 1}),
+            ({}, {"row_path": ["South"]}),
+        ):
+            with self.subTest(records_extra=records_extra, stats_extra=stats_extra):
+                records_state["input"]["cell_path"] = {**base_path, **records_extra}
+                stats_state["input"]["cell_path"] = {**base_path, **stats_extra}
+                self.assert_rejected("cube-statistics", "cube-filters")

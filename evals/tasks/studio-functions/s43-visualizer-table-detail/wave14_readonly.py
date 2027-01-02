@@ -10,6 +10,7 @@ import oracle_common as oc
 READ_TOOLS = frozenset({
     "read", "skill", "dock_workspace_observe", "dock_canvas_ports_read",
     "dock_operation_inspect", "dock_action_describe", "dock_diagnostics",
+    "dock_ports_inspect",
 })
 SAVE_COUNTERS = ("save", "save_as")
 SAVE_FIELDS = (*SAVE_COUNTERS, "save_count", "save_as_count", "package_saved", "save_completed")

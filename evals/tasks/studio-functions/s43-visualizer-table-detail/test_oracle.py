@@ -249,3 +249,30 @@ class TableDetailOracleTest(OracleTest):
 
     def test_rejects_table_read_that_creates_a_card(self):
         self.reject_tool("dock_visualizer_table", {"action": "read", "create_if_missing": True})
+
+    def test_allows_ports_inspect_passive_and_with_port_suffix(self):
+        for args in (
+            {**WORKSPACE, "node_id": NODE},
+            {**WORKSPACE, "node_id": NODE, "port_suffix": "Output_Data-0"},
+        ):
+            with self.subTest(args=args):
+                self.events.append(operation(
+                    "dock_ports_inspect", "scenario.ports.inspect", "ports", args,
+                    {**args, "package_saved": False},
+                ))
+                try:
+                    report = self.evaluate()
+                    self.assertEqual(report["verdict"], "PASS", report)
+                    self.assertEqual(report["save_count"], 0)
+                    self.assertTrue(report["lgp_unchanged"])
+                finally:
+                    self.events.pop()
+
+    def test_rejects_unlisted_port_tools_and_ports_inspect_save_evidence(self):
+        self.reject_tool("dock_ports_edit", {**WORKSPACE, "node_id": NODE})
+        self.reject_tool("dock_canvas_nodes_commands", {"action": "delete"})
+        self.events.append(operation(
+            "dock_ports_inspect", "scenario.ports.inspect", "ports-save",
+            {**WORKSPACE, "node_id": NODE}, {**WORKSPACE, "node_id": NODE, "package_saved": True},
+        ))
+        self.assert_rejected("no-save")

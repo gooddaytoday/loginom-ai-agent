@@ -83,3 +83,24 @@ class PreviewPanelOracleTest(unittest.TestCase):
                 self.assertEqual(report["verdict"], "FAIL")
                 self.assertEqual(report["save_count"], int(changes.get("save", False)))
                 self.assertEqual(report["lgp_unchanged"], not changes.get("changed", False))
+
+    def test_allows_ui_inspection_and_ports_inspect(self):
+        extra = [
+            ("dock_canvas_nodes_view", {"action": "select_nodes"}, {"status": "SUCCEEDED", "output": {}}),
+            ("dock_canvas_nodes_view", {"action": "show_inspector"}, {"status": "SUCCEEDED", "output": {}}),
+            ("dock_canvas_nodes_inspector", {"action": "read"}, {"status": "SUCCEEDED", "output": {}}),
+            ("dock_ports_inspect", {"operation_id": "p", "node_id": "n"},
+             {"status": "SUCCEEDED", "output": {"package_saved": False}}),
+        ]
+        report = self.evaluate(extra=extra)
+        self.assertEqual(report["verdict"], "PASS", report)
+
+    def test_rejects_mutating_ui_actions_and_node_apply(self):
+        for call in (
+            ("dock_canvas_nodes_view", {"action": "delete"}, {"status": "REFUSED"}),
+            ("dock_canvas_nodes_inspector", {"action": "edit"}, {"status": "REFUSED"}),
+            ("dock_node_apply", {"mode": "delimited"}, {"status": "REFUSED"}),
+        ):
+            with self.subTest(call=call[:2]):
+                report = self.evaluate(extra=[call])
+                self.assertIn("read-only", [check["id"] for check in report["checks"] if not check["passed"]])
