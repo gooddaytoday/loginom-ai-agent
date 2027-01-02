@@ -468,7 +468,7 @@ function createPackagePropertiesFixture({
   return { ...f, prefix, nav, state, events, flags, crumbs, published, runtime, op, run, packagesNode };
 }
 
-test('registration, MCP budgets, and admission guards', () => {
+test('registration, MCP budgets, and admission guards', async () => {
   const op = findStudioOp(toolName);
   assert.ok(op, 'dock_package_properties should be registered in STUDIO_OPS');
   assert.equal(op.action.action_key, 'studio.package.properties');
@@ -492,6 +492,12 @@ test('registration, MCP budgets, and admission guards', () => {
     () => op.prepare({ ...base, action: 'set', markdown_enabled: false, confirm_locale_change: true }, rw.workspaceContext),
     /PACKAGE_PROPERTIES_LOCALE_REQUIRED/,
   );
+
+  const f = createPackagePropertiesFixture();
+  for (const fields of [{ markdown_enabled: false }, { apply: false }, { confirm_locale_change: false }]) {
+    await assert.rejects(f.run({ action: 'read', ...fields }), /PACKAGE_PROPERTIES_READ_FIELDS/);
+  }
+  assert.equal(f.nav.length, 0);
 });
 
 test('PKGM-107,110,111,112 pure name and SemVer validators and preflight refusals', async () => {

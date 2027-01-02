@@ -42,23 +42,16 @@ const PROPERTY_FIELDS = [
   'markdown_enabled',
 ];
 
-const readSchema = studioObjectSchema({
-  operation_id: id,
-  document_id: id,
-  workflow_id: id,
-  action: { const: 'read' },
-});
-
-const setSchema = studioObjectSchema(
+const inputSchema = studioObjectSchema(
   {
     operation_id: id,
     document_id: id,
     workflow_id: id,
-    action: { const: 'set' },
+    action: { enum: ['read', 'set'], description: 'Only set accepts property fields, apply, and confirm_locale_change.' },
     name: { type: 'string', maxLength: 240 },
     version: { type: 'string', maxLength: 240 },
     locale: { type: 'string', maxLength: 240 },
-    deactivate_upstream_on_completion: deactivationMode,
+    deactivate_upstream_on_completion: { type: 'integer', minimum: 0, maximum: 2 },
     binary_cmp_uniq_values: bool,
     use_base_package_file_storage: bool,
     markdown_enabled: bool,
@@ -102,7 +95,7 @@ export const packagePropertiesOp = {
     name: 'dock_package_properties',
     description:
       'Read or update all PackageForm properties (name, SemVer version, locale, upstream deactivation mode, binary unique comparison, base file storage, Markdown) in Studio 7.4.2. Supports apply:false preview/cancel and confirm_locale_change. Changes stay in memory (package_saved:false). See references/studio/package-properties.md.',
-    inputSchema: { type: 'object', oneOf: [readSchema, setSchema] },
+    inputSchema,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -151,22 +144,24 @@ export const packagePropertiesOp = {
   enabled: ({ userProfile }) => Boolean(userProfile),
   connectionGuard: 'in-receipt',
   prepare(request, context) {
-    if (request.action === 'set') {
-      const hasField = PROPERTY_FIELDS.some((field) => request[field] !== undefined);
+    const writable = request.action === 'set';
+    const hasField = PROPERTY_FIELDS.some((field) => request[field] !== undefined);
+    if (writable) {
       if (!hasField) throw Error('PACKAGE_PROPERTIES_REQUIRED');
       if (request.confirm_locale_change !== undefined && request.locale === undefined) {
         throw Error('PACKAGE_PROPERTIES_LOCALE_REQUIRED');
       }
+    } else if (hasField || request.apply !== undefined || request.confirm_locale_change !== undefined) {
+      throw Error('PACKAGE_PROPERTIES_READ_FIELDS');
     }
     let refusal = null;
-    if (request.action === 'set') {
+    if (writable) {
       if (request.name !== undefined && !isValidPackageName(request.name)) {
         refusal = 'PACKAGE_PROPERTIES_INVALID_NAME';
       } else if (request.version !== undefined && !isValidPackageVersion(request.version)) {
         refusal = 'PACKAGE_PROPERTIES_INVALID_VERSION';
       }
     }
-    const writable = request.action === 'set';
     return prepareStudioScenario(request, context, {
       writable,
       extraTask: { actionKey, writable, refusal },
