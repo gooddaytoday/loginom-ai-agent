@@ -13,8 +13,7 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
  const find=id=>{checkId(id);const job=jobs.get(id);if(!job)throw Error('Unknown node operation');return job;};
  const snapshot=job=>structuredClone({operation_id:job.id,attempt:job.attempt,state:job.state,
   cancel_requested:job.controller.signal.aborted,server_stop_requested:job.stopController.signal.aborted,
-  progress:progress(job.id),outcome:job.outcome??null,error:job.error??null,
-  ...(job.request?.target?.type?{target_type:job.request.target.type}:{})});
+  progress:progress(job.id),outcome:job.outcome??null,error:job.error??null});
  const launch=(request,signature,attempt,resume,previous,scanReceipt=previous?.scanReceipt)=>{
   const job={id:request.operation_id,request:structuredClone(request),scanReceipt:structuredClone(scanReceipt),signature,attempt,state:'running',controller:new AbortController(),stopController:new AbortController()};
   jobs.set(job.id,job);
@@ -40,6 +39,7 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
    const request=jobs.get(id)?.request;
    return request?.workflow_ref?structuredClone({document_id:request.document_id,workflow_ref:request.workflow_ref}):null;
   },
+  targetType:id=>jobs.get(id)?.request?.target?.type??null,
   get busy(){return [...jobs.values()].some(job=>job.state==='running');},
   get active(){const job=[...jobs.values()].find(job=>job.state==='running');return job?snapshot(job):null;},
   get unsettled(){return [...jobs.values()].some(job=>job.state==='running'||job.outcome?.status==='AMBIGUOUS'

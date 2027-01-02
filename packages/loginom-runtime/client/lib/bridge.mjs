@@ -1013,7 +1013,8 @@ export async function createBridge(config, session, { browserTransport: managedB
               const result=await dispatchNodeApi(runtime,request.params.name,args,{signal:extra.signal,scanReceipt});
               if(userProfile)userWorkflows.rememberDelivery(result,args);
               await logResult(request.params.name,result);
-              const reply=nodeResultReply(result,{userProfile,tool:request.params.name});
+              const reply=nodeResultReply(result,{userProfile,tool:request.params.name,
+                targetType:actionRuntime.nodeApplyTargetType?.(result?.operation_id??args?.operation_id)??args?.target?.type});
               if(observedPackage&&!reply.isError){
                 reply.content.push({type:'text',text:JSON.stringify({kind:'dock_package_observation',package_ref:observedPackage})});
                 return boundedUserToolReply(reply,{tool:request.params.name,operationId:args.operation_id});
@@ -1204,6 +1205,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);
             const reply = actionReply(userProfile?compactActionResult(outcome,{
               wireSize:value=>Buffer.byteLength(JSON.stringify(actionReply(value,{userProfile})),'utf8'),
+              targetType:outcome?.action_key==='operation.inspect'?actionRuntime.nodeApplyTargetType?.(outcome?.output?.operation_id??outcome?.operation_id):undefined,
             }):outcome, { observe: request.params.name === 'dock_workspace_observe', userProfile });
             if(normalizedWorkspace)reply.content.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_workspace',
               document_id:normalizedWorkspace.document_id,workflow_ref:normalizedWorkspace.workflow_ref,package_ref:normalizedWorkspace.package_ref,

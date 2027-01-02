@@ -283,12 +283,12 @@ test('tree calculator budget trims oversized complete tree on reread and inspect
   const outcome = {status: 'SUCCEEDED', action_key: 'node.apply', cleanup_complete: true,
     output: {configuration: {status: 'not_requested'}, execution: {status: 'completed', execution_id: 'exec'},
       output: {status: 'complete', execution_id: 'exec', evidence_ref: 'ref', ports: [port]}}};
-  const reread = compactNodeResult({operation_id: 'read', state: 'settled', target_type: 'trees.calculator', outcome});
+  const reread = compactNodeResult({operation_id: 'read', state: 'settled', outcome}, {targetType: 'trees.calculator'});
   assert.ok(previewWireSize(reread) <= USER_PREVIEW_WIRE_BUDGET);
   assert.equal(reread.output.status, 'partial');
   assert.equal(reread.output.ports[0].sample_complete, false);
   const inspected = compactActionResult({status: 'SUCCEEDED', action_key: 'operation.inspect',
-    operation_id: 'read', output: {operation_id: 'read', state: 'resolved', target_type: 'trees.calculator', outcome}});
+    operation_id: 'read', output: {operation_id: 'read', state: 'resolved', outcome}}, {targetType: 'trees.calculator'});
   assert.ok(previewWireSize(inspected) <= USER_PREVIEW_WIRE_BUDGET);
   assert.equal('target_type' in inspected.output, false);
   assert.equal(inspected.output.outcome.output.output.status, 'partial');
