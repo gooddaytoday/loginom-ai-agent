@@ -226,16 +226,21 @@ function buildRecoveredReadRequest(args,receipt){
  need(receipt.status==='continuable'&&receipt.facts?.includes('node_released_on_quiet_graph')&&receipt.node&&request?.target
   &&!['programming.javascript','exports.text','exports.excel','exports.lgd','exports.warehouse'].includes(request.target.type),
   'Invalid parameters.source_operation_id: this browser recovery receipt has no readable table node');
- need(request.target.type!=='trees.from_table'||receipt.execution?.status!=='completed',
-  'Use the original released table-to-tree operation as source_operation_id to read its completed execution');
+ need(!['trees.from_table','trees.calculator'].includes(request.target.type)||receipt.execution?.status!=='completed',
+  request.target.type==='trees.calculator'
+   ?'Use the original released tree calculator operation as source_operation_id to read its completed execution'
+   :'Use the original released table-to-tree operation as source_operation_id to read its completed execution');
  const ports=args.read?.ports??[0];
+ const variablePorts=args.read?.variable_ports??[];
+ need(request.target.type!=='trees.calculator'||!variablePorts.length&&JSON.stringify(ports)==='[0]',
+  'Tree calculator output reads support port 0 only');
  const budget=args.budget_ms??300000;
  return {operation_id:args.operation_id,contract_revision:request.contract_revision,
   document_id:receipt.node.document_id,workflow_ref:structuredClone(request.workflow_ref),
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(receipt.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',observed_schema:true,
    schemas:ports.map(port=>({port,schema:null}))},
-  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
+  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
 }
 export function nodeReadHandler(handler){

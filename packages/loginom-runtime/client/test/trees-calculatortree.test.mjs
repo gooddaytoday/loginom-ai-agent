@@ -292,4 +292,89 @@ test('tree calculator budget trims oversized complete tree on reread and inspect
   assert.ok(previewWireSize(inspected) <= USER_PREVIEW_WIRE_BUDGET);
   assert.equal('target_type' in inspected.output, false);
   assert.equal(inspected.output.outcome.output.output.status, 'partial');
+  const {actionReply} = await import('../lib/bridge.mjs');
+  const verificationBlock = {type: 'text', text: JSON.stringify({kind: 'verification', note: 'v'.repeat(600)})};
+  const inspectedWithVerification = compactActionResult({status: 'SUCCEEDED', action_key: 'operation.inspect',
+    operation_id: 'read', output: {operation_id: 'read', state: 'resolved', outcome}}, {
+    targetType: 'trees.calculator',
+    wireSize: value => {
+      const base = actionReply(value, {userProfile: true});
+      return Buffer.byteLength(JSON.stringify({...base, content: [...base.content, verificationBlock]}), 'utf8');
+    },
+  });
+  const baseReply = actionReply(inspectedWithVerification, {userProfile: true});
+  assert.ok(Buffer.byteLength(JSON.stringify({...baseReply, content: [...baseReply.content, verificationBlock]}), 'utf8') <= USER_PREVIEW_WIRE_BUDGET);
+  assert.equal(inspectedWithVerification.output.outcome.output.output.status, 'partial');
+});
+
+test('browser recovery rejects completed tree calculator reread and unsupported variable_ports', async () => {
+  const {buildNodeReadRequest} = await import('../lib/node-read-contract.mjs');
+  const node = {document_id: 'doc', workflow_id: 'wf', node_id: 'tree-calc'};
+  const completedReceipt = {
+    kind: 'browser_recovery', status: 'continuable',
+    facts: ['node_released_on_quiet_graph', 'no_wizard_dialog_or_mask'],
+    node, execution: {status: 'completed', execution_id: 'exec-1'},
+    request: {contract_revision: '1.0.0', document_id: node.document_id,
+      workflow_ref: {workflow_id: node.workflow_id, prefix: 'MF;TF-1', tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', navigation_path: [{tid: 'p', label: 'Scenario'}]},
+      target: {kind: 'existing', type: 'trees.calculator', ref: node}},
+  };
+  assert.throws(() => buildNodeReadRequest({operation_id: 'r1', source_operation_id: 'op:br1'}, completedReceipt),
+    /original released tree calculator operation/);
+
+  const incompleteReceipt = {...completedReceipt, execution: {status: 'pending'}};
+  assert.throws(() => buildNodeReadRequest({operation_id: 'r2', source_operation_id: 'op:br2', execution: 'execute', read: {variable_ports: [1]}}, incompleteReceipt),
+    /port 0 only/);
+  assert.throws(() => buildNodeReadRequest({operation_id: 'r3', source_operation_id: 'op:br3', execution: 'execute', read: {ports: [1]}}, incompleteReceipt),
+    /port 0 only/);
+
+  const otherReceipt = {...incompleteReceipt, request: {...incompleteReceipt.request, target: {kind: 'existing', type: 'transform.calculator', ref: node}}};
+  const preserved = buildNodeReadRequest({operation_id: 'r4', source_operation_id: 'op:br4', execution: 'execute', read: {variable_ports: [1]}}, otherReceipt);
+  assert.deepEqual(preserved.read.variable_ports, [1]);
+});
+
+test('createActionRuntime facade allows read-only nodeApplyTargetType while a background node job is busy', async () => {
+  const {createActionRuntime} = await import('../lib/executor.mjs');
+  const node = {document_id: 'doc', workflow_id: 'wf', node_id: 'tree-calc'};
+  let releaseConfigure;
+  const started = new Promise(resolve => { releaseConfigure = resolve; });
+  let finishConfigure;
+  const gate = new Promise(resolve => { finishConfigure = resolve; });
+  const handler = {revision: '1', modes: ['javascript'], validate: () => {}, configure: async () => ({verified: true})};
+  const runtime = createActionRuntime({
+    pinned: {actions: new Map(), selectors: new Map(), pins: {}},
+    allowCandidate: true,
+    execute: async () => ({}),
+    nodeTargetAdapterFactory: () => ({observe: async () => ({})}),
+    nodeApplyHandlers: new Map([['trees.calculator', handler]]),
+    nodeApplyDriverFactory: () => ({
+      verifySource: async () => { releaseConfigure(); await gate; return {verified: true, cleanup_complete: true}; },
+      prepareTarget: async () => ({verified: true, cleanup_complete: true, node}),
+      mapPorts: async () => ({verified: true, cleanup_complete: true}),
+      openWizard: async () => ({verified: true, cleanup_complete: true}),
+      configureCalculator: async () => ({verified: true, cleanup_complete: true}),
+      finish: async () => ({verified: true, cleanup_complete: true, mode: 'done'}),
+      finishGraph: async () => ({verified: true, cleanup_complete: true, mode: 'done'}),
+      waitExecution: async () => ({verified: true, cleanup_complete: true, status: 'completed', execution_id: 'exec'}),
+      readOutput: async () => ({verified: true, cleanup_complete: true, status: 'complete', execution_id: 'exec', evidence_ref: 'ref', ports: []}),
+      verifyContinuation: async () => true,
+    }),
+    onRecord: async e => structuredClone(e),
+  });
+  assert.equal(typeof runtime.nodeApplyTargetType, 'function');
+  const req = {
+    operation_id: 'busy-tree', contract_revision: '1.0.0', document_id: node.document_id,
+    workflow_ref: {workflow_id: node.workflow_id, prefix: 'MF;TF-1', tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', navigation_path: [{tid: 'p', label: 'Scenario'}]},
+    target: {kind: 'existing', type: 'trees.calculator', ref: node},
+    inputs: [], mode: 'javascript', parameters: {expressions: []}, mappings: [], finish: 'done',
+    read: {ports: [], sample_rows: 0, require_exact_numbers: false},
+    budgets: {configure_ms: 10000, execute_ms: 10000, total_ms: 30000},
+  };
+  runtime.startNodeApply(req);
+  await started;
+  // Must NOT throw "A background node operation is running"
+  assert.equal(runtime.nodeApplyTargetType('busy-tree'), 'trees.calculator');
+  assert.equal(runtime.nodeApplyTargetType('missing-op'), null);
+  finishConfigure();
+  await runtime.waitNodeApply('busy-tree', {timeoutMs: 5000});
+  await runtime.closeNodeOperations();
 });

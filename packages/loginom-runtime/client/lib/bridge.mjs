@@ -1014,7 +1014,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               if(userProfile)userWorkflows.rememberDelivery(result,args);
               await logResult(request.params.name,result);
               const reply=nodeResultReply(result,{userProfile,tool:request.params.name,
-                targetType:actionRuntime.nodeApplyTargetType?.(result?.operation_id??args?.operation_id)??args?.target?.type});
+                targetType:userProfile&&request.params.name.startsWith('dock_node_')?actionRuntime.nodeApplyTargetType?.(result?.operation_id??args?.operation_id)??args?.target?.type:undefined});
               if(observedPackage&&!reply.isError){
                 reply.content.push({type:'text',text:JSON.stringify({kind:'dock_package_observation',package_ref:observedPackage})});
                 return boundedUserToolReply(reply,{tool:request.params.name,operationId:args.operation_id});
@@ -1203,8 +1203,19 @@ export async function createBridge(config, session, { browserTransport: managedB
             }
             if (userProfile && savedOutcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key))
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);
+            let verificationBlock;
+            try {
+              const verification = outcomeVerification(outcome, pinnedActions.actions.get(outcome.action_key));
+              await recordExecution({ phase: 'verification_delivered', operation_id: outcome.operation_id, verification });
+              verificationBlock = { type: 'text', text: JSON.stringify(verification) };
+            } catch {
+              verificationBlock = { type: 'text', text: 'Verification explanation unavailable; retain the original operation receipt. This does not establish goal completion.' };
+            }
             const reply = actionReply(userProfile?compactActionResult(outcome,{
-              wireSize:value=>Buffer.byteLength(JSON.stringify(actionReply(value,{userProfile})),'utf8'),
+              wireSize:value=>{
+                const base=actionReply(value,{userProfile});
+                return Buffer.byteLength(JSON.stringify({...base,content:[...base.content,verificationBlock]}),'utf8');
+              },
               targetType:outcome?.action_key==='operation.inspect'?actionRuntime.nodeApplyTargetType?.(outcome?.output?.operation_id??outcome?.operation_id):undefined,
             }):outcome, { observe: request.params.name === 'dock_workspace_observe', userProfile });
             if(normalizedWorkspace)reply.content.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_workspace',
@@ -1239,13 +1250,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     reason:'SAVE_STATE_UNCONFIRMED',instruction:'Start browser recovery for this save yourself; do not ask the user to act in the interface.'}}:{})})});
               }
             }
-            try {
-              const verification = outcomeVerification(outcome, pinnedActions.actions.get(outcome.action_key));
-              await recordExecution({ phase: 'verification_delivered', operation_id: outcome.operation_id, verification });
-              reply.content.push({ type: 'text', text: JSON.stringify(verification) });
-            } catch {
-              reply.content.push({ type: 'text', text: 'Verification explanation unavailable; retain the original operation receipt. This does not establish goal completion.' });
-            }
+            reply.content.push(verificationBlock);
             try {
               const context = userProfile ? null : await recoveryContext(outcome);
               if (context) {

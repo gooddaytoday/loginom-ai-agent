@@ -3179,7 +3179,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         + 'dock_browser_recovery refuses start for this step, the operation stays blocked: do not repeat dock_operation_recover or start; '
         + 'report it as a blocker.' };
   }
-  const isCompletedTableTree = (request, execution) => request.target.type === 'trees.from_table' && execution?.status === 'completed';
+  const isCompletedTableTree = (request, execution) => ['trees.from_table', 'trees.calculator'].includes(request.target.type) && execution?.status === 'completed';
   const browserRecoveryApi = {
     browserRecoveryBasis(operationId) {
       if (!browserRecovery) throw new Error('Browser recovery is unavailable in this session');
@@ -5000,7 +5000,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }});
   // Internal delivery calls retain the original runtime methods. The returned
   // facade prevents a second caller from changing UI between transfer stages.
-  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','waitNodeApply']);
+  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','nodeApplyTargetType','waitNodeApply']);
   const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode']);
   const exposed=Object.fromEntries(Object.entries(runtime).map(([name,value])=>[name,typeof value!=='function'||readOnly.has(name)?value:
     (...args)=>{
