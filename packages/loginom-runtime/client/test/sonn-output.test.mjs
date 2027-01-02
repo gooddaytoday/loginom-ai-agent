@@ -75,3 +75,14 @@ test('SONN rejects a centers table that omits nodes even when its native sample 
 
   await assert.rejects(() => readSonnOutputs(channel, read, context, configuration), /size_x/);
 });
+
+test('SONN schema mismatch reports observed and expected columns', async () => {
+  const ports = nativePorts();
+  ports[0].schema = [node, cluster, distance, rowId, x, y];
+  const channel = {readOutputPort: async ({port}) => ({output: ports[port]})};
+  await assert.rejects(
+    () => readSonnOutputs(channel, read, context, configuration),
+    error => /port 0; observed=/.test(error.message) && / expected=/.test(error.message)
+      && error.message.includes('"name":"Node"') && error.message.includes('"name":"Cluster"'),
+  );
+});

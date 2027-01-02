@@ -25,7 +25,9 @@ export async function readSonnOutputs(channel, read, context, configuration) {
     const schema = schemas[port];
     if (!schema || output.schema.length !== schema.length ||
       !schema.every((field, index) => ['name', 'label', 'type'].every(key => field[key] === output.schema[index][key]))) {
-      throw Error('SONN: output columns differ from the native schema for port ' + port);
+      throw Error('SONN: output columns differ from the native schema for port ' + port
+        + '; observed=' + JSON.stringify(output.schema.map(({name, label, type}) => ({name, label, type})))
+        + ' expected=' + JSON.stringify(schema.map(({name, label, type}) => ({name, label, type}))));
     }
     if (port === 1 && output.row_count !== configuration.size_x)
       throw Error('SONN: coordinates row count differs from size_x');

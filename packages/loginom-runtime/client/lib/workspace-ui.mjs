@@ -1336,7 +1336,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       else if(panels.length===1&&inside(panels[0],panels[0])) {
         const panel=panels[0],crumbs=all.filter(e=>{charge();return panel.contains(e)&&/;cnrNaviMode;b\.s_/.test(getTid(e)??'');});
         const singleInputOverflow=preparedInputPort?.direction==='input'&&preparedInputPort.port===0&&preparedInputPort.native_index===0
-          &&['bg-vendor-icon-ungroupdata','bg-vendor-icon-groupdata','bg-vendor-icon-sorting','bg-vendor-icon-crosstab','bg-vendor-icon-calcdata','bg-vendor-icon-columnflipping','bg-vendor-icon-reformcolumns','bg-vendor-icon-filterdata','bg-vendor-icon-javascript','bg-vendor-icon-clusterization','bg-vendor-icon-linregression','bg-vendor-icon-corranalysis','bg-vendor-icon-logregression','bg-vendor-icon-coarseclasses','bg-vendor-icon-assnrules',
+          &&['bg-vendor-icon-ungroupdata','bg-vendor-icon-groupdata','bg-vendor-icon-sorting','bg-vendor-icon-crosstab','bg-vendor-icon-calcdata','bg-vendor-icon-columnflipping','bg-vendor-icon-reformcolumns','bg-vendor-icon-filterdata','bg-vendor-icon-javascript','bg-vendor-icon-clusterization','bg-vendor-icon-sonn','bg-vendor-icon-linregression','bg-vendor-icon-corranalysis','bg-vendor-icon-logregression','bg-vendor-icon-coarseclasses','bg-vendor-icon-assnrules',
             'bg-vendor-icon-exporttextfile','bg-vendor-icon-exportexcelfile','bg-vendor-icon-exportnative'].includes(preparedInputPort.node_icon_class)
           &&crumbs.length===workflowDepth+4&&crumbs[workflowDepth].querySelectorAll('.'+preparedInputPort.node_icon_class).length===1;
         const hiddenInputNode=e=>singleInputOverflow&&inputOverflowOwner(e)
@@ -3597,10 +3597,6 @@ function readRenderedInputMapping(observation) {
         ||preparedNodeId&&getTid(selectedRoot)===definitionPrefix+';ModelForm;cmpDiagram'&&getTid(element)===definitionPrefix+';ModelForm;btnToggleActivateCurrent')
       .sort((left, right) => controlPriority(left) - controlPriority(right));
     const checkStateOf = element => {
-      const type=element.getAttribute('type'),role=element.getAttribute('role');
-      if (element.tagName.toLowerCase()==='input' && ['checkbox','radio'].includes(type)) {
-        return {kind:type,checked:element.checked===true,indeterminate:element.indeterminate===true,source:'native'};
-      }
       // E2E wizard.ts:425-455 and app_consts.ts:245: exact owner tid and
       // x-form-cb-checked are Loginom's Ext checkbox state, not input.value.
       const tid=getTid(element),ownerTid=tid?.replace(/;(?:Display|Input)El$/,'');
@@ -3608,6 +3604,10 @@ function readRenderedInputMapping(observation) {
         const owners=tids.get(ownerTid)??[];
         if (owners.length===1 && owners[0].contains(element)) return {kind:element.matches('.x-form-radio')?'radio':'checkbox',
           checked:owners[0].classList.contains('x-form-cb-checked'),indeterminate:false,source:'loginom_ext',owner_ref:refOf(owners[0])};
+      }
+      const type=element.getAttribute('type'),role=element.getAttribute('role');
+      if (element.tagName.toLowerCase()==='input' && ['checkbox','radio'].includes(type)) {
+        return {kind:type,checked:element.checked===true,indeterminate:element.indeterminate===true,source:'native'};
       }
       const value=element.getAttribute('aria-checked');
       if (['checkbox','radio'].includes(role) && ['true','false','mixed'].includes(value)) return {kind:role,checked:value==='mixed'?null:value==='true',indeterminate:value==='mixed',source:'aria'};
@@ -3774,13 +3774,39 @@ function readRenderedInputMapping(observation) {
       const identity = identityOf(element), tag = element.tagName.toLowerCase(), tid = getTid(element);
       const publicTid=publicGraphTid(tid);
       const editable = element.matches('textarea,input:not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),[contenteditable="true"]') && !element.readOnly;
+      const checkState=checkStateOf(element);
       // Scrollers carry navigation identity. The wide mapping grid's label
       // would otherwise walk every buffered row.
       const sonnField=wizard.stage==='sonn'&&preparedNodeWizard
         &&getTid(element.closest('[data-tid]'))?.startsWith(wizard.root_tid+';SONNWizard;');
-      const sonnLabels=sonnField?[...(element.labels??[])].filter(label=>
-        label.control===element&&label.closest('[data-tid$=";SONNWizard"]')?.getAttribute('data-tid')===wizard.root_tid+';SONNWizard'):[];
-      const sonnLabel=sonnLabels.length===1?textOf(sonnLabels[0]).trim().replace(/:$/,'').trim():null;
+      const sonnLabel=(()=>{
+        if(!sonnField)return null;
+        const inSonn=node=>visible(node)&&node.closest('[data-tid$=";SONNWizard"]')?.getAttribute('data-tid')===wizard.root_tid+';SONNWizard';
+        const clean=nodes=>[...new Set(nodes.filter(inSonn).map(node=>textOf(node).trim().replace(/:$/,'').trim()).filter(Boolean))];
+        const own=clean([...(element.labels??[])].filter(node=>node.control===element));
+        if(own.length===1)return own[0];
+        if(checkState?.source==='loginom_ext'){
+          const owners=tids.get(tid?.replace(/;(?:Display|Input)El$/,''))??[];
+          if(owners.length===1&&owners[0].contains(element)){
+            const box=clean([...owners[0].querySelectorAll('.x-form-cb-label')]);
+            if(box.length===1)return box[0];
+          }
+          return null;
+        }
+        if(tag==='input'){
+          const byId=String(element.getAttribute('aria-labelledby')??'').trim().split(/\s+/).filter(Boolean).map(id=>document.getElementById(id)).filter(Boolean);
+          const aria=clean(byId);
+          if(aria.length===1)return aria[0];
+          const valueInput='input:not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]):not([type="hidden"])';
+          for(let box=element.closest('[data-tid]');box&&(getTid(box)??'').startsWith(wizard.root_tid+';SONNWizard;');box=box.parentElement?.closest('[data-tid]')){
+            const inputs=[...box.querySelectorAll(valueInput)].filter(visible);
+            if(inputs.length!==1||inputs[0]!==element)break;
+            const texts=clean([...box.querySelectorAll('label,.x-form-item-label')].filter(node=>!node.classList.contains('x-form-cb-label')));
+            if(texts.length===1)return texts[0];
+          }
+        }
+        return null;
+      })();
       const label = publicTid!==tid?restCaption:tableScrollers.has(state.ids.get(element))||importScroller(element)||element===wideTextOutputGrid?'':short(sonnLabel || element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.getAttribute('title') || textOf(element));
       const role = element.getAttribute('role'), kind = /;(?:Input|Output)_/.test(tid ?? '') ? 'port' : editable ? 'field' : /;Graph;/.test(tid ?? '') ? 'graph' : 'control';
       const isEnabled = enabled(element), allowed = identity && isEnabled && !dangerous(element);
@@ -3795,7 +3821,6 @@ function readRenderedInputMapping(observation) {
       const centerOnly=(wideImport&&!importCell||wideTextOutputGrid&&!wideOutputCell)&&wizardForms[0].contains(element);
       const interaction = interactionOf(element, dateTimeCells.get(state.ids.get(element))?.role==='format_cell' ? hit=>!hit.closest('img.x-grid-checkcolumn') : undefined,
         importCell||wideOutputCell?scrollHitBounds(element.parentElement):undefined,centerOnly);
-      const checkState=checkStateOf(element);
       const calculatorEditor=calculatorEditorOf(element);
       const combo=comboPart(element);
       const filterCell=filterCells.get(state.ids.get(element)),outputColumn=outputColumnCells.get(state.ids.get(element)),reformColumnField=reformColumnCells.get(state.ids.get(element)),importDefinitionCell=importDefinitionCells.get(state.ids.get(element));
@@ -3888,7 +3913,9 @@ function readRenderedInputMapping(observation) {
       const expressionWritable=identity && isEnabled && calculatorEditor?.status==='observed' && ['expression','javascript','python'].includes(calculatorEditor.mode)
         && (calculatorEditor.mode!=='python' || !!definitionPrefix && definitionPrefix===workflow?.prefix)
         && calculatorEditor.selected_expression && calculatorEditor.document.full_text_verified && calculatorEditor.document.writable;
-      const fullValue = editable && !sensitive(element) ? String(element.value ?? (element.isContentEditable ? element.textContent : '') ?? '') : undefined;
+      const readableSonnInput = sonnField && tag === 'input' && element.readOnly
+        && !['button','submit','checkbox','radio','range','color','hidden'].includes(element.getAttribute('type') ?? '');
+      const fullValue = (editable || readableSonnInput) && !sensitive(element) ? String(element.value ?? (element.isContentEditable ? element.textContent : '') ?? '') : undefined;
       const value = fullValue?.slice(0, 2048), valueTruncated = fullValue !== undefined && fullValue.length > 2048;
       const fieldValue = value === undefined ? {} : {value, value_truncated:valueTruncated, value_length_utf16:fullValue.length};
       // E2E filestorage: click selects a row; doubleClick opens the folder.

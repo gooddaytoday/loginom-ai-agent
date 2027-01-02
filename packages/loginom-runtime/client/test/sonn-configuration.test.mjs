@@ -132,3 +132,61 @@ test('SONN 1D retraining returns from inspection and applies the requested norma
   assert.equal(result.configuration.size_x, 3);
   assert.equal(result.configuration.seed, 42);
 });
+
+test('SONN accepts paired loginom_ext InputEl/DisplayEl with same owner_ref and readOnly combobox without fill', async () => {
+  const root_tid = 'MF;TF-1;WizrdMCF';
+  const base = root_tid + ';SONNWizard;';
+  const observed = () => ({
+    wizard: {stage: 'sonn', root_tid},
+    prepared_node_context: {verified: true, surface: 'wizard', document_id: 'doc', workflow_id: 'wf', node_id: 'sonn'},
+    ui: {elements: [
+      {label: 'Сеть Кохонена', ref: 'ui-net-in', tid: base + 'rbKohonen;InputEl', check_state: {kind: 'radio', checked: true, source: 'loginom_ext', owner_ref: 'owner-kohonen'}},
+      {label: 'Сеть Кохонена', ref: 'ui-net-disp', tid: base + 'rbKohonen;DisplayEl', check_state: {kind: 'radio', checked: true, source: 'loginom_ext', owner_ref: 'owner-kohonen'}},
+      {role: 'combobox', ref: 'ui-topology', tid: base + 'cbxTopology', signature: {tag: 'input', value: '1D'}, allowed_actions: ['click', 'press']},
+      {label: 'X', ref: 'ui-x', tid: base + 'pedX;ValueControl', signature: {tag: 'input', value: '3'}, allowed_actions: ['fill', 'press']},
+      {label: '', ref: 'ui-seed', tid: base + 'RandSeedEdit;edtRandSeed;ValueControl', signature: {tag: 'input', value: '42'}, allowed_actions: ['fill', 'press']},
+    ]},
+  });
+  const channel = {
+    observe: async ({ready}) => {const state = observed(); assert.ok(ready(state)); return state;},
+    perform: async () => {throw Error('no mutation expected');},
+  };
+  assert.deepEqual(await configureSonnSettings(channel, {size_x: 3, seed: 42}), {size_x: 3, seed: 42});
+});
+
+test('SONN rejects distinct checked radios and missing 1D topology with observed diagnostics', async () => {
+  const root_tid = 'MF;TF-1;WizrdMCF';
+  const base = root_tid + ';SONNWizard;';
+  const makeChannel = elements => ({
+    observe: async ({ready}) => {
+      const state = {
+        wizard: {stage: 'sonn', root_tid},
+        prepared_node_context: {verified: true, surface: 'wizard', document_id: 'doc', workflow_id: 'wf', node_id: 'sonn'},
+        ui: {elements},
+      };
+      assert.ok(ready(state));
+      return state;
+    },
+    perform: async () => {throw Error('no mutation expected');},
+  });
+
+  await assert.rejects(
+    () => configureSonnSettings(makeChannel([
+      {label: 'Сеть Кохонена', ref: 'ui-net-1', tid: base + 'rbA;InputEl', check_state: {kind: 'radio', checked: true, source: 'loginom_ext', owner_ref: 'owner-1'}},
+      {label: 'Сеть Кохонена', ref: 'ui-net-2', tid: base + 'rbB;InputEl', check_state: {kind: 'radio', checked: true, source: 'loginom_ext', owner_ref: 'owner-2'}},
+      {role: 'combobox', ref: 'ui-topology', tid: base + 'cbxTopology', signature: {tag: 'input', value: '1D'}},
+    ]), {}),
+    error => /only a verified 1D Kohonen network is supported; observed=/.test(error.message)
+      && error.message.includes('owner-1') && error.message.includes('owner-2'),
+  );
+
+  await assert.rejects(
+    () => configureSonnSettings(makeChannel([
+      {label: 'Сеть Кохонена', ref: 'ui-net', tid: base + 'rbKohonen;InputEl', check_state: {kind: 'radio', checked: true, source: 'loginom_ext', owner_ref: 'owner-1'}},
+      {role: 'combobox', ref: 'ui-topology', tid: base + 'cbxTopology', signature: {tag: 'input', value: '2D'}},
+    ]), {}),
+    error => /observed=/.test(error.message)
+      && error.message.includes('"value":"2D"') && error.message.includes('"role":"combobox"')
+      && error.message.includes('"tid":"' + base + 'cbxTopology"') && error.message.includes('"checked":true'),
+  );
+});

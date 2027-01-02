@@ -84,8 +84,39 @@ async function refuseSavedSonn(channel, state, message, applying = true) {
   throw error;
 }
 
-const selectedSonnOption = element => element.check_state?.checked === true ? element.label
-  : element.role === 'combobox' ? element.signature?.value : undefined;
+const sonnRadioOwnerKey = element =>
+  element.check_state?.owner_ref ?? element.tid?.replace(/;(?:Display|Input)El$/, '') ?? element.ref ?? element.label;
+
+function selectedSonnOptions(controls) {
+  const radios = new Map();
+  const values = [];
+  for (const element of controls) {
+    if (element.check_state?.checked === true) {
+      const key = sonnRadioOwnerKey(element);
+      if (!radios.has(key) || !radios.get(key) && element.label) radios.set(key, element.label);
+    } else if (element.role === 'combobox') {
+      values.push(element.signature?.value);
+    }
+  }
+  return [...radios.values(), ...values];
+}
+
+function observedSonnControls(controls) {
+  return JSON.stringify(controls.slice(0, 30).map(e => ({
+    tid: e.tid ?? null,
+    anchor_tid: e.identity?.anchor_tid ?? null,
+    tag: e.signature?.tag ?? null,
+    role: e.role ?? null,
+    type: e.signature?.type ?? null,
+    label: e.label ?? null,
+    value: e.signature?.value ?? null,
+    checked: e.check_state?.checked ?? null,
+    check_source: e.check_state?.source ?? null,
+    owner_ref: e.check_state?.owner_ref ?? null,
+    enabled: e.enabled ?? null,
+    actions: e.allowed_actions ?? [],
+  })));
+}
 
 function sonnPageControls(state) {
   need(state.wizard?.stage === 'sonn' && state.prepared_node_context?.verified === true &&
@@ -96,7 +127,7 @@ function sonnPageControls(state) {
 }
 
 function sonnNetworkSelection(state) {
-  const choices = sonnPageControls(state).map(selectedSonnOption);
+  const choices = selectedSonnOptions(sonnPageControls(state));
   const networks = choices.filter(value=>value==='Сеть Кохонена'||value==='Нейронный газ');
   const topologies = choices.filter(value=>value==='1D'||value==='3D'||/^2D(?:$|[ (])/.test(value));
   return {networks,topologies};
@@ -104,20 +135,23 @@ function sonnNetworkSelection(state) {
 
 function settingsControls(state) {
   const controls = sonnPageControls(state);
-  const choices = controls.map(selectedSonnOption);
+  const choices = selectedSonnOptions(controls);
+  const diag = () => ' observed=' + observedSonnControls(controls);
   need(choices.filter(value=>value === 'Сеть Кохонена').length === 1 &&
     choices.filter(value=>value === '1D').length === 1,
-  'only a verified 1D Kohonen network is supported');
-  const field = (label, minimum, maximum) => {
-    const matches = controls.filter(element => element.label === label && element.signature?.tag === 'input'
+  'only a verified 1D Kohonen network is supported;' + diag());
+  const field = (label, minimum, maximum, tidSuffix = null) => {
+    const matches = controls.filter(element =>
+      (element.label === label || tidSuffix && (element.tid ?? element.identity?.anchor_tid)?.endsWith(tidSuffix))
+      && element.signature?.tag === 'input'
       && element.allowed_actions?.includes('fill') && element.allowed_actions.includes('press'));
-    need(matches.length === 1, 'unique owned '+label+' input is unverified');
+    need(matches.length === 1, 'unique owned '+label+' input is unverified;' + diag());
     const control = matches[0], text = control.signature.value;
     const value = typeof text === 'string' && /^\d+$/.test(text) ? Number(text) : NaN;
-    need(Number.isSafeInteger(value) && value >= minimum && value <= maximum, 'invalid observed '+label);
+    need(Number.isSafeInteger(value) && value >= minimum && value <= maximum, 'invalid observed '+label+';' + diag());
     return {control, value};
   };
-  return {size_x:field('X',2,100), seed:field('Random seed',1,Number.MAX_SAFE_INTEGER)};
+  return {size_x:field('X',2,100), seed:field('Random seed',1,Number.MAX_SAFE_INTEGER,';RandSeedEdit;edtRandSeed;ValueControl')};
 }
 
 export async function configureSonnSettings(channel, parameters, applying=false) {
@@ -128,7 +162,7 @@ export async function configureSonnSettings(channel, parameters, applying=false)
     const {networks,topologies} = sonnNetworkSelection(state);
     if (networks.length===1 && (networks[0]==='Нейронный газ' || topologies.length===1 && topologies[0]!=='1D'))
       await refuseSavedSonn(channel,state,'saved model must be a 1D Kohonen network');
-    need(networks.length===1&&topologies.length===1,'saved network and topology selections are unverified');
+    need(networks.length===1&&topologies.length===1,'saved network and topology selections are unverified; observed='+observedSonnControls(sonnPageControls(state)));
   }
   const previous = settingsControls(state);
   const desired = {size_x:parameters.size_x ?? previous.size_x.value, seed:parameters.seed ?? previous.seed.value};
@@ -201,7 +235,7 @@ async function normalizeSonn(channel, fields, change, applying) {
     const root = state.node_clustering.editor.root_tid;
     await click('open SONN normalizer options',root+';cbxNormType;trg_picker',editor);
     state = await channel.observe({condition:'observed None option', readClustering:true,
-      ready:current=>editor(current)&&current.ui.elements.some(e=>e.label==='Нет'&&e.tid?.startsWith(root+';cbxNormType;boundlist;'))});
+      ready:current=>editor(current)&&current.ui.elements.some(e=>e.label==='Нет'&&e.allowed_actions.includes('click')&&e.tid?.startsWith(root+';cbxNormType;boundlist;'))});
     const options = state.ui.elements.filter(e=>e.label==='Нет'&&e.tid?.startsWith(root+';cbxNormType;boundlist;'));
     need(options.length===1,'None option is ambiguous');
     await click('choose None for SONN',options[0].tid,editor);
