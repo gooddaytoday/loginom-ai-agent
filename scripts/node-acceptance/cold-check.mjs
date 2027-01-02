@@ -29,6 +29,7 @@ import { randomUUID } from "node:crypto"
 import {observeStaticSources,verifyStaticSourceBytes,bindColdExecutions,observeExportDestinations} from './static-source-proof.mjs'
 import {makeColdSourceRevealCode} from './cold-source-viewport.mjs'
 import {readColdNativeOutput,coldNativeEligible,performColdNodeAction,runColdExecution as runOwnedColdExecution,openColdOutputViews,openColdTableFilter,coldProcessObservation,readColdPortWindows} from './cold-reader-policy.mjs'
+import {verifyColdReferenceGraph,verifyReferenceTable} from './expected-outputs.mjs'
 
 const treeAuditPath=new URL('./run-check.py',import.meta.url).pathname
 const treeAudit=(code,input)=>execFileSync('python3',['-B','-c',
@@ -79,6 +80,65 @@ async function main(){
 // Независимый oracle приёмки узла. Ожидания берутся из --expected, а не из
 // захардкоженных Alpha/Beta. Существующий cold-readback.mjs не меняется.
 process.umask(0o077)
+async function observeSavedReference({graph,prepared,expected,channelFor,execute,origin,load}){
+ const workflow=prepared.workflow_ref;
+ const native=await execute(`async page=>page.evaluate(async input=>{
+  const bg=globalThis.bg,prep=globalThis.__loginomDockPreparationV1;
+  const receipt=[...(prep?.receipts?.values()??[])].find(r=>r.phase==='verified'&&r.workflowId===input.workflow.workflow_id);
+  const active=()=>bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab();
+  const tab=active(),diagram=tab?.Controller?.FController?.FDiagram;
+  const owner=()=>location.origin===input.origin&&bg.app.Version==='7.4.2'
+   &&prep===globalThis.__loginomDockPreparationV1&&prep.document===document&&prep.id===input.document_id
+   &&receipt?.tab===document.querySelector('[data-tid='+JSON.stringify(input.workflow.tab_tid)+']')
+   &&receipt?.nodeTargetWorkflowNode&&receipt.nodeTargetWorkflowNode===tab.Controller.Node.data.node
+   &&active()===tab&&tab.Controller.FController.FDiagram===diagram
+   &&diagram?.FmxGraph?.container===document.querySelector('[data-tid='+JSON.stringify(input.workflow.prefix+';ModelForm;cmpDiagram')+']');
+  if(!owner()||diagram.FIsSubmodel===true)throw Error('COLD_REFERENCE_ROOT_SCENARIO');
+  const nodes=diagram.FNodes.FCollection,links=diagram.FLinks.FCollection;
+  const reference=nodes.filter(n=>n.FGuid===input.reference);
+  if(reference.length!==1||!Array.isArray(links))throw Error('COLD_REFERENCE_GRAPH_OWNER');
+  const target=reference[0],component=await (await target.GetData()).Component;
+  const ref=await globalThis.safeCast(component,bg.IBGReferenceNodeComponent);
+  const source=await (await ref?.Engine)?.ReferencedNode;
+  if(!source)throw Error('COLD_REFERENCE_SOURCE_IDENTITY');
+  const calculators=nodes.filter(n=>input.calculators.includes(n.FGuid));
+  const matches=[];
+  for(const node of calculators){
+   const data=await node.GetData();
+   if(data===source||await bg.ObjectEquals(data,source)===true)matches.push(node.FGuid);
+  }
+  if(!owner()||diagram.FNodes.FCollection!==nodes||diagram.FLinks.FCollection!==links||matches.length!==1)
+   throw Error('COLD_REFERENCE_SOURCE_IDENTITY');
+  const ports=target.FPorts.flatMap(group=>group.FCollection)
+   .filter(p=>p.FType===1&&p.FSubType===1&&p.parent===target&&p.FCell?.parent===target.FCell);
+  if(ports.length!==1||!ports[0].FGuid)throw Error('COLD_REFERENCE_PORTS');
+  return {root_scenario:true,source_node_id:matches[0],output_port_guid:ports[0].FGuid,
+   incoming_link_count:links.filter(link=>link.FTargetPort?.parent===target).length,
+   comments:Object.fromEntries(calculators.map(n=>[n.FGuid,n.Comment?.GetNote?.()?.FRawValue]))};
+ },${JSON.stringify({origin,workflow,document_id:prepared.document_id,
+  reference:graph.nodes.find(n=>n.type==='control.reference_node'&&n.label===expected.outputs[0].output_node_label)?.ref.node_id,
+  calculators:graph.nodes.filter(n=>n.type==='transform.calculator').map(n=>n.ref.node_id)})})`);
+ const nodes=verifyColdReferenceGraph(graph,native,expected);
+ const channel=channelFor(nodes.import.ref,'cold-reference-import-settings');
+ const {selectPreparedGraphNode}=await load('client/lib/node-graph-selection.mjs');
+ const {openPreparedWizard}=await load('client/lib/node-wizard-open.mjs');
+ const {closePreparedWizard}=await load('client/lib/node-wizard-close.mjs');
+ const {isTextImportSourceReady}=await load('client/lib/text-import-procedure.mjs');
+ const selected=await channel.observe({condition:'saved Reference Node import',ready:s=>s.prepared_node_context?.surface==='graph'});
+ await selectPreparedGraphNode(channel,selected,'select saved Reference Node import',{refreshReplacedBody:true});
+ await openPreparedWizard(channel);
+ let path;
+ try{
+  const settings=await channel.observe({condition:'saved Reference Node CSV binding',ready:isTextImportSourceReady});
+  path=settings.wizard.import_source.fields.source_path.value;
+ }finally{
+  const closed=await closePreparedWizard(channel);
+  if(!closed.verified||!closed.cleanup_complete||closed.settings_applied!==false)throw Error('COLD_REFERENCE_IMPORT_CLEANUP');
+ }
+ if(typeof path!=='string'||path!==expected.reference_audit.phases.r02.source)throw Error('COLD_REFERENCE_IMPORT_SOURCE');
+ return {nodes,portGuid:native.output_port_guid};
+}
+
 const args = parseArgs({
   options: {
     config: { type: "string" },
@@ -154,6 +214,11 @@ if(sampling&&!args['sampling-baseline'])throw Error('SAMPLING_BASELINE_REQUIRED'
 if(!sampling&&args['sampling-baseline'])throw Error('SAMPLING_BASELINE_UNEXPECTED')
 const samplingBaseline=sampling?JSON.parse(await readFile(args['sampling-baseline'],'utf8')):null
 const {multiple,outputs:expectedOutputs}=sampling??parseExpectedOutputs(expected)
+const referenceChecks=expected.reference_checks
+if(referenceChecks&&(args.csv||args.xlsx||args['excel-books']))throw Error('COLD_REFERENCE_UNEXPECTED_EXPORT')
+if(referenceChecks&&(expected.reference_audit?.status!=='PASS'
+ ||!expected.reference_audit.nodes||!expected.reference_audit.phases?.r02?.source))
+ throw Error('COLD_REFERENCE_PHASE_PROOF_REQUIRED')
 if(!['names','labels'].includes(args['csv-header']))throw Error('COLD_EXPORT_CSV_HEADER_MODE_INVALID')
 // --csv is the actual runtime-downloaded export, already checked in full by
 // the scenario's file oracle. It supplies order only, never cold cell values.
@@ -276,6 +341,11 @@ page = context.pages()[0]
   let coldChannelSequence=0;
   const channelFor=(node,id)=>createNodeProcedure({operation:{id:id+'-'+(++coldChannelSequence),action:{action_key:'acceptance.cold_read',revision:'1'},deadline:Date.now()+540000},execute,record,targetOrigin:origin,targetBuild:'7.4.2',maxSteps:4096,
    preparedNodeContext:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node},wrapMutation:(code,receipt)=>withBrowserReceipt(`(${code})(page)`,{receipt_namespace:session,receipt_id:receipt.id,receipt_signature:receipt.signature,operation_id:receipt.id})});
+  const reference=expected.reference_checks?await observeSavedReference({graph,prepared,expected,channelFor,execute,origin,load}):null;
+  if(reference){
+   state.referenceAudit={graph_verified:true,source_node_id:reference.nodes.primary.ref.node_id,reads:{}};
+   await record({phase:'cold_reference_saved_settings',...state.referenceAudit,settings_applied:false});
+  }
   if(graph.supernode_variable_boundary&&expected.outputs.some(o=>o.output_node_type==='control.loop'&&o.columns?.some(c=>c.name==='IterationId')))graph.loop_for=await observeLoopForSaved({graph,prepared,execute,origin,channelFor,record});
   if(expected.lgd&&!expected.lgd.source_variable&&!expected.lgd.binding)await inspectSavedLgd({load,graph,channelFor,execute,expected,origin});
   if(expected.coarse_frozen){
@@ -569,6 +639,14 @@ page = context.pages()[0]
    await record({phase:'cold_execnode_processes_verified',node,...proof});
   }
   ownedExecutions.push(execution);
+  if(expected.reference_checks){
+   const read=await channel.readOutputPort({port:0,execution,sampleRows:100,requireExactNumbers:true});
+   const data=verifyReferenceTable(read,execution,node,expectedOutputs[0],reference.portGuid);
+   state.referenceAudit.reads.reference={node,execution,output:data};
+   actual.push({node,type:target.type,label:target.label,output_port:0,execution,data});
+   await record({phase:'cold_reference_output',role:'reference',...state.referenceAudit.reads.reference,settings_applied:false});
+   continue;
+  }
   let conditionBranchActivity=null;
   if(target.type==='control.condition'){
    // Only the branch whose port is read may have executed; its data alone does not prove blocking.
@@ -807,6 +885,7 @@ page = context.pages()[0]
     ...(state.treeOutputs?{tree_outputs:state.treeOutputs}:{}),
     ...(state.conditionBranchActivity?{condition_branch_activity:state.conditionBranchActivity}:{}),
     ...(state.conditionSavedSettings?{condition_saved_settings:state.conditionSavedSettings}:{}),
+    ...(state.referenceAudit?{reference_audit:state.referenceAudit}:{}),
     ...(samplingResult?{sampling_invariants:samplingResult.evidence}:{}),
     cleanup: {
       package_closed: cleanup.package_closed === true,
