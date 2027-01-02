@@ -106,7 +106,7 @@ export function createNeuralNetRegNodeSupport(config) {
     },
     async beforeGraphExecute(options, context, configuration, channel) {
       if (options.operation.nodeApply.request.mode === 'apply') {
-        return {activation_mode:await verifyApplyActivationMode(channel, context.node, context.workflow_ref)};
+        return {activation_mode:await verifyApplyActivationMode(channel, context.node)};
       }
       const source = await currentInput(options, context);
       await ensureInactiveBeforeTrain(channel, context.node);
