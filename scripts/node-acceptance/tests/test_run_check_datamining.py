@@ -216,10 +216,10 @@ class DataminingTests(unittest.TestCase):
         package = '/test/model.lgp'
         journal = NativeJournal()
         schema = runner.datamining_schema(case, frozen, 0)
-        settings = runner.datamining_settings('neuralnetreg', frozen)
         phases = [('initial_train', 'train.csv'), ('holdout', 'holdout.csv'), ('replacement', 'replace.csv')]
         for group, (phase, filename) in enumerate(phases, start=1):
             fit = phase != 'holdout'
+            settings = dict(runner.datamining_settings('neuralnetreg', frozen), mode='train' if fit else 'apply')
             fixture = manifest[filename]
             source_node = journal.import_csv('import-' + phase, 'fit-input' if fit else 'holdout-input',
                                              '/test/' + filename, fixture)
@@ -295,7 +295,11 @@ class DataminingTests(unittest.TestCase):
                 sources[filename] = journal.import_csv('import-' + phase,
                     'holdout-input' if filename == 'holdout.csv' else 'fit-input', '/test/' + filename, manifest[filename])
             execution = execution_proof('warm', str(group))
-            journal.execute(phase, 'datamining.sonn', execution, sources[filename], frozen['settings'],
+            sonn_mode = 'apply' if filename == 'holdout.csv' else 'kohonen'
+            sonn_readback = dict(mode=sonn_mode, topology='1d', features=frozen['settings']['used_fields'],
+                                 size_x=frozen['settings']['size_x'], seed=frozen['settings']['seed'],
+                                 normalization=frozen['settings']['normalization'])
+            journal.execute(phase, 'datamining.sonn', execution, sources[filename], sonn_readback,
                             dict(ports=ports(filename, weights, execution['execution_id'])),
                             train=f'warm:process-root:{group + 10}' if filename != 'holdout.csv' else None)
         journal.save(package)
@@ -615,3 +619,124 @@ class DataminingTests(unittest.TestCase):
             polluted['reopened']['tables'][0]['rows'][0].update(changes)
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 runner.datamining_values(case, polluted, reopened=True)
+
+    def test_single_save_rejects_ambiguous_extra_conflicting_prepared_and_wrong_revision(self):
+        case = runner.scenario('datamining-sonn')
+        path = '/test/model.lgp'
+        # Unsettled AMBIGUOUS save before a valid save must fail.
+        journal = NativeJournal()
+        journal.add('final-read', 'node_checkpoint')
+        journal.events.append(dict(operation_id='save-amb', action_key='package.save_as', action_revision='2',
+                                   session_id='warm-session', checkpoint={'path': path}, phase='prepared'))
+        journal.events.append(dict(operation_id='save-amb', action_key='package.save_as', action_revision='2',
+                                   session_id='warm-session', checkpoint={'path': path}, phase='completed',
+                                   outcome=dict(operation_id='save-amb', action_key='package.save_as',
+                                                action_revision='2', status='AMBIGUOUS', effect_possible=True)))
+        journal.save(path, token='save-ok')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER_OR_REPEAT'):
+            runner.datamining_save(case, journal.events, path, 0)
+        # Missing session_id must fail.
+        bad_sid = NativeJournal()
+        bad_sid.add('final-read', 'node_checkpoint')
+        bad_sid.save(path)
+        for ev in bad_sid.events:
+            if 'session_id' in ev:
+                ev.pop('session_id')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER_OR_REPEAT'):
+            runner.datamining_save(case, bad_sid.events, path, 0)
+        # Conflicting duplicate prepared record must fail.
+        dup = NativeJournal()
+        dup.add('final-read', 'node_checkpoint')
+        dup.events.append(dict(operation_id='save', action_key='package.save_as', action_revision='2',
+                               session_id='warm-session', checkpoint={'path': '/test/other.lgp'}, phase='prepared'))
+        dup.save(path, action='package.save_as')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER_OR_REPEAT'):
+            runner.datamining_save(case, dup.events, path, 0)
+        # Reconciled save_as with action_revision='1' must fail.
+        bad_rev = NativeJournal()
+        bad_rev.add('final-read', 'node_checkpoint')
+        bad_rev.save(path, phase='reconciled', action='package.save_as')
+        for ev in bad_rev.events:
+            if ev.get('action_key') == 'package.save_as':
+                ev['action_revision'] = '1'
+                if isinstance(ev.get('outcome'), dict):
+                    ev['outcome']['action_revision'] = '1'
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER_OR_REPEAT'):
+            runner.datamining_save(case, bad_rev.events, path, 0)
+
+    def test_standalone_ui_and_scenario_launches_rejected_and_sonn_done_settings_checked(self):
+        import math
+        case = runner.scenario('datamining-sonn')
+        frozen = runner.read(case['source'] / 'expected.json')
+        manifest = {f['path'].split('/')[-1]: f for f in
+                    runner.read(case['source'].parent / 'fixtures/manifest.json')['files']}
+        initial = [(0, 0), (20, 0), (0, 20)]
+        replacement = [(x + 100, y - 30) for x, y in initial]
+
+        def ports(filename, weights, execution_id):
+            partition = []
+            for row, x, y in frozen['inputs'][filename]['rows']:
+                distances = [math.hypot(x - wx, y - wy) for wx, wy in weights]
+                index = distances.index(min(distances))
+                partition.append(dict(Cluster=index, Node=index, Distance=distances[index], RowID=row, X=x, Y=y))
+            coordinates = [dict(Node=i, Cluster=i, X=x, Y=y) for i, (x, y) in enumerate(weights)]
+            return [native_table(i, execution_id, runner.datamining_schema(case, frozen, i), rows)
+                    for i, rows in enumerate([partition, coordinates])]
+
+        def base_journal():
+            j = NativeJournal()
+            sources = {}
+            for group, (phase, filename, weights) in enumerate(
+                [('initial', 'points.csv', initial), ('repeat', 'points.csv', initial),
+                 ('holdout', 'holdout.csv', initial), ('replacement', 'replace.csv', replacement),
+                 ('final_holdout', 'holdout.csv', replacement)], start=1):
+                if filename not in sources:
+                    sources[filename] = j.import_csv('import-' + phase,
+                        'holdout-input' if filename == 'holdout.csv' else 'fit-input', '/test/' + filename, manifest[filename])
+                execution = execution_proof('warm', str(group))
+                sonn_readback = dict(mode='apply' if filename == 'holdout.csv' else 'kohonen',
+                                     topology='1d', features=frozen['settings']['used_fields'],
+                                     size_x=frozen['settings']['size_x'], seed=frozen['settings']['seed'],
+                                     normalization=frozen['settings']['normalization'])
+                j.execute(phase, 'datamining.sonn', execution, sources[filename], sonn_readback,
+                          dict(ports=ports(filename, weights, execution['execution_id'])),
+                          train=f'warm:process-root:{group + 10}' if filename != 'holdout.csv' else None)
+            return j
+
+        # Out-of-band ui.act execute_graph_node must fail.
+        ui_j = base_journal()
+        ui_j.events.append(dict(session_id='s', operation_id='sneaky-ui', action_key='ui.act', phase='prepared',
+                                parameters=dict(action=dict(verb='execute_graph_node'))))
+        ui_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
+            runner.datamining_warm(case, ui_j.events, '/test/model.lgp')
+
+        # Out-of-band scenario.execution activate_node must fail.
+        sc_j = base_journal()
+        sc_j.events.append(dict(session_id='s', operation_id='sneaky-sc', action_key='scenario.execution',
+                                phase='studio_op_admitted', parameters=dict(mode='activate_node')))
+        sc_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
+            runner.datamining_warm(case, sc_j.events, '/test/model.lgp')
+
+        # Post-rounds SONN Done changing seed must fail SETTINGS_READBACK.
+        done_j = base_journal()
+        done_j.add('tamper', 'node_apply_prepared', request={'target': {'type': 'datamining.sonn'}})
+        done_j.phase('tamper', 'target', node=done_j.node)
+        done_j.phase('tamper', 'finish', settings_applied=True, execution_started=False)
+        done_j.checkpoint('tamper', done_j.node, dict(
+            mode='kohonen', topology='1d', features=frozen['settings']['used_fields'],
+            size_x=99, seed=999, normalization=frozen['settings']['normalization'],
+            node=done_j.node, values_are='observed_ui_values'))
+        done_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SETTINGS_READBACK'):
+            runner.datamining_warm(case, done_j.events, '/test/model.lgp')
+
+        # Incomplete node_finish commit on non-CLOPE node must fail OPERATION_UNCONFIRMED.
+        staged_j = base_journal()
+        staged_j.add('staged', 'node_apply_prepared', request={'target': {'type': 'datamining.sonn'}})
+        staged_j.phase('staged', 'target', node=staged_j.node)
+        staged_j.phase('staged', 'node_finish', settings_applied=True)
+        staged_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_OPERATION_UNCONFIRMED'):
+            runner.datamining_warm(case, staged_j.events, '/test/model.lgp')

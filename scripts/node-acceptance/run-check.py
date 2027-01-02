@@ -3359,12 +3359,15 @@ def datamining_settings(kind, frozen):
     if kind == 'emclust':
         return dict(frozen['requested_settings'], features=['X', 'Y'])
     if kind == 'sonn':
-        return frozen['settings']
-    shared = dict(hidden_layers=0, normalization='none', validation='none', auto_select=False)
+        s = frozen['settings']
+        return dict(topology='1d', features=s['used_fields'], size_x=s['size_x'],
+                    seed=s['seed'], normalization=s['normalization'])
+    shared = dict(hidden_layers=0, normalization='none', validation='none')
     if kind == 'neuralnetclass':
-        return dict(shared, input_fields=['X', 'Y'], target_field='Class', seed=2026, restarts=1,
+        return dict(shared, auto_select=False, input_fields=['X', 'Y'], target_field='Class', seed=2026, restarts=1,
                     regularization=0.001, max_epochs=500, continue_training=False)
-    return dict(shared, input_fields=['X'], target_field='Y', seed=1729, regularization=0, prediction_limits=False)
+    return dict(shared, input_field='X', target_field='Y', seed=1729, regularization=0,
+                restriction='none', autofit=False, continue_training=False, train_percent=100, test_percent=0)
 
 
 def datamining_source(graph, node):
@@ -3457,12 +3460,65 @@ def datamining_launches(op):
     return launches
 
 
+def datamining_check_standalone_launches(evidence, known_launch_steps):
+    train_refs = set()
+    scenario_ops, ui_ops = {}, {}
+    for event in evidence:
+        if event.get('phase') == 'node_observation_completed':
+            snapshot = event.get('outcome', {}).get('output', {})
+            if snapshot.get('node_training_read') is True:
+                train_refs.update(el['ref'] for el in snapshot.get('ui', {}).get('elements', [])
+                    if el.get('label') == 'Обучить узел' and el.get('tid', '').startswith('mn;')
+                    and 'click' in el.get('allowed_actions', []))
+        action = event.get('action_key')
+        token = event.get('operation_id')
+        if action == 'scenario.execution':
+            scenario_ops.setdefault((event.get('session_id'), token), []).append(event)
+        elif action == 'ui.act' and token not in known_launch_steps:
+            ui_ops.setdefault((event.get('session_id'), token), []).append(event)
+    for entries in scenario_ops.values():
+        if not any(e.get('parameters', {}).get('mode') in ('activate_node', 'activate_from', 'activate_all')
+                   for e in entries):
+            continue
+        admitted = next((e for e in entries if e.get('phase') == 'studio_op_admitted'), None)
+        completed = entries[-1]
+        outcome = completed.get('outcome') or {}
+        direct = completed.get('phase') == 'studio_op_completed'
+        recovered = completed.get('phase') == 'receipt_recovered'
+        safe_unchanged = (outcome.get('status') == 'SUCCEEDED'
+                          and (outcome.get('output') or {}).get('result') == 'unchanged')
+        safe_refused = outcome.get('status') == 'NOT_APPLIED'
+        datamining_need(admitted is not None and (direct or recovered)
+                        and outcome.get('effect_possible') is False
+                        and outcome.get('cleanup_complete') is True
+                        and (safe_refused or safe_unchanged), 'UNTRACKED_LAUNCH')
+    for (session_id, token), entries in ui_ops.items():
+        if token in known_launch_steps:
+            continue
+        is_launch = any(
+            e.get('phase') == 'prepared'
+            and ((act := (e.get('parameters') or {}).get('action') or {}).get('verb') in ('execute_graph_node', 'execute_wizard')
+                 or act.get('verb') == 'click' and act.get('ref') in train_refs)
+            for e in entries)
+        if not is_launch:
+            continue
+        safe = any(
+            (out := e.get('outcome') or {}).get('operation_id') == token
+            and out.get('status') == 'NOT_APPLIED'
+            and out.get('effect_possible') is False
+            and out.get('cleanup_complete') is True
+            and not any(step.get('event') == 'ui_gesture_applied' for step in out.get('trace', []))
+            for e in entries)
+        datamining_need(safe, 'UNTRACKED_LAUNCH')
+
+
 def datamining_save(case, evidence, package, final_position):
     if case['datamining'] in ('sonn', 'clope'):
         datamining_single_save(case, evidence, package, final_position)
         return
     saves = [(i, o) for i, event in enumerate(evidence) if event.get('phase') == 'completed'
              and (o := event.get('outcome', {})).get('status') == 'SUCCEEDED'
+             and o.get('cleanup_complete') is True
              and o.get('action_key') in ('package.save_checkpoint', 'package.save_as')]
     for i, receipt in reversed(saves):
         output = receipt.get('output', {})
@@ -3473,39 +3529,61 @@ def datamining_save(case, evidence, package, final_position):
 
 
 def datamining_single_save(case, evidence, package, final_position):
-    prepared, confirmed = {}, {}
+    prepared, settled, confirmed = {}, {}, {}
     for position, event in enumerate(evidence):
         action = event.get('action_key')
         token = event.get('operation_id')
         if action not in ('package.save_checkpoint', 'package.save_as') or not datamining_id(token):
             continue
+        session_id = event.get('session_id')
+        datamining_need(datamining_id(session_id), 'SAVE_ORDER_OR_REPEAT')
         phase = event.get('phase')
         revision = event.get('action_revision')
         path = (event.get('checkpoint') or {}).get('path')
-        operation = (event.get('session_id'), token)
+        operation = (session_id, token)
         identity = (action, revision, path)
-        if phase == 'prepared' and datamining_id(revision) and datamining_id(path):
-            # Recovery can report the same Save much later than its gesture.
-            prepared.setdefault(operation, (identity, position))
-        admission = prepared.get(operation)
-        if phase not in ('completed', 'receipt_recovered', 'reconciled') or not admission or admission[0] != identity:
+        if phase == 'prepared':
+            datamining_need(datamining_id(revision) and datamining_id(path), 'SAVE_ORDER_OR_REPEAT')
+            # Recovery can report the same Save much later than its gesture,
+            # but a conflicting duplicate prepared record must fail closed.
+            if operation in prepared:
+                datamining_need(prepared[operation][0] == identity, 'SAVE_ORDER_OR_REPEAT')
+            else:
+                prepared[operation] = (identity, position)
             continue
+        admission = prepared.get(operation)
+        if phase not in ('completed', 'receipt_recovered', 'reconciled'):
+            continue
+        datamining_need(admission is not None and admission[0] == identity, 'SAVE_ORDER_OR_REPEAT')
         receipt = event.get('outcome', {})
-        if (receipt.get('operation_id'), receipt.get('action_key'), receipt.get('action_revision')) != (token, action, revision):
+        datamining_need((receipt.get('operation_id'), receipt.get('action_key'), receipt.get('action_revision'))
+                        == (token, action, revision), 'SAVE_ORDER_OR_REPEAT')
+        if (receipt.get('status') == 'NOT_APPLIED' and receipt.get('effect_possible') is False
+                and receipt.get('cleanup_complete') is True):
+            datamining_need(operation not in confirmed, 'SAVE_ORDER_OR_REPEAT')
+            settled[operation] = 'not_applied'
             continue
         if receipt.get('status') != 'SUCCEEDED' or receipt.get('cleanup_complete') is not True:
+            # Recovery records an intermediate AMBIGUOUS completed event before
+            # its final receipt_recovered/reconciled SUCCEEDED event.
+            datamining_need(operation not in confirmed, 'SAVE_ORDER_OR_REPEAT')
+            settled[operation] = 'ambiguous'
             continue
         output = receipt.get('output', {})
         package_ref = output.get('package_ref') or {}
         # Native reconciliation can verify Save As before the close/reopen step.
-        reconciled = (phase == 'reconciled' and action == 'package.save_as' and receipt.get('phase') == 'verified'
+        reconciled = (phase == 'reconciled' and action == 'package.save_as' and revision == '2'
+                      and receipt.get('phase') == 'verified'
                       and output.get('reopened') is False
                       and package_ref == dict(kind='package', path=path, active_identity=path)
                       and any(step.get('event') == 'postcondition_verified'
                               and step.get('proof') == 'save_receipt_and_unmodified_native_package'
                               and step.get('package_path') == path for step in receipt.get('trace', [])))
-        if reconciled or (save_confirmed(case, receipt, path) and path in (output.get('path'), package_ref.get('path'))):
-            confirmed[operation] = (admission[1], path)
+        datamining_need(reconciled or (save_confirmed(case, receipt, path)
+                        and path in (output.get('path'), package_ref.get('path'))), 'SAVE_ORDER_OR_REPEAT')
+        confirmed[operation] = (admission[1], path)
+        settled[operation] = 'confirmed'
+    datamining_need(all(settled.get(op) in ('not_applied', 'confirmed') for op in prepared), 'SAVE_ORDER_OR_REPEAT')
     datamining_need(len(confirmed) == 1 and any(i > final_position and path == package
                     for i, path in confirmed.values()), 'SAVE_ORDER_OR_REPEAT')
 
@@ -3539,15 +3617,16 @@ def datamining_warm(case, evidence, package):
     rounds, imports, executions = {}, {}, {}
     seen_ids, fit_source = set(), None
     node, final_position = None, -1
-    for op in datamining_history(case, evidence):
+    history = datamining_history(case, evidence)
+    known_launch_steps = set().union(*(op['launches'] for op in history)) if history else set()
+    for op in history:
         phases = op['phases']
         finish = phases.get('finish', {})
         target_type = op['request']['target']['type']
         result = op.get('result', {})
         native_node = phases.get('target', {}).get('node')
-        staged_clope_commit = (target_type == DATAMINING_TYPES['clope']
-                               and phases.get('node_finish', {}).get('settings_applied') is True)
-        if (not result and 'cancel_owner' not in op and not op['launches'] and not staged_clope_commit
+        staged_commit = phases.get('node_finish', {}).get('settings_applied') is True
+        if (not result and 'cancel_owner' not in op and not op['launches'] and not staged_commit
                 and not any(k in phases for k in ('finish', 'execute'))):
             continue  # Refusal before execution.
         datamining_need(result.get('operation_id') == op['id']
@@ -3593,7 +3672,7 @@ def datamining_warm(case, evidence, package):
             datamining_need('cancel_owner' in op and request['target'].get('kind') == 'existing'
                             and request['target'].get('ref') == node and request.get('mappings') == []
                             and target.get('created') is False and target.get('effects') == []
-                            and not result.get('replaced_links') and not staged_clope_commit
+                            and not result.get('replaced_links') and not staged_commit
                             and result.get('checkpoint_kind') == 'local_node_cancellation'
                             and configuration.get('status') == 'discarded' and finish.get('mode') == 'close'
                             and finish.get('settings_applied') is False and finish.get('draft_discarded') is True
@@ -3604,10 +3683,10 @@ def datamining_warm(case, evidence, package):
                             'CANCEL_RECEIPT')
             continue
         final_position = op['completed_at']
-        if kind == 'clope' and rounds and (not execution or finish.get('execution_started') is False):
-            # Done can change the stored coefficient while leaving both tables intact.
+        if rounds and (not execution or finish.get('execution_started') is False):
+            # Done can change stored settings while leaving output tables intact.
             status = configuration.get('status')
-            committed = staged_clope_commit or finish.get('settings_applied') is True
+            committed = staged_commit or finish.get('settings_applied') is True
             if committed or status == 'applied':
                 datamining_need(committed and status == 'applied', 'SETTINGS_READBACK')
                 datamining_verify_settings(config, node, settings)
@@ -3643,6 +3722,10 @@ def datamining_warm(case, evidence, package):
             # A process ID or configuration projection cannot satisfy its oracle.
             datamining_need(kind != 'neuralnetclass', 'NATIVE_MODEL_ID_UNAVAILABLE')
             datamining_verify_settings(config, node, settings)
+            if kind == 'sonn':
+                datamining_need(config.get('mode') == ('apply' if mode == 'apply' else 'kohonen'), 'SETTINGS_READBACK')
+            elif kind == 'neuralnetreg' and mode == 'apply':
+                datamining_need(config.get('mode') == 'apply', 'SETTINGS_READBACK')
             datamining_training(node, source_node, mode, execution_id, finish, config.get('training'), seen_ids)
             datamining_need(launches == (['train', 'execute'] if mode == 'train' else ['execute']), 'NATIVE_PHASE_ORDER')
             capture = dict(node=node, source=source, execution_id=execution_id, ports={}, variable_ports={})
@@ -3670,6 +3753,7 @@ def datamining_warm(case, evidence, package):
             continue
         tables, summary = datamining_read_ports(kind, outputs, capture['execution_id'])
         capture.update(tables=tables, summary=summary)
+    datamining_check_standalone_launches(evidence, known_launch_steps)
     datamining_save(case, evidence, package, final_position)
     datamining_values(case, rounds)
     return rounds
