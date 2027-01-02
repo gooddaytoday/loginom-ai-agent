@@ -58,6 +58,7 @@ async function xmlWizardPage(page,task,readContext) {
   const count=await locator.count();
   need(count===1,'visible control missing or ambiguous ('+stage+': '+label+', count='+count+')');
   await locator.scrollIntoViewIfNeeded({timeout:remaining()});
+  await guard();
   return locator.evaluate(e=>{
    const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y);
    if(r.width>0&&r.height>0&&(hit===e||e.contains(hit))
@@ -204,7 +205,7 @@ async function xmlWizardPage(page,task,readContext) {
     pending.push(...[...record.childNodes].reverse());
     const row=view.getNode?.(record),checked=record.get?.('checked');
     if((record.childNodes.length||record.isLeaf?.()===false)&&record!==root&&!record.isExpanded?.()){
-     const expander=row?.querySelector('[data-tid$=";TreeExpander"],.x-tree-expander');
+     const expander=row?.querySelector('[data-tid$=";TreeExpander"]')??row?.querySelector('.x-tree-expander');
      const tid=expander?.getAttribute('data-tid');
      if(!tid||!tid.startsWith(fields+'colTreeNode_')||view.getRecord(row)!==record||!owner.contains(row))return null;
      return {expand:tid};

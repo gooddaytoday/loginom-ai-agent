@@ -203,8 +203,7 @@ test('XML wizard treats a mixed ARIA validation checkbox as unknown',async t=>{
 });
 
 test('XML wizard selects cbxRoot via native Ext store after async load without role=option and waits for tree',async t=>{
- const {page,run}=await fixture(t);
- await page.evaluate(({fields})=>{
+ const mountAsyncRootAndTree=async(page,treeAsync)=>page.evaluate(({fields,treeAsync})=>{
   const rootOwner=document.querySelector('[data-tid="'+fields+'cbxRoot"]');
   rootOwner.id='xml-root';
   const rootInput=rootOwner.querySelector('input');
@@ -215,10 +214,11 @@ test('XML wizard selects cbxRoot via native Ext store after async load without r
   rootOwner.append(trigger);
   const list=document.createElement('ul');
   list.dataset.tid=fields+'cbxRoot;boundlist';
-  list.style.display='none';
+  list.style.cssText='display:none;min-height:20px;min-width:120px';
   rootOwner.parentElement.append(list);
 
-  let loading=false,records=[],treeLoading=true;
+  const probeStats=window.__xmlAsyncStats={rootLoadingSeen:0,treeLoadingSeen:0,treeEmptySeen:0};
+  let loading=false,records=[],treeReady=!treeAsync,treeLoading=false;
   const itemNode=document.createElement('li');
   itemNode.className='x-boundlist-item';
   itemNode.dataset.tid=fields+'cbxRoot;boundlist;Order';
@@ -227,13 +227,16 @@ test('XML wizard selects cbxRoot via native Ext store after async load without r
   const rec={get:f=>f==='name'?'Order':1};
   itemNode.onclick=()=>{
    value='Order';rootInput.value='Order';list.style.display='none';
-   setTimeout(()=>{treeLoading=false;},60);
+   if(treeAsync){
+    treeLoading=true;
+    setTimeout(()=>{treeLoading=false;treeReady=true;},120);
+   }
   };
   trigger.onclick=()=>{
    list.style.display='block';
    if(records.length===0){
     loading=true;
-    setTimeout(()=>{records=[rec];list.append(itemNode);loading=false;},60);
+    setTimeout(()=>{records=[rec];list.append(itemNode);loading=false;},120);
    }
   };
   const prevGetCmp=window.Ext.getCmp;
@@ -241,70 +244,49 @@ test('XML wizard selects cbxRoot via native Ext store after async load without r
    if(id==='xml-root')return {
     el:{dom:rootOwner},valueField:'name',displayField:'name',
     getValue:()=>value,getRawValue:()=>value,
-    getStore:()=>({isLoading:()=>loading,getRange:()=>records}),
+    getStore:()=>({
+     isLoading:()=>{if(loading)probeStats.rootLoadingSeen++;return loading;},
+     getRange:()=>records,
+    }),
     getPicker:()=>({el:{dom:list},getNode:r=>r===rec?itemNode:null,getRecord:n=>n===itemNode?rec:null}),
    };
    const cmp=prevGetCmp(id);
-   if(cmp&&cmp.getRootNode){
-    const origStore=cmp.getStore?.();
-    return {...cmp,getStore:()=>({...(origStore||{}),isLoading:()=>treeLoading}),getRootNode:()=>treeLoading?{childNodes:[]}:cmp.getRootNode()};
+   if(id==='xml-tree'&&cmp){
+    const origView=cmp.getView();
+    const origStore=origView.getStore();
+    return {
+     ...cmp,
+     getView:()=>({
+      ...origView,
+      getStore:()=>({
+       ...origStore,
+       isLoading:()=>{if(treeLoading)probeStats.treeLoadingSeen++;return treeLoading;},
+       getRoot:()=>{
+        if(!treeReady){probeStats.treeEmptySeen++;return {childNodes:[]};}
+        return origStore.getRoot();
+       },
+      }),
+     }),
+    };
    }
    return cmp;
   };
- },{fields});
- const missing=await run({...settings,root:'Missing'});
+ },{fields,treeAsync});
+
+ const f1=await fixture(t);
+ await mountAsyncRootAndTree(f1.page,false);
+ const missing=await f1.run({...settings,root:'Missing'});
  assert.equal(missing.verified,false);
  assert.match(missing.error,/cbxRoot;boundlist:Missing, count=0, sample=\["Order"\]/);
- // Reload fixture cleanly for positive async Order + tree test
- const f2=await fixture(t);
- await f2.page.evaluate(({fields})=>{
-  const rootOwner=document.querySelector('[data-tid="'+fields+'cbxRoot"]');
-  rootOwner.id='xml-root';
-  const rootInput=rootOwner.querySelector('input');
-  rootInput.value='';
-  const trigger=document.createElement('div');
-  trigger.dataset.tid=fields+'cbxRoot;trg_picker';
-  trigger.style.cssText='width:16px;height:16px;display:inline-block';
-  rootOwner.append(trigger);
-  const list=document.createElement('ul');
-  list.dataset.tid=fields+'cbxRoot;boundlist';
-  list.style.display='none';
-  rootOwner.parentElement.append(list);
+ const stats1=await f1.page.evaluate(()=>window.__xmlAsyncStats);
+ assert.ok(stats1.rootLoadingSeen>0,'expected cbxRoot store.isLoading()===true to be observed');
 
-  let loading=false,records=[],treeReady=false;
-  const itemNode=document.createElement('li');
-  itemNode.className='x-boundlist-item';
-  itemNode.dataset.tid=fields+'cbxRoot;boundlist;Order';
-  itemNode.textContent='Order';
-  let value='';
-  const rec={get:f=>f==='name'?'Order':1};
-  itemNode.onclick=()=>{
-   value='Order';rootInput.value='Order';list.style.display='none';
-   setTimeout(()=>{treeReady=true;},60);
-  };
-  trigger.onclick=()=>{
-   list.style.display='block';
-   if(records.length===0){
-    loading=true;
-    setTimeout(()=>{records=[rec];list.append(itemNode);loading=false;},60);
-   }
-  };
-  const treeEl=document.querySelector('[data-tid="'+fields+'trpXmlTree"]');
-  const treeId=treeEl?.id;
-  const prevGetCmp=window.Ext.getCmp;
-  window.Ext.getCmp=id=>{
-   if(id==='xml-root')return {
-    el:{dom:rootOwner},valueField:'name',displayField:'name',
-    getValue:()=>value,getRawValue:()=>value,
-    getStore:()=>({isLoading:()=>loading,getRange:()=>records}),
-    getPicker:()=>({el:{dom:list},getNode:r=>r===rec?itemNode:null,getRecord:n=>n===itemNode?rec:null}),
-   };
-   const cmp=prevGetCmp(id);
-   if(treeId&&id===treeId&&!treeReady)return {...cmp,getRootNode:()=>({childNodes:[]})};
-   return cmp;
-  };
- },{fields});
+ const f2=await fixture(t);
+ await mountAsyncRootAndTree(f2.page,true);
  const ok=await f2.run(settings);
  assert.equal(ok.verified,true,ok.error);
  assert.equal(ok.value.root,'Order');
+ const stats2=await f2.page.evaluate(()=>window.__xmlAsyncStats);
+ assert.ok(stats2.rootLoadingSeen>0,'expected cbxRoot store.isLoading()===true to be observed');
+ assert.ok(stats2.treeLoadingSeen>0||stats2.treeEmptySeen>0,'expected trpXmlTree async wait to be observed');
 });
