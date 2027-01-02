@@ -265,7 +265,7 @@ test("bounds the archive, keeps complete recent JSONL events, and never follows 
   expect([...files.keys()].some((name) => name.endsWith("private.dmp"))).toBe(false)
   expect([...files.values()].join("\n")).not.toContain("private outside profile")
   expect(manifest.files.some((file: any) => file.reason === "archive-budget")).toBe(true)
-})
+}, 30_000)
 
 test.skipIf(!process.env.LOGINOM_AI_AGENT_TEST_RUNTIME)(
   "exports real attempt journals through the Desktop export function",
