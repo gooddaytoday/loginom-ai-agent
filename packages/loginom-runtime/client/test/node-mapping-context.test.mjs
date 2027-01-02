@@ -560,3 +560,20 @@ test('saved seasonal ungroup order role is admitted on both native inputs only',
   assert.equal(result.verified,true,JSON.stringify({port,reason:result.reason}));
  }
 });
+
+test('CLOPE edit maps saved transaction and item roles from the owned native enum',async()=>{
+ const f=fixture({input:true,sameNames:true});
+ const binding={workflow_ref:{prefix:'MF;TF'}};
+ const owner={verified:true,surface:'wizard',node_id:'clope',input_port:{
+  direction:'input',port:0,node_icon_class:'bg-vendor-icon-clope',
+ }};
+ const page={evaluate:(read,arg)=>vm.runInNewContext('('+read.toString()+')(arg)',{...f.context,arg,
+  bg:{TBGUsageType:{utTransaction:6,utItem:7}}})};
+ f.target[0].data.UsageType=6;
+ f.target[1].data.UsageType=7;
+ const saved=await readNodeMapping(page,binding,async()=>owner);
+ assert.equal(saved.verified,true,saved.reason);
+ assert.deepEqual(Array.from(saved.target_fields,field=>field.usage_type),[6,7]);
+ f.target[0].data.UsageType=9;
+ assert.equal((await readNodeMapping(page,binding,async()=>owner)).reason,'mapping_input_usage');
+});

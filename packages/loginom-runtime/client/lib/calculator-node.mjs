@@ -345,15 +345,16 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      await executionDriver.prepare({keepConsoleOpen:true});
      await channel.revealGraphNode();
     }
-    let training;
+    let training,activationMode;
     if(mode==='execute'&&implementation?.beforeGraphExecute){
      const result=await implementation.beforeGraphExecute(options,ctx,configured,channel);
      if(result?.training){training=result.training;executionDriver=createNodeExecutionProcedure(channel,ctx.node,{allowDeactivate:true});await executionDriver.prepare();}
+     if(result?.activation_mode)activationMode=result.activation_mode;
     }
     // Closing the inspected LinReg apply draft asynchronously replaces its SVG
     // body. Settle that selection by reading, before issuing the first click;
     // retain the original observation/operation deadlines and gesture guards.
-    const settleApply=['datamining.lin_regression','datamining.log_regression','preprocessing.binning','preprocessing.coarse_classes','datamining.clustering','research.factor_analysis'].includes(implementation?.type)&&operation.nodeApply.request.mode==='apply';
+    const settleApply=['datamining.lin_regression','datamining.log_regression','preprocessing.binning','preprocessing.coarse_classes','datamining.clustering','datamining.clope','research.factor_analysis'].includes(implementation?.type)&&operation.nodeApply.request.mode==='apply';
     const selection=s=>s.ui.elements.filter(e=>
      (e.tid===s.prepared_node_context.tid&&e.graph_node?.part==='body'
       ||e.tid===s.prepared_node_context.tid+';Label;Label'&&e.graph_node?.part==='label')
@@ -370,6 +371,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      refreshReplacedBody:implementation?.refreshGraphBodyAfterPortCommit===true||implementation?.type==='research.factor_analysis'&&operation.nodeApply.request.mode==='apply'});
     const finish=await finishConfiguredGraph(channel,executionDriver,mode,ctx.node);
     if(training)finish.training=training;
+    if(activationMode)finish.activation_mode=activationMode;
     if(mode==='execute')finish.continuation_surface=finishedImportSurface(await channel.observe({
      condition:'calculator graph execution continuity checkpoint',readProcesses:true,readOutputs:true,
      ready:s=>s.prepared_node_context?.surface==='graph'&&s.node_processes?.verified===true&&s.node_outputs?.verified===true}));
