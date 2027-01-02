@@ -521,6 +521,48 @@ function assertFailedModuleReturn(fixture, receipt, navigation, step, openSurfac
   assert.equal(fixture.inScenario(), false);
 }
 
+test('second Kafka creation leaves an expanded catalog branch open while its list leaf appears', async () => {
+  const fixture = kafkaFixture({}, { catalogLeaf: 'between-reads' });
+  const receipt = await fixture.run('create', { create_via: 'double_click', settings: {
+    ...creationSettings, protocol: 'SSL',
+  } });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify({
+    receipt, expanderClicks: fixture.expanderClicks(), doubleClicks: fixture.vendorDoubleClicks(),
+    cards: fixture.cards.length,
+  }));
+  assert.equal(fixture.expanderClicks(), 0);
+  assert.equal(fixture.vendorDoubleClicks(), 1);
+  assert.equal(fixture.cards.length, 2);
+  assert.equal(fixture.cards[0].stored.protocol, 0);
+  assert.equal(fixture.cards[1].data.Data.Guid, receipt.output.connection_id);
+  assert.equal(receipt.output.settings.protocol, 'SSL');
+  assert.equal(fixture.saveClicks(), 0);
+});
+
+test('both Kafka gestures wait for a ready catalog and toggle only a collapsed branch', async t => {
+  for (const create_via of ['double_click', 'drag']) {
+    for (const [catalogLeaf, delayCatalog, toggles] of [
+      ['between-reads', false, 0],
+      ['late', false, 0],
+      ['collapsed', false, 1],
+      ['trial', false, 0],
+      [undefined, true, 0],
+    ]) {
+      await t.test(create_via + ' / ' + (catalogLeaf ?? 'hidden'), async () => {
+        const fixture = kafkaFixture({}, { empty: true, catalogLeaf, delayCatalog });
+        const receipt = await fixture.run('create', { create_via, settings: creationSettings });
+        assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+        assert.equal(fixture.expanderClicks(), toggles);
+        assert.equal(fixture.vendorDoubleClicks(), Number(create_via === 'double_click'));
+        assert.equal(fixture.vendorDrags(), Number(create_via === 'drag'));
+        assert.equal(fixture.cards.length, 1);
+        assert.equal(fixture.cards[0].data.Data.Guid, receipt.output.connection_id);
+        assert.equal(fixture.saveClicks(), 0);
+      });
+    }
+  }
+});
+
 test('create waits for the control that opens a closed vendor catalog', async () => {
   const fixture = kafkaFixture({}, { empty: true, delayCatalog: true });
   const receipt = await fixture.run('create', { create_via: 'double_click', settings: creationSettings });
@@ -1476,6 +1518,49 @@ test('unknown outcome of a Kafka result OK never sends a second answer', async (
   assert.deepEqual(fixture.submissions, ['connect']);
 });
 
+test('wizard submission refuses a changed draft at arm', async t => {
+  for (const action of ['update', 'test', 'connect']) {
+    await t.test(action, async () => {
+      const fixture = kafkaFixture({}, { beforeArm: () => ({ comment: 'different draft' }) });
+      const result = await fixture.run(action, { settings: { comment: 'verified draft' } });
+      assert.deepEqual(fixture.submissions, []);
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(fixture.stored().comment, '');
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(fixture.saveClicks(), 0);
+    });
+  }
+});
+
+test('list submission refuses a changed Kafka row when locating or arming the control', async t => {
+  for (const action of ['test', 'connect']) {
+    for (const changeListRowAt of ['selector', 'arm']) {
+      await t.test(action + ' / ' + changeListRowAt, async () => {
+        const fixture = kafkaFixture({}, {
+          changeListRowAt, listNetworkResult: { finalStatus: 3, dialog: true },
+        });
+        const result = await fixture.run(action, { scope: 'list' });
+        assert.deepEqual(fixture.submissions, []);
+        assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+        assert.equal(fixture.listNetworkTrials(), Number(changeListRowAt === 'arm'));
+        assert.equal(result.cleanup_complete, true);
+        assert.equal(fixture.saveClicks(), 0);
+      });
+    }
+  }
+});
+
+test('list submission refuses a store replaced while resolving the target GUID', async () => {
+  const fixture = kafkaFixture({}, {
+    replaceListStoreOnArm: true, listNetworkResult: { finalStatus: 2, dialog: 'pass' },
+  });
+  const result = await fixture.run('test', { scope: 'list' });
+  assert.deepEqual(fixture.submissions, []);
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(fixture.listNetworkTrials(), 1);
+  assert.equal(result.cleanup_complete, true);
+});
+
 test('list network commands distinguish new results from unchanged status', async t => {
   const cases = [
     { action: 'connect', initialStatus: 2, finalStatus: 1, status: 'on' },
@@ -1505,6 +1590,22 @@ test('list network commands distinguish new results from unchanged status', asyn
     assert.deepEqual(fixture.submissions, ['list-' + action]);
     assert.equal(fixture.saveClicks(), 0);
   });
+});
+
+test('list test confirms a dialog result while the matching card stays untested', async t => {
+  for (const dialog of ['pass', 'error']) {
+    await t.test(dialog, async () => {
+      const fixture = kafkaFixture({}, { listNetworkResult: { finalStatus: 0, dialog } });
+      const result = await fixture.run('test', { scope: 'list' });
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.partialDeepStrictEqual(result.output, {
+        status: 'untested', test_passed: dialog === 'pass', settings_applied: false,
+      });
+      assert.equal(fixture.resultOkClicks(), 1);
+      assert.deepEqual(fixture.submissions, ['list-test']);
+      assert.equal(fixture.saveClicks(), 0);
+    });
+  }
 });
 
 test('listConnect validation requires error when a diagnostic is present', async () => {
@@ -1629,14 +1730,14 @@ test('wizard test waits for its own reply and discards the temporary edit', asyn
 
 function kafkaFixture(initial = {}, {
   active = false, closeConfirm = false, closeMaskMs = 0, delayCatalog = false, empty = false, listEntryMaskMs = 0,
-  interruptVendorTrial = false, loseCloseAnswer = false, navigatorClose, navigatorFault, hiddenNavigatorFault,
+  catalogLeaf, interruptVendorTrial = false, loseCloseAnswer = false, navigatorClose, navigatorFault, hiddenNavigatorFault,
   navigatorTrialMask, reopenProtocol, replaceOwner, returnFault, returnTrialMaskMs = 0,
   doneDisabled = () => false, afterPropertyDelete,
   propertyClearViaMenu = false, propertyClearCaption = 'Да',
   propertySelectionModel = getSelection => ({ getSelection }),
   propertyCellSuffixesAfterMove, propertyCellsWithoutId = false, propertyRowFault,
   initialStatus = active ? 1 : 0, wizardConnectResult, listNetworkResult, loseResultAnswer = false,
-  resultDelay = 240, resultMaskMs = 0, statusAfterVerification,
+  resultDelay = 240, resultMaskMs = 0, statusAfterVerification, beforeArm, changeListRowAt, replaceListStoreOnArm,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager, main } = f;
@@ -1668,7 +1769,7 @@ function kafkaFixture(initial = {}, {
   let tick = Date.now(), opId = 0, selected, wizard, draft, pending, listMaskUntil = 0, vendorDoubleClicks = 0;
   let closeYesClicks = 0, wizardOpens = 0, deactivations = 0, resultOkClicks = 0, readsAfterListNetwork = 0;
   let resultDue, resultMask, releaseResultAt, networkStarted, wizardOpensAtNetworkResult;
-  let statusBeforeVerification, browserReceipt;
+  let statusBeforeVerification, browserReceipt, listNetworkTrials = 0;
   let ownerChanged = false, gesturesAfterOwnerChange = 0;
   let returnTrials = 0, returnClicks = 0, navigatorClicks = 0, returnMaskObserved = false;
   let dismissNavigator, navigatorOpenTrials = 0, navigatorCloses = 0, navigatorCloseTrials = 0;
@@ -1698,19 +1799,43 @@ function kafkaFixture(initial = {}, {
   const existing = !empty && newCard(request.connection_id, {
     brokers: 'kafka.example.invalid:9092', label_mode: false, title: 'Kafka trial', ...initial,
   }, initialStatus);
-  const vendor = control(listRoot,
-    listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы>Kafka;TreeText',
+  const treeTid = listTid + ';pnlConnectionsTree';
+  const branchTid = treeTid + ';headercontainer;text_Источники_данных>Веб-сервисы';
+  let expanded = catalogLeaf !== 'collapsed' && catalogLeaf !== 'trial';
+  let leafReady = !catalogLeaf, catalogRead = false, expanderClicks = 0;
+  const branch = { isExpanded: () => expanded };
+  const branchStore = { isLoading: () => false };
+  const tree = add(listRoot, treeTid, { ext: {
+    getStore: () => branchStore,
+    getView: () => ({ getRecord: row => row === branchRow ? branch : null }),
+  } });
+  const branchRow = f.addElement(tree, 'tr', { text: 'Другие' });
+  const vendor = control(tree, branchTid + '>Kafka;TreeText',
     'Kafka', () => { selected = newCard('22222222-2222-4222-8222-222222222222'); });
+  const updateCatalog = () => {
+    branchRow.setAttribute('aria-expanded', expanded);
+    if (expanded) branchRow.classList.add('x-grid-tree-node-expanded');
+    else branchRow.classList.remove('x-grid-tree-node-expanded');
+    vendor.style.display = tree.style.display !== 'none' && expanded && leafReady ? '' : 'none';
+  };
+  const expander = control(branchRow, branchTid + ';TreeExpander', '', () => {
+    expanderClicks++;
+    expanded = !expanded;
+    leafReady = true;
+    updateCatalog();
+  });
   let showVendors;
   if (delayCatalog) {
-    vendor.style.display = 'none';
+    tree.style.display = 'none';
     showVendors = control(listRoot, listTid + ';tbrActions;btnShowVendors', 'Источники данных', () => {
-      add(listRoot, listTid + ';pnlConnectionsTree');
-      vendor.style.display = '';
+      tree.style.display = '';
+      updateCatalog();
     });
     showVendors.classList.add('x-btn-disabled');
   }
+  updateCatalog();
   const list = Object.assign(new ConnectionsViewWizard(), view(listRoot), {
+    Items: { pnlConnectionsTree: cmp(tree) },
     Store: { ...f.makeStore(cards), getCount: () => cards.length, getTotalCount: () => cards.length,
       getRange: () => cards, getData: () => f.makeStore(cards).getData() },
     ListView: { getNode: record => record.el, getRecord: el => cards.find(record => record.el === el) },
@@ -2242,11 +2367,45 @@ function kafkaFixture(initial = {}, {
               ['rows', 'networkRow'].includes(arg[0]) && ++readsAfterListNetwork === 3) {
             selected.data.ConnectionStatus = 1;
           }
+          const firstCatalog = !catalogRead && catalogLeaf === 'between-reads' && ['vendor', 'catalog'].includes(arg[0]);
+          if (firstCatalog) listRoot.classList.add('bg-mask-message');
+          if (wizard && arg[0] === 'arm' && ['apply', 'test', 'connect'].includes(arg[1]) && beforeArm) {
+            Object.assign(draft, beforeArm());
+          }
+          if (selected && controller.Node.data.node === connections &&
+              ((changeListRowAt === 'selector' && ['listTest', 'listConnect'].includes(arg[0])) ||
+              (changeListRowAt === 'arm' && arg[0] === 'arm' && ['test', 'connect'].includes(arg[1])))) {
+            selected.data.LongDesc = 'changed list row';
+          }
+          if (replaceListStoreOnArm && arg[0] === 'arm' && arg[1] === 'test' && !wizard) {
+            const data = selected.data.Data;
+            const guid = data.Guid;
+            Object.defineProperty(data, 'Guid', {
+              configurable: true,
+              get: () => Promise.resolve().then(() => {
+                list.Store = { ...list.Store };
+                Object.defineProperty(data, 'Guid', { value: guid, configurable: true });
+                return guid;
+              }),
+            });
+          }
           const result = await fn(dispatch, arg);
+          if (firstCatalog) {
+            catalogRead = leafReady = true;
+            listRoot.classList.remove('bg-mask-message');
+            updateCatalog();
+          }
           if (wizardConnectResult === 'retry-error' && arg[0] === 'networkRow' && result) retryRows.push(result);
           if (firstMaskedRoute) {
             listRoot.classList.remove('bg-mask-message');
             returnMaskObserved = true;
+          }
+          if (!catalogRead && catalogLeaf === 'late' && ['vendor', 'catalog'].includes(arg[0])) {
+            catalogRead = true;
+            pending = () => {
+              leafReady = true;
+              updateCatalog();
+            };
           }
           if (navigatorClose === 'auto-with-backdrop' && arg[0] === 'navigatorReturn' && arg[1].selector) {
             const masks = [...document.querySelectorAll('.x-mask')].filter(mask => mask.checkVisibility());
@@ -2301,6 +2460,9 @@ function kafkaFixture(initial = {}, {
       }
       assert.ok(el?.checkVisibility(), selector);
       const click = async options => {
+        if (options.trial && /;tbrActions;btn(?:TestConnection|Connect)$/.test(el.getAttribute('data-tid'))) {
+          listNetworkTrials++;
+        }
         const isNavigatorRow = navigatorRecords.has(el);
         if (isNavigatorRow) {
           if (options.trial) {
@@ -2365,6 +2527,10 @@ function kafkaFixture(initial = {}, {
             if (navigatorClose === 'blocked-during-trial') addBackdrop();
             if (navigatorClose === 'obscured-toggle') add(document.body, null).rect = navigatorToggle.rect;
           }
+          if (el === expander && catalogLeaf === 'trial') {
+            expanded = leafReady = true;
+            updateCatalog();
+          }
           if (el === vendor && interruptVendorTrial) {
             move(connections, view(listRoot));
             pending = () => move(connections, list);
@@ -2415,8 +2581,10 @@ function kafkaFixture(initial = {}, {
     deactivations: () => deactivations,
     wizardOpensAtNetworkResult: () => wizardOpensAtNetworkResult,
     vendorDoubleClicks: () => vendorDoubleClicks,
+    expanderClicks: () => expanderClicks,
     closeYesClicks: () => closeYesClicks,
     resultOkClicks: () => resultOkClicks,
+    listNetworkTrials: () => listNetworkTrials,
     networkElapsed: () => tick - networkStarted,
     gesturesAfterOwnerChange: () => gesturesAfterOwnerChange,
     returnNavigation: () => ({ trials: returnTrials, clicks: returnClicks }),

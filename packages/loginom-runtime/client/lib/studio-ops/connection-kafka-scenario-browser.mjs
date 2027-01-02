@@ -8,8 +8,8 @@ export function kafkaPortProof(source, target, from, to, fromTid, toTid, edge) {
       edge.FCell?.source === from.FCell && edge.FCell?.target === to.FCell));
 }
 
-export function kafkaAddressProof(field, expected) {
-  return field?.readOnly === true && field.disabled === true && field.getValue?.() === expected;
+export function kafkaAddressProof(field, expected, current) {
+  return field?.readOnly === true && field.disabled === true && (current ?? field.getValue?.()) === expected;
 }
 
 export async function runKafkaScenario(page, task, runtime, poll, _evaluate, bind, receipt, key, addressProof, portProof) {
@@ -28,10 +28,7 @@ export async function runKafkaScenario(page, task, runtime, poll, _evaluate, bin
     await locator.click({ timeout: 2000 });
   }
   async function close() {
-    if (!closing) {
-      closing = true;
-      await click('close');
-    }
+    if (!closing) await click('close', () => { closing = true; });
     if (!closeAnswered) {
       const stage = await wait(async () => await read('root') ? 'root' : await read('closeYes') ? 'confirm' : null);
       if (stage === 'confirm') await click('closeYes', () => { closeAnswered = true; });
@@ -275,10 +272,11 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
       if (command !== 'address' || !inner) return null;
       const fieldTid = prefix + ';' + wizardName + ';edtConnection';
       const value = ui.native(exact(fieldTid + ';ValueControl', inner)) ?? ui.native(exact(fieldTid, inner));
-      if (!value?.getValue) return null;
+      const current = value?.getValue?.();
+      if (typeof current !== 'string') return null;
       return {
-        matches: addressProof(value, request.brokers),
-        empty: value.getValue() === 'Нет подключения' || value.getValue() === '',
+        matches: addressProof(value, request.brokers, current),
+        empty: current === 'Нет подключения' || current === '',
         activationAvailable: Boolean(selector(exact(prefix + ';' + wizardName + ';btnConnect', inner))),
       };
     }
@@ -330,7 +328,8 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
       need(await readSource() === connectionId(request.connection_id), 'KAFKA_SOURCE_UNAVAILABLE');
       requireQuietCanvas();
       const fresh = state();
-      need(same(fresh.snapshot, snapshot) && linkedEdge(fresh) === edge, 'KAFKA_SCENARIO_UNCONFIRMED');
+      need(same(fresh.snapshot, snapshot) && linkedEdge(fresh) === edge && exportReady(fresh.links),
+        'KAFKA_SCENARIO_UNCONFIRMED');
       return { link_id: id };
     }
     if (command === 'points') {

@@ -22,11 +22,14 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     method = 'click', fill, key = 'Tab', arm, mutation = false, button, modifiers, before, deadline,
   } = {}) {
     const selector = await wait(() => read(command, value), false, deadline);
+    if (command === 'vendorExpand' && selector === 'visible') return;
     const locator = page.locator(selector);
     const options = () => ({ timeout: Math.max(1, Math.min(3000, (deadline ?? task.deadline) - Date.now())) });
     const clickOptions = () => ({ ...options(), button, modifiers });
     if (method === 'click' || method === 'dblclick') await locator[method]({ ...clickOptions(), trial: true });
-    if (await read(command, value) !== selector) throw Error('KAFKA_CONTROL_CHANGED');
+    const current = await read(command, value);
+    if (command === 'vendorExpand' && current === 'visible') return;
+    if (current !== selector) throw Error('KAFKA_CONTROL_CHANGED');
     if (arm && !await read('arm', arm)) throw Error('KAFKA_CONTROL_CHANGED');
     if (deadline !== undefined && Date.now() >= deadline) throw Error('KAFKA_CONTROL_CHANGED');
     if (mutation) effect = true;
@@ -294,7 +297,9 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     if (!answer.status) await acknowledgeResult(deadline);
     const status = answer.status ?? (answer.diagnostic ? 'error' : 'off');
     await workspace(control === 'test' ? 'wizard' : 'list', true, deadline);
-    if (control !== 'test' && action !== 'disconnect') {
+    if (control === 'listTest') {
+      await wait(() => read('networkRow', match), true, deadline);
+    } else if (control !== 'test' && action !== 'disconnect') {
       await wait(async () => (await read('networkRow', match))?.status === status, true, deadline);
     }
     submitting = false;
@@ -319,13 +324,15 @@ export async function runKafkaWizard(page, task, runtime, poll, _evaluate, bind,
     if (action === 'create') {
       if (initial.total >= 200) throw Error('KAFKA_CAPACITY');
       stage = 'open_catalog';
-      const vendorLeaf = async () => await read('vendor') ? 'visible' : await read('vendorExpand') && 'collapsed';
-      let leaf = await wait(async () => (await vendorLeaf()) || (await read('showVendors') ? 'hidden' : null));
-      if (leaf === 'hidden') {
+      let catalog = await until('catalog');
+      if (catalog === 'hidden') {
         await gesture('showVendors');
-        leaf = await wait(vendorLeaf);
+        catalog = await wait(async () => {
+          const state = await read('catalog');
+          return state === 'hidden' ? null : state;
+        });
       }
-      if (leaf === 'collapsed') await gesture('vendorExpand');
+      if (catalog === 'collapsed') await gesture('vendorExpand');
       stage = 'create_card';
       if (request.create_via === 'drag') {
         const source = await until('vendor'), destination = await until('vendorDrop');

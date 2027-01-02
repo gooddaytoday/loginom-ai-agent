@@ -102,6 +102,24 @@ test('linking validates and drops one Kafka edge, then verifies export readback'
   assert.deepEqual(fixture.links(), ['edge-data', 'edge-kafka']);
 });
 
+test('linking waits for an uninitialized address and samples the field once per poll', async () => {
+  const reads = [];
+  const fixture = scenarioFixture({
+    existing: false,
+    emptyAddress: elapsed => {
+      reads.push(elapsed);
+      return elapsed < 160 ? null : 'Нет подключения';
+    },
+  });
+  const result = await fixture.run('link');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.link_id, 'edge-kafka');
+  assert.ok(reads[0] < 160 && reads.at(-1) >= 160);
+  assert.equal(reads.length, new Set(reads).size);
+  assert.equal(fixture.discarded(), 2);
+  assert.equal(fixture.mouseUps(), 1);
+});
+
 test('linking rechecks the original connection and graph after closing the empty wizard', async t => {
   for (const changeAfterClose of ['guid', 'locked', 'graph', 'data-port']) await t.test(changeAfterClose, async () => {
     const fixture = scenarioFixture({ existing: false, changeAfterClose });
@@ -115,7 +133,7 @@ test('linking rechecks the original connection and graph after closing the empty
 });
 
 test('link proof rejects a graph, edge, session or owner change during the asynchronous source read', async t => {
-  for (const changeDuringRead of ['graph', 'edge', 'session', 'owner']) await t.test(changeDuringRead, async () => {
+  for (const changeDuringRead of ['graph', 'edge', 'session', 'owner', 'data-edge']) await t.test(changeDuringRead, async () => {
     const fixture = scenarioFixture({ changeDuringRead });
     const result = await fixture.run();
     assert.notEqual(result.status, 'SUCCEEDED', JSON.stringify(result));
@@ -144,6 +162,15 @@ test('the owned wizard accepts its passive mask and either close confirmation ID
     assert.equal(fixture.closeAnswers(), 1);
     assert.equal(fixture.discarded(), 1);
   });
+});
+
+test('cleanup closes the wizard after a failed close trial', async () => {
+  const fixture = scenarioFixture({ closeFault: 'trial' });
+  const result = await fixture.run();
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(fixture.discarded(), 1);
 });
 
 test('an uncertain close confirmation is sent once', async () => {
@@ -202,7 +229,7 @@ test('a placeholder output cannot be treated as an available Kafka port', async 
 });
 
 function scenarioFixture({
-  address = 'kafka.example.invalid:9092', existing = true, allowed = true, broken = false,
+  address = 'kafka.example.invalid:9092', emptyAddress = () => 'Нет подключения', existing = true, allowed = true, broken = false,
   cancelDragFails = false, changeGuidOnClose = false, changeAfterClose, changeDuringRead, wizardMask, confirm, closeFault,
 } = {}) {
   const f = createStudioFixture();
@@ -215,7 +242,7 @@ function scenarioFixture({
   const canvas = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
   const shapes = new Map(), clicks = new Map();
   let tick = Date.now(), discarded = 0, mouseUps = 0, selected = null, wizard, menu;
-  let closeAnswers = 0, sourceReads = 0;
+  let closeAnswers = 0, sourceReads = 0, closeTrialFailed = false;
   const labels = {
     export: { type: 'export' },
     ref: { Component: { Engine: { ReferencedNode: { Guid: definition } } } },
@@ -255,6 +282,7 @@ function scenarioFixture({
       await Promise.resolve();
       if (changeDuringRead === 'graph') dataset.FCell.geometry.x++;
       if (changeDuringRead === 'edge') links[1].FCell.target = data.FCell;
+      if (changeDuringRead === 'data-edge') links[0].FCell.target = to.FCell;
       if (changeDuringRead === 'session') {
         prep.stepSession.connection.Session = {};
         prep.stepSession.nativeSession = prep.stepSession.connection.Session;
@@ -315,7 +343,7 @@ function scenarioFixture({
       const inner = f.addElement(wizard, 'div', { tid: innerTid });
       const openedAt = tick;
       const getValue = () => {
-        if (links.length < 2) return 'Нет подключения';
+        if (links.length < 2) return emptyAddress(tick - openedAt);
         return typeof address === 'function' ? address(tick - openedAt) : address;
       };
       f.addElement(inner, 'div', { tid: innerTid + ';edtConnection;ValueControl',
@@ -387,7 +415,14 @@ function scenarioFixture({
     locator(selector) {
       const el = components.get(selector.slice(1).replace(/:visible$/, ''))?.el.dom;
       assert.ok(el?.checkVisibility(), selector);
-      return { async click(options) { if (!options.trial) await clicks.get(el)(); } };
+      return { async click(options) {
+        if (options.trial && el.getAttribute('data-tid') === base + ';btnClose' &&
+            closeFault === 'trial' && !closeTrialFailed) {
+          closeTrialFailed = true;
+          throw Error('synthetic close trial failure');
+        }
+        if (!options.trial) await clicks.get(el)();
+      } };
     },
   };
   const runtime = createActionRuntime({

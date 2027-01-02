@@ -9,7 +9,8 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
   const listTid = prefix + ';ConnectionsViewWizard';
   const wizardTid = prefix + ';WizardModelConnectionForm';
   const innerTid = wizardTid + ';KafkaConnectionWizard';
-  const vendor = listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Веб-сервисы';
+  const treeTid = listTid + ';pnlConnectionsTree';
+  const vendor = treeTid + ';headercontainer;text_Источники_данных>Веб-сервисы';
   const icon = 'bg-vendor-icon-kafkaconnection';
   const panelTid = 'MF;MapTreeForm';
   const navigatorTid = 'MF;cntMain;tlbMainToolbar;btnNavigator';
@@ -315,14 +316,15 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
     }
     if (!quiet || (form && editorElement)) return null;
 
-    if (command === 'arm') {
+    const listArm = command === 'arm' && !form && task.parameters.scope === 'list' &&
+      ['test', 'connect'].includes(value);
+    if (command === 'arm' && !listArm) {
       if (value === 'gridMenu') gridMenuArmed = true;
       if (value === 'configure') enteredPassword = undefined;
       if (['test', 'connect', 'apply'].includes(value)) {
-        const problem = form ? form.submitError(guard, enteredPassword, value)
-          : listDraft && listDraft.id === target && listDraft.passwordUnneeded && !listDraft.state.blockedProperties &&
-              listDraft.state.values.brokers.trim() && (value !== 'apply') ? null : 'KAFKA_FORM_UNAVAILABLE';
+        const problem = form ? form.submitError(guard, enteredPassword, value) : 'KAFKA_FORM_UNAVAILABLE';
         if (problem) throw Error(problem);
+        if (!sameForm(savedDraft, form.snapshot())) return null;
       }
       submission = { command: value, normal: normal?.cfg, error: error?.cfg };
       return true;
@@ -432,6 +434,7 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
     const kafka = records.filter(record => record.data?.IconCls === icon && record.data.Group === 'Kafka');
     const ids = await Promise.all(kafka.map(record => id(record.data.Data)));
     checkSession();
+    if ((ext.GetStoreSource?.(view.Store) ?? view.Store) !== store) return null;
     const refreshed = store?.getRange?.();
     const fresh = ui.classifyOverlays();
     if (!sameView() || fresh.foreignDialogs.length || fresh.menus.length || fresh.blockingMasks.some(blocks) || !ids.every(Boolean) ||
@@ -448,35 +451,68 @@ export function bindKafkaSurface(task, runtime, spec, guid, formFor, allowedProp
       return true;
     }
     if (command === 'vendorDrop') return select(exact(listTid + ';cntTile;ListView', root));
-    if (command === 'vendor' && records.length < 200) {
-      const el = exact(vendor + '>Kafka;TreeText', root);
-      return ui.text(el) === 'Kafka' && select(el);
-    }
-    if (command === 'vendorExpand') return select(exact(vendor + ';TreeExpander', root));
-    if (command === 'showVendors' && !exact(listTid + ';pnlConnectionsTree', root)) {
-      return select(exact(listTid + ';tbrActions;btnShowVendors', root));
+    if (['catalog', 'vendor', 'vendorExpand', 'showVendors'].includes(command) && records.length < 200) {
+      const treeEl = exact(treeTid, root);
+      if (!treeEl) {
+        const show = select(exact(listTid + ';tbrActions;btnShowVendors', root));
+        if (command === 'showVendors') return show;
+        return command === 'catalog' && show ? 'hidden' : null;
+      }
+      if (command === 'showVendors') return null;
+      const tree = view.Items?.pnlConnectionsTree ?? view.FCustomItems?.pnlConnectionsTree ?? ui.native(treeEl);
+      const treeStore = tree?.getStore?.();
+      if (!treeStore || treeStore.isLoading?.()) return null;
+
+      const leaves = ui.all('[data-tid=' + JSON.stringify(vendor + '>Kafka;TreeText') + ']', treeEl);
+      if (leaves.length) {
+        const [leaf] = leaves;
+        const selector = leaves.length === 1 && ui.text(leaf) === 'Kafka' && select(leaf);
+        if (!selector) return null;
+        return command === 'vendor' ? selector : 'visible';
+      }
+      if (command === 'vendor') return null;
+      const expander = exact(vendor + ';TreeExpander', treeEl);
+      const selector = select(expander);
+      if (!selector) return null;
+      const render = tree.getView?.() ?? tree;
+      const row = render.findItemByChild?.(expander) ?? expander.closest('tr,[role="row"]');
+      const expanded = row && render.getRecord?.(row)?.isExpanded?.();
+      const aria = expander.closest('tr[aria-expanded],[role="row"][aria-expanded]')?.getAttribute('aria-expanded');
+      if (expanded === true || aria === 'true' || expander.closest('.x-grid-tree-node-expanded')) return null;
+      if (expanded !== false && aria !== 'false') return null;
+      return command === 'catalog' ? 'collapsed' : selector;
     }
     const index = ids.indexOf(target);
     const record = kafka[index];
     if (!record) return null;
     const data = record.data;
-    const expected = value === 'list' ? listDraft?.state : savedDraft;
+    const matches = expected => expected && data.ConnectionPath === expected.values.brokers &&
+      data.Title === expected.values.title && data.GeneratedTitle === (expected.values.label_mode === 'auto') &&
+      (data.LongDesc ?? '') === expected.values.comment;
     if (command === 'rowMatches' || command === 'networkRow') {
-      const matches = expected && data.ConnectionPath === expected.values.brokers && data.Title === expected.values.title &&
-        data.GeneratedTitle === (expected.values.label_mode === 'auto') && (data.LongDesc ?? '') === expected.values.comment;
-      if (command === 'rowMatches') return matches;
-      return !fresh.dialogs.length && (!value || matches) ? rows[index] : null;
+      const expected = value === 'list' ? listDraft?.state : savedDraft;
+      if (command === 'rowMatches') return matches(expected);
+      return !fresh.dialogs.length && (!value || matches(expected)) ? rows[index] : null;
     }
     const list = view.ListView, render = list?.getView?.() ?? list, element = render?.getNode?.(record);
     if (command === 'row') return root.contains(element) && render.getRecord?.(element) === record && select(element);
-    const name = { open: 'btnConfigConnection', listTest: 'btnTestConnection', listConnect: 'btnConnect' }[command];
+    const listControl = listArm ? (value === 'test' ? 'listTest' : 'listConnect') : command;
+    const name = { open: 'btnConfigConnection', listTest: 'btnTestConnection', listConnect: 'btnConnect' }[listControl];
     if (!name) return null;
+    if (task.parameters.scope === 'list' && task.parameters.action !== 'disconnect' &&
+        ['listTest', 'listConnect'].includes(listControl) &&
+        (listDraft?.id !== target || !matches(listDraft?.state))) return null;
     const selected = ext.GetSelectedGridRecords?.(list);
     const activeStatus = rows[index].status === 'on';
     if (selected?.length !== 1 || selected[0] !== record ||
-        (command !== 'listConnect' && activeStatus &&
-          !(command === 'open' && task.parameters.allow_deactivate)) ||
-        (command === 'listConnect' && activeStatus !== (task.parameters.action === 'disconnect'))) return null;
-    return select(exact(listTid + ';tbrActions;' + name, root));
+        (listControl !== 'listConnect' && activeStatus &&
+          !(listControl === 'open' && task.parameters.allow_deactivate)) ||
+        (listControl === 'listConnect' && activeStatus !== (task.parameters.action === 'disconnect'))) return null;
+    const selector = select(exact(listTid + ';tbrActions;' + name, root));
+    if (!listArm) return selector;
+    if (!selector || !listDraft.passwordUnneeded || listDraft.state.blockedProperties ||
+        !listDraft.state.values.brokers.trim()) return null;
+    submission = { command: value, normal: normal?.cfg, error: error?.cfg };
+    return true;
   };
 }
