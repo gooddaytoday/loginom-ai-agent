@@ -120,3 +120,55 @@ test('fails closed before editing offscreen max_epochs when anchor is missing, f
   assert.equal(calls.some(c=>c.verb==='fill'&&c.ref==='max_epochs'),false,name+' must not attempt offscreen fill');
  }
 });
+
+test('NodeReadinessTimeout from neural_class_tuning preserves type and includes reason and observed controls',async()=>{
+ const {NodeReadinessTimeout}=await import('../lib/node-procedure.mjs');
+ const root='MF;TF-1;WizrdMCF';
+ const channel={
+  async observe({condition,ready}){
+   if(condition==='owned NeuralnetClass training settings'){
+    return {wizard:{stage:'neural_class_training',root_tid:root},node_neural_class:{verified:true,fields:{
+     layers:{tid:root+';l',value:'Без скрытых слоев'},
+     restarts:{tid:root+';r',value:1},
+     regularization:{tid:root+';reg',value:0.001},
+     max_epochs:{tid:root+';e',value:500},
+     continue_training:{tid:root+';c',value:false},
+    }},ui:{elements:[]}};
+   }
+   const failing={wizard:{stage:'neural_class_tuning',title:'Autofit',root_tid:root},
+    node_neural_class:{verified:false,reason:'neural_class_control_tune_structure',observed:[{tid:';cbReg',xtype:'checkboxfield',labels:['подобрать']}]},
+    ui:{elements:[]}};
+   assert.equal(ready(failing),false);
+   throw new NodeReadinessTimeout(condition);
+  },
+  async perform(){},
+ };
+ await assert.rejects(
+  ()=>configureNeuralNetClassTraining(channel,{restarts:1,regularization:0.001,max_epochs:500}),
+  err=>err instanceof NodeReadinessTimeout
+   &&err.message.includes('neural_class_control_tune_structure')
+   &&err.message.includes('cbReg'),
+ );
+});
+
+test('disable supports a checkbox with null tid and matching identity.anchor_tid',async()=>{
+ const root='MF;TF-1;WizrdMCF';
+ const values={layers:'Без скрытых слоев',restarts:1,regularization:0.001,max_epochs:500,continue_training:false,
+  tune_structure:true,tune_regularization:false};
+ let stage='neural_class_training';
+ const state=()=>{
+  const keys=stage==='neural_class_training'?['layers','restarts','regularization','max_epochs','continue_training']:['tune_structure','tune_regularization'];
+  const fields=Object.fromEntries(keys.map(k=>[k,{tid:root+';'+k,value:values[k]}]));
+  const elements=stage==='neural_class_tuning'
+   ?[{tid:null,identity:{anchor_tid:root+';tune_structure'},ref:'ts',allowed_actions:['set_checked']},
+     {tid:root+';tune_regularization',ref:'tr',allowed_actions:['set_checked']}]
+   :[{tid:root+';btnNext',ref:'next',allowed_actions:['wizard_step']}];
+  return {wizard:{stage,root_tid:root},node_neural_class:{verified:true,fields},ui:{elements}};
+ };
+ const channel={
+  async observe({ready}){const s=state();assert.equal(ready(s),true);return s;},
+  async perform({resolve}){const a=resolve(state());if(a.verb==='wizard_step')stage=a.expected_stage;else if(a.verb==='set_checked'&&a.ref==='ts')values.tune_structure=a.checked;},
+ };
+ const actual=await configureNeuralNetClassTraining(channel,{restarts:1,regularization:0.001,max_epochs:500});
+ assert.equal(actual.tune_structure,false);
+});

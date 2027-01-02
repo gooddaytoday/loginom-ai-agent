@@ -3,6 +3,7 @@ import {observeOutputDefinitionPage,readOutputDefinitionPages} from './import-de
 import {configureLogRegressionNormalization} from './log-regression-normalization.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {resolveNeuralNetClassRoles} from './neural-net-class-parameters.mjs';
+import {NodeReadinessTimeout} from './node-procedure.mjs';
 
 const need=(valid,message)=>{if(!valid)throw Error('NeuralnetClass: '+message);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -90,15 +91,29 @@ async function setNumber(channel,state,observe,ready,tid,value){
 export async function configureNeuralNetClassTraining(channel,parameters){
  const observePage=stage=>{
   const ready=s=>s.wizard?.stage===stage&&s.node_neural_class?.verified===true;
-  const observe=(condition,extra=()=>true)=>channel.observe({condition,readNeuralNetClass:true,ready:s=>ready(s)&&extra(s)});
+  const observe=async(condition,extra=()=>true)=>{
+   let lastDetail=null;
+   try{
+    return await channel.observe({condition,readNeuralNetClass:true,ready:s=>{
+     if(ready(s)&&extra(s))return true;
+     lastDetail={stage:s.wizard?.stage??null,title:s.wizard?.title??null,
+      reason:s.node_neural_class?.reason??null,observed:s.node_neural_class?.observed??null};
+     return false;
+    }});
+   }catch(error){
+    if(error instanceof NodeReadinessTimeout&&lastDetail)
+     throw new NodeReadinessTimeout(condition+' ('+JSON.stringify(lastDetail).slice(0,800)+')');
+    throw error;
+   }
+  };
   const disable=async(state,key)=>{
    const {tid,value}=state.node_neural_class.fields[key];
    if(value===false)return state;
    need(value===true,'Boolean setting required: '+key);
    const findBox=s=>{
     const control=[tid+';DisplayEl',tid+';InputEl',tid].find(candidate=>s.ui.elements.some(e=>e.tid===candidate&&e.allowed_actions.includes('set_checked')));
-    need(control,'owned Boolean setting required: '+key);
-    return controlAt(s,control,'set_checked');
+    if(control)return controlAt(s,control,'set_checked');
+    return unique(s,e=>e.tid==null&&e.identity?.anchor_tid===tid&&e.allowed_actions.includes('set_checked'),'owned Boolean setting required: '+key);
    };
    state=await revealControl(channel,state,observe,ready,findBox,key);
    await channel.perform({condition:'disable NeuralnetClass '+key,initialObservation:state,ready,identity:s=>s.prepared_node_context,
@@ -178,12 +193,27 @@ async function configureRoles(channel,parameters,inputMapping){
 }
 
 async function inspectSavedNeuralNetClass(channel,p){
- const observe=(stage,{roles=false,settings=false}={})=>channel.observe({
-  condition:'inspect saved NeuralnetClass '+stage,readLogRegression:roles,readNeuralNetClass:settings,
-  ready:s=>s.wizard?.stage===stage&&(!roles||s.node_logregression?.verified===true)
-   &&(!settings||s.node_neural_class?.verified===true
-    ||stage==='learn_partition'&&s.node_neural_class?.reason==='neural_class_seed_value'),
- });
+ const observe=async(stage,{roles=false,settings=false}={})=>{
+  const condition='inspect saved NeuralnetClass '+stage;
+  let lastDetail=null;
+  try{
+   return await channel.observe({
+    condition,readLogRegression:roles,readNeuralNetClass:settings,
+    ready:s=>{
+     if(s.wizard?.stage===stage&&(!roles||s.node_logregression?.verified===true)
+      &&(!settings||s.node_neural_class?.verified===true
+       ||stage==='learn_partition'&&s.node_neural_class?.reason==='neural_class_seed_value'))return true;
+     lastDetail={stage:s.wizard?.stage??null,title:s.wizard?.title??null,
+      reason:s.node_neural_class?.reason??null,observed:s.node_neural_class?.observed??null};
+     return false;
+    },
+   });
+  }catch(error){
+   if(error instanceof NodeReadinessTimeout&&lastDetail)
+    throw new NodeReadinessTimeout(condition+' ('+JSON.stringify(lastDetail).slice(0,800)+')');
+   throw error;
+  }
+ };
  const reject=async message=>{
   const closed=await closePreparedWizard(channel);
   const error=Error('NeuralnetClass Apply: saved '+message+'; model was not executed');

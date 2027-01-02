@@ -49,3 +49,87 @@ test('reads zero from a unique native seed input and refuses unknown values',()=
  inputs.push({...input,id:'other-seed'});
  assert.equal(observe(2026).verified,false);
 });
+
+test('reads NeuralNetAutofitWizard ExtJS 6 BooleanPropEdit, nested checkbox, standalone Checkbox, FieldSet toggle, and ignores hidden card',async t=>{
+ const {chromium}=await import('playwright-core');
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ t.after(()=>browser.close());
+ const page=await browser.newPage({viewport:{width:1280,height:800}});
+ const prefix='MF;TF-1',base=prefix+';WizrdMCF',auto=base+';NeuralNetAutofitWizard';
+ await page.setContent(`<!doctype html>
+  <div data-tid="${base}">
+   <div data-tid="${base};cardWizardPanel;p.h;p.t">Настройка автоматического подбора параметров нейросети</div>
+   <div class="x-hidden-offsets" data-tid="${base};NeuralNetParamsWizard">
+    <div id="hidden-dup" data-tid="${base};NeuralNetParamsWizard;pedStruct;ValueControl">
+     <label class="x-form-item-label">Подобрать структуру</label>
+    </div>
+   </div>
+   <div data-tid="${auto}">
+    <div class="item" data-tid="${auto};pedTuneStruct">
+     <label class="x-form-item-label">Подобрать структуру:</label>
+     <div id="vc-struct" data-tid="${auto};pedTuneStruct;ValueControl">
+      <div id="nested-cb" class="x-form-type-checkbox"></div>
+      <label class="x-form-cb-label"></label>
+     </div>
+    </div>
+    <div class="item" data-tid="${auto};pedTuneReg">
+     <div id="vc-reg" data-tid="${auto};pedTuneReg;ValueControl"></div>
+    </div>
+   </div>
+  </div>`);
+ const setupCmp=()=>page.evaluate(()=>{
+  const map={
+   'hidden-dup':{el:{dom:document.getElementById('hidden-dup')},fieldLabel:'Подобрать структуру',getValue:()=>false},
+   'vc-struct':{el:{dom:document.getElementById('vc-struct')},xtype:'booleanpropedit',fieldLabel:'',getValue:()=>true},
+   'nested-cb':{el:{dom:document.getElementById('nested-cb')},xtype:'checkboxfield',fieldLabel:'',getValue:()=>true},
+   'vc-reg':{el:{dom:document.getElementById('vc-reg')},xtype:'booleanpropedit',fieldLabel:' \u00a0 ',boxLabel:'Подобрать коэффицент регуляризации',getValue:()=>false},
+  };
+  globalThis.Ext={getCmp:id=>map[id]};
+ });
+ await setupCmp();
+ let res=await page.evaluate(({fn,prefix})=>new Function('return ('+fn+')(arguments[0])')(prefix),{fn:readNeuralNetClassBrowser.toString(),prefix});
+ assert.equal(res.verified,true,JSON.stringify(res));
+ assert.deepEqual(res.fields.tune_structure,{tid:auto+';pedTuneStruct;ValueControl',value:true});
+ assert.deepEqual(res.fields.tune_regularization,{tid:auto+';pedTuneReg;ValueControl',value:false});
+
+ // Standalone Checkbox (no ;ValueControl) and FieldSet checkboxToggle
+ await page.setContent(`<!doctype html>
+  <div data-tid="${base}">
+   <div data-tid="${base};cardWizardPanel;p.h;p.t">Настройка автоматического подбора параметров нейросети</div>
+   <div data-tid="${auto}">
+    <fieldset>
+     <legend>
+      <div id="fs-struct" class="x-fieldset-header-checkbox" data-tid="${auto};fsStruct"></div>
+      <span class="x-fieldset-header-text">Подобрать структуру</span>
+     </legend>
+    </fieldset>
+    <div id="cb-reg" class="x-form-type-checkbox" data-tid="${auto};cbReg">
+     <label class="x-form-cb-label">Подобрать коэффициент регуляризации</label>
+    </div>
+   </div>
+  </div>`);
+ await page.evaluate(()=>{
+  const map={
+   'fs-struct':{el:{dom:document.getElementById('fs-struct')},xtype:'checkboxfield',getValue:()=>false},
+   'cb-reg':{el:{dom:document.getElementById('cb-reg')},xtype:'checkboxfield',getValue:()=>true},
+  };
+  globalThis.Ext={getCmp:id=>map[id]};
+ });
+ res=await page.evaluate(({fn,prefix})=>new Function('return ('+fn+')(arguments[0])')(prefix),{fn:readNeuralNetClassBrowser.toString(),prefix});
+ assert.equal(res.verified,true,JSON.stringify(res));
+ assert.deepEqual(res.fields.tune_structure,{tid:auto+';fsStruct',value:false});
+ assert.deepEqual(res.fields.tune_regularization,{tid:auto+';cbReg',value:true});
+
+ // Missing match returns verified:false with diagnostic observed controls
+ await page.evaluate(()=>{
+  const map={
+   'cb-reg':{el:{dom:document.getElementById('cb-reg')},xtype:'checkboxfield',getValue:()=>true},
+  };
+  globalThis.Ext={getCmp:id=>map[id]};
+ });
+ res=await page.evaluate(({fn,prefix})=>new Function('return ('+fn+')(arguments[0])')(prefix),{fn:readNeuralNetClassBrowser.toString(),prefix});
+ assert.equal(res.verified,false);
+ assert.equal(res.reason,'neural_class_control_tune_structure');
+ assert.ok(Array.isArray(res.observed)&&res.observed.length===1,JSON.stringify(res));
+ assert.equal(res.observed[0].tid,';NeuralNetAutofitWizard;cbReg');
+});

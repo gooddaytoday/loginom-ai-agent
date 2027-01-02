@@ -27,7 +27,9 @@ export async function readNeuralNetClassSummary(channel,{execution,predictorName
    const variable=output.variables[index];
    return variable?.index===index&&variable.name===name&&variable.type===type&&variable.cell?.type===type;
   })){
-  throw Error('NeuralnetClass: Summary schema differs from the training counters and ordered predictor statistics');
+  throw Error('NeuralnetClass: Summary schema differs from the training counters and ordered predictor statistics; observed='
+   +JSON.stringify((output.variables??[]).map(({index,name,type})=>({index,name,type})))
+   +' expected='+JSON.stringify(schema.map(([name,type],index)=>({index,name,type}))));
  }
  return output;
 }
@@ -44,7 +46,9 @@ export function verifyNeuralNetClassPredictions(output,{input_fields,target_fiel
   &&input.every((field,index)=>['name','label','type'].every(key=>field[key]===inputSchema[index][key]));
  if(!validInput||!matchesInput||new Set(schema.map(field=>field.name)).size!==schema.length
   ||!predicted.every(([name,type],index)=>schema[index]?.name===name&&schema[index].type===type)){
-  throw Error('NeuralnetClass: native prediction schema differs from the configured input and required outputs');
+  throw Error('NeuralnetClass: native prediction schema differs from the configured input and required outputs; observed='
+   +JSON.stringify((schema??[]).map(({name,label,type})=>({name,label,type})))
+   +' expected='+JSON.stringify([...predicted.map(([name,type])=>({name,type})),...(inputSchema??[]).map(({name,label,type})=>({name,label,type}))]));
  }
  for(const row of output.sample){
   const cell=row[3],value=cell?.value,posterior=typeof value==='number'||typeof value==='string'&&value.trim()!==''?Number(value):NaN;
