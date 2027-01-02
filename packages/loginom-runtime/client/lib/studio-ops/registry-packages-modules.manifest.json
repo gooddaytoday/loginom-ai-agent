@@ -24,6 +24,12 @@
     "action_key": "module.scenario.open"
   },
   {
+    "module": "./package-properties.mjs",
+    "symbol": "packagePropertiesOp",
+    "tool": "dock_package_properties",
+    "action_key": "studio.package.properties"
+  },
+  {
     "module": "./reference-mask-check.mjs",
     "symbol": "referenceMaskCheckOp",
     "tool": "dock_reference_mask_check",
