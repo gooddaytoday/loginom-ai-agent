@@ -13,15 +13,62 @@ const unique=(state,filter,message)=>{
  need(controls.length===1,message);
  return controls[0];
 };
-const actionAt=(state,tid,verb)=>unique(state,e=>e.allowed_actions.includes(verb)
+const controlAt=(state,tid,verb)=>unique(state,e=>e.allowed_actions.includes(verb)
  &&(e.tid===tid||e.tid==null&&e.identity?.anchor_tid===tid&&e.signature?.tag==='input'),
- 'one owned control is required: '+tid).ref;
+ 'one owned control is required: '+tid);
+const actionAt=(state,tid,verb)=>controlAt(state,tid,verb).ref;
+const centerOffscreen=(el,viewport)=>{
+ const b=el?.bounding_box;
+ if(!b||!viewport||![b.x,b.y,b.width,b.height,viewport.width,viewport.height].every(Number.isFinite))return false;
+ const x=b.x+b.width/2,y=b.y+b.height/2;
+ return x<0||y<0||x>=viewport.width||y>=viewport.height;
+};
+const needsReveal=(el,state)=>['outside_viewport','point_not_observed'].includes(el?.interaction?.state)
+ ||centerOffscreen(el,state.geometry?.viewport);
+
+async function revealControl(channel,state,observe,ready,find,label){
+ const pickAnchor=(s,scrollRef)=>{
+  const prefix=s.wizard.root_tid+';';
+  return s.ui.elements.find(e=>e.scroll?.ref===scrollRef&&e.enabled===true
+   &&e.interaction?.state==='point_observed'&&e.allowed_actions.includes('scroll')
+   &&(e.tid?.startsWith(prefix)||e.identity?.anchor_tid?.startsWith(prefix)));
+ };
+ for(let attempt=0;attempt<8;attempt++){
+  const target=find(state);
+  if(!needsReveal(target,state))return state;
+  const scroll=target.scroll;
+  need(scroll&&Number.isFinite(scroll.top)&&Number.isFinite(scroll.max_top)&&scroll.max_top>0,
+   'control cannot be revealed in its pane: '+label);
+  const anchor=pickAnchor(state,scroll.ref);
+  need(anchor,'visible scroll anchor unavailable for '+label);
+  const raw=Number.isFinite(target.bounding_box?.y)&&Number.isFinite(anchor.bounding_box?.y)
+   ?Math.round(target.bounding_box.y-anchor.bounding_box.y):0;
+  const direction=raw<0?-1:raw>0?1:scroll.top<scroll.max_top?1:-1;
+  const remaining=direction>0?Math.ceil(scroll.max_top-scroll.top):Math.ceil(scroll.top);
+  const step=raw?Math.min(1000,remaining,Math.abs(raw)):Math.min(1000,remaining);
+  need(step>0,'scroll boundary reached before revealing '+label);
+  const delta=direction*step;
+  await channel.perform({condition:'reveal NeuralnetClass control '+label,initialObservation:state,ready,
+   identity:s=>({node:s.prepared_node_context,scroll:find(s).scroll?.ref}),
+   resolve:s=>{
+    const currentScroll=find(s).scroll,currentAnchor=pickAnchor(s,currentScroll?.ref);
+    need(currentScroll?.ref===scroll.ref&&currentAnchor,'visible scroll anchor unavailable for '+label);
+    return {verb:'scroll',ref:currentAnchor.ref,delta_y:delta};
+   }});
+  state=await observe('revealed NeuralnetClass control '+label);
+  const moved=find(state).scroll;
+  need(moved?.ref===scroll.ref&&direction*(moved.top-scroll.top)>0,'pane did not scroll for '+label);
+ }
+ need(!needsReveal(find(state),state),'control remains outside viewport after scrolling: '+label);
+ return state;
+}
 const advance=(channel,from,to)=>channel.perform({condition:'advance NeuralnetClass wizard from '+from,
  ready:s=>s.wizard?.stage===from,identity:s=>s.prepared_node_context,
  resolve:s=>({verb:'wizard_step',ref:actionAt(s,s.wizard.root_tid+';btnNext','wizard_step'),expected_stage:to})});
 
 async function selectOption(channel,state,observe,ready,tid,label){
  const option=e=>e.tid?.startsWith(tid+';boundlist;')&&normalized(e.label)===normalized(label)&&e.allowed_actions.includes('click');
+ state=await revealControl(channel,state,observe,ready,s=>controlAt(s,tid+';trg_picker','click'),tid+';trg_picker');
  await channel.perform({condition:'open NeuralnetClass option '+label,initialObservation:state,ready,identity:s=>s.prepared_node_context,
   resolve:s=>({verb:'click',ref:actionAt(s,tid+';trg_picker','click')})});
  state=await observe('observed NeuralnetClass option '+label,s=>s.ui.elements.filter(option).length===1);
@@ -32,6 +79,7 @@ async function selectOption(channel,state,observe,ready,tid,label){
 
 async function setNumber(channel,state,observe,ready,tid,value){
  for(const action of [{verb:'fill',text:value.toLocaleString('en-US',{useGrouping:false,maximumSignificantDigits:21})},{verb:'press',key:'Tab'}]){
+  state=await revealControl(channel,state,observe,ready,s=>controlAt(s,tid,action.verb),tid);
   await channel.perform({condition:'edit NeuralnetClass number '+tid,initialObservation:state,ready,identity:s=>s.prepared_node_context,
    resolve:s=>({...action,ref:actionAt(s,tid,action.verb)})});
   state=await observe('observe NeuralnetClass number '+tid);
@@ -47,12 +95,14 @@ export async function configureNeuralNetClassTraining(channel,parameters){
    const {tid,value}=state.node_neural_class.fields[key];
    if(value===false)return state;
    need(value===true,'Boolean setting required: '+key);
+   const findBox=s=>{
+    const control=[tid+';DisplayEl',tid+';InputEl',tid].find(candidate=>s.ui.elements.some(e=>e.tid===candidate&&e.allowed_actions.includes('set_checked')));
+    need(control,'owned Boolean setting required: '+key);
+    return controlAt(s,control,'set_checked');
+   };
+   state=await revealControl(channel,state,observe,ready,findBox,key);
    await channel.perform({condition:'disable NeuralnetClass '+key,initialObservation:state,ready,identity:s=>s.prepared_node_context,
-    resolve:s=>{
-     const control=[tid+';DisplayEl',tid+';InputEl',tid].find(candidate=>s.ui.elements.some(e=>e.tid===candidate&&e.allowed_actions.includes('set_checked')));
-     need(control,'owned Boolean setting required: '+key);
-     return {verb:'set_checked',ref:actionAt(s,control,'set_checked'),checked:false};
-    }});
+    resolve:s=>({verb:'set_checked',ref:findBox(s).ref,checked:false})});
    const observed=await observe('verified disabled NeuralnetClass '+key);
    need(observed.node_neural_class.fields[key].value===false,'Boolean setting differs: '+key);
    return observed;
