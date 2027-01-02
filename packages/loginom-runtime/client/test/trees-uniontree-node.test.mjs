@@ -198,26 +198,33 @@ test('UnionTree browserRecoveryBasis omits manual execute on repeated finish fai
   read:{ports:[0],sample_rows:10,require_exact_numbers:true},
   budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
  const events=[];
- const handler={revision:'union-tree-concatenate-v1',modes:['concatenate'],validate(){},configure:async()=>({verified:true})};
- const proved={verified:true,cleanup_complete:true,effect_possible:false,
-  cleanup:{wizard_closed:true,read_view_restored:false,node_unlocked:true,masks_absent:true,dialogs_absent:true},
-  node_context:{verified:true,surface:'graph',locked:false,...node}};
+ const ok=value=>({verified:true,cleanup_complete:true,...value});
+ const proved=ok({node_context:{verified:true,surface:'graph',locked:false,...node},cleanup:{}});
+ const handler={revision:'union-tree-concatenate-v1',modes:['concatenate'],validate(){},configure:async()=>ok({})};
  const runtime=createActionRuntime({
   pinned:{actions:new Map(),selectors:new Map(),pins:{}},allowCandidate:true,browserRecovery:true,
-  execute:async()=>({}),nodeTargetAdapterFactory:()=>({observe:async()=>({})}),
+  execute:async()=>({}),
+  nodeTargetAdapterFactory:()=>({observe:async()=>({complete:true,interaction_ready:true,document_id:'doc',workflow_ref:request.workflow_ref,
+   nodes:[{ref:node,type:'trees.union',locked:false,inputs:[0,1],input_kinds:['tree','tree'],outputs:[0],output_kinds:['tree'],
+    tree_input_ports:[{port:0,native_index:0,port_guid:'in-0'},{port:1,native_index:1,port_guid:'in-1'}],
+    tree_output_ports:[{port:0,native_index:0,port_guid:'out-0'}]}],
+   links:[],variable_links:[],foreign_links:[],rest_connection_links:[]}),
+   preflight:async()=>{},verifyWorkflow:async()=>ok({status:'SUCCEEDED',effect_possible:false,document_id:'doc',workflow_ref:request.workflow_ref})}),
   nodeApplyHandlers:new Map([['trees.union',handler]]),
   nodeApplyDriverFactory:()=>({
-   verifySource:async()=>({verified:true,cleanup_complete:true}),
-   prepareTarget:async()=>({verified:true,cleanup_complete:true,node}),
-   mapPorts:async()=>({verified:true,cleanup_complete:true}),
-   openWizard:async()=>({verified:true,cleanup_complete:true}),
-   configureCalculator:async()=>({verified:true,cleanup_complete:true}),
-   finish:async()=>({verified:true,cleanup_complete:true,mode:'done'}),
+   verifySource:async()=>ok({}),
+   prepareTarget:async()=>ok({node}),
+   mapPorts:async()=>ok({}),
+   openWizard:async()=>ok({}),
+   configureCalculator:async()=>ok({configuration:{verified:true,kind:'union_tree',mode:'concatenate',node_context:node},validation:{status:'accepted_by_loginom_next'}}),
+   finish:async()=>{throw Error('finish boom');},
    finishGraph:async()=>{throw Error('finish boom');},
-   waitExecution:async()=>({verified:true,cleanup_complete:true,status:'completed',execution_id:'e'}),
-   readOutput:async()=>({verified:true,cleanup_complete:true,status:'complete',execution_id:'e',evidence_ref:'r',ports:[]}),
+   waitExecution:async()=>ok({status:'completed',execution_id:'e'}),
+   readOutput:async()=>ok({status:'complete',execution_id:'e',evidence_ref:'r',ports:[]}),
+   releasePendingPhases:[],
+   releasePending:async()=>proved,
    recoveryReleasePending:async()=>proved,
-   verifyContinuation:async()=>true,
+   verifyContinuation:async()=>false,
   }),
   onRecord:async e=>{events.push(e);return structuredClone(e);},
  });
