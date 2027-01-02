@@ -77,7 +77,7 @@ export function normalizeOracleGuid(value) {
   return /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ? id.toLowerCase() : null;
 }
 
-function sensitive(value) {
+export function sensitive(value) {
   return typeof value === 'string' && /(?:password|passwd|pwd|token|secret|authorization)\s*[:=]|bearer\s+\S|[^\s:@]+:[^\s:@]+@/iu.test(value);
 }
 

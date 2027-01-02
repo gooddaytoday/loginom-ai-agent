@@ -56,10 +56,14 @@ export function bindOracleTest(ui, dialog, locator, wizardTid, modalOwner) {
     const testTitle = title === 'Тестирование соединения';
     const testBanner = /^(?:Тестирование соединения|Ошибка проверки подключения|Ошибка тестирования соединения)(?:[.!: ]|$)/i.test(message);
     const passed = normal && message.includes('Тестирование соединения прошло успешно');
+    if (command === 'oracleTestDetails' && submission.importActivation) {
+      return (normal || error) && !passed && !detail && !ending('DetailPanel;pnlDetail')
+        ? locator(ending('DetailPanel;btnDetais')) : null;
+    }
     const empty = !submission.address?.trim() && diagnostics.includes('Не указана строка подключения');
     const cancelled = submission.promptSeen && diagnostics.includes('Подключение прервано');
     const expired = submission.promptSeen && /время ожидания ввода логина (?:и|или) пароля/i.test(diagnostics);
-    const authFailed = /ORA-01017|invalid username\/password|logon denied|неверн.{0,20}парол/i.test(diagnostics);
+    const authFailed = /ORA-01017|invalid username\/password|logon denied|неверн.{0,30}парол/i.test(diagnostics);
     const importError = submission.importActivation && (normal || error) && (authFailed
       || /\bORA-\d{5}\b|ошибка.{0,40}(?:подключ|баз[аы] данн)|connection (?:refused|failed)|cannot (?:connect|load OCI)/i.test(diagnostics));
     if ((!normal && !error) || (!testTitle && !testBanner && !empty && !cancelled && !expired

@@ -1,6 +1,6 @@
 import { validateActionParameters } from '../action-catalog.mjs';
 import { canvasSurface, canvasNodeBody } from './canvas-nodes-browser.mjs';
-import { normalizeOracleGuid, oracleSnapshotSchema, oracleSpec } from './connection-oracle.mjs';
+import { normalizeOracleGuid, oracleSnapshotSchema, oracleSpec, sensitive } from './connection-oracle.mjs';
 import { bindOracleEditors } from './connection-oracle-surface.mjs';
 import {
   oraclePromptAuthSchema, prepareOraclePromptAuth, primeOraclePromptAuth, takeOraclePromptAuth, discardOraclePromptAuth,
@@ -77,6 +77,7 @@ export const connectionOracleScenarioOp = {
   prepare(request, context) {
     try { validateActionParameters(input, request); }
     catch { throw Error('Invalid Oracle scenario request'); }
+    if (sensitive(request.prompt_auth?.login)) throw Error('Use an Oracle login without embedded credentials');
     const edit = request.action === 'update_inherited';
     const updateConsumer = request.action === 'update_consumer';
     const consumerAction = updateConsumer || request.action === 'inspect_consumer';

@@ -66,7 +66,12 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
     const live = request.prompt_auth;
     const address = await until('consumerTestAddress');
     await click('consumerActivate', undefined, true, { address, live, importActivation: true });
-    const first = await wait(() => send('oracleTestState'), 45000);
+    const observe = async () => {
+      if (!await send('oracleTestDetails')) return send('oracleTestState');
+      await click('oracleTestDetails');
+      return until('oracleTestState');
+    };
+    const first = await wait(observe, 45000);
     const missingLogin = first.prompt && live.login === undefined && !first.loginPresent;
     if (missingLogin) await click('oracleTestCancel');
     else if (first.prompt) {
@@ -85,7 +90,7 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
     let rejected = !first.prompt || missingLogin;
     let quietSince;
     const state = await wait(async () => {
-      const result = await send('oracleTestState');
+      const result = await observe();
       if (result?.result) {
         rejected ||= result.result !== 'passed';
         await click('oracleTestOK');

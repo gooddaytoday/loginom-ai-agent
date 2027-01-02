@@ -121,6 +121,29 @@ test("MySQL secret references only inherit exact allowlisted names", () => {
   expect(runtimeEnvironment(values, "win32")).toEqual({ ...exact, LOGINOM_MYSQL_SECRET_MIXED: "win-fixture" })
 })
 
+test("Oracle secret references only inherit exact allowlisted names", () => {
+  const values = {
+    LOGINOM_ORACLE_SECRET_DEMO_2: "synthetic",
+    LOGINOM_ORACLE_SECRETS_DIR: "/fixtures",
+    loginom_oracle_secret_mixed: "win-fixture",
+    Loginom_Oracle_Secrets_Dir: "/alternate",
+    LOGINOM_ORACLE_SECRET_EMPTY: "",
+    LOGINOM_ORACLE_SECRET_: "excluded",
+    "LOGINOM_ORACLE_SECRET_A-B": "excluded",
+    "LOGINOM_ORACLE_SECRET_Aß": "excluded",
+    LOGINOM_ORACLE_SECRETS_DIR_OTHER: "excluded",
+    LOGINOM_OTHER_SECRET: "excluded",
+    OPENAI_API_KEY: "excluded",
+  }
+  const exact = { LOGINOM_ORACLE_SECRET_DEMO_2: "synthetic", LOGINOM_ORACLE_SECRETS_DIR: "/fixtures" }
+  expect(runtimeEnvironment(values, "linux")).toEqual(exact)
+  expect(runtimeEnvironment(values, "darwin")).toEqual(exact)
+  expect(runtimeEnvironment(values, "win32")).toEqual({ ...exact, LOGINOM_ORACLE_SECRET_MIXED: "win-fixture" })
+  expect(runtimeEnvironment({ LOGINOM_ORACLE_SECRETS_DIR: "" }, "linux")).toEqual({})
+  expect(runtimeEnvironment({ LOGINOM_ORACLE_SECRETS_DIR: "" }, "darwin")).toEqual({})
+  expect(runtimeEnvironment({ LOGINOM_ORACLE_SECRETS_DIR: "" }, "win32")).toEqual({})
+})
+
 test("Kafka password and key password references inherit only allowlisted names", () => {
   const values = {
     LOGINOM_KAFKA_SECRET_PASSWORD_2: "synthetic-password-fixture",

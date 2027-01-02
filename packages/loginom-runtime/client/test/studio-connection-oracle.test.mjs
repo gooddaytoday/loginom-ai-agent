@@ -190,7 +190,7 @@ function oracleFixture(initial = {}, {
         prompt.remove();
         if (liveAuth.reject) {
           if (list) record.data.ConnectionStatus = 3;
-          errorResult('Ошибка проверки подключения', 'ORA-01017: ' + liveAuth.password);
+          errorResult('Ошибка проверки подключения', liveAuth.diagnostic ?? 'ORA-01017: ' + liveAuth.password);
         }
         else dialog('Тестирование соединения', 'Тестирование соединения прошло успешно', [['ok', 'OK', () => {}]]);
         return;
@@ -503,7 +503,7 @@ test('tests an applied Oracle card with its prefilled login and a private file r
   const address = 'oracle.example.test:1521/FREEPDB1';
   const login = 'fixture-login';
   const fixture = oracleFixture({ DatabasePath: address, Login: login },
-    { liveAuth: { login, password, reject: true } });
+    { liveAuth: { login, password, reject: true, diagnostic: 'Неверное имя пользователя или пароль: ' + password } });
   const args = file => ({ scope: 'list', prompt_auth: { action: 'submit', password_ref: { file } } });
   const invalidFiles = ['missing-file', '../outside', 'fixture', 'too-large', 'bad-character', 'bad-utf8'];
   if (process.platform !== 'win32') invalidFiles.push('symlink');

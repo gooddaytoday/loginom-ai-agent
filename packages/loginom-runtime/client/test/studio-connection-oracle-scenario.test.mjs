@@ -202,9 +202,20 @@ function scenarioFixture(kind = 'inherited', {
           prompt.remove();
           if (liveAuth.reject) {
             const modal = el(document.body, 'msgbox', '', undefined, 'x-message-box');
-            const msg = el(modal, 'msgbox;cnt;cmp', 'ORA-01017: ' + liveAuth.password);
+            const message = liveAuth.details ? 'Ошибка соединения' : 'ORA-01017: ' + liveAuth.password;
+            const msg = el(modal, 'msgbox;cnt;cmp', message);
             const box = Object.assign(cmp(modal), { cfg: { title: 'Loginom 7.4.2' }, msg: { el: { dom: msg } } });
             globals.bg.ext = { errormessage: { ErrorMsg: { FInstance: { FMessageBox: box } } } };
+            if (liveAuth.details) {
+              const detailsTid = 'msgbox;cnt;DetailPanel';
+              const panel = el(modal, detailsTid);
+              const expand = () => {
+                const detail = el(panel, detailsTid + ';pnlDetail');
+                el(detail, detailsTid + ';cmpDetailText', liveAuth.details + ': ' + liveAuth.password);
+              };
+              el(panel, detailsTid + ';btnDetais', 'Технические подробности', expand);
+              if (liveAuth.expanded) expand();
+            }
             el(modal, 'msgbox;tlb;ok', 'OK', () => modal.remove());
           } else {
             treeCount = 3;
@@ -650,8 +661,10 @@ test('live Oracle import waits for table loading and dismisses a database refusa
   t.after(() => { delete process.env[env]; });
   const address = 'oracle.example.test:1521/FREEPDB1';
   const login = 'synthetic-import-login';
-  for (const reject of [false, true]) {
-    const fixture = scenarioFixture('import', { liveAuth: { address, login, password, reject } });
+  for (const [refusal, expanded] of [[null], ['visible'], ['ORA-01017'], ['ORA-12541'], ['ORA-01017', true]]) {
+    const reject = Boolean(refusal);
+    const details = refusal === 'visible' ? null : refusal;
+    const fixture = scenarioFixture('import', { liveAuth: { address, login, password, reject, details, expanded } });
     const result = await fixture.run('inspect_consumer', {
       consumer_kind: 'import', source_node_id: id(2), import_view: 'activate_live',
       prompt_auth: { action: 'submit', password_ref: { env } },
@@ -661,7 +674,9 @@ test('live Oracle import waits for table loading and dismisses a database refusa
     assert.ok(fixture.clicks.some(tid => tid.endsWith(';btnClose')));
     assert.ok(!fixture.clicks.includes('DBLoginPromptForm;btnCancel'));
     if (reject) {
-      assert.ok(fixture.clicks.includes('msgbox;tlb;ok'));
+      assert.equal(result.error.code, 'ORACLE_SCENARIO_IMPORT_ACTIVATION_FAILED');
+      assert.deepEqual(fixture.clicks.filter(tid => /;(btnDetais|ok)$/.test(tid)), details && !expanded
+        ? ['msgbox;cnt;DetailPanel;btnDetais', 'msgbox;tlb;ok'] : ['msgbox;tlb;ok']);
     } else {
       assert.ok(fixture.elapsed() >= 320);
       assert.equal(result.output.consumer.live_verified, true);
@@ -672,6 +687,17 @@ test('live Oracle import waits for table loading and dismisses a database refusa
       assert.ok(!JSON.stringify(result).includes(privateValue));
     }
   }
+});
+
+test('rejects credentials embedded in an Oracle import login before opening the wizard', async () => {
+  const fixture = scenarioFixture('import');
+  await assert.rejects(() => fixture.run('inspect_consumer', {
+    consumer_kind: 'import', source_node_id: id(2), import_view: 'activate_live',
+    prompt_auth: {
+      action: 'submit', login: 'password=fixture', password_ref: { env: 'LOGINOM_ORACLE_SECRET_IMPORT_VALIDATE' },
+    },
+  }), { message: 'Use an Oracle login without embedded credentials' });
+  assert.deepEqual(fixture.clicks, []);
 });
 
 test('returns to the canvas after the native error for a missing inherited base', async () => {
