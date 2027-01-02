@@ -126,6 +126,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |Factor analysis| [`research.factor_analysis`](references/nodes/research.factor_analysis.md) / pca_fixed, apply|
 |REST GET| [`integration.rest_request`](references/nodes/integration.rest_request.md) / request|
 |Linear regression or prediction| [`datamining.lin_regression`](references/nodes/datamining.lin_regression.md) / enter, apply, forward|
+|Neural regression| [`datamining.neural_net_reg`](references/nodes/datamining.neural_net_reg.md) / manual, apply|
 |Clustering/scaling| [`datamining.clustering`](references/nodes/datamining.clustering.md) / k_means|
 |Association rules| [`datamining.assn_rules`](references/nodes/datamining.assn_rules.md) / fp_growth|
 |Crosstab| [`transform.cross_table`](references/nodes/transform.cross_table.md) / pivot|

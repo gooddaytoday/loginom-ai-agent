@@ -3179,7 +3179,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         + 'dock_browser_recovery refuses start for this step, the operation stays blocked: do not repeat dock_operation_recover or start; '
         + 'report it as a blocker.' };
   }
-  const isCompletedTableTree = (request, execution) => request.target.type === 'trees.from_table' && execution?.status === 'completed';
+  const isCompletedTableTree = (request, execution) => ['trees.from_table','datamining.neural_net_reg'].includes(request.target.type) && execution?.status === 'completed';
   const browserRecoveryApi = {
     browserRecoveryBasis(operationId) {
       if (!browserRecovery) throw new Error('Browser recovery is unavailable in this session');
@@ -3272,6 +3272,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       } finally { running = false; }
       const request = operation.nodeApply.request;
       const readable = step.kind!=='node_target'&&reason === 'REPEATED_PHASE_FAILURE'
+        && !operation.nodeApply.read_schema_changed
         && !isCompletedTableTree(request, result.execution) && !['programming.javascript', 'exports.text'].includes(request.target.type);
       const receipt = { id: operation.id + ':br' + (++recoverySequence), kind: 'browser_recovery', status: 'continuable',
         source_operation_id: operation.id, step: structuredClone(step), reason,
