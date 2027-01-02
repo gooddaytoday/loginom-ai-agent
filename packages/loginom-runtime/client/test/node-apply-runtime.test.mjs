@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createActionRuntime,parseCapabilityResult} from '../lib/executor.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
+import {dispatchNodeApi} from '../lib/node-api.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {createUserVariablesNodeSupport} from '../lib/crosstable-variables.mjs';
 import vm from 'node:vm';
@@ -233,6 +234,58 @@ test('add_only creates any admitted palette type through the graph without a con
  assert.deepEqual(f.calls,['create']);
  await f.runtime.startNodeApply(args);
  assert.deepEqual(f.calls,['create']);
+});
+
+test('DataToXml can be added as a bare node for a separate XSD link',async()=>{
+ const f=fixture({pinnedActions:actions,wrapDrivers:()=>{throw Error('Bare creation must not configure the wizard');}});
+ const args={...request(),target:{...request().target,type:'integration.data_to_xml'},mode:'add_only'};
+
+ await dispatchNodeApi(f.runtime,'dock_node_apply',args);
+ const {outcome}=await dispatchNodeApi(f.runtime,'dock_node_wait',{operation_id:args.operation_id});
+
+ assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+ assert.deepEqual(outcome.output.node,{document_id:'doc',workflow_id:'wf',node_id:'new'});
+ assert.equal(outcome.output.configuration.status,'not_requested');
+ assert.equal(outcome.output.package_saved,false);
+ assert.deepEqual(f.calls,['create']);
+ assert.deepEqual(f.graph.links,[]);
+ assert.deepEqual(f.graph.foreign_links,[]);
+});
+
+for(const replace_existing of [false,true])test('DataToXml refuses a foreign XSD drawing before any gesture: replace='+replace_existing,async()=>{
+ const support=createCandidateNodeSupport({});
+ const node={document_id:'doc',workflow_id:'wf',node_id:'00000000-0000-0000-0000-000000000001'};
+ const f=fixture({wrapAdapter:adapter=>{
+  return {...adapter,verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow})};
+ },wrapDrivers:context=>support.nodeApplyDriverFactory(context)});
+ f.handlers.set('integration.data_to_xml',support.nodeApplyHandlers.get('integration.data_to_xml'));
+ f.graph.nodes.push({ref:node,type:'integration.data_to_xml',inputs:[0],outputs:[0]});
+ f.graph.foreign_links.push('MF;TF-1;Graph;Schema|Output_Connection-0|XML|Input_Connection-0');
+ const result=await f.runtime.runNodeApply({...request(),target:{kind:'existing',type:'integration.data_to_xml',ref:node},
+  inputs:replace_existing?[{input:0,output:0,source:{...node,node_id:'table'},replace_existing}]:[],
+  mode:'xsd',parameters:{xsd_source_node_id:'00000000-0000-0000-0000-000000000002',grouping:{mode:'all'}}});
+ assert.equal(result.status,'NOT_APPLIED');
+ assert.equal(result.cleanup_complete,true);
+ assert.match(result.error.message,/XSD/);
+ assert.deepEqual(f.calls,[]);
+ assert.equal(f.graph.foreign_links.length,1);
+ assert.ok(f.events.some(e=>e.phase==='node_phase_refused'&&e.receipt.phase==='target'&&e.receipt.effect_possible===false));
+});
+
+test('DataToXml target transport error retains the unresolved operation',async()=>{
+ const support=createCandidateNodeSupport({});
+ const node={document_id:'doc',workflow_id:'wf',node_id:'00000000-0000-0000-0000-000000000001'};
+ const f=fixture({wrapAdapter:adapter=>({...adapter,
+  verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow}),
+  observe:async()=>{throw Error('Target transport unavailable');},
+ }),wrapDrivers:context=>support.nodeApplyDriverFactory(context)});
+ f.handlers.set('integration.data_to_xml',support.nodeApplyHandlers.get('integration.data_to_xml'));
+ const result=await f.runtime.runNodeApply({...request(),target:{kind:'existing',type:'integration.data_to_xml',ref:node},
+  mode:'xsd',parameters:{xsd_source_node_id:'00000000-0000-0000-0000-000000000002',grouping:{mode:'all'}}});
+ assert.equal(result.status,'AMBIGUOUS');
+ assert.equal(result.cleanup_complete,false);
+ assert.equal(result.output.pending_phase,'target');
+ assert.deepEqual(f.calls,[]);
 });
 
 function addOnlyWindowFixture(browserRecovery){
