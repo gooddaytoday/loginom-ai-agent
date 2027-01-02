@@ -13,6 +13,7 @@ const busy = `fetch("http://127.0.0.1:4096/api/session/active",{signal:AbortSign
 "Basic "+btoa("loginom-ai-agent:"+process.env.LOGINOM_AI_AGENT_PASSWORD)}}).then(r=>r.json()).then(r=>process.exit(
 Object.keys(r.data).length?3:0),()=>process.exit(1))`
 const node = "/opt/loginom/resources/loginom/bin/node"
+const patience = Number(process.env.HELPER_PATIENCE ?? 10_000)
 
 async function ask(path: string, method = "GET", body?: object) {
   const response = await fetch(`http://docker${path}`, {
@@ -39,13 +40,11 @@ async function works(place: number) {
   const run = (await (
     await ask(`/containers/${name(place)}/exec`, "POST", { AttachStdout: true, Cmd: [node, "-e", busy] })
   ).json()) as { Id: string }
-  await (await ask(`/exec/${run.Id}/start`, "POST", { Detach: false, Tty: false })).arrayBuffer()
-  for (let left = 60; left > 0; left--) {
-    const result = (await (await ask(`/exec/${run.Id}/json`)).json()) as { Running: boolean; ExitCode: number | null }
-    if (!result.Running) return result.ExitCode === 3
-    await Bun.sleep(100)
-  }
-  return true
+  const done = ask(`/exec/${run.Id}/start`, "POST", { Detach: false, Tty: false }).then((response) => response.arrayBuffer())
+  // A person can freeze everything in the own container, this check too.
+  await Promise.race([done.catch(() => undefined), Bun.sleep(patience)])
+  const result = (await (await ask(`/exec/${run.Id}/json`)).json()) as { Running: boolean; ExitCode: number | null }
+  return result.Running || result.ExitCode === 3
 }
 
 const act: Record<string, (place: number) => Promise<Response>> = {
@@ -72,7 +71,9 @@ Bun.serve({
         Object.fromEntries(await Promise.all(places.map(async (place) => [place, await state(place).catch(() => "stopped")]))),
       ),
     "/places/:place/:action": {
-      POST: (request) => {
+      POST: (request, server) => {
+        // Stopping a container takes up to 20 seconds, Bun gives up after 10.
+        server.timeout(request, 60)
         const place = Number(request.params.place)
         const action = Object.hasOwn(act, request.params.action) ? act[request.params.action] : undefined
         if (!action || !places.includes(place)) return new Response(null, { status: 404 })

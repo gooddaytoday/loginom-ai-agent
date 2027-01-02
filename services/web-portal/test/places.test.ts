@@ -49,7 +49,7 @@ test("the line keeps its order and forgets those who closed the page", async () 
 
   await places.close(1, true)
   expect(await places.open(3)).toEqual({ state: "waiting", before: 1 })
-  clock.now += 31_000
+  clock.now += 151_000
   await places.open(3)
   await places.sweep()
   expect(await places.open(3)).toEqual({ state: "starting" })
@@ -68,6 +68,64 @@ test("an idle place stops, one where the agent works does not", async () => {
 
   await places.close(2, true)
   expect(docker.get(2)).toBe("stopped")
+})
+
+test("a container that stopped answering does not hold its room forever", async () => {
+  const { clock, docker, busy, places } = setup(1)
+  docker.set(1, "starting")
+  busy.add(1)
+  await places.refresh()
+  for (const minutes of [6, 20]) {
+    clock.now += minutes * 60_000
+    await places.open(1)
+    await places.sweep()
+    expect(docker.get(1)).toBe("starting")
+  }
+  clock.now += 6 * 60_000
+  await places.sweep()
+  expect(docker.get(1)).toBe("stopped")
+})
+
+test("one place that cannot be closed does not keep the others open", async () => {
+  const stopped: number[] = []
+  const clock = { now: 0 }
+  const places = createPlaces(
+    {
+      states: async () => new Map<number, State>([[1, "running"], [2, "running"]]),
+      start: async () => {},
+      stop: async (place) => {
+        if (place === 1) throw new Error("no answer")
+        return Boolean(stopped.push(place))
+      },
+    },
+    { capacity: 2, idle: 60_000 },
+    () => clock.now,
+  )
+  await places.refresh()
+  clock.now += 61_000
+  await places.sweep()
+  expect(stopped).toEqual([2])
+})
+
+test("a person who comes back while a neighbour is being closed keeps the place", async () => {
+  const clock = { now: 0 }
+  const stopped: number[] = []
+  const places = createPlaces(
+    {
+      states: async () => new Map<number, State>([[1, "running"], [2, "running"]]),
+      start: async () => {},
+      stop: async (place) => {
+        places.touch(2)
+        return Boolean(stopped.push(place))
+      },
+    },
+    { capacity: 2, idle: 60_000 },
+    () => clock.now,
+  )
+  await places.refresh()
+  clock.now += 61_000
+  await places.sweep()
+  expect(stopped).toEqual([1])
 })
 
 test("a container that did not start gives its room back", async () => {

@@ -1,13 +1,22 @@
 # Портал, помощник и места. Нынешнее место владельца описано в compose.yaml.
 name: loginom-web-places
 
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "2" }
+
 x-place: &place
   image: loginom-web-proto:0.5.0-4
   init: true
   networks: [places]
   # Выхода из этой сети нет, Loginom виден через адрес самого сервера.
   extra_hosts: ["app.loginom.ai:172.30.0.1"]
+  # Имён, кроме этого, место не узнаёт: иначе через запросы DNS можно передавать данные наружу.
+  dns: ["172.30.0.1"]
+  # Писать можно только на свой диск ограниченного размера и в память.
+  read_only: true
   tmpfs: /tmp:size=512m,mode=1777
+  logging: *logging
   security_opt: ["seccomp=seccomp.json"]
   cap_drop: [ALL]
   mem_limit: 3g
@@ -15,8 +24,8 @@ x-place: &place
   shm_size: 256m
   pids_limit: 1024
   stop_grace_period: 20s
-  # Запускает и останавливает помощник. После перезагрузки сервера поднимутся только те, что работали.
-  restart: unless-stopped
+  # Запускает и останавливает только помощник, поэтому после перезагрузки сервера место ждёт своего человека.
+  restart: "no"
   healthcheck:
     test:
       - CMD
@@ -29,6 +38,7 @@ x-place: &place
     start_interval: 1s
 
 x-environment: &environment
+  HOME: /tmp
   TZ: Europe/Moscow
   LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "1"
   LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "1"
@@ -50,6 +60,7 @@ services:
       - portal:/data
       - socket:/run/places
     depends_on: [helper]
+    logging: *logging
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -65,6 +76,7 @@ services:
     user: root
     environment: *portal
     network_mode: none
+    logging: *logging
     volumes:
       - socket:/run/places
       - /var/run/docker.sock:/var/run/docker.sock
@@ -81,7 +93,7 @@ services:
     environment: *environment
     env_file: ${LOGINOM_WEB_SECRETS}/place-2.env
     ports: ["127.0.0.1:18120:4096", "127.0.0.1:18121:6080"]
-    volumes: ["place-2:/data", "./chromium-policy.json:/etc/opt/chrome_for_testing/policies/managed/loginom.json:ro"]
+    volumes: ["${PLACES_DIR:-/var/lib/loginom-places}/2:/data", "./chromium-policy.json:/etc/opt/chrome_for_testing/policies/managed/loginom.json:ro"]
 
   place-3:
     <<: *place
@@ -89,7 +101,7 @@ services:
     environment: *environment
     env_file: ${LOGINOM_WEB_SECRETS}/place-3.env
     ports: ["127.0.0.1:18130:4096", "127.0.0.1:18131:6080"]
-    volumes: ["place-3:/data", "./chromium-policy.json:/etc/opt/chrome_for_testing/policies/managed/loginom.json:ro"]
+    volumes: ["${PLACES_DIR:-/var/lib/loginom-places}/3:/data", "./chromium-policy.json:/etc/opt/chrome_for_testing/policies/managed/loginom.json:ro"]
 
 networks:
   places:
@@ -105,5 +117,3 @@ networks:
 volumes:
   portal:
   socket:
-  place-2:
-  place-3:

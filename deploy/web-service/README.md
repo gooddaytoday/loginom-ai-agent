@@ -95,7 +95,7 @@ systemctl enable --now loginom-places-firewall   # до первого мест�
 docker compose -f places.compose.yaml up -d portal helper
 ```
 
-Новое место: сервис `place-N` по образцу, строки в `places.conf`, номер в `PORTAL_PLACES`. Учётную запись Loginom создают в
+Новое место: `./place-disk.sh N 10G` (вместе диски мест не должны превышать свободное место сервера), сервис `place-N` по образцу, строки в `places.conf`, номер в `PORTAL_PLACES`. Учётную запись Loginom создают в
 «Администрирование → Пользователи», логин и пароль передают через stdin, в командах их не видно:
 
 ```sh
@@ -111,7 +111,7 @@ docker exec loginom-web-portal bun admin.js people
 docker exec loginom-web-portal bun admin.js block anna@example.com    # затем docker stop agent-place-N
 ```
 
-Место удалённого человека само никому не достаётся. Сначала его опустошают: том, папка и учётная запись в Loginom. Потом
+Место удалённого человека само никому не достаётся. Сначала его опустошают: диск, папка и учётная запись в Loginom. Потом
 `admin.js release N`. Прежний логин Loginom повторно не выдают: новый пользователь получит папку старого.
 
 ## Остановка и откат

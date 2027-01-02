@@ -1,8 +1,7 @@
 # /etc/systemd/system/loginom-places-firewall.service
 [Unit]
 Description=Loginom web service: the network of places reaches only Loginom
-After=docker.service
-Requires=docker.service
+Before=docker.service
 
 [Service]
 Type=oneshot

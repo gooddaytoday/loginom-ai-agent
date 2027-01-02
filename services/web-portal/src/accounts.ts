@@ -18,8 +18,11 @@ type Row = User & { password: string }
 const digest = (secret: string) => createHash("sha256").update(secret).digest("hex")
 const newSecret = () => randomBytes(32).toString("base64url")
 
+// The least OWASP allows: several people signing in at once must not use up the memory of the portal.
+const cost = { algorithm: "argon2id", memoryCost: 19 * 1024, timeCost: 2 } as const
+
 // Keeps the time of an answer the same for an address nobody has.
-const nobody = Bun.password.hashSync(newSecret())
+const nobody = Bun.password.hashSync(newSecret(), cost)
 
 export function readEmail(input: string) {
   const email = input.trim().toLowerCase()
@@ -149,13 +152,15 @@ export function openAccounts(path: string, places: readonly number[], now = Date
     /** Uses the link up. Nothing happens for a link that is old, used or unknown. */
     async setPassword(secret: string, password: string) {
       if (!this.ticket(secret)) return
-      return redeem.immediate(secret, await Bun.password.hash(password)) ?? undefined
+      return redeem.immediate(secret, await Bun.password.hash(password, cost)) ?? undefined
     },
 
+    // Checking a password takes a while. Whatever changed it meanwhile wins, here and below: otherwise somebody with the
+    // old password could get in past a reset or undo it.
     async signIn(email: string, password: string) {
       const user = byEmail.get(email)
       const right = await Bun.password.verify(password, user?.password ?? nobody)
-      return user && right ? newSession(user.id) : undefined
+      return user && right && byID.get(user.id)?.password === user.password ? newSession(user.id) : undefined
     },
     session(secret: string): User | undefined {
       return (
@@ -172,18 +177,22 @@ export function openAccounts(path: string, places: readonly number[], now = Date
     async changePassword(user: User, current: string, next: string) {
       const row = byID.get(user.id)
       if (!row || !(await Bun.password.verify(current, row.password))) return
-      const password = await Bun.password.hash(next)
-      return db.transaction(() => {
-        db.run("UPDATE user SET password = ? WHERE id = ?", [password, user.id])
-        db.run("DELETE FROM session WHERE user_id = ?", [user.id])
-        return newSession(user.id)
-      })()
+      const password = await Bun.password.hash(next, cost)
+      return db
+        .transaction(() => {
+          const changed = db.run("UPDATE user SET password = ? WHERE id = ? AND password = ?", [password, user.id, row.password])
+          if (changed.changes === 0) return
+          db.run("DELETE FROM session WHERE user_id = ?", [user.id])
+          return newSession(user.id)
+        })
+        .immediate()
     },
     async remove(user: User, password: string) {
       const row = byID.get(user.id)
       if (!row || !(await Bun.password.verify(password, row.password))) return false
+      const removed = db.run("DELETE FROM user WHERE id = ? AND password = ?", [user.id, row.password])
+      if (removed.changes === 0) return false
       db.run("DELETE FROM ticket WHERE email = ?", [user.email])
-      db.run("DELETE FROM user WHERE id = ?", [user.id])
       return true
     },
 

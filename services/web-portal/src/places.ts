@@ -10,14 +10,18 @@ export type Helper = {
 
 export type Opening = { state: "ready" | "starting" } | { state: "waiting"; before: number }
 
-// A page of somebody who waits asks every few seconds.
-const patience = 30_000
+// A page of somebody who waits asks every few seconds, but a browser lets a hidden one ask only once a minute.
+const patience = 150_000
+
+// A container that does not answer takes a room for nothing. First it is asked to stop, then it is made to.
+const mute = { ask: 5 * 60_000, force: 30 * 60_000 }
 
 /** Decides which places work now: no more than `capacity` at once, the others wait in line. */
 export function createPlaces(helper: Helper, input: { capacity: number; idle: number }, now = Date.now) {
   const states = new Map<number, State>()
   const seen = new Map<number, number>()
   const line = new Map<number, number>()
+  const silent = new Map<number, number>()
   // Docker still calls a place stopped while the order to start it is on its way.
   const ordered = new Set<number>()
 
@@ -28,14 +32,17 @@ export function createPlaces(helper: Helper, input: { capacity: number; idle: nu
       if (ordered.has(place)) continue
       states.set(place, state)
       if (state !== "stopped" && !seen.has(place)) seen.set(place, now())
+      if (state !== "starting") silent.delete(place)
+      if (state === "starting" && !silent.has(place)) silent.set(place, now())
     }
   }
 
   async function open(place: number): Promise<Opening> {
     const state = states.get(place)
-    if (state === "running" || state === "starting") {
+    if (state === "starting") return { state }
+    if (state === "running") {
       seen.set(place, now())
-      return { state: state === "running" ? "ready" : "starting" }
+      return { state: "ready" }
     }
 
     line.set(place, now())
@@ -65,8 +72,11 @@ export function createPlaces(helper: Helper, input: { capacity: number; idle: nu
     }
     states.set(place, "stopped")
     seen.delete(place)
+    silent.delete(place)
     return true
   }
+
+  const age = (times: ReadonlyMap<number, number>, place: number) => now() - (times.get(place) ?? now())
 
   return {
     open,
@@ -78,8 +88,13 @@ export function createPlaces(helper: Helper, input: { capacity: number; idle: nu
     async sweep() {
       await refresh()
       for (const [place, asked] of line) if (asked < now() - patience) line.delete(place)
-      const left = [...seen].filter(([place, time]) => states.get(place) === "running" && time < now() - input.idle)
-      for (const [place] of left) await close(place, false)
+      for (const [place, state] of [...states]) {
+        // Asked again for each place: closing the one before takes time, and its neighbour may have come back.
+        const left = state === "running" && age(seen, place) > input.idle
+        const broken = state === "starting" && age(silent, place) > mute.ask
+        if (!left && !broken) continue
+        await close(place, age(silent, place) > mute.force).catch((error: unknown) => console.error(`place ${place}`, error))
+      }
     },
   }
 }

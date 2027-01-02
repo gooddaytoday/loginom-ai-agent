@@ -80,6 +80,26 @@ test("a new password ends every session, a wrong one changes nothing", async () 
   expect(await accounts.signIn("a@example.com", "third password")).toBeDefined()
 })
 
+test("whoever still has the old password cannot undo a reset that is under way", async () => {
+  const { accounts } = setup()
+  const { user } = await join(accounts, "a@example.com")
+  const reset = accounts.forgot("a@example.com")?.secret ?? ""
+  // All of them check the old password before the reset is stored and finish after it.
+  const late = Promise.all([
+    accounts.changePassword(user, password, "password of a thief"),
+    accounts.signIn("a@example.com", password),
+    accounts.remove(user, password),
+  ])
+  const mine = await accounts.setPassword(reset, "password of the owner")
+  const [changed, signedIn, removed] = await late
+  const open = [changed, signedIn].filter((session) => session !== undefined && accounts.session(session))
+
+  // Either order is fine, but the reset always wins.
+  if (!removed) expect(accounts.session(mine?.session ?? "")).toBeDefined()
+  expect(open).toEqual([])
+  expect(await accounts.signIn("a@example.com", "password of a thief")).toBeUndefined()
+})
+
 test("a session ends by time, by leaving and by blocking", async () => {
   const { accounts, clock } = setup()
   const { session } = await join(accounts, "a@example.com")

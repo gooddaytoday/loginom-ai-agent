@@ -10,8 +10,11 @@ const headers = {
   "cache-control": "no-store",
   "content-security-policy":
     "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-  // Not `no-referrer`: with it a form sends no origin. A link from a letter must not reach other sites either way.
-  "referrer-policy": "same-origin",
+  // The address of the page from a letter holds a secret, and even our own log must not get it with the next request.
+  // `no-referrer` would also take away the origin of forms.
+  "referrer-policy": "strict-origin",
+  // Pages of a place share this address. None of them can hold a window with these pages.
+  "cross-origin-opener-policy": "same-origin",
   "x-content-type-options": "nosniff",
 }
 
@@ -154,7 +157,7 @@ export const profile = (user: User, input: { error?: string; done?: string } = {
         ${currentPassword("current", "Нынешний пароль")}
         ${newPassword("next", "Новый пароль")}
         <button>Сменить</button>
-        <p class="hint">На других устройствах придётся войти заново.</p>
+        <p class="hint">На других устройствах придётся войти заново. Окно Loginom закроется, сначала сохраните сценарий.</p>
       </form>
     </details>
     <details>

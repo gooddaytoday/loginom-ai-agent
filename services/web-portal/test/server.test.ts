@@ -45,19 +45,25 @@ function setup(input: { invited?: boolean; places?: number[]; clock?: { now: num
       ask(path, { method: "POST", body: new URLSearchParams(fields), headers })
     return { jar, ask, post }
   }
-  const lastLink = () => /https:\S+/.exec(letters.at(-1)?.text ?? "")?.[0].replace(origin, "") ?? ""
+  /** Letters leave after the answer. */
+  const settled = () => Bun.sleep(80)
+  const lastLink = async () => {
+    await settled()
+    return /https:\S+/.exec(letters.at(-1)?.text ?? "")?.[0].replace(origin, "") ?? ""
+  }
+  const lastSecret = async () => new URL(await lastLink(), origin).searchParams.get("secret") ?? ""
   const join = async (email: string) => {
     const person = browser()
     await person.post("/account/register", { email })
-    const secret = new URL(lastLink(), origin).searchParams.get("secret") ?? ""
+    const secret = await lastSecret()
     await person.post("/account/password", { secret, password })
     return person
   }
-  return { accounts, places, docker, letters, browser, lastLink, join }
+  return { accounts, places, docker, letters, browser, lastLink, lastSecret, settled, join }
 }
 
 test("a person registers by letter and gets into the own place", async () => {
-  const { places, browser, letters, lastLink } = setup()
+  const { places, browser, letters, lastLink, lastSecret } = setup()
   const person = browser()
   const where = async () => {
     const response = await person.ask("/check")
@@ -65,11 +71,12 @@ test("a person registers by letter and gets into the own place", async () => {
   }
   expect(await where()).toEqual([403, "/account/login"])
   expect(await (await person.post("/account/register", { email: "Anna@Example.com" })).text()).toContain("Проверьте почту")
+  const link = await lastLink()
   expect(letters[0]).toMatchObject({ to: "anna@example.com", subject: "Регистрация в Loginom AI Agent" })
 
-  const form = await person.ask(lastLink())
+  const form = await person.ask(link)
   expect(await form.text()).toContain("anna@example.com")
-  const secret = new URL(lastLink(), origin).searchParams.get("secret") ?? ""
+  const secret = await lastSecret()
   expect((await person.post("/account/password", { secret, password: "short" })).status).toBe(400)
   const done = await person.post("/account/password", { secret, password })
   expect([done.status, done.headers.get("location")]).toEqual([303, "/account/wait"])
@@ -85,14 +92,15 @@ test("a person registers by letter and gets into the own place", async () => {
 })
 
 test("the answer does not tell whether an address is known", async () => {
-  const { browser, join, letters } = setup()
+  const { browser, join, letters, settled } = setup()
   await join("anna@example.com")
   const stranger = browser()
   const answer = async (path: string, email: string) =>
     (await (await stranger.post(path, { email })).text()).replaceAll(email, "")
   expect(await answer("/account/register", "anna@example.com")).toBe(await answer("/account/register", "boris@example.com"))
   expect(await answer("/account/forgot", "anna@example.com")).toBe(await answer("/account/forgot", "nobody@example.com"))
-  expect(letters.map((letter) => letter.to)).not.toContain("nobody@example.com")
+  await settled()
+  expect(letters.map((letter) => letter.to)).toEqual(["anna@example.com", "anna@example.com", "boris@example.com", "anna@example.com"])
 
   const wrong = async (email: string) =>
     (await (await stranger.post("/account/login", { email, password: "wrong password" })).text()).replaceAll(email, "")
@@ -100,13 +108,14 @@ test("the answer does not tell whether an address is known", async () => {
 })
 
 test("registration without an invitation is refused while it is closed", async () => {
-  const { accounts, browser, letters } = setup({ invited: true })
+  const { accounts, browser, letters, settled } = setup({ invited: true })
   const person = browser()
   expect((await person.post("/account/register", { email: "a@example.com" })).status).toBe(400)
   expect((await person.post("/account/register", { email: "a@example.com", invite: "guess" })).status).toBe(400)
   expect(letters).toEqual([])
   const invite = accounts.invite("Анна")
   expect((await person.post("/account/register", { email: "a@example.com", invite })).status).toBe(200)
+  await settled()
   expect(letters).toHaveLength(1)
 })
 
@@ -121,20 +130,27 @@ test("a form from another site changes nothing", async () => {
   expect((await person.ask("/account/profile")).status).toBe(200)
 })
 
-test("guessing a password and filling a mailbox stop", async () => {
-  const { browser, join, letters } = setup()
+test("guessing a password and filling a mailbox stop, and nobody is locked out by a stranger", async () => {
+  const { browser, join, letters, settled } = setup()
   await join("anna@example.com")
   const stranger = browser()
-  for (let index = 0; index < 10; index++) await stranger.post("/account/login", { email: "anna@example.com", password: "wrong password" })
-  const late = await stranger.post("/account/login", { email: "anna@example.com", password })
+  const from = (ip: string) => ({ origin, "x-real-ip": ip })
+  const signIn = (ip: string, password: string) => stranger.post("/account/login", { email: "anna@example.com", password }, from(ip))
+  for (let index = 0; index < 10; index++) await signIn("192.0.2.1", "wrong password")
+  const late = await signIn("192.0.2.1", password)
   expect([late.status, await late.text()]).toEqual([400, expect.stringContaining("Слишком много попыток")])
+  expect((await signIn("192.0.2.2", password)).status).toBe(303)
 
-  for (let index = 0; index < 6; index++) await stranger.post("/account/forgot", { email: "anna@example.com" })
-  expect(letters).toHaveLength(3)
+  for (let index = 0; index < 6; index++) await stranger.post("/account/forgot", { email: "anna@example.com" }, from("192.0.2.1"))
+  await settled()
+  expect(letters).toHaveLength(4)
+  await stranger.post("/account/forgot", { email: "anna@example.com" }, from("192.0.2.2"))
+  await settled()
+  expect(letters).toHaveLength(5)
 })
 
 test("leaving, a new password and a removed profile close the door", async () => {
-  const { docker, join, lastLink, browser, places } = setup()
+  const { docker, join, lastSecret, browser, places } = setup()
   const anna = await join("anna@example.com")
   const old = anna.jar.cookie
   await anna.post("/account/open")
@@ -143,10 +159,18 @@ test("leaving, a new password and a removed profile close the door", async () =>
 
   const other = browser()
   await other.post("/account/forgot", { email: "anna@example.com" })
-  const secret = new URL(lastLink(), origin).searchParams.get("secret") ?? ""
+  const secret = await lastSecret()
   await other.post("/account/password", { secret, password: "another password" })
   expect((await anna.ask("/check")).headers.get("x-go")).toBe("/account/login")
   expect(docker.get(1)).toBe("stopped")
+
+  // An open window does not ask again, so a changed password has to close the place.
+  await other.post("/account/open")
+  await places.refresh()
+  const before = other.jar.cookie
+  expect(await (await other.post("/account/change", { current: "another password", next: "third password" })).text()).toContain("Пароль изменён")
+  expect(docker.get(1)).toBe("stopped")
+  expect((await other.ask("/account/profile", { headers: { cookie: before } })).status).toBe(303)
 
   const fresh = other.jar.cookie
   expect(fresh).not.toBe(old)
