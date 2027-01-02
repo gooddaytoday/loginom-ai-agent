@@ -73,18 +73,19 @@ test('confirmed launch polls past baseline groups before identifying the new gro
 });
 async function fixture({hide=true,replace=false,lost=false,failure=false,closeFault=false,failedChild=false,
  training=false,trainUnknown=false,verifyFailedChild=false,ownerNode='node',childState='failed',showMismatch=false,changedError=false,replaceAtMenu=false,deadlineFault=false,cachedGroup=false,groupFault,repaintGroup=false,paintFault,sonnMode}={}){
- let opened=true,launched=false,selected=false,menu=false,shown=false,trainMenu=false,groupVisible=!cachedGroup,groupExpanded=!cachedGroup;
+ let opened=true,launched=false,selected=false,menu=false,shown=false,trainMenu=false,batchDialog=false,groupVisible=!cachedGroup,groupExpanded=!cachedGroup;
  let painted=!repaintGroup,active=sonnMode==='kohonen';
  const observations=[],actions=[],el=(tid,allowed_actions=['click'])=>({tid,ref:tid,allowed_actions});
  const state=()=>({prepared_node_context:{...node,...(showMismatch&&shown?{node_id:'foreign'}:{}),verified:true,surface:'graph',tid:'graph-node',locked:false},wizard:{status:'absent'},navigation_context:{status:'observed'},
   node_outputs:{verified:true,node_selected:shown||!!sonnMode},
+  ...(batchDialog?{node_activation_mode:{verified:true,own_mode:'command_line',is_submodel:false}}:{}),
   node_processes:{verified:opened,inventory_complete:true,show_completed:true,root_id:groupVisible&&groupFault==='root'||painted&&paintFault==='root'?'foreign':'root',node_context:{...node,verified:true,surface:'graph',...(painted&&paintFault==='node'?{node_id:'foreign'}:{})},processes:launched?[
    {process_id:'1',record_id:groupVisible&&groupFault==='record'||painted&&paintFault==='record'?'foreign':'group',parent_id:null,state:failure?'pending_or_failed':'completed',error:failure,children_loaded:true,expanded:groupVisible?groupExpanded:null,rendered:painted,process_tid:'group-row',expander_tid:groupVisible?'group-expander':null,...(failure?{error_details:'Missing own CSV',progress_state:{verified:true,state:'failed',terminal:true,can_cancel:false,source:'native_progress_record'}}:{})},
    {process_id:'1.1',record_id:replace&&shown||replaceAtMenu&&menu&&selected?'replaced':'child',parent_id:'1',state:'completed',error:false,rendered:true,selected,process_tid:'child-row',
     ...(failedChild?{state:'pending_or_failed',error:true,error_details:changedError&&shown?'Changed child error':'Own JS sentinel error',
       progress_state:{verified:true,state:childState,terminal:true,can_cancel:false,source:'native_progress_record'},
       owner:{verified:true,node_id:ownerNode,source:'native_process_model_identity'}}:{})}]:[]},
-  ui:{elements:[el(button),{...el('graph-node',['right_click']),graph_node:{part:'body'}},{...el('graph-node;Label;Label',['right_click']),graph_node:{part:'label'}},...(trainMenu?[{...el('mn;mniTrain'),label:'Обучить узел'}]:[]),...(opened?[el(grid,['right_click']),el('ConsoleForm;btnClose'),...(!cachedGroup||groupVisible?[el('child-row',['right_click'])]:[]),...(repaintGroup?[el('group-row'),el('group-expander')]:[]),...(cachedGroup?[{...el('ConsoleForm;ProgressForm;trpProgress;treepanel;tree',['scroll']),process_grid:{grid_id:'tree'},scroll:{ref:'ConsoleForm;ProgressForm;trpProgress;treepanel;tree',top:groupVisible?96:0,max_top:96}},...(groupVisible?[el('group-row'),el('group-expander')]:[])]:[])]:[]),
+  ui:{dialogs:batchDialog?[{tid:'ConfigureBatchProcModesForm'}]:[],elements:[el(button),{...el('graph-node',['right_click']),graph_node:{part:'body'}},{...el('graph-node;Label;Label',['right_click']),graph_node:{part:'label'}},...(trainMenu?[{...el('mn;mniTrain'),label:'Обучить узел'},el('mn;mniNodeBatchMode')]:[]),...(batchDialog?[el('ConfigureBatchProcModesForm;btnCancel')]:[]),...(opened?[el(grid,['right_click']),el('ConsoleForm;btnClose'),...(!cachedGroup||groupVisible?[el('child-row',['right_click'])]:[]),...(repaintGroup?[el('group-row'),el('group-expander')]:[]),...(cachedGroup?[{...el('ConsoleForm;ProgressForm;trpProgress;treepanel;tree',['scroll']),process_grid:{grid_id:'tree'},scroll:{ref:'ConsoleForm;ProgressForm;trpProgress;treepanel;tree',top:groupVisible?96:0,max_top:96}},...(groupVisible?[el('group-row'),el('group-expander')]:[])]:[])]:[]),
    ...(menu?[el('mnContextMenu;mniShowCompletedProcesses',['click','press']),el('mnContextMenu;mniShowNodeToProcess',['show_process_node'])]:[]),
    ...(sonnMode ? [{...el(active?'stop':'activate',[active?'deactivate_graph_node':'execute_graph_node']),
      graph_execution:{node_id:node.node_id,mode:active?'deactivate':'execute'}}] : [])]}});
@@ -101,6 +102,8 @@ async function fixture({hide=true,replace=false,lost=false,failure=false,closeFa
   if(a.ref==='stop')active=false;
   if(a.ref==='graph-node'){assert.equal(active,false);trainMenu=true;}
   if(a.ref==='mn;mniTrain'){trainMenu=false;launched=true;if(trainUnknown)throw Error('Unknown training reply');}
+  if(a.ref==='mn;mniNodeBatchMode'){trainMenu=false;batchDialog=true;}
+  if(a.ref==='ConfigureBatchProcModesForm;btnCancel'){batchDialog=false;}
   if(a.verb==='right_click'){menu=true;if(a.ref==='child-row')selected=true;}
   if(a.verb==='press')menu=false;
   if(a.verb==='show_process_node'){shown=true;opened=!hide;menu=false;if(lost)throw Error('lost Show reply');}
@@ -247,6 +250,6 @@ test('SONN retraining deactivates the owned active node before native Train and 
 
 test('SONN saved-model apply performs no training or deactivation in the pre-execution hook', async () => {
  const fixtureState=await fixture({sonnMode:'apply'});
- assert.deepEqual(await fixtureState.run(),{});
- assert.deepEqual(fixtureState.actions,[]);
+ assert.deepEqual(await fixtureState.run(),{activation_mode:{verified:true,own_mode:'command_line',is_submodel:false,safe_for_apply:true}});
+ assert.deepEqual(fixtureState.actions.map(action=>action.ref),['graph-node','mn;mniNodeBatchMode','ConfigureBatchProcModesForm;btnCancel']);
 });
