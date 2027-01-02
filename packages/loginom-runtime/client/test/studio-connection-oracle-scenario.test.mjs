@@ -8,7 +8,7 @@ import { createStudioFixture } from './support/studio-fixture.mjs';
 const id = suffix => '10000000-0000-4000-8000-' + String(suffix).padStart(12, '0');
 
 function scenarioFixture(kind = 'inherited', {
-  missingBase = false, compatibility = true, markerDelay = 240, wizardLoad = 'immediate',
+  missingBase = false, compatibility = true, markerDelay = 240, wizardLoad = 'immediate', liveAuth,
 } = {}) {
   const ui = createStudioFixture();
   const { globals, controller, components, document, workflow, workspaceContext } = ui;
@@ -175,27 +175,50 @@ function scenarioFixture(kind = 'inherited', {
         return;
       }
       const input = el(panel, pTid + ';edtConnection');
-      Object.assign(cmp(input), { getValue: () => 'SYNTHETIC_TNS', readOnly: true });
+      const address = liveAuth?.address ?? 'SYNTHETIC_TNS';
+      let treeCount = 0, loadedAt = 0;
+      Object.assign(cmp(input), { getValue: () => address, readOnly: true });
       el(panel, pTid + ';btnConnect', 'Активировать', () => {
         const prompt = el(document.body, 'DBLoginPromptForm', '', undefined, 'x-window');
         cmp(prompt).$className = 'bg.app.view.DBLoginPromptForm';
         const add = (name, value, readOnly) => {
           const field = el(prompt, 'DBLoginPromptForm;' + name);
-          const input = ui.addElement(field, 'input');
+          const input = ui.addElement(field, 'input', { tid: 'DBLoginPromptForm;' + name + ';InputEl' });
           input.type = name === 'edtPassword' ? 'password' : 'text';
-          Object.assign(cmp(field), { getValue: () => value, readOnly, inputEl: { dom: input } });
+          input.value = value;
+          Object.assign(cmp(field), { getValue: () => input.value, readOnly, inputEl: { dom: input } });
+          handlers.set(input, nextValue => { input.value = nextValue; });
+          return input;
         };
         add('edtDatabaseTag', 'Oracle', true);
-        add('edtDatabasePath', 'SYNTHETIC_TNS', true);
-        add('edtLogin', '', false);
-        add('edtPassword', '', false);
+        add('edtDatabasePath', address, true);
+        const login = add('edtLogin', liveAuth?.login ?? '', false);
+        const password = add('edtPassword', '', false);
         el(prompt, 'DBLoginPromptForm;btnCancel', 'Отмена', () => prompt.remove());
-        el(prompt, 'DBLoginPromptForm;btnApply', 'Подключиться', () => assert.fail('Unexpected Oracle login'));
+        el(prompt, 'DBLoginPromptForm;btnApply', 'Подключиться', () => {
+          assert.ok(liveAuth, 'Unexpected Oracle login');
+          assert.equal(login.value, liveAuth.login);
+          assert.equal(password.value, liveAuth.password);
+          prompt.remove();
+          if (liveAuth.reject) {
+            const modal = el(document.body, 'msgbox', '', undefined, 'x-message-box');
+            const msg = el(modal, 'msgbox;cnt;cmp', 'ORA-01017: ' + liveAuth.password);
+            const box = Object.assign(cmp(modal), { cfg: { title: 'Loginom 7.4.2' }, msg: { el: { dom: msg } } });
+            globals.bg.ext = { errormessage: { ErrorMsg: { FInstance: { FMessageBox: box } } } };
+            el(modal, 'msgbox;tlb;ok', 'OK', () => modal.remove());
+          } else {
+            treeCount = 3;
+            loadedAt = tick + 320;
+          }
+        });
       });
       const sql = el(panel, pTid + ';rbSQL');
       cmp(sql).getValue = () => false;
       const tree = el(panel, pTid + ';viewTables');
-      cmp(tree).getStore = () => ({ getCount: () => 0 });
+      cmp(tree).getStore = () => ({
+        getCount: () => treeCount,
+        isLoading: () => tick < loadedAt,
+      });
       const preview = el(panel, pTid + ';btnPreview');
       cmp(preview).disabled = true;
       const timeout = el(panel, pTid + ';pedTimeout;ValueControl');
@@ -288,7 +311,8 @@ function scenarioFixture(kind = 'inherited', {
     });
   }
 
-  let tick = Date.now(), index = 0, pointer, down, validateAt, markAt;
+  const started = Date.now();
+  let tick = started, index = 0, pointer, down, validateAt, markAt;
   const releases = [];
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
@@ -373,7 +397,7 @@ function scenarioFixture(kind = 'inherited', {
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page) });
-  return { values, clicks, fills, edges, otherEdge, releases, async run(action, args = {}) {
+  return { values, clicks, fills, edges, otherEdge, releases, elapsed: () => tick - started, async run(action, args = {}) {
     const op = findStudioOp('dock_connection_oracle_scenario');
     assert.ok(op, 'Oracle scenario operation must be registered');
     const result = await runtime.runStudioOp(op, {
@@ -617,6 +641,37 @@ test('cancels the synthetic import activation and verifies that the field tree i
   assert.equal(result.output.consumer.can_activate, true);
   assert.ok(fixture.clicks.includes('DBLoginPromptForm;btnCancel'));
   assert.ok(!fixture.clicks.includes('DBLoginPromptForm;btnApply'));
+});
+
+test('live Oracle import waits for table loading and dismisses a database refusal', async t => {
+  const env = 'LOGINOM_ORACLE_SECRET_IMPORT_FIXTURE';
+  const password = 'synthetic-import-prompt';
+  process.env[env] = password;
+  t.after(() => { delete process.env[env]; });
+  const address = 'oracle.example.test:1521/FREEPDB1';
+  const login = 'synthetic-import-login';
+  for (const reject of [false, true]) {
+    const fixture = scenarioFixture('import', { liveAuth: { address, login, password, reject } });
+    const result = await fixture.run('inspect_consumer', {
+      consumer_kind: 'import', source_node_id: id(2), import_view: 'activate_live',
+      prompt_auth: { action: 'submit', password_ref: { env } },
+    });
+    assert.equal(result.status, reject ? 'NOT_APPLIED' : 'SUCCEEDED', JSON.stringify(result));
+    assert.ok(fixture.clicks.includes('DBLoginPromptForm;btnApply'));
+    assert.ok(fixture.clicks.some(tid => tid.endsWith(';btnClose')));
+    assert.ok(!fixture.clicks.includes('DBLoginPromptForm;btnCancel'));
+    if (reject) {
+      assert.ok(fixture.clicks.includes('msgbox;tlb;ok'));
+    } else {
+      assert.ok(fixture.elapsed() >= 320);
+      assert.equal(result.output.consumer.live_verified, true);
+      assert.equal(result.output.consumer.tree_count, 3);
+      assert.equal(result.output.package_saved, false);
+    }
+    for (const privateValue of [env, password, address, login]) {
+      assert.ok(!JSON.stringify(result).includes(privateValue));
+    }
+  }
 });
 
 test('returns to the canvas after the native error for a missing inherited base', async () => {

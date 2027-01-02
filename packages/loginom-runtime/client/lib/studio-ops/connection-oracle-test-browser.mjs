@@ -30,13 +30,20 @@ export function bindOracleTest(ui, dialog, locator, wizardTid, modalOwner) {
       if (address?.readOnly !== true || tag?.readOnly !== true || address.getValue?.() !== submission.address
         || (submission.login !== undefined && !submission.promptSeen && login?.getValue?.() !== submission.login)
         || !ui.visible(loginInput) || !ui.visible(passwordInput) || passwordInput.type !== 'password') return null;
+      if (submission.prompt && submission.prompt !== modal) return null;
+      submission.prompt = modal;
       submission.promptSeen = true;
+      const loginValue = login?.getValue?.();
+      const loginPresent = typeof loginValue === 'string' && Boolean(loginValue.trim());
       if (command === 'oracleTestCancel') return ui.text(button('btnCancel')) === 'Отмена' && locator(button('btnCancel'));
       if (command === 'oracleTestState') return { prompt: true, focus: document.activeElement === loginInput ? 'login'
-        : document.activeElement === passwordInput ? 'password' : 'other' };
-      if (!submission.synthetic) return null;
+        : document.activeElement === passwordInput ? 'password' : 'other', loginPresent };
+      if (!submission.synthetic && !submission.live) return null;
       if (command === 'oracleTestInput') return value === 'login' ? locator(loginInput, login) : locator(passwordInput, password);
-      if (command === 'oracleTestSubmit') return ui.text(button('btnApply')) === 'Подключиться' && locator(button('btnApply'));
+      if (command === 'oracleTestSubmit' && (!submission.live || (loginPresent
+        && (submission.live.login === undefined || loginValue === submission.live.login)))) {
+        return ui.text(button('btnApply')) === 'Подключиться' && locator(button('btnApply'));
+      }
       return null;
     }
     const error = box && box === errorBox() && box.cfg !== submission.error;
@@ -52,9 +59,14 @@ export function bindOracleTest(ui, dialog, locator, wizardTid, modalOwner) {
     const empty = !submission.address?.trim() && diagnostics.includes('Не указана строка подключения');
     const cancelled = submission.promptSeen && diagnostics.includes('Подключение прервано');
     const expired = submission.promptSeen && /время ожидания ввода логина (?:и|или) пароля/i.test(diagnostics);
-    if ((!normal && !error) || (!testTitle && !testBanner && !empty && !cancelled && !expired)) return null;
+    const authFailed = /ORA-01017|invalid username\/password|logon denied|неверн.{0,20}парол/i.test(diagnostics);
+    const importError = submission.importActivation && (normal || error) && (authFailed
+      || /\bORA-\d{5}\b|ошибка.{0,40}(?:подключ|баз[аы] данн)|connection (?:refused|failed)|cannot (?:connect|load OCI)/i.test(diagnostics));
+    if ((!normal && !error) || (!testTitle && !testBanner && !empty && !cancelled && !expired
+      && !importError && !(submission.live && submission.promptSeen && authFailed))) return null;
     const result = passed ? 'passed' : empty ? 'empty_address' : cancelled ? 'prompt_cancelled'
-      : expired ? 'prompt_timeout' : /libclntsh\.so|Cannot load OCI/i.test(diagnostics) ? 'oci_unavailable'
+      : expired ? 'prompt_timeout' : authFailed ? 'auth_failed'
+      : /libclntsh\.so|Cannot load OCI/i.test(diagnostics) ? 'oci_unavailable'
       : /connection refused|отказано в соединении/i.test(diagnostics) ? 'connection_refused' : 'other';
     if (command === 'oracleTestState') return { result };
     if (command === 'oracleTestDetails' && result === 'other' && !detail) return locator(ending('DetailPanel;btnDetais'));

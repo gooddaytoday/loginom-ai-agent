@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { createActionRuntime } from '../lib/executor.mjs';
@@ -16,6 +19,7 @@ const defaults = {
 function oracleFixture(initial = {}, {
   layeredTestError = false, foreignTestError = false, suppressWarning = false, filterByAddress = false,
   disableWarningYes = false, initiallySelected = false, groupBy, sortBy, automaticTitle = false, flipSortOnApply = false,
+  liveAuth,
 } = {}) {
   const ui = createStudioFixture();
   const { globals, controller, components, document, workflow, pkg, workspaceContext } = ui;
@@ -30,7 +34,7 @@ function oracleFixture(initial = {}, {
   workflow.ParentNode = module;
 
   const handlers = new Map();
-  const steps = [];
+  const steps = [], records = [];
   const cmp = el => components.get(el.id);
   const el = (parent, tid, caption = '', click, className = '') => {
     const node = ui.addElement(parent, 'div', { tid, text: caption, ext: {}, className });
@@ -180,6 +184,17 @@ function oracleFixture(initial = {}, {
       else errorResult('Подключение прервано');
     });
     el(prompt, 'DBLoginPromptForm;btnApply', 'Подключиться', () => {
+      if (liveAuth) {
+        assert.equal(loginInput.value, liveAuth.login);
+        assert.equal(passwordInput.value, liveAuth.password);
+        prompt.remove();
+        if (liveAuth.reject) {
+          if (list) record.data.ConnectionStatus = 3;
+          errorResult('Ошибка проверки подключения', 'ORA-01017: ' + liveAuth.password);
+        }
+        else dialog('Тестирование соединения', 'Тестирование соединения прошло успешно', [['ok', 'OK', () => {}]]);
+        return;
+      }
       assert.equal(loginInput.value, 'synthetic-user');
       assert.equal(passwordInput.value, 'synthetic-value');
       prompt.remove();
@@ -255,6 +270,10 @@ function oracleFixture(initial = {}, {
       'Подтвердить', 'Вы действительно хотите закрыть мастер настройки?',
       [['yes', 'Да', close], ['no', 'Нет', () => {}]],
     ));
+    el(root, wizardTid + ';btnExecute', 'Подключить', () => {
+      record.data.ConnectionStatus = 1;
+      close();
+    });
     el(root, wizardTid + ';btnDone', 'Готово', () => {
       for (const timeout of ['ConnectionTimeout', 'BusyTimeout']) if (draft[timeout] === null) draft[timeout] = 0;
       if (!draft.WithoutClient) draft.ConnectionTimeout = applied.ConnectionTimeout;
@@ -297,8 +316,9 @@ function oracleFixture(initial = {}, {
     },
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
-    now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page) });
-  return { applied, steps, entries, collapsed, orderedEntries, visibleEntries,
+    now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page),
+    onRecord: record => records.push(record) });
+  return { applied, steps, records, entries, collapsed, orderedEntries, visibleEntries,
     selection: () => selected.map(item => item.data.Data.Guid), async run(action, args = {}, cleanupComplete = !foreignTestError) {
     const op = findStudioOp('dock_connection_oracle');
     assert.ok(op, 'Oracle Dock operation must be registered');
@@ -435,6 +455,87 @@ test('activation only confirms the flag, and requires explicit permission for ea
   assert.equal(inactive.status, 'SUCCEEDED', JSON.stringify(inactive));
   assert.equal(inactive.output.status, 'off');
   assert.ok(!fixture.steps.some(tid => tid.endsWith(';btnTestConnection')));
+});
+
+test('verified Oracle wizard connect activates only after the submitted credentials pass', async t => {
+  const env = 'LOGINOM_ORACLE_SECRET_FIXTURE';
+  const password = 'synthetic-oracle-prompt';
+  process.env[env] = password;
+  t.after(() => { delete process.env[env]; });
+  const address = 'oracle.example.test:1521/FREEPDB1';
+  const args = { scope: 'wizard', allow_activation: true, verify: true,
+    prompt_auth: { action: 'submit', login: 'synthetic-login', password_ref: { env } } };
+
+  for (const reject of [false, true]) {
+    const fixture = oracleFixture({ DatabasePath: address },
+      { liveAuth: { login: args.prompt_auth.login, password, reject } });
+    const result = await fixture.run('connect', args);
+    assert.equal(result.status, reject ? 'NOT_APPLIED' : 'SUCCEEDED', JSON.stringify(result));
+    assert.deepEqual(fixture.steps.filter(tid => /;(btnTestConnection|btnApply|ok|btnExecute)$/.test(tid))
+      .map(tid => tid.split(';').at(-1)), reject
+      ? ['btnTestConnection', 'btnApply', 'ok'] : ['btnTestConnection', 'btnApply', 'ok', 'btnExecute']);
+    assert.equal(fixture.entries[0].data.ConnectionStatus, reject ? 0 : 1);
+    if (!reject) assert.equal(result.output.live_verified, true);
+    for (const privateValue of [env, password, address, args.prompt_auth.login]) {
+      assert.ok(!JSON.stringify([result, fixture.records]).includes(privateValue));
+    }
+  }
+});
+
+test('tests an applied Oracle card with its prefilled login and a private file reference', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'oracle-secret-fixture-'));
+  const directoryEnv = 'LOGINOM_ORACLE_SECRETS_DIR';
+  const previous = process.env[directoryEnv];
+  process.env[directoryEnv] = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env[directoryEnv];
+    else process.env[directoryEnv] = previous;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const password = 'synthetic-oracle-fïle';
+  const file = 'fixture/wire-value';
+  mkdirSync(join(root, 'fixture'));
+  writeFileSync(join(root, file), password);
+  writeFileSync(join(root, 'bad-utf8'), Buffer.from([255]));
+  writeFileSync(join(root, 'too-large'), 'x'.repeat(4097));
+  writeFileSync(join(root, 'bad-character'), 'synthetic\nvalue');
+  if (process.platform !== 'win32') symlinkSync(file, join(root, 'symlink'));
+  const address = 'oracle.example.test:1521/FREEPDB1';
+  const login = 'fixture-login';
+  const fixture = oracleFixture({ DatabasePath: address, Login: login },
+    { liveAuth: { login, password, reject: true } });
+  const args = file => ({ scope: 'list', prompt_auth: { action: 'submit', password_ref: { file } } });
+  const invalidFiles = ['missing-file', '../outside', 'fixture', 'too-large', 'bad-character', 'bad-utf8'];
+  if (process.platform !== 'win32') invalidFiles.push('symlink');
+  for (const invalid of invalidFiles) {
+    await assert.rejects(() => fixture.run('test', args(invalid)), {
+      code: 'ORACLE_SECRET_REF_UNAVAILABLE', message: 'ORACLE_SECRET_REF_UNAVAILABLE',
+    });
+  }
+  assert.deepEqual(fixture.steps, []);
+  assert.deepEqual(fixture.records, []);
+  const result = await fixture.run('test', args(file));
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.test_result, 'auth_failed');
+  assert.equal(result.output.live_verified, false);
+  assert.equal(result.output.prompt_seen, true);
+  assert.ok(fixture.steps.includes('DBLoginPromptForm;btnApply'));
+  for (const privateValue of [file, password, address, login]) {
+    assert.ok(!JSON.stringify([result, fixture.records]).includes(privateValue));
+  }
+});
+
+test('refuses live Oracle submission without a requested or prefilled login', async t => {
+  const env = 'LOGINOM_ORACLE_SECRET_NO_LOGIN_FIXTURE';
+  process.env[env] = 'synthetic-unused-oracle-prompt';
+  t.after(() => { delete process.env[env]; });
+  const fixture = oracleFixture({ DatabasePath: 'oracle.example.test:1521/FREEPDB1' });
+  const prompt_auth = { action: 'submit', password_ref: { env } };
+  const result = await fixture.run('test', { prompt_auth });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'ORACLE_PROMPT_LOGIN_REQUIRED');
+  assert.ok(fixture.steps.includes('DBLoginPromptForm;btnCancel'));
+  assert.ok(!fixture.steps.includes('DBLoginPromptForm;btnApply'));
 });
 
 test('cancels the owned login prompt without publishing the draft address or login or applying edits', async () => {

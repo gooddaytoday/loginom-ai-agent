@@ -60,7 +60,9 @@ export function oracleConsumerSurface(ui, root, base, locator, settings, variabl
     const connection = component('edtConnection');
     const address = connection?.getValue?.();
     if (command === 'consumerActivate' || command === 'consumerTestAddress') {
-      if (settings.import_view !== 'activate_cancel' || !settings.source_node_id || !/^(?:SYNTHETIC_TNS|127\.0\.0\.1:1[/:][A-Za-z0-9_]+)$/.test(address ?? '')
+      const eligibleAddress = settings.import_view === 'activate_live' ? typeof address === 'string' && address.trim()
+        : settings.import_view === 'activate_cancel' && /^(?:SYNTHETIC_TNS|127\.0\.0\.1:1[/:][A-Za-z0-9_]+)$/.test(address ?? '');
+      if (kind !== 'import' || !settings.source_node_id || !eligibleAddress
         || ui.text(el('btnConnect')) !== 'Активировать') return null;
       return command === 'consumerActivate' ? locator(el('btnConnect')) : address;
     }
@@ -86,7 +88,9 @@ export function oracleConsumerSurface(ui, root, base, locator, settings, variabl
       const mode = read('rbSQL'), timeout = number('pedTimeout');
       const store = component('viewTables')?.getStore?.();
       const tree_count = store?.getCount?.();
-      if (typeof mode !== 'boolean' || timeout === undefined || store?.isLoading?.()
+      const loading = store?.isLoading?.();
+      if (typeof mode !== 'boolean' || timeout === undefined || loading
+        || settings.import_view === 'activate_live' && loading !== false
         || !mode && !Number.isSafeInteger(tree_count)) return null;
       return { ...state, mode: mode ? 'sql' : 'table', timeout, can_activate, can_preview,
         ...(Number.isSafeInteger(tree_count) && { tree_count }) };

@@ -1,11 +1,11 @@
 export async function runOracleScenario(page, task, runtime, poll, _evaluate, bind, receipt,
-  canvasSurface, canvasNodeBody, bindEditors, consumerSurface, variableSurface, bindTest, guid, spec) {
+  canvasSurface, canvasNodeBody, bindEditors, consumerSurface, variableSurface, bindTest, guid, spec, promptPassword) {
   const request = task.parameters;
   const { action, document_id, workflow_id } = request;
   const consumerAction = action === 'inspect_consumer' || action === 'update_consumer';
   let handle, abortedGraph, clean = true, failure, output = {}, restoring = false, pending = false, changed = false;
   const send = (name, value) => handle.evaluate((dispatch, args) => dispatch(...args), [name, value]);
-  const wait = step => poll(page, Math.min(Date.now() + 4500, task.deadline - (restoring ? 0 : 8000)), step);
+  const wait = (step, ms = 4500) => poll(page, Math.min(Date.now() + ms, task.deadline - (restoring ? 0 : 8000)), step);
   const until = (name, value) => wait(() => send(name, value));
   const click = async (name, value, effect = false, arm) => {
     const selector = await until(name, value);
@@ -62,6 +62,50 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
     if (action === 'reset_inherited' && !result.address_matched) throw Error('ORACLE_SCENARIO_UNCONFIRMED');
     return result;
   };
+  const activateLiveImport = async () => {
+    const live = request.prompt_auth;
+    const address = await until('consumerTestAddress');
+    await click('consumerActivate', undefined, true, { address, live, importActivation: true });
+    const first = await wait(() => send('oracleTestState'), 45000);
+    const missingLogin = first.prompt && live.login === undefined && !first.loginPresent;
+    if (missingLogin) await click('oracleTestCancel');
+    else if (first.prompt) {
+      const fill = async (field, value) => {
+        const selector = await until('oracleTestInput', field);
+        if (selector !== await send('oracleTestInput', field)) throw Error('ORACLE_SCENARIO_CONTROL_CHANGED');
+        const input = page.locator(selector);
+        const options = { timeout: Math.max(1, Math.min(3000, task.deadline - Date.now())) };
+        await input.fill(value, options);
+        await input.press('Tab', options);
+      };
+      if (live.login !== undefined) await fill('login', live.login);
+      await fill('password', promptPassword);
+      await click('oracleTestSubmit');
+    }
+    let rejected = !first.prompt || missingLogin;
+    let quietSince;
+    const state = await wait(async () => {
+      const result = await send('oracleTestState');
+      if (result?.result) {
+        rejected ||= result.result !== 'passed';
+        await click('oracleTestOK');
+        quietSince = undefined;
+        return null;
+      }
+      const state = await send('consumerState');
+      if (!state || (!rejected && !(state.tree_count > 0))) {
+        quietSince = undefined;
+        return null;
+      }
+      quietSince ??= Date.now();
+      return Date.now() - quietSince >= 160 && state;
+    }, 45000);
+    if (rejected) {
+      pending = false;
+      throw Error(missingLogin ? 'ORACLE_SCENARIO_PROMPT_LOGIN_REQUIRED' : 'ORACLE_SCENARIO_IMPORT_ACTIVATION_FAILED');
+    }
+    return { consumer: { ...state, live_verified: true } };
+  };
   const inspectConsumer = async () => {
     const observed = {};
     if (request.import_view === 'sql') {
@@ -85,9 +129,12 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
     }
     if (request.consumer_variable) observed.variable = await inspectVariableChoices();
     if (request.variable_name) observed.export_modes_disabled = await until('consumerExportRadios');
-    if (request.import_view !== 'activate_cancel') return { consumer: { ...await until('consumerState'), ...observed } };
+    if (!['activate_cancel', 'activate_live'].includes(request.import_view)) {
+      return { consumer: { ...await until('consumerState'), ...observed } };
+    }
     const before = await until('consumerState');
     if (before.tree_count !== 0 || !before.can_activate) throw Error('ORACLE_SCENARIO_IMPORT_NOT_READY');
+    if (request.import_view === 'activate_live') return activateLiveImport();
     const address = await until('consumerTestAddress');
     await click('consumerActivate', undefined, true, { address });
     await click('oracleTestCancel');

@@ -1,5 +1,5 @@
 export async function runOracle(page, task, runtime, poll, _evaluate, bind, receipt,
-  bindDialog, bindList, bindTest, bindEditors, guid, sensitive, sqliteValue, spec) {
+  bindDialog, bindList, bindTest, bindEditors, guid, sensitive, sqliteValue, spec, promptPassword) {
   const request = task.parameters;
   const { action, document_id, workflow_id } = request;
   const patch = request.settings ?? {};
@@ -118,15 +118,18 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
 
   const runTest = async (draft, list) => {
     const { connection_string: address, without_client: direct, login_prompt: loginPrompt, login } = draft.values;
+    const live = request.prompt_auth;
+    if (live && !address.trim()) fail('ORACLE_LIVE_TEST_REQUIRES_ADDRESS');
     if (address && !loginPrompt) fail('ORACLE_TEST_REQUIRES_LOGIN_PROMPT');
     const synthetic = request.test_oci_before_apply || request.prompt === 'submit_synthetic' || request.prompt === 'submit_synthetic_enter';
     if (synthetic && !(direct ? /^127\.0\.0\.1:1[/:][A-Za-z0-9_]+$/.test(address) : address === 'SYNTHETIC_TNS')) {
       fail('ORACLE_SYNTHETIC_TARGET_REQUIRED');
     }
     await gesture(list ? 'oracleListTest' : 'oracleButton', list ? undefined : 'test',
-      { arm: { address, login, synthetic }, effect: true });
+      { arm: { address, login, synthetic, live }, effect: true });
     const first = await wait(() => send('oracleTestState'), 68000);
     output.prompt_seen = first.prompt === true;
+    const missingLogin = live && first.prompt && live.login === undefined && !first.loginPresent;
     let result = first;
     if (first.prompt) {
       output.prompt_initial_focus = first.focus;
@@ -136,6 +139,10 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
         if (request.prompt === 'submit_synthetic_enter') {
           await gesture('oracleTestInput', 'password', { method: 'press', input: 'Enter' });
         } else await gesture('oracleTestSubmit');
+      } else if (live && !missingLogin) {
+        if (live.login !== undefined) await gesture('oracleTestInput', 'login', { method: 'fill', input: live.login });
+        await gesture('oracleTestInput', 'password', { method: 'fill', input: promptPassword });
+        await gesture('oracleTestSubmit');
       } else if (request.prompt !== 'wait') await gesture('oracleTestCancel');
       result = await wait(async () => {
         const state = await send('oracleTestState');
@@ -173,6 +180,11 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
       else if (followup !== 'other' && followup !== category) fail('ORACLE_UNCONFIRMED');
     }
     await until(list ? 'listQuiet' : 'oracleSnapshot');
+    if (missingLogin || (live && category === 'passed' && !first.prompt)) {
+      pending = false;
+      changed = list;
+      fail(missingLogin ? 'ORACLE_PROMPT_LOGIN_REQUIRED' : 'ORACLE_PROMPT_REQUIRED');
+    }
     output.test_result = category;
     output.live_verified = category === 'passed';
   };
@@ -242,18 +254,23 @@ export async function runOracle(page, task, runtime, poll, _evaluate, bind, rece
     }
     if (action === 'active_warning') return warning(status);
     if (status === 'on') {
-      if (action === 'connect') { output.live_verified = false; return status; }
+      if (action === 'connect' && !request.verify) { output.live_verified = false; return status; }
       fail('ORACLE_ACTIVE_DEACTIVATE_REQUIRED');
     }
     await open(false);
     const before = await until('oracleSnapshot');
     if (action === 'connect') {
       if (!before.values.connection_string.trim()) fail('ORACLE_ACTIVATION_REQUIRES_ADDRESS');
+      if (request.verify) {
+        await runTest(before, false);
+        pending = false;
+        if (output.test_result !== 'passed') fail('ORACLE_LIVE_TEST_FAILED');
+        if (!equal((await until('oracleSnapshot')).values, before.values)) fail('ORACLE_UNCONFIRMED');
+      } else output.live_verified = false;
       await gesture('oracleButton', 'execute', { arm: 'apply', effect: true });
       await wait(async () => await send('targetStatus') === 'on');
       pending = false;
       changed = true;
-      output.live_verified = false;
       return 'on';
     }
     if (action === 'read') {

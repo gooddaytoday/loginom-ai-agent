@@ -14,7 +14,7 @@ Use `UTF8` or `WIN1251` for Cyrillic Deductor Warehouse [Firebird] data even whe
 | Connection selection | [Inspect selection, menus, drafts, and delete confirmation with cancellation](connections-selection.md) |
 | Connection wizard dialogs | [Inspect and discard blank wizards, handle active warnings, and edit common fields](connections-dialogs.md) |
 | SQLite | [Use the SQLite connection wizard](connections-sqlite.md) |
-| Oracle | [Configure Oracle cards, inherited settings, and database consumers](connections-oracle.md) |
+| Oracle | [Configure Oracle cards and verify live login or database import](connections-oracle.md) |
 | SQLite inventory/references | [Inspect, link, replace or delete SQLite references and cards](connections-sqlite-manage.md) |
 | PostgreSQL | [Configure, verify, connect, or disconnect a PostgreSQL card with SSL](connections-postgresql.md) |
 | PostgreSQL references/labels | [Inspect references, force-delete cards, replace references, and reset labels in bulk](connections-postgresql-manage.md) |

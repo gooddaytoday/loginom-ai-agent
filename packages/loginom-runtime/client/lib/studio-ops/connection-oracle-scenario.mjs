@@ -2,6 +2,9 @@ import { validateActionParameters } from '../action-catalog.mjs';
 import { canvasSurface, canvasNodeBody } from './canvas-nodes-browser.mjs';
 import { normalizeOracleGuid, oracleSnapshotSchema, oracleSpec } from './connection-oracle.mjs';
 import { bindOracleEditors } from './connection-oracle-surface.mjs';
+import {
+  oraclePromptAuthSchema, prepareOraclePromptAuth, primeOraclePromptAuth, takeOraclePromptAuth, discardOraclePromptAuth,
+} from './connection-oracle-auth.mjs';
 import { bindOracleTest } from './connection-oracle-test-browser.mjs';
 import { oracleVariableSurface } from './connection-oracle-variable-browser.mjs';
 import { oracleConsumerSurface } from './connection-oracle-consumer-browser.mjs';
@@ -29,7 +32,8 @@ const consumerVariables = {
 };
 const variableFields = choice(...Object.keys(oracleSpec.controls).filter(name => oracleSpec.controls[name].startsWith('ped')), 'password');
 const input = studioObjectSchema({ operation_id: STUDIO_ID_SCHEMA, ...scope, expect_address: address, address,
-  consumer_kind: kinds, source_node_id: STUDIO_GUID_SCHEMA, replace_existing: { const: true }, import_view: choice('sql', 'filter', 'activate_cancel'),
+  consumer_kind: kinds, source_node_id: STUDIO_GUID_SCHEMA, replace_existing: { const: true },
+  import_view: choice('sql', 'filter', 'activate_cancel', 'activate_live'), prompt_auth: oraclePromptAuthSchema,
   variable_field: variableFields, variable_name: STUDIO_NAME_SCHEMA, expect_direct: bool, ignore_errors: bool,
   timeout_entry: { type: 'string', pattern: '^-?[0-9]{1,8}([,.][0-9]{1,6})?$' },
   batch_size: { type: 'integer', minimum: 1, maximum: 1000000 },
@@ -40,7 +44,7 @@ const nullableInt = { oneOf: [{ type: 'integer' }, { const: null }] };
 const bounds = studioObjectSchema({ min: { type: 'integer' }, max: { type: 'integer' } }, ['min', 'max']);
 const consumer = studioObjectSchema({
   connected: bool, connection_read_only: { const: true }, mode: choice('sql', 'table', 'filter'),
-  missing_connection: { const: true },
+  missing_connection: { const: true }, live_verified: { const: true },
   timeout: nullableInt, tree_count: { type: 'integer', minimum: 0 }, can_activate: bool, can_preview: bool, prompt_cancelled: { const: true },
   commit_every: nullableInt, batch_size: nullableInt, can_create_table: bool, mode_count: { type: 'integer' },
   export_mode: { type: 'integer', minimum: -1, maximum: 5 }, transaction_block_size: nullableInt,
@@ -81,6 +85,7 @@ export const connectionOracleScenarioOp = {
     const variable = request.action === 'inspect_variables';
     const reset = request.action === 'reset_inherited';
     const { source_node_id, consumer_kind, import_view, consumer_variable } = request;
+    const liveImport = import_view === 'activate_live';
     const draftModeBinding = consumer_kind === 'export' && consumer_variable === 'export_mode';
     if (reset && request.expect_address === undefined || bind !== Object.hasOwn(request, 'expect_direct')
       || (!bind && !draftModeBinding && request.variable_name !== undefined)
@@ -99,6 +104,8 @@ export const connectionOracleScenarioOp = {
         || normalizeOracleGuid(source_node_id) === normalizeOracleGuid(request.node_id)))
       || (link && !source_node_id) || (request.replace_existing && !link)
       || (import_view !== undefined && consumer_kind !== 'import') || (import_view === 'activate_cancel' && !source_node_id)
+      || liveImport !== (request.prompt_auth !== undefined)
+      || liveImport && (request.action !== 'inspect_consumer' || !source_node_id)
       || ((consumerAction || link || bind || variable) && request.expect_address !== undefined)
       || edit !== Object.hasOwn(request, 'address')
       || edit && (!request.address.trim() || request.expect_address !== undefined)
@@ -106,14 +113,17 @@ export const connectionOracleScenarioOp = {
         /[\p{Cc}@]|\b(?:password|passwd|pwd|token|secret|authorization)\s*[:=]/iu.test(value))) {
       throw Error('Use an Oracle node GUID and an address without embedded credentials');
     }
-    const prepared = prepareStudioScenario(request, context, { extraTask: { writable: true } });
+    const prepared = prepareOraclePromptAuth(prepareStudioScenario(request, context, { extraTask: { writable: true } }));
     const { address: _address, expect_address: _expected, ...parameters } = prepared.parameters;
     return { ...prepared, parameters };
   },
-  browserCode(task) {
+  beforeExecute: primeOraclePromptAuth,
+  cleanup: discardOraclePromptAuth,
+  browserCode(browserTask) {
+    const { task, password } = takeOraclePromptAuth(browserTask);
     return makeStudioBrowserCode(runOracleScenario, task, bindOracleScenario, makeStudioReceipt, canvasSurface, canvasNodeBody,
       bindOracleEditors, oracleConsumerSurface, oracleVariableSurface, bindOracleTest,
-      normalizeOracleGuid, { ...oracleSpec, consumerVariables });
+      normalizeOracleGuid, { ...oracleSpec, consumerVariables }, password ?? null);
   },
   validateReceipt({ parameters: p, browserTask }, outcome) {
     if (outcome.status !== 'SUCCEEDED') return;
@@ -134,7 +144,9 @@ export const connectionOracleScenarioOp = {
       || Boolean(o.link_id) !== link || Boolean(o.source_node_id) !== link
       || link && o.source_node_id !== normalizeOracleGuid(p.source_node_id)
       || consumerAction && (o.consumer.connected !== Boolean(p.source_node_id)
-        || Boolean(o.consumer.prompt_cancelled) !== (p.import_view === 'activate_cancel'))
+        || Boolean(o.consumer.prompt_cancelled) !== (p.import_view === 'activate_cancel')
+        || Boolean(o.consumer.live_verified) !== (p.import_view === 'activate_live')
+        || p.import_view === 'activate_live' && !(o.consumer.tree_count > 0))
       || updateConsumer && o.consumer.silent_activation !== p.ignore_errors
       || Boolean(o.consumer?.timeout_bounds) !== (p.timeout_entry !== undefined)
       || Boolean(o.consumer?.batch_size_bounds) !== (p.batch_size !== undefined)
