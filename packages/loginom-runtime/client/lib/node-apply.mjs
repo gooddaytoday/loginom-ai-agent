@@ -847,8 +847,19 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
     :['completed','failed','cancelled'].includes(state.execution.status)||!launch?state.execution
     :{status:'unknown',execution_id:state.execution.execution_id??null};
   // A released reread keeps its source unless that schema was observed stale.
+  const refBinding=state.output?.reference_source;
+  const referenceReadable=request.target.type!=='control.reference_node'
+    ||Boolean(refBinding?.source_node?.document_id===state.node?.document_id
+      &&refBinding.source_node.workflow_id===state.node?.workflow_id
+      &&typeof refBinding.source_node.node_id==='string'&&refBinding.source_node.node_id.length>0
+      &&refBinding.source_node.node_id!==state.node?.node_id
+      &&refBinding.input_port_count===0
+      &&typeof refBinding.source_port_guid==='string'&&refBinding.source_port_guid.length>0
+      &&typeof refBinding.reference_port_guid==='string'&&refBinding.reference_port_guid.length>0
+      &&state.output?.ports?.length===1&&state.output.ports[0]?.port===0
+      &&state.output.ports[0]?.port_guid===refBinding.reference_port_guid);
   const readSource=readingOnly&&!state.read_schema_changed?request.parameters.source_operation_id
-    :pending.phase==='read'&&execution.status==='completed'&&configuration.readback?operation.id:null;
+    :pending.phase==='read'&&execution.status==='completed'&&configuration.readback&&referenceReadable?operation.id:null;
   const result={operation_id:operation.id,status:'FAILED',effect_possible:true,phases:state.phases.map(({value,...p})=>p),
     node:state.node,execution,output:state.output,package_saved:false,cleanup_complete:true,
     warnings:[...(proof.cleanup.wizard_closed?['The unsaved wizard draft of this node was cancelled during release.']:[]),
@@ -871,6 +882,10 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
       :readSource?{tool:'dock_node_read',original_operation_id:operation.id,
       instruction:(readingOnly?'This output read was released. ':'The node is configured and executed; only reading its output stopped. ')
         +'To read the output, call dock_node_read with a NEW operation_id and source_operation_id:"'+readSource+'". Saving the package and work on other nodes are allowed now.'}
+      :request.target.type==='control.reference_node'&&pending.phase==='read'&&execution.status==='completed'?{tool:'dock_action_run',original_operation_id:operation.id,
+      instruction:'The Reference Node is configured and its execution completed, but reading output port 0 stopped before a verified reference_source and port binding were recorded. '
+        +'Do not resume this operation, call dock_node_read with this operation ID, or re-run Execute. Report the output read as unconfirmed. Work on other nodes can continue. '
+        +'Save the package only if the user explicitly asked to save it.'}
       :{tool:'dock_node_apply',original_operation_id:operation.id,
       instruction:'Configuration: '+configuration.status+'. Execution: '+execution.status+'. Do not recreate the node and do not resume this released operation. To continue with this node, submit a NEW operation_id with target:'
         +JSON.stringify({kind:'existing',type:request.target.type,ref:state.node})

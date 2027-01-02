@@ -143,6 +143,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |Field settings| [`transform.reform_columns`](references/nodes/transform.reform_columns.md) / scalar|
 |Row filter and variables| [`transform.filter_data`](references/nodes/transform.filter_data.md) / conditions, row_number|
 |Branch and Else («Иначе»)| [`control.condition`](references/nodes/control.condition.md) / ports, variable_branch|
+|Reference Node| [`control.reference_node`](references/nodes/control.reference_node.md) / local_table|
 |Loop («Цикл»)| [`control.loop`](references/nodes/control.loop.md) / group_rows, for|
 |Supernode («Подмодель»)| [`control.supernode`](references/nodes/control.supernode.md) / tabular_boundary, variable_boundary|
 |Supernode output («Выход Подмодели»)| [`control.supernode_output`](references/nodes/control.supernode_output.md)|

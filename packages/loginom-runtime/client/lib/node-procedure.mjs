@@ -1,4 +1,5 @@
 import {makeLoopConfigureCode,makeLoopInspectCode,makeLoopVendorCode} from './loop-procedure.mjs';
+import {makeReferenceSourceSelectionCode,makeReferenceInspectionCode} from './control-referencenode-procedure.mjs';
 import {makeVariablesReplaceConfigureCode} from './variables-replace-procedure.mjs';
 import {makeConditionConfigureCode} from './control-condition-procedure.mjs';
 import {makeVariablesColumnUnionContextCode} from './variables-coluniondatavar-context.mjs';
@@ -423,6 +424,13 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     async configureCondition(settings){return crossTableOwnedStep('condition',settings,makeConditionConfigureCode);},
     async configureVariablesColumnUnion(settings){return crossTableOwnedStep('variable_column_union',{...settings,source_fields:operation.variablesColumnUnionPreflight?.outputs.flatMap((o,input)=>o.variables.map(v=>({input,name:v.name,label:v.label,type:v.type})))??[]},makeVariablesColumnUnionConfigureCode);},
     async configureLoop(parameters){return crossTableOwnedStep('loop_group_rows',{parameters,source:operation.loopSource},makeLoopConfigureCode);},
+    async selectReferenceNodeSource(source_node){
+      const observed=operation.nodeApply?.phases.find(p=>p.phase==='source'&&p.status==='verified')?.value?.reference;
+      if(!observed?.source_port_guid||!['document_id','workflow_id','node_id'].every(k=>observed.source_node[k]===source_node[k]))
+        throw Error('Verified Reference Node source required before opening the wizard');
+      return crossTableOwnedStep('reference_source',{source_node,source_port_guid:observed.source_port_guid},makeReferenceSourceSelectionCode);
+    },
+    async inspectReferenceNode(source_node){return crossTableOwnedStep('reference_ports',{source_node},makeReferenceInspectionCode);},
     async inspectLoopVendor(parameters){return crossTableOwnedStep('loop_vendor',{parameters,source:operation.loopSource},makeLoopVendorCode);},
     async inspectLoop(parameters){return crossTableOwnedStep('loop_ports',{parameters,source:operation.loopSource},makeLoopInspectCode);},
     async configureSupernode(parameters){return crossTableOwnedStep('supernode_boundary',{parameters},makeSupernodeConfigureCode);},
