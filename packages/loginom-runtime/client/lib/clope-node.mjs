@@ -33,7 +33,7 @@ export function createClopeNodeSupport(config){
   beforeInput:observeMainInput,
   async beforeGraphExecute(options,ctx,configuration,channel){
    if(options.operation.nodeApply.request.mode==='apply'){
-    return {activation_mode:await verifyApplyActivationMode(channel,ctx.node,ctx.workflow_ref)};
+    return {activation_mode:await verifyApplyActivationMode(channel,ctx.node)};
    }
    const source=await observeMainInput(options,ctx);
    const training=await trainConfiguredNode(channel,ctx.node);

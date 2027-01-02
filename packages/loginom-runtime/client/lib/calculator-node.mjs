@@ -345,10 +345,11 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      await executionDriver.prepare({keepConsoleOpen:true});
      await channel.revealGraphNode();
     }
-    let training;
+    let training,activationMode;
     if(mode==='execute'&&implementation?.beforeGraphExecute){
      const result=await implementation.beforeGraphExecute(options,ctx,configured,channel);
      if(result?.training){training=result.training;executionDriver=createNodeExecutionProcedure(channel,ctx.node,{allowDeactivate:true});await executionDriver.prepare();}
+     if(result?.activation_mode)activationMode=result.activation_mode;
     }
     // Closing the inspected LinReg apply draft asynchronously replaces its SVG
     // body. Settle that selection by reading, before issuing the first click;
@@ -370,6 +371,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      refreshReplacedBody:implementation?.refreshGraphBodyAfterPortCommit===true||implementation?.type==='research.factor_analysis'&&operation.nodeApply.request.mode==='apply'});
     const finish=await finishConfiguredGraph(channel,executionDriver,mode,ctx.node);
     if(training)finish.training=training;
+    if(activationMode)finish.activation_mode=activationMode;
     if(mode==='execute')finish.continuation_surface=finishedImportSurface(await channel.observe({
      condition:'calculator graph execution continuity checkpoint',readProcesses:true,readOutputs:true,
      ready:s=>s.prepared_node_context?.surface==='graph'&&s.node_processes?.verified===true&&s.node_outputs?.verified===true}));

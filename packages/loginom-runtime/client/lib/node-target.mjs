@@ -685,7 +685,13 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
 export async function inspectNodeTarget({request,operation,adapter,record,deadline}) {
   const state=structuredClone(operation.targetPhase);
   if(!state)throw new Error('Node target has no checkpoint');
-  const graph=await adapter.observe(request,deadline);
+  let graph;
+  try{
+    graph=await adapter.observe(request,deadline);
+  }catch(error){
+    if(state.clope_inspection_pending===true)return {status:'AMBIGUOUS',phase:'target_incomplete',cleanup_complete:false,pending:null,node_id:state.targetId,resume_available:false};
+    throw error;
+  }
   if(state.pending){
     const effect=state.pending;
     const recovery=await reconcileTargetEffect(adapter,effect,graph,deadline);
