@@ -626,7 +626,7 @@ async function runSqlite(page, task, runtime, poll, surface, receipt, guid, safe
       await at('scenario');
       state.cleanup = true;
     } catch { state.failure ??= 'SQLITE_WIZARD_UNCONFIRMED'; }
-    await state.handle?.dispose();
+    try { await state.handle?.dispose(); } catch {}
   }
   const status = !state.cleanup || state.failure && state.effect ? 'AMBIGUOUS' : state.failure ? 'NOT_APPLIED' : 'SUCCEEDED';
   return receipt(task,{

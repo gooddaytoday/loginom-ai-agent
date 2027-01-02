@@ -115,6 +115,34 @@ test('returns to the scenario after a failed calculation with the static overvie
   assert.equal(ui.calculations(), 1);
 });
 
+test('recovers the original calculation once the owned scenario return settles', async () => {
+  const ui = qualityFixture({startOnGraph: true, stallReturn: true});
+  const operationId = 'quality-original';
+  const result = await ui.run({action: 'calculate', operation_id: operationId, return_to_scenario: true});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal((await ui.runtime.inspect({operationId})).output.state, 'pending');
+  assert.equal(ui.runtime.hasUnsettledWork(), true);
+
+  const recover = async recoveryOperationId => {
+    const observed = await ui.runtime.observe({scope: 'all'});
+    return ui.runtime.recover(operationId, {
+      strategy: 'accept_observed_state', recoveryOperationId, observationId: observed.output.observation_id,
+    });
+  };
+  await assert.rejects(recover('too-early'), /Data Quality evidence unavailable/);
+  ui.finishReturn();
+  ui.socket.Status = 2;
+  await assert.rejects(recover('inactive-output'), /Data Quality source changed/);
+  ui.socket.Status = 3;
+  const recovered = succeeded(await recover('settled-return'));
+  assert.equal(recovered.output.ready, true);
+  assert.equal(recovered.output.returned_to_scenario, true);
+  assert.equal(recovered.cleanup_complete, true);
+  assert.equal(ui.calculations(), 1);
+  assert.equal((await ui.runtime.inspect({operationId})).output.state, 'resolved');
+  assert.equal(ui.runtime.hasUnsettledWork(), false);
+});
+
 for (const extraMask of ['message', 'foreign', 'ready']) {
   test(`keeps the ${extraMask} mask blocking Data Quality actions`, async () => {
     const ui = qualityFixture({ready: extraMask === 'ready', overviewMask: true, extraMask});
@@ -768,12 +796,33 @@ test('budget drops complete preview rows and receipt validation rejects mismatch
   }}, {...result, output: {...result.output, package_saved: true}}), /DQ_RESULT_UNCONFIRMED/);
 });
 
-test('a submitted calculation without ready readback remains uncertain without a replay', async () => {
-  const ui = qualityFixture({stallCalculation: true});
-  const result = await ui.run({action: 'calculate'});
+test('a fresh QualityView calculates after Studio ignores the first click', async () => {
+  const ui = qualityFixture({startOnGraph: true, overviewMask: true, ignoredCalculationClicks: 1});
+  const result = await ui.run({action: 'calculate', create_if_missing: true, return_to_scenario: true});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.ready, true);
+  assert.equal(ui.calculations(), 2);
+  assert.equal(ui.onGraph(), true);
+});
+
+test('calculation stops retrying after three ignored clicks and returns to the scenario', async () => {
+  const ui = qualityFixture({overviewMask: true, ignoredCalculationClicks: Infinity});
+  const result = await ui.run({action: 'calculate', return_to_scenario: true});
   assert.equal(result.status, 'AMBIGUOUS');
-  assert.equal(result.error.code, 'DQ_RESULT_UNCONFIRMED');
-  assert.equal(ui.calculations(), 1);
+  assert.deepEqual(result.error, {code: 'DQ_RESULT_UNCONFIRMED', message: 'DQ_RESULT_UNCONFIRMED (stage=ready)'});
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(ui.calculations(), 3);
+  assert.equal(ui.onGraph(), true);
+});
+
+test('a submitted calculation without ready readback remains uncertain without a replay', async () => {
+  for (const stallCalculation of [true, 'clear_calculating']) {
+    const ui = qualityFixture({stallCalculation});
+    const result = await ui.run({action: 'calculate'});
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.deepEqual(result.error, {code: 'DQ_RESULT_UNCONFIRMED', message: 'DQ_RESULT_UNCONFIRMED (stage=ready)'});
+    assert.equal(ui.calculations(), 1);
+  }
 });
 
 test('a failed calculation click returns the serialized runner receipt with cleanup and stage', async () => {
@@ -835,7 +884,7 @@ function succeeded(result) {
 
 function qualityFixture({
   ready = false, startOnGraph = false, selectedWithHiddenLauncher = false,
-  stallCalculation = false, failCalculation = false, overviewMask = false, extraMask,
+  stallCalculation = false, failCalculation = false, ignoredCalculationClicks = 0, overviewMask = false, extraMask,
   detailValues = [null], bufferedDetail, managedDetail = false, failDetailMode = false, stuckDetailMenu = false,
   failSearch, searchMiss = false, stallReturn = false, deferredSettings = false, chainedTabs = false, overviewTotal, delayedOverview = false, emptyOverview = false, offsetTabs = false,
   customSorters = false, hiddenPreviewType = false, staleMasksOnSort = false, activeContainerMask, rejectSetting = false, lockableHistogram = false, rememberMask = false,
@@ -1067,6 +1116,8 @@ function qualityFixture({
   items.btnCalculateQualityStatistics = makeButton('btnCalculateQualityStatistics', () => {
     calculations++;
     if (failCalculation) throw Error('Calculation click failed');
+    if (calculations <= ignoredCalculationClicks) return;
+    base.FCalculating = true;
     if (stallCalculation) return;
     const count = fields.filter(row => row.data.Selected).length;
     dataset[1].data.ProgressValue.Text = String(count);
@@ -1075,6 +1126,7 @@ function qualityFixture({
       histogramColumn.hidden = true;
       histogramCell.remove();
     }
+    base.FCalculating = false;
     base.SetReadyFlag(true);
   });
   items.btnPercentAbsolute = makeButton('btnPercentAbsolute', () => {items.btnPercentAbsolute.pressed = !items.btnPercentAbsolute.pressed;});
@@ -1326,6 +1378,7 @@ function qualityFixture({
   const page = {
     ...ui.page,
     async waitForTimeout() {
+      if (stallCalculation === 'clear_calculating') base.FCalculating = false;
       if (metricBlock === 'transient' && metricMask && --metricMaskTicks === 0) metricMask.remove();
     },
     async evaluate(code, arg) {
@@ -1357,10 +1410,16 @@ function qualityFixture({
   };
   const actionRuntime = createActionRuntime({
     studioWorkspace: workspaceContext.studioWorkspace, pinned: {actions: new Map(), selectors: new Map()},
-    execute: code => runInNewContext(code, {Date: clock})(page),
+    execute: code => code.includes('function workspaceUiCapability(') ? {
+      status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1', operation_id: 'observe',
+      phase: 'observed', effect_possible: false, error: null, trace: [],
+      output: {origin: new URL(workspaceContext.studioWorkspace.loginomUrl).origin,
+        loginom_build: '7.4.2', authenticated: true, workflow_ref: ref, ui: {elements: []}},
+    } : runInNewContext(code, {Date: clock})(page),
   });
   let operation = 0;
   return {text, socket, model, viewGuid, otherGuid, metricClicks, metricScrolls, searchToastBaselines,
+    runtime: actionRuntime, finishReturn: () => show(true),
     calculations: () => calculations, searches: () => searches, indicatorRejects: () => indicatorRejects,
     detailMenuOpens: () => detailMenuOpens,
     detailMenuOpen: () => items.btnPreviewType.getMenu().el.dom.style.display !== 'none',

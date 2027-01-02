@@ -368,12 +368,16 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
   readStep='download';
   const downloaded=await downloadExportWithFreshObservation({snapshot:s,file:e,guard,refresh:ref=>read({root_ref:ref}),download:async(snapshot,file,attempt)=>{
    id=operation.id+':export-download'+(attempt?'-'+attempt:'');
+   // The native download toast can outlive saveAs. Give it the read budget
+   // left before the reserved return to the original workflow.
+   const deadline=ctx.deadline-reserve;
    const task={...base,storage_directories:options.storageDirectories,operation_id:id,artifact:{artifact_id:lease.artifact_id,name},output_binding:{...fileBinding,directory},expected_bytes:bytes,
-    snapshot,file_ref:file.ref,observation_id:snapshot.observation_id,download_path:lease.path};
+    snapshot,file_ref:file.ref,observation_id:snapshot.observation_id,download_path:lease.path,deadline_at:deadline};
    const signature=createHash('sha256').update(JSON.stringify({...task,download_path:undefined})).digest('hex');
    await record('export_file_download_prepared',{binding:fileBinding,artifact_id:lease.artifact_id,bytes,id,signature});
-   guard();uncertain=true;
-   const result=await execute(withBrowserReceipt('('+makeNativeOutputDownloadCode(task)+')(page)',{...receiptOptions(id,'artifact.download',signature),operation_id:id}));
+   guard();need(Date.now()<deadline,'Export download time exhausted');uncertain=true;
+   const result=await execute(withBrowserReceipt('('+makeNativeOutputDownloadCode(task)+')(page)',{...receiptOptions(id,'artifact.download',signature),operation_id:id}),
+    {timeout:Math.max(1,deadline-Date.now())+5000});
    if(result.action_key!=='artifact.download'||result.operation_id!==id)navigationOnly=false;
    await record('export_file_download_completed',{id,outcome:result});need(navigationOnly,'Export download receipt identity differs');uncertain=result.cleanup_complete!==true;return result;
   }});

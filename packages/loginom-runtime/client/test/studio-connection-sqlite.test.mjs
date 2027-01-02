@@ -24,7 +24,8 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
   incompleteCollection = false, filePicker = false, timeoutValidation = false, timeoutRequiresSingleSession = false,
   saveDisabledPool = false, detailsFailure = false, staleDetails = false, connectWarning = false,
   connectList = false, connectChangesSettings = false, failSecondSave = false, queueScope,
-  databaseHint = 'File path', rowDatabase, dragOpensExisting = false, createFromBlank = false} = {}) {
+  databaseHint = 'File path', rowDatabase, dragOpensExisting = false, createFromBlank = false,
+  failDispose = false, failUnknownAfterMutation = false} = {}) {
   const fixture = createStudioFixture({readOnly, packagePath});
   const {workflow,pkg,controller,document,globals,makeStore,workspaceContext} = fixture;
   const addElement = (...args) => {
@@ -294,7 +295,7 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
   addElement(listRoot,'div',{tid:'Connections;cntTile;ListView'});
   const handles = new WeakMap();
   const unwrap = input=>Array.isArray(input) ? input.map(unwrap) : handles.get(input) ?? input;
-  const wrap = value => {
+  const wrap = (value, isRoot = false) => {
     const handle = {
       evaluate(fn,input) {
         if (failDetailsRead && input?.[0] === 'detailsOK') {
@@ -304,7 +305,7 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
         return fn(value,unwrap(input));
       },
       evaluateHandle:async(fn,input)=>wrap(await fn(value,unwrap(input))),
-      dispose:async()=>{},
+      dispose:async()=>{ if (isRoot && failDispose) throw Error('Injected dispose failure'); },
     };
     handles.set(handle,value);
     return handle;
@@ -321,7 +322,7 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
       assert.ok(dragOpensExisting);
       configureExisting();
     }},
-    evaluateHandle:async expr=>wrap(runInNewContext(expr,globals)),
+    evaluateHandle:async expr=>wrap(runInNewContext(expr,globals), true),
     locator(selector) {
       const get = ()=>{
         const node = selector.startsWith('#') ? fixture.components.get(selector.slice(1))?.el.dom
@@ -343,11 +344,22 @@ function connectionsFixture(readOnly, {packagePath, onRecord, savedSqlite, missi
       };
     },
   };
+  let executeCalls = 0;
   const runtime = createActionRuntime({
     ...workspaceContext,pinned:{actions:new Map(),selectors:new Map()},
-    execute:code=>runInNewContext(code)(page),onRecord,
+    execute:async code=>{
+      executeCalls++;
+      const result = await runInNewContext(code)(page);
+      if (failUnknownAfterMutation && !code.includes('"receipt_read":true')) {
+        const ledger = page[Symbol.for('loginom-dock.operation-receipts.v1')];
+        for (const entry of ledger.values()) entry.state = 'unknown';
+        throw Error('Unhandled browser exception after mutation');
+      }
+      return result;
+    },
+    onRecord,
   });
-  return {runtime,gestures,controller,workflow,savedSteps};
+  return {runtime,gestures,controller,workflow,savedSteps,executeCalls:()=>executeCalls};
 }
 
 test('provider inspection expands the database tree and restores a read-only scenario', async () => {
@@ -807,4 +819,58 @@ test('dock_connection_card applies clear pool before enabling single-session mod
   assert.partialDeepStrictEqual(result.output.settings,settings);
   assert.deepEqual(fixture.gestures.filter(gesture=>['ClearPoolOnDeactivate','SingleConnectionMode'].includes(gesture)),
     ['ClearPoolOnDeactivate','SingleConnectionMode']);
+});
+
+test('SQLite handle dispose failure after returning to scenario preserves verified receipt', async () => {
+  const fixture = connectionsFixture(false, {
+    savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},
+    failDispose:true,
+  });
+  const result = await fixture.runtime.runStudioOp(findStudioOp('dock_connection_sqlite'), {
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:'dispose-fault',
+    action:'update',label:'Demo',settings:{clear_pool:true},
+  });
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(result.output.settings.clear_pool,true);
+});
+
+test('unknown SQLite browser receipt stops OPERATION_STILL_PENDING loops and forbids automatic recovery or replay', async () => {
+  const fixture = connectionsFixture(false, {
+    savedSqlite:{DatabasePath:'Demo',InMemoryDB:true,BusyTimeout:27},
+    failUnknownAfterMutation:true,
+  });
+  const op = findStudioOp('dock_connection_sqlite');
+  const request = {
+    document_id:'doc-1',workflow_id:'wf-1',operation_id:'sqlite-unknown',
+    action:'update',label:'Demo',settings:{clear_pool:true},
+  };
+  const initial = await fixture.runtime.runStudioOp(op, request);
+  assert.equal(initial.status,'AMBIGUOUS');
+  assert.equal(initial.effect_possible,true);
+  assert.equal(initial.cleanup_complete,false);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const inspected = await fixture.runtime.inspect({operationId:'sqlite-unknown'});
+    assert.equal(inspected.output.state,'pending');
+    assert.equal(inspected.output.effect_state,'unknown');
+    assert.equal(inspected.output.cleanup_confirmed,false);
+    assert.equal(inspected.output.outcome.status,'AMBIGUOUS');
+    assert.equal(inspected.output.outcome.effect_possible,true);
+    assert.equal(inspected.output.outcome.error.code,'BROWSER_OPERATION_UNKNOWN');
+    assert.notEqual(inspected.output.outcome.error.code,'OPERATION_STILL_PENDING');
+    assert.deepEqual(inspected.output.recovery_options,[]);
+    assert.deepEqual(inspected.output.next_steps,[]);
+  }
+  await assert.rejects(fixture.runtime.recover('sqlite-unknown', {
+    strategy:'accept_observed_state',recoveryOperationId:'r1',observationId:'o1',
+  }));
+  const callsBeforeReplay = fixture.executeCalls();
+  const replayed = await fixture.runtime.runStudioOp(op, request);
+  assert.equal(replayed.status,'AMBIGUOUS');
+  assert.equal(replayed.error.code,'BROWSER_OPERATION_UNKNOWN');
+  assert.equal(fixture.executeCalls(),callsBeforeReplay);
+  await assert.rejects(
+    fixture.runtime.runStudioOp(op, {...request,operation_id:'sqlite-next'}),
+    /Resolve the pending Dock operation first/,
+  );
 });

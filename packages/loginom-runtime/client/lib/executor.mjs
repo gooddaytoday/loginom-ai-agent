@@ -448,6 +448,7 @@ async function browserArtifactDownload(page,task,observe,act,reveal,track) {
     // ~30 s after the gesture (LAB-2054). Use its own deadline minus a reserve
     // for save and post-download settlement; never less than the old window.
     const eventTimeout=task.server_source_binding?task.deadline_at-Date.now()
+      :task.output_binding&&Number.isFinite(task.deadline_at)?Math.min(15000,task.deadline_at-Date.now())
       :!task.output_binding&&Number.isFinite(task.deadline_at)?Math.max(15000,task.deadline_at-Date.now()-15000):15000;
     if(eventTimeout<=0)return result(gesture?'AMBIGUOUS':'NOT_APPLIED','LOGINOM_DOWNLOAD_DEADLINE');
     event=page.waitForEvent('download',{timeout:eventTimeout}).then(value=>{
@@ -2479,6 +2480,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       throw Error('The active graph does not prove the requested module scenario');
     return proof;
   };
+  const hasStudioRecoveryBinding = operation => {
+    const source = operation?.checkpoint;
+    if (!operation?.studioOp?.verifyCode || operation.receiptState === 'identity_mismatch') return false;
+    if (!source?.origin || !source?.build) return false;
+    if (typeof operation.studioOp.matchesRecoveryObservation === 'function') return true;
+    return Boolean(source.workflowRef?.tab_tid && source.workflowRef?.prefix);
+  };
   const settleStudioOp = async (operation, outcome, phase) => {
     validateStudioReceipt(operation, outcome);
     await remember(operation, phase, operation.studioOp.redactForLog ? operation.studioOp.redactForLog(outcome) : outcome);
@@ -2487,6 +2495,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     operation.outcome = outcome;
     operation.transportUncertain = false;
+    operation.effectUnknown = false;
+    operation.receiptState = null;
     operation.cleanupConfirmed = outcome.cleanup_complete;
     if (operation.cleanupConfirmed && outcome.status !== 'AMBIGUOUS') pending = null;
     return outcome;
@@ -2556,6 +2566,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       } catch {
         attempt.outcome={...structuredClone(outcome),status:'AMBIGUOUS',phase:'cleanup',cleanup_complete:false,
           error:{code:'TRANSFER_CLEANUP_FAILED',message:'Transfer proof is retained; temporary file cleanup is unconfirmed'}};
+        operation.transportUncertain=false;
         operation.cleanupConfirmed=false;
         return attempt.outcome;
       }
@@ -2569,7 +2580,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(!attempt.transferRecorded) {await remember(operation,'transfer_completed',completedUpload);attempt.transferRecorded=true;}
       await remember(attempt,'verification_completed',completedVerification);
       operation.outcome=completedUpload;operation.transportUncertain=false;operation.cleanupConfirmed=true;
-      attempt.outcome=completedVerification;attempt.settled=true;
+      attempt.outcome=completedVerification;attempt.effectUnknown=false;attempt.receiptState=null;attempt.settled=true;
       auxiliary.set(attempt.id,{signature:attempt.signature,outcome:structuredClone(completedVerification)});
       if(pending===operation)pending=null;
       return completedVerification;
@@ -2577,6 +2588,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(attempt.checkpoint.existing_file_check&&raw.cleanup_complete===true){
       try{await attempt.lease.release();}
       catch{
+        operation.transportUncertain=false;
         operation.cleanupConfirmed=false;
         attempt.outcome={...structuredClone(outcome),status:'AMBIGUOUS',phase:'cleanup',cleanup_complete:false,
           error:{code:'TRANSFER_CLEANUP_FAILED',message:'Existing file was not accepted; temporary file cleanup is unconfirmed'}};
@@ -2584,7 +2596,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       }
       if(pending===operation)pending=null;
     }
-    attempt.outcome=outcome;attempt.settled=true;
+    attempt.outcome=outcome;attempt.effectUnknown=false;attempt.receiptState=null;attempt.settled=true;
     auxiliary.set(attempt.id,{signature:attempt.signature,outcome:structuredClone(outcome)});
     operation.transportUncertain=false;operation.cleanupConfirmed=raw.cleanup_complete===true;
     operation.outcome.output.server_copy_verification={verification_id:attempt.id,status:outcome.status,
@@ -2759,6 +2771,17 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(result.status!=='AMBIGUOUS'&&result.cleanup_complete===true)pending=null;
     return outcome;
   };
+  const MISSING_RECEIPT_WINDOW_MS = 10_000;
+  const canRecheckMissingReceipt = (operation, reference = operation.lastReceipt, deadline = operation.deadline) => {
+    if (!reference) return false;
+    const current = now();
+    if (operation.parentDeadline !== undefined && current >= operation.parentDeadline) return false;
+    if (reference.missingUntil === undefined) {
+      const remaining = Number.isFinite(deadline) ? deadline - current : MISSING_RECEIPT_WINDOW_MS;
+      reference.missingUntil = current + (remaining > 0 ? Math.min(remaining, MISSING_RECEIPT_WINDOW_MS) : MISSING_RECEIPT_WINDOW_MS);
+    }
+    return current < reference.missingUntil;
+  };
   const reconcilePending = async signal => {
     const operation = pending;
     if (operation.studioOp && running) return operation.outcome ?? failed(operation, 'OPERATION_STILL_PENDING', 'The original Studio operation is still running');
@@ -2768,11 +2791,38 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       return failed(operation, 'OPERATION_STILL_PENDING', 'The bounded node procedure is still running');
     }
     try {
+      const recordUnknownReceipt = async (operation, receiptState, message) => {
+        operation.transportUncertain = false;
+        operation.effectUnknown = true;
+        operation.receiptState = receiptState ?? 'unavailable';
+        operation.cleanupConfirmed = false;
+        operation.outcome = { ...failed(operation, 'BROWSER_OPERATION_UNKNOWN', message), cleanup_complete: false };
+        await remember(operation, 'receipt_failed', operation.studioOp?.redactForLog ? operation.studioOp.redactForLog(operation.outcome) : operation.outcome);
+        return operation.outcome;
+      };
+      const recordUnknownVerification = async (operation, verification, receiptState, message) => {
+        const outcome = { ...failed(verification, 'BROWSER_OPERATION_UNKNOWN', message), cleanup_complete: false };
+        verification.outcome = outcome;
+        verification.receiptState = receiptState ?? 'unavailable';
+        verification.effectUnknown = true;
+        operation.transportUncertain = false;
+        operation.cleanupConfirmed = false;
+        await remember(verification, 'download_receipt_failed', outcome);
+        return outcome;
+      };
       const verification=operation.verification;
       if(operation.action.capability==='artifact.upload' && verification && !verification.settled) {
         if(running)return failed(operation,'OPERATION_STILL_PENDING','The verification request is still running');
+        if(verification.effectUnknown)return verification.outcome;
         const state=verification.raw ? {state:'completed',receipt:verification.raw} : await readReceipt(operation);
-        if(state.state!=='completed')return failed(operation,'OPERATION_STILL_PENDING','The download receipt has not confirmed browser completion');
+        if(state?.state==='running' || (state?.state==='missing' && canRecheckMissingReceipt(operation, operation.lastReceipt, verification.deadline)))
+          return failed(operation,'OPERATION_STILL_PENDING','The download receipt has not confirmed browser completion');
+        if(state?.state!=='completed')return await recordUnknownVerification(operation, verification, state?.state,
+          state?.state==='unknown'
+            ? 'The download browser call ended with an unhandled exception; its effect is unknown. Do not repeat the operation.'
+            : state?.state==='missing'
+              ? 'The download receipt remained missing past the recheck window; its effect is unknown. Do not repeat the operation.'
+              : `The download receipt is ${state?.state ?? 'unavailable'}; its effect is unknown. Do not repeat the operation.`);
         await finishArtifactVerification(operation,verification,state.receipt);
       }
       if (operation.studioOp) {
@@ -2780,7 +2830,17 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         running = true;
         try {
           const state = await readReceipt(operation);
-          if (state.state !== 'completed') return failed(operation, 'OPERATION_STILL_PENDING', 'The original Studio receipt is not complete');
+          if (state?.state === 'running' || (state?.state === 'missing' && canRecheckMissingReceipt(operation)))
+            return failed(operation, 'OPERATION_STILL_PENDING',
+              state.state === 'running'
+                ? 'The original Studio receipt is still running'
+                : 'The original Studio receipt is not yet present in the browser; inspect again with the same operation_id');
+          if (state?.state !== 'completed') return await recordUnknownReceipt(operation, state?.state,
+            state?.state === 'unknown'
+              ? 'The original Studio browser call ended with an unhandled exception; its effect is unknown. Do not repeat the operation.'
+              : state?.state === 'missing'
+                ? 'The original Studio browser receipt remained missing past the recheck window; its effect is unknown. Do not repeat the operation.'
+                : `The original Studio browser receipt is ${state?.state ?? 'unavailable'}; its effect is unknown. Do not repeat the operation.`);
           if (operation.studioOp.verifyCode && state.receipt.status==='SUCCEEDED') {
             const proof=await verifyStudioTarget(operation,signal,!state.receipt.effect_possible);
             if (fingerprint('target',proof.output)!==fingerprint('target',state.receipt.output))
@@ -2798,8 +2858,17 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       }
       if (operation.transportUncertain) {
         const state = await readReceipt(operation);
-        if (state?.state !== 'completed') return failed(operation, 'OPERATION_STILL_PENDING',
-          `Browser receipt is ${state?.state ?? 'unavailable'}; only observation is available until actual completion is established`);
+        if (state?.state === 'running' || (state?.state === 'missing' && canRecheckMissingReceipt(operation)))
+          return failed(operation, 'OPERATION_STILL_PENDING',
+            state.state === 'running'
+              ? 'Browser receipt is running; only observation is available until actual completion is established'
+              : 'Browser receipt is not yet present; inspect again with the same operation_id before the recheck window expires');
+        if (state?.state !== 'completed') return await recordUnknownReceipt(operation, state?.state,
+          state?.state === 'unknown'
+            ? 'The browser operation ended with an unhandled exception; its effect is unknown. Do not repeat the operation.'
+            : state?.state === 'missing'
+              ? 'Browser receipt remained missing past the recheck window; its effect is unknown. Do not repeat the operation.'
+              : `Browser receipt is ${state?.state ?? 'unavailable'}; its effect is unknown. Do not repeat the operation.`);
         operation.transportUncertain = false;
         operation.cleanupConfirmed = state.receipt.cleanup_complete === true;
         await remember(operation, 'receipt_recovered', state.receipt);
@@ -2814,6 +2883,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           pending = null; return operation.outcome;
         }
       }
+      if (operation.effectUnknown) return operation.outcome;
       if(operation.cleanupConfirmed===false && operation.verification?.byteOutcome?.output?.bytes_verified===true)
         return failed(operation,'TRANSFER_FINALIZATION_PENDING','Verified bytes are retained; transfer cleanup has not completed');
       if (['package.save_as', 'package.save_checkpoint'].includes(operation.action.action_key)
@@ -3019,12 +3089,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     base.unshift({ tool: 'dock_operation_inspect', arguments: { operation_id: operation.id },
       required_fields: [], requires: [], provides: ['completion_receipt', 'cleanup_state'] });
-    if (operation.studioOp?.verifyCode && !running && !operation.transportUncertain && (operation.outcome?.status==='AMBIGUOUS' || (operation.outcome?.status==='NOT_APPLIED' && operation.outcome.effect_possible===false && operation.cleanupConfirmed===false)))
+    if (hasStudioRecoveryBinding(operation) && !running && !operation.transportUncertain && (operation.outcome?.status==='AMBIGUOUS' || (operation.outcome?.status==='NOT_APPLIED' && operation.outcome.effect_possible===false && operation.cleanupConfirmed===false)))
       return {recovery_options:['accept_observed_state'], next_steps:[base[1],{tool:'dock_operation_recover',
         arguments:{operation_id:operation.id,strategy:'accept_observed_state'},required_fields:['observation_id','recovery_operation_id'],
         instruction:'Observe the current tab, then verify the exact requested module scenario. This never repeats navigation.'}]};
     if (operation.studioOp) return {recovery_options: [], next_steps: operation.transportUncertain ? [base[0]] : [],
-      next_step: {instruction: operation.studioOp.inspectInstruction}};
+      next_step: {instruction: operation.effectUnknown
+        ? 'The original Studio operation terminated with an unknown effect and has no targeted state verifier. Do not repeat the operation.'
+        : operation.studioOp.inspectInstruction}};
     if(saveConnectionPending(operation))return {recovery_options:[],next_steps:[{...base[0],
       instruction:'The original Save awaits native session recovery. Repeat dock_operation_inspect with this SAME operation_id; each inspection waits up to 10 seconds for the original reconnect. Continue inspecting while connection recovery is pending within the original operation deadline. Do not repeat Save, use workspace observation or stop after the first reconnect timeout. Save completion and cleanup must be reconciled from the original receipt.'}]};
     if(operation.action.capability==='node.apply'&&operation.nodeApply?.pending?.phase==='open'
@@ -3058,6 +3130,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     if (operation.transportUncertain) return { recovery_options: [], next_steps: filterConfigure(operation)?[{...base[0],
       instruction:'The browser did not confirm whether the Filter gesture ran. Keep the original operation_id. If its receipt is still unconfirmed after inspection, report this operation as blocked and leave the wizard and package untouched.'}]:base };
+    if (operation.effectUnknown || operation.verification?.effectUnknown) return { recovery_options: [], next_steps: [base[1]],
+      next_step: { instruction: operation.verification?.effectUnknown
+        ? UNRESOLVED_UPLOAD_VERIFICATION
+        : 'The original browser operation terminated with an unhandled error; its effect is unknown and must not be repeated.' } };
     if(operation.action.capability==='node.apply'){
       const release=nodeReleaseStep(operation);
       return {recovery_options:release?['abandon_operation']:[],next_steps:release?[release,...base]:base,
@@ -3348,7 +3424,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     operation_id: operation?.id, phase: 'observed', effect_possible: false, error: null, trace: [], output: {
       operation_id: operation?.id ?? null, state: !operation ? 'idle' : pending === operation ? 'pending' : 'resolved',
       outcome: outcome ?? operation?.outcome ?? null, cleanup_confirmed: operation ? operation.cleanupConfirmed === true : true,
-      effect_state: !operation ? 'none' : operation.transportUncertain ? 'unknown' : pending === operation ? 'partial_or_unverified'
+      effect_state: !operation ? 'none' : (operation.transportUncertain || operation.effectUnknown || operation.verification?.effectUnknown) ? 'unknown' : pending === operation ? 'partial_or_unverified'
         : operation.outcome?.resolution ? 'observed_unverified' : 'verified',
       ...recoveryAdvice(operation),
     } });
@@ -3967,7 +4043,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const operation = operations.get(operationId);
       if (!operation || pending !== operation) throw new Error('Recovery requires the pending operation of this session');
       if (operation.studioOp) {
-        if (!operation.studioOp.verifyCode || strategy !== 'accept_observed_state' || running || operation.transportUncertain)
+        if (!hasStudioRecoveryBinding(operation) || strategy !== 'accept_observed_state' || running || operation.transportUncertain)
           throw Error(operation.studioOp.inspectInstruction);
         const snapshot=observations.get(observationId), source=operation.checkpoint;
         if (snapshot?.operation?.operation_id!==operation.id || snapshot.operation.state!=='pending'
@@ -3988,7 +4064,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(operation.action.capability==='node.apply')return releaseApply(operation,{strategy,recoveryOperationId,signature,signal});
       if(operation.action.capability==='artifact.upload')throw new Error(operation.cleanupConfirmed!==false
         ?'Upload requires server transfer verification before recovery or abandonment'
-        :operation.verification?.settled===true?UNRESOLVED_UPLOAD_VERIFICATION:UNCONFIRMED_UPLOAD_CLEANUP);
+        :(operation.verification?.settled===true||operation.verification?.effectUnknown===true)?UNRESOLVED_UPLOAD_VERIFICATION:UNCONFIRMED_UPLOAD_CLEANUP);
       if (!['complete_link', 'restore_control', 'accept_observed_state', 'abandon_operation'].includes(strategy)) throw new Error('Unsupported recovery strategy');
       if (operation.storageDownloadNavigation && !['accept_observed_state', 'abandon_operation'].includes(strategy))
         throw new Error('Inspect the pending download navigation and resolve it with a fresh observation');
@@ -4009,6 +4085,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           return returned;
         }
         if (operation.transportUncertain) throw new Error('The browser operation has not confirmed completion; inspect before recovery');
+        if (operation.effectUnknown) throw new Error('The browser operation has not confirmed completion; its effect is unknown after an unhandled error or unverified receipt and cannot be automatically recovered');
         if (strategy !== 'restore_control' && !operation.cleanupConfirmed) throw new Error('Restore browser control before repairing the graph');
         if (strategy === 'accept_observed_state' || strategy === 'abandon_operation') {
           const snapshot = observations.get(observationId);

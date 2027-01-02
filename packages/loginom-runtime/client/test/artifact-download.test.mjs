@@ -414,6 +414,28 @@ test('completed XLSX download waits read-only for the owned Loginom download toa
   assert.ok(f.page.clock<=f.options.deadline_at);
 });
 
+test('native export download settles its toast within the supplied read deadline',async()=>{
+  const f=downloadToastFixture(),snapshot=f.page.uiSnapshot.bind(f.page);
+  f.page.uiSnapshot=()=>{
+    const observed=snapshot();
+    observed.ui.elements.find(e=>e.ref===f.options.file_ref).storage_entry={bytes:3,kind:'file'};
+    return observed;
+  };
+  const wait=f.page.waitForEvent;
+  f.page.waitForEvent=(type,{timeout})=>{
+    assert.ok(timeout>0&&timeout<=f.options.deadline_at-f.page.clock);
+    return wait(type);
+  };
+  const code=makeNativeOutputDownloadCode({...f.options,snapshot:f.page.uiSnapshot(),expected_bytes:3,
+    storage_directories:{inputs:'/test',packages:'/test',exports:'/test'},
+    output_binding:{session_id:'session',node_id:'node',execution_id:'execution',directory:'/test',destination:'/test/sample.xlsx'}});
+  const result=await f.page.execute(code);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.download_completed,true);
+  assert.ok(result.trace.some(e=>e.event==='download_toast_settled'));
+  assert.deepEqual(f.calls,['listen','click','save']);
+});
+
 test('native toast closes between observation and binding or inspection without changing download context',async()=>{
   for(const mode of ['closes_between_reads','closes_after_binding','closes_before_binding','cleared_before_binding']){
     const f=downloadToastFixture(mode),result=await f.run();
