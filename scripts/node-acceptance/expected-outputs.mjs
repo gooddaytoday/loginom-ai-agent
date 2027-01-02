@@ -54,16 +54,41 @@ export function verifyStage1ColdTreeRead(read,execution,binding){
  need(output.port_guid===binding?.port_guid,'COLD_STAGE1_TREE_READ');
  return output;
 }
+export function parseExpectedXmlExport(expected){
+ const xml=expected.xml_export;
+ if(xml===undefined)return null;
+ need(expected.nodes.filter(n=>n.type==='exports.xml').length===1
+  &&Array.isArray(expected.outputs)&&expected.outputs.length===0
+  &&typeof xml?.destination==='string'&&xml.destination.startsWith('/')&&xml.destination.endsWith('.xml')
+  &&isDeepStrictEqual(xml.effects,{
+   kind:'create_xml',scope:'private_run_directory',before:'destination_absent',
+   after:'one_new_complete_xsd_valid_file_at_exact_destination',writes_per_case:1,overwrite_allowed:false,
+   other_file_changes_allowed:false,cold_execute_forbidden:true,retry_requires_reconciliation:true,
+  }),'EXPECTED_XML_EFFECTS');
+ return xml;
+}
+export function matchColdXmlTableOutputs(actual,expectedOutputs,owner){
+ const executionId=actual[0]?.execution?.execution_id;
+ const portGuids=new Set(actual.map(a=>a.data?.port_guid));
+ need(actual.length===expectedOutputs.length&&typeof executionId==='string'&&executionId.length>0
+  &&portGuids.size===actual.length&&actual.every((a,i)=>
+   a.node.node_id===owner.node_id&&a.output_port===expectedOutputs[i].output_port
+   &&a.data?.port===a.output_port&&typeof a.data.port_guid==='string'&&a.data.port_guid.length>0
+   &&a.execution.execution_id===executionId&&a.data.execution_id===executionId),
+ 'COLD_XML_TABLE_OWNER');
+ return actual.map((a,i)=>({expected_index:i,node:a.node,output_port:a.output_port,execution:a.execution}));
+}
 export function parseExpectedOutputs(expected){
  need(expected&&typeof expected.package_path==='string'&&expected.package_path.endsWith('.lgp'),'EXPECTED_PACKAGE_PATH_REQUIRED');
  need(Array.isArray(expected.nodes),'EXPECTED_SHAPE_INVALID');
+ const xmlExport=parseExpectedXmlExport(expected);
  const multiple=Object.hasOwn(expected,'outputs');
  need(!multiple||!['columns','rows','output_node_type'].some(k=>Object.hasOwn(expected,k)),'EXPECTED_MIXED_OUTPUT_FORMS');
  const fields=['output_node_type','output_node_label','columns','rows','ordered','output_port','column_order','export_destination','header'];
  const outputs=multiple?expected.outputs:[Object.fromEntries(fields.filter(k=>Object.hasOwn(expected,k)).map(k=>[k,expected[k]]))];
  need(Array.isArray(outputs)&&outputs.length<=32&&(outputs.length>0||multiple&&(parseExpectedVariableInventory(expected)?.outputs.length>0
   ||Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
-  ||parseExpectedExternalEffects(expected)!==null)),'EXPECTED_OUTPUTS_INVALID');
+  ||parseExpectedExternalEffects(expected)!==null||xmlExport!==null)),'EXPECTED_OUTPUTS_INVALID');
  for(const output of outputs){
   need(output&&Object.keys(output).every(k=>fields.includes(k))
    &&(!Object.hasOwn(output,'ordered')||typeof output.ordered==='boolean')
@@ -1079,4 +1104,11 @@ if(process.argv[1]&&import.meta.url===new URL('file://'+process.argv[1]).href&&p
 if(process.argv[1]&&import.meta.url===new URL('file://'+process.argv[1]).href&&process.argv[2]==='variables-user'){
  const {readFileSync}=await import('node:fs');
  console.log(JSON.stringify(auditUserVariableHistory(JSON.parse(readFileSync(process.argv[5],'utf8')),JSON.parse(readFileSync(process.argv[3],'utf8')),JSON.parse(readFileSync(process.argv[4],'utf8')))));
+}
+if(process.argv[1]&&import.meta.url===new URL('file://'+process.argv[1]).href&&process.argv[2]==='xml-import'){
+ const {readFileSync}=await import('node:fs');
+ const {outputs}=parseExpectedOutputs(JSON.parse(readFileSync(process.argv[3],'utf8')));
+ const actual=JSON.parse(readFileSync(process.argv[4],'utf8'));
+ need(outputs.length===1&&outputs[0].output_node_type==='imports.xml'
+  &&outputs[0].output_port===actual.port&&matchesExpectedOutput(actual,outputs[0]),'XML_IMPORT_FULL_PORT_MISMATCH');
 }

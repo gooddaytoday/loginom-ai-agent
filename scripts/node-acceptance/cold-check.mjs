@@ -20,12 +20,12 @@ import {excelColdExpected,verifyExcelColdSettings,verifyExcelColdBindings} from 
 import {execFileSync} from 'node:child_process'
 import {observeSamplingSavedSettings,parseSamplingExpected,checkSamplingCold,checkSamplingGraph,observeSamplingColdMapping} from './sampling-modes.mjs'
 import {checkClusteringRound,observeClusteringSavedSettings} from './clustering-normalized.mjs'
-import {parseExpectedVariableInventory,parseExpectedExternalEffects,verifyExternalWriteAudit,selectVariableInventoryNode,matchVariableInventoryOutput,matchVariableInventoryLinks,parseExpectedOutputs,matchExpectedOutputs,resolveExportInput,parseExportCsvHeader,selectColdOutputReads,selectStage1SeedTree,verifyStage1ColdTreeRead,verifyStage1NativeTreeRead} from "./expected-outputs.mjs"
+import {parseExpectedVariableInventory,parseExpectedExternalEffects,verifyExternalWriteAudit,selectVariableInventoryNode,matchVariableInventoryOutput,matchVariableInventoryLinks,parseExpectedOutputs,matchExpectedOutputs,matchColdXmlTableOutputs,resolveExportInput,parseExportCsvHeader,selectColdOutputReads,selectStage1SeedTree,verifyStage1ColdTreeRead,verifyStage1NativeTreeRead} from "./expected-outputs.mjs"
 import { isDeepStrictEqual, parseArgs } from "node:util"
 import { readFile, mkdir, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {observeStaticSources,verifyStaticSourceBytes,bindColdExecutions,observeExportDestinations} from './static-source-proof.mjs'
 import {makeColdSourceRevealCode} from './cold-source-viewport.mjs'
 import {readColdNativeOutput,coldNativeEligible,performColdNodeAction,runColdExecution as runOwnedColdExecution,openColdOutputViews,openColdTableFilter,coldProcessObservation,readColdPortWindows} from './cold-reader-policy.mjs'
@@ -243,7 +243,7 @@ const record = createExecutionJournal({
   knownSecrets,
 })
 const state = { prepared: undefined, closed: false, cleanupAttempted: false, currentGraph: null }
-const forbiddenColdTypes = new Set(['exports.warehouse', ...(typeof externalEffects !== 'undefined' && externalEffects ? [externalEffects.target_node_type] : [])])
+const forbiddenColdTypes = new Set(['exports.warehouse', 'exports.xml', ...(typeof externalEffects !== 'undefined' && externalEffects ? [externalEffects.target_node_type] : [])])
 // Any dispatched cold Execute dirties the owned package; a failed check then discards it.
 const runColdExecution = options => {
   const nodeType = state.currentGraph?.nodes?.find(n => n.ref?.node_id === options?.node?.node_id)?.type
@@ -469,13 +469,41 @@ page = context.pages()[0]
     onDispatch:()=>{state.executionDispatched=true;}}):null;
   if(execNodeAudit)await record({phase:'cold_execnode_graph_verified',...execNodeAudit,settings_applied:false});
   let conditionGraph=null;
+  if(expected.xml_export||expected.xml_table){
+   const contract=expected.xml_export??expected.xml_table;
+   const type=expected.xml_export?'exports.xml':contract.target;
+   const nodes=graph.nodes.filter(n=>n.type===type);
+   if(nodes.length!==1||nodes[0].ref.node_id!==contract.owner?.node_id)
+    throw Error('COLD_XML_NODE_IDENTITY');
+   let source=nodes[0];
+   if(type!=='imports.xml'){
+    const links=graph.links.filter(l=>l.target===nodes[0].ref.node_id);
+    source=graph.nodes.find(n=>n.ref.node_id===contract.source_node_id&&n.type==='imports.text');
+    if(links.length!==1||links[0].input!==0||links[0].output!==0||source?.ref.node_id!==links[0].source)
+     throw Error('COLD_XML_DATA_LINK');
+   }
+   const input=contract.input??contract.stages?.at(-1)?.input;
+   await verifyColdXmlSourceSetting({load,channel:channelFor(source.ref,'xml-source-setting'),execute,
+    prepared,source,input,record});
+   if(expected.xml_export){
+    const node=nodes[0].ref;
+    await verifyColdXmlExportDestination({load,channel:channelFor(node,'xml-export-destination'),execute,
+     prepared,node,destination:contract.destination,record});
+   }
+   const xmlExport=await verifyColdXmlFiles({contract,load,prepared,execute,origin,session,config,record,output:args.output});
+   const restored=await adapter.activateWorkflow({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},
+    {deadline:Date.now()+30000,receipt_id:'cold-return-from-xml-files'});
+   if(restored.status!=='SUCCEEDED'||!restored.verified||!restored.cleanup_complete)throw Error('COLD_XML_RETURN');
+   if(expected.xml_export&&xmlExport)state.xmlExport=xmlExport;
+  }
+  if(expected.xml_export&&(!state.xmlExport||coldExportsExecuted!==0))throw Error('COLD_XML_EXPORT_AUDIT_MISSING');
   if(expected.condition_audit||expectedOutputs.some(o=>o.output_node_type==='control.condition')){
    conditionGraph=verifyColdConditionGraph(graph,expected.condition_audit??{});
    await record({phase:'cold_condition_graph_verified',...conditionGraph,settings_applied:false});
   }
   const stage1TreeReads=expected.tree_outputs&&expected.tree_stage1&&!expected.tree_stage1_seed
    ?await planStage1ColdTreeReads({graph,expected,prepared,load,execute,origin}):[];
-  const reads=expectedOutputs.length===0&&(Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
+  const reads=expectedOutputs.length===0&&(expected.xml_export||Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
    ||Boolean(variableInventory&&state.variableInventory&&state.variableInventory.outputs.length===variableInventory.outputs.length&&state.variableInventory.outputs.length>0)
    ||(typeof externalEffects!=='undefined'&&externalEffects!==null))
    ?[]:selectColdOutputReads(graph,expectedOutputs,{exportInput,savedNode:multiple?undefined:saved.node});
@@ -544,7 +572,7 @@ page = context.pages()[0]
   const readPlans=sampling?[...reads,...reads]:expected.clustering_gmeans?[...reads,...reads.filter(r=>r.node.type==='datamining.clustering')]:reads;
   const gmeansRounds=[];
   for(const [outputIndex,{node:target,ports,treeContract,treeBinding}] of readPlans.entries()){
-  if(target.type==='exports.warehouse'){coldExportsExecuted++;throw Error('COLD_EXPORT_REEXECUTION_FORBIDDEN');}
+  if(['exports.warehouse','exports.xml'].includes(target.type)){coldExportsExecuted++;throw Error('COLD_EXPORT_REEXECUTION_FORBIDDEN');}
   const node=target.ref;
 
   const operation = {
@@ -709,7 +737,10 @@ page = context.pages()[0]
    if(!read.verified||!read.cleanup_complete||read.output?.port_kind==='tree'||read.output?.sample_complete!==true)throw Error(target.type==='research.quality'?'COLD_QUALITY_TABLE_INCOMPLETE':'COLD_TREE_TABLE_INCOMPLETE');
    data=read.output;
   }
-  if(args['exact-port-windows']){
+  if(expected.xml_table){
+   const want=expectedOutputs.find(o=>o.output_port===outputPort);
+   data=await readColdPortWindows(channel,{node,execution,port:outputPort,rowCount:want.rows.length});
+  }else if(args['exact-port-windows']){
    data=await readColdPortWindows(channel,{node,execution,port:outputPort,rowCount:Math.max(...expectedOutputs.map(o=>o.rows.length))});
   }else if(useNative){
    // Preview enforces the actual 50x8 bound; wide baseline reports retain their
@@ -817,7 +848,17 @@ page = context.pages()[0]
    checkGmeansRound(expected,actual.filter(r=>r.type==='datamining.clustering'));
   }
   if(expected.clustering_normalized)checkClusteringRound(expected,actual.filter(r=>r.type==='datamining.clustering'));
-  const correspondence=typeof externalEffects!=='undefined'&&externalEffects&&expectedOutputs.length===0?[]:(samplingResult?.correspondence??matchExpectedOutputs(actual,expectedOutputs,{allowExtraPortReads:true,exportInput,exportCsv,factorSigns:expected.factor_signs}));
+  let xmlCorrespondence;
+  if(expected.xml_table&&expected.xml_table.target!=='imports.xml'){
+   const {target,owner,schema,stages,native_diagnostics}=expected.xml_table;
+   xmlCorrespondence=matchColdXmlTableOutputs(actual,expectedOutputs,owner);
+   const [validator,payload]=target==='integration.data_to_xml'
+    ?['verify_generated_xml',{data:actual[0].data,schema_path:schema,stage:stages.at(-1)}]
+    :['verify_extracted_xml',{ports:actual.map(a=>a.data),stage:stages.at(-1),native:native_diagnostics??null}];
+   execFileSync('python3',['-B','-c',"import json, runpy, sys; audit=runpy.run_path(sys.argv[1]); audit[sys.argv[2]](**json.load(sys.stdin))",treeAuditPath,validator],
+    {input:JSON.stringify(payload),stdio:['pipe','pipe','pipe']});
+  }
+  const correspondence=typeof externalEffects!=='undefined'&&externalEffects&&expectedOutputs.length===0?[]:(xmlCorrespondence??samplingResult?.correspondence??matchExpectedOutputs(actual,expectedOutputs,{allowExtraPortReads:true,exportInput,exportCsv,factorSigns:expected.factor_signs}));
   const matched=correspondence.map(m=>actual.find(a=>a.node.node_id===m.node.node_id&&a.output_port===m.output_port));
   if(typeof externalEffects!=='undefined'&&externalEffects){
    if(!args['external-audit'])throw Error('EXTERNAL_AUDIT_REQUIRED');
@@ -867,6 +908,7 @@ page = context.pages()[0]
     phase: "independent_cold_reopen_readback",
     path: saved.path,
     ...(state.exportObservation?{export_observation:state.exportObservation}:{}),
+    ...(state.xmlExport?{xml_export_audit:{...state.xmlExport,cold_exports_executed:coldExportsExecuted}}:{}),
     ...(multiple||matched.length===0?{outputs:matched.map(a=>({node:a.node,execution:a.execution,output:{ports:[{...a.data,port:a.output_port,...(a.port_guid?{port_guid:a.port_guid}:{})}]}})),correspondence}
       :{node:matched[0].node,execution:matched[0].execution,output:{ports:[{...matched[0].data,port:matched[0].output_port,...(matched[0].port_guid?{port_guid:matched[0].port_guid}:{})}]}}),
     settingsReapplied: false,
@@ -997,6 +1039,309 @@ async function loadSaved(value) {
   throw Error("SAVED_SHAPE_INVALID")
 }
 
+}
+
+async function verifyColdXmlSourceSetting({load,channel,execute,prepared,source,input,record}){
+ const {openPreparedWizard}=await load('client/lib/node-wizard-open.mjs');
+ const {closePreparedWizard}=await load('client/lib/node-wizard-close.mjs');
+ if(!input?.destination)throw Error('COLD_XML_INPUT_PROOF_MISSING');
+ await channel.revealGraphNode({target:'body'});
+ await openPreparedWizard(channel);
+ try{
+  let path;
+  if(source.type==='imports.text'){
+   const {isTextImportSourceReady}=await load('client/lib/text-import-procedure.mjs');
+   const state=await channel.observe({condition:'saved XML scenario CSV source',ready:isTextImportSourceReady});
+   const field=state.wizard.import_source?.fields?.source_path;
+   if(field?.status!=='observed'||field.truncated)throw Error('COLD_XML_INPUT_PATH_UNOBSERVED');
+   path=field.value;
+  }else{
+   const {readPreparedNodeContext}=await load('client/lib/node-context.mjs');
+   const binding={document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node:source.ref};
+   path=await execute('async page=>('+readColdXmlImportPath.toString()+')(page,'
+    +JSON.stringify(binding)+','+readPreparedNodeContext.toString()+')');
+  }
+  if(path!==input.destination)throw Error('COLD_XML_INPUT_PATH_CHANGED');
+ }finally{
+  const closed=await closePreparedWizard(channel);
+  if(closed.verified!==true||closed.settings_applied!==false)throw Error('COLD_XML_SOURCE_SETTINGS_CANCEL');
+ }
+ await record({phase:'cold_xml_input_path_verified',node:source.ref,settings_applied:false});
+}
+
+async function readColdXmlImportPath(page,binding,readOwner){
+ const before=await readOwner(page,binding);
+ if(!before.verified||before.surface!=='wizard')throw Error('COLD_XML_WIZARD_OWNER');
+ const value=await page.evaluate(prefix=>{
+  const tid=prefix+';WizrdMCF;ImportXmlPreviewWizard;edtFileName;ValueControl';
+  const matches=[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')]
+   .filter(el=>el.getClientRects().length>0);
+  const field=matches.length===1&&globalThis.Ext?.getCmp(matches[0].id);
+  if(field?.el?.dom!==matches[0]||typeof field?.getValue!=='function')throw Error('COLD_XML_INPUT_PATH_UNOBSERVED');
+  return field.getValue();
+ },binding.workflow_ref.prefix);
+ const after=await readOwner(page,binding);
+ if(JSON.stringify(before)!==JSON.stringify(after))throw Error('COLD_XML_WIZARD_OWNER_CHANGED');
+ return value;
+}
+
+async function verifyColdXmlExportDestination({load,channel,execute,prepared,node,destination,record}){
+ const {openPreparedWizard,boundWizardDeactivationConfirmation}=await load('client/lib/node-wizard-open.mjs');
+ const {closePreparedWizard,cancelledWizardReady}=await load('client/lib/node-wizard-close.mjs');
+ const {readPreparedNodeContext}=await load('client/lib/node-context.mjs');
+ const binding={document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node};
+ await channel.revealGraphNode({target:'body'});
+ let deactivation;
+ try{
+  await openPreparedWizard({...channel,perform:step=>channel.perform({...step,resolve:s=>{
+   const action=step.resolve(s);
+   if(action.verb!=='confirm_wizard_deactivation')return action;
+   deactivation={snapshot:s,opening:step.identity(s)};
+   throw Error('COLD_XML_EXPORT_DESTINATION_DEACTIVATION_REQUIRED');
+  }})});
+ }catch(error){
+  if(!deactivation)throw error;
+  const verified=await declineColdXmlExportDeactivation(channel,deactivation,boundWizardDeactivationConfirmation,cancelledWizardReady)
+   .catch(()=>false);
+  await record({phase:'cold_xml_export_deactivation_cancel',node,verified}).catch(()=>undefined);
+  throw error;
+ }
+ let observed;
+ try{
+  // The runtime has no supported wizard_step from input_mapping to this page.
+  // Read only a rendered native field. An unavailable field cannot attest a saved path.
+  observed=await execute('async page=>('+readColdXmlExportPath.toString()+')(page,'
+   +JSON.stringify(binding)+','+readPreparedNodeContext.toString()+')');
+  if(observed!==destination)throw Error('COLD_XML_EXPORT_DESTINATION_CHANGED');
+ }finally{
+  const closed=await closePreparedWizard(channel);
+  if(closed.verified!==true||closed.settings_applied!==false)throw Error('COLD_XML_EXPORT_SETTINGS_CANCEL');
+ }
+ await record({phase:'cold_xml_export_destination_verified',node,destination:observed,settings_applied:false});
+}
+
+async function declineColdXmlExportDeactivation(channel,{snapshot,opening},boundWizardDeactivationConfirmation,cancelledWizardReady){
+ // Use the runtime's negative-answer binding for this exact native portal.
+ const cancellation={kind:'deactivation',release_opening:{node:snapshot.prepared_node_context,
+  workflow_ref:snapshot.workflow_ref,document:snapshot.dom_epoch.document,origin:snapshot.origin,
+  build:snapshot.loginom_build,active_tab_ref:snapshot.active_tab_ref,package_identity:snapshot.package_identity,
+  navigation:snapshot.workflow_navigation,dialog:snapshot.ui.dialogs[0]}};
+ const question=await channel.observe({condition:'same export deactivation question before declining',
+  wizardConfirmation:cancellation,ready:s=>boundWizardDeactivationConfirmation(s,cancellation)
+   &&boundWizardDeactivationConfirmation(s,opening)});
+ const no=question.ui.elements.find(e=>e.tid==='msgbox;tlb;cancel'&&e.label==='Нет'
+  &&e.signature?.dialog_ref===cancellation.release_opening.dialog.ref&&e.allowed_actions?.includes('click'));
+ // One act uses the fresh snapshot and its receipt. A lost reply permits no replay.
+ const declined=await channel.act({verb:'click',ref:no.ref});
+ if(declined.output?.gesture_applied!==true)return false;
+ await channel.observe({condition:'export node graph after declining deactivation',quietGraph:true,
+  ready:s=>cancelledWizardReady(s,opening)&&s.wizard_pending_owner?.status!=='observed'
+   &&!s.prepared_node_context.pending_wizard_node});
+ return true;
+}
+
+async function readColdXmlExportPath(page,binding,readOwner){
+ const before=await readOwner(page,binding);
+ if(!before.verified||before.surface!=='wizard'||before.input_port||before.output_port
+    ||!['document_id','workflow_id','node_id'].every(key=>before[key]===binding.node[key]))
+  throw Error('COLD_XML_EXPORT_DESTINATION_OWNER');
+ const value=await page.evaluate(rootTid=>{
+  const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
+  const visible=element=>element.checkVisibility({checkVisibilityCSS:true});
+  const roots=exact(rootTid);
+  const forms=exact(rootTid+';ExportXmlParamsWizard').filter(visible);
+  if(roots.length!==1||forms.length!==1||!roots[0].contains(forms[0]))return null;
+  const fields=exact(rootTid+';ExportXmlParamsWizard;edtFileName;ValueControl').filter(visible);
+  if(fields.length!==1||!forms[0].contains(fields[0]))return null;
+  const field=globalThis.Ext?.getCmp?.(fields[0].id);
+  return field?.el?.dom===fields[0]&&typeof field.getValue==='function'?field.getValue():null;
+ },before.tid);
+ const after=await readOwner(page,binding);
+ if(JSON.stringify(before)!==JSON.stringify(after))throw Error('COLD_XML_EXPORT_DESTINATION_OWNER');
+ if(typeof value!=='string'||value.length===0)throw Error('COLD_XML_EXPORT_DESTINATION_UNOBSERVED');
+ return value;
+}
+
+async function verifyColdXmlFiles({contract,load,prepared,execute,origin,session,config,record,output}){
+ const {createActionRuntime}=await load('client/lib/executor.mjs');
+ const {createStorageBinding,requireStorageDestination}=await load('client/lib/storage-policy.mjs');
+ const {prepareStorageFiles,storageFilesSession}=await load('client/lib/studio-ops/storage-files-session.mjs');
+ const {connectionXsdScenarioOp}=await load('client/lib/studio-ops/connection-xsd-scenario.mjs');
+ const {connectionXsdWizardOp}=await load('client/lib/studio-ops/connection-xsd-wizard.mjs');
+ const directory=config.workflow_profile?.package_directory?.replace(/\/$/,'');
+ const binding=createStorageBinding({sessionId:session,origin,build:'7.4.2',documentId:prepared.document_id,
+  account:prepared.loginom_account,directories:{inputs:directory,exports:directory,packages:directory}});
+ const studioWorkspace={loginomUrl:config.loginom_url,metadata:{
+  sessionId:session,workspaceReady:true,workflowRef:prepared.workflow_ref,
+  workspacePreparation:{operation_id:'cold-open',state:prepared},
+ }};
+ const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},execute,onRecord:record,
+  targetOrigin:origin,targetBuild:'7.4.2',getStorageBinding:()=>binding,allowCandidate:true,
+  cacheDirectory:join(output,'xml-source-cache'),studioWorkspace});
+ const ids={document_id:prepared.document_id,workflow_id:prepared.workflow_ref.workflow_id};
+ const {link,file,connection_id}=contract.xsd??{};
+ if(!file?.destination||!link?.link_id||!connection_id)throw Error('COLD_XML_XSD_PROOF_MISSING');
+ const snapshot=await runtime.runStudioOp(connectionXsdScenarioOp,{...ids,operation_id:'cold-xml-links',action:'inspect_nodes'});
+ const links=snapshot.output?.nodes?.flatMap(n=>n.outgoing_xsd).filter(l=>l.target_node_id===contract.owner.node_id);
+ if(snapshot.status!=='SUCCEEDED'||snapshot.cleanup_complete!==true||links?.length!==1
+    ||Object.keys(link).some(key=>link[key]!==links[0][key]))throw Error('COLD_XML_XSD_LINK_CHANGED');
+ const card=await runtime.runStudioOp(connectionXsdWizardOp,{...ids,operation_id:'cold-xml-card',action:'read',connection_id});
+ const files=card.output?.settings?.files;
+ if(card.status!=='SUCCEEDED'||card.cleanup_complete!==true||files?.length!==1||files[0]!==file.destination)
+  throw Error('COLD_XML_XSD_CARD_CHANGED');
+ const checkBoundFile=(want,isExport)=>{
+  if(!want||typeof want.destination!=='string'||want.destination.endsWith('/')||/[*?]/.test(want.destination))
+   throw Error('COLD_XML_FILE_UNLOCATED');
+  const normalized=requireStorageDestination(want.destination,binding.directories,'inputs');
+  if(isExport&&!normalized.startsWith(binding.directories.exports+'/'))
+   throw Error('Destination is outside the selected Loginom directory');
+  if(!Number.isSafeInteger(want.bytes)||want.bytes<0||want.bytes>16777216
+     ||typeof want.sha256!=='string'||!/^[0-9a-f]{64}$/.test(want.sha256))
+   throw Error('COLD_XML_SOURCE_BYTES_CHANGED');
+  return normalized;
+ };
+ let exportFile;
+ try{
+  const wanted=[file,contract.input??contract.stages?.at(-1)?.input];
+  if(contract.effects?.kind==='create_xml'){
+   checkBoundFile({destination:contract.destination,bytes:contract.actual_bytes?.bytes,sha256:contract.actual_bytes?.sha256},true);
+   const exportDirectory=contract.destination.slice(0,contract.destination.lastIndexOf('/'));
+   const listOnlyEntry=async (path,operation_id)=>{
+    const listed=await runtime.serverDownload({operation_id,path},'dock_storage_list');
+    const inventory=listed.output;
+    if(listed.status!=='SUCCEEDED'||listed.cleanup_complete!==true||inventory?.complete!==true
+       ||inventory.truncated!==false||inventory.directory!==path||inventory.entries?.length!==1)
+     throw Error('COLD_XML_EXPORT_DIRECTORY_DIFF');
+    return inventory.entries[0];
+   };
+   const separator=exportDirectory.lastIndexOf('/');
+   const parentEntry=await listOnlyEntry(exportDirectory.slice(0,separator),'cold-xml-parent-inventory');
+   if(parentEntry?.kind!=='folder'||parentEntry.name!==exportDirectory.slice(separator+1))
+    throw Error('COLD_XML_EXPORT_DIRECTORY_DIFF');
+   const entry=await listOnlyEntry(exportDirectory,'cold-xml-inventory');
+   if(entry?.kind!=='file'||entry.path!==contract.destination||entry.bytes!==contract.actual_bytes?.bytes)
+    throw Error('COLD_XML_EXPORT_DIRECTORY_DIFF');
+   exportFile={destination:entry.path,bytes:entry.bytes,sha256:contract.actual_bytes.sha256};
+   wanted.push(exportFile);
+  }
+  const privateXmlFiles=[];
+  const publicDownloadFiles=[];
+  for(const want of wanted){
+   const isExport=want.destination===contract.destination;
+   const path=checkBoundFile(want,isExport);
+   if(/\.(?:xml|xsd)$/i.test(path))privateXmlFiles.push({...want,destination:path,isExport});
+   else publicDownloadFiles.push({...want,destination:path,isExport});
+  }
+  // Decision A1 (stage1-batch5-cold-xml-calctree-r01-2026): verify XML/XSD bytes
+  // privately in the browser via storageBinding without widening storage-policy downloads.
+  if(privateXmlFiles.length>0){
+   const preparedSession=prepareStorageFiles({getStorageBinding:()=>binding,studioWorkspace});
+   const task={...preparedSession,deadline:Date.now()+60000,
+    files:privateXmlFiles.map(want=>({path:want.destination,bytes:want.bytes,sha256:want.sha256}))};
+   const proof=await execute('async page=>page.evaluate(({task})=>('
+    +verifyColdXmlBytesInBrowser.toString()+')(task,'+storageFilesSession.toString()+'),'+JSON.stringify({task})+')');
+   if(proof?.cleanup_complete!==true)throw Error('COLD_XML_DOWNLOAD_CLEANUP');
+   if(proof?.verified!==true)throw Error(proof?.error_code||'COLD_XML_SOURCE_BYTES_CHANGED');
+   if(!Array.isArray(proof.files)||proof.files.length!==privateXmlFiles.length)
+    throw Error('COLD_XML_SOURCE_BYTES_CHANGED');
+   for(const [i,want] of privateXmlFiles.entries()){
+    const actual=proof.files[i];
+    if(actual?.path!==want.destination||actual?.bytes!==want.bytes
+       ||actual?.sha256!==want.sha256||!Number.isFinite(actual?.mtime))
+     throw Error('COLD_XML_SOURCE_BYTES_CHANGED');
+    await record({phase:want.isExport?'cold_xml_export_verified':'cold_xml_source_verified',
+     ...ids,destination:want.destination,bytes:want.bytes,sha256:want.sha256,
+     transport:'private_storage_binding_hash'});
+   }
+  }
+  for(const [i,want] of publicDownloadFiles.entries()){
+   const source=await runtime.serverDownload({operation_id:'cold-xml-source-'+i,path:want.destination},'dock_storage_source');
+   const located=source.output?.source;
+   const ref=located?.server_source_ref;
+   if(source.status!=='SUCCEEDED'||source.cleanup_complete!==true||!ref
+      ||located.path!==want.destination||located.bytes!==want.bytes)throw Error('COLD_XML_FILE_UNLOCATED');
+   const operation_id='cold-xml-download-'+i;
+   let receipt=await runtime.serverDownload({operation_id,server_source_ref:ref},'dock_storage_download_start');
+   if(receipt.state!=='settled')receipt=await runtime.serverDownload({operation_id,timeout_ms:60000},'dock_storage_download_wait');
+   if(receipt.status!=='SUCCEEDED'||receipt.cleanup_complete!==true||receipt.output?.coverage!=='downloaded_copy')
+    throw Error('COLD_XML_DOWNLOAD_UNCONFIRMED');
+   const bytes=await readFile(receipt.output.path);
+   if(bytes.length!==want.bytes||createHash('sha256').update(bytes).digest('hex')!==want.sha256)
+    throw Error('COLD_XML_SOURCE_BYTES_CHANGED');
+   await record({phase:want.isExport?'cold_xml_export_verified':'cold_xml_source_verified',
+    ...ids,destination:want.destination,bytes:want.bytes,sha256:want.sha256});
+  }
+ }finally{
+  if((await runtime.cleanupServerCache())?.cleanup_complete!==true)throw Error('COLD_XML_DOWNLOAD_CLEANUP');
+ }
+ return exportFile;
+}
+
+async function verifyColdXmlBytesInBrowser(task,storageFilesSession){
+ let cleanup_complete=true;
+ const need=(condition,code='COLD_XML_SOURCE_BYTES_CHANGED')=>{if(!condition)throw Error(code);};
+ const verified_files=[];
+ try{
+  const {guard:guardSession,main,conn}=storageFilesSession({need:ok=>need(ok,'COLD_XML_SESSION_CHANGED')},task);
+  const workspace=main?.Items?.Workspace;
+  const tab=workspace?.getActiveTab?.();
+  const controller=tab?.Controller;
+  const workflow=controller?.Node?.data?.node;
+  const guard=()=>{
+   guardSession();
+   need(workflow&&main.Items.Workspace===workspace&&workspace.getActiveTab()===tab
+    &&tab.Controller===controller&&controller.Node?.data?.node===workflow,'COLD_XML_SESSION_CHANGED');
+  };
+  const withResource=async(open,read)=>{
+   guard();
+   let resource;
+   try{resource=await open();}
+   catch(error){cleanup_complete=false;throw error;}
+   need(resource,'COLD_XML_FILE_UNLOCATED');
+   try{return await read(resource);}
+   finally{
+    try{need(await globalThis.ReleaseObject(resource,true)!==false,'COLD_XML_DOWNLOAD_CLEANUP');}
+    catch(error){cleanup_complete=false;throw error;}
+   }
+  };
+  guard();
+  const mode=globalThis.bg?.TBGFileOpenMode?.fomRead;
+  const share=globalThis.bg?.TBGShareFileMode?.sfmShareDenyWrite;
+  need(Number.isInteger(mode)&&Number.isInteger(share)&&typeof globalThis.ReleaseObject==='function'
+   &&typeof globalThis.crypto?.subtle?.digest==='function','COLD_XML_FILE_READ_UNAVAILABLE');
+  const storage=await conn.Session.get_FileStorage();
+  need(storage&&typeof storage.FileExists==='function'&&typeof storage.GetFileInfo==='function'
+   &&typeof storage.OpenFile==='function','COLD_XML_FILE_READ_UNAVAILABLE');
+  for(const {path,bytes,sha256} of task.files){
+   need(await storage.FileExists(path)===true,'COLD_XML_FILE_UNLOCATED');
+   const stamp=()=>withResource(()=>storage.GetFileInfo(path),async info=>{
+    need(await info.Size===bytes,'COLD_XML_SOURCE_BYTES_CHANGED');
+    const time=(await info.Time)?.getTime();
+    need(Number.isFinite(time),'COLD_XML_SOURCE_BYTES_CHANGED');
+    return time;
+   });
+   const before=await stamp();
+   await withResource(()=>storage.OpenFile(path,mode,share),async stream=>{
+    need(typeof stream.ReadBuffer==='function','COLD_XML_FILE_READ_UNAVAILABLE');
+    const content=new Uint8Array(bytes);
+    for(let offset=0;offset<bytes;offset+=16384){
+     guard();
+     const block=content.subarray(offset,offset+16384);
+     const count=await stream.ReadBuffer(block);
+     need(count==null||count===block.length,'COLD_XML_SOURCE_BYTES_CHANGED');
+    }
+    need(await stamp()===before,'COLD_XML_SOURCE_BYTES_CHANGED');
+    const digest=await globalThis.crypto.subtle.digest('SHA-256',content);
+    const actual=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+    need(actual===sha256,'COLD_XML_SOURCE_BYTES_CHANGED');
+    verified_files.push({path,bytes,sha256:actual,mtime:before});
+   });
+  }
+  guard();
+  return {verified:true,cleanup_complete,files:verified_files};
+ }catch(error){
+  return {verified:false,cleanup_complete,error_code:typeof error?.message==='string'?error.message:'COLD_XML_SOURCE_BYTES_CHANGED'};
+ }
 }
 
 async function recordColdPackageModified({execute,record,makeSavedPackageStateCode,options,stage}) {
