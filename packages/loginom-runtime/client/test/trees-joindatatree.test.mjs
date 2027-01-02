@@ -223,6 +223,20 @@ test('the common reread accepts only the full tree join output with the retained
     current = {...complete, sample_complete: tree.complete, tree};
     await assert.rejects(() => reread.readOutput(apply.read, ctx), /Retained tree schema changed/);
   }
+  const recovery = readFactory({operation: {parameters: {
+    ...parameters,
+    parameters: {schemas: [{port: 0, schema: null}], observed_schema: true, execution_policy: 'execute'},
+  }}}, {});
+  await recovery.finishGraph('execute', ctx);
+  await recovery.waitExecution(ctx);
+  current = complete;
+  const recovered = await recovery.readOutput(apply.read, ctx);
+  assert.equal(recovered.status, 'complete');
+  assert.equal(recovered.ports[0], complete);
+  current = {...complete, sample_complete: false, tree: {...complete.tree, complete: false}};
+  await assert.rejects(() => recovery.readOutput(apply.read, ctx), /Retained tree schema changed/);
+  current = {...complete, tree: {...complete.tree, schema: null}};
+  await assert.rejects(() => recovery.readOutput(apply.read, ctx), /Retained tree schema changed/);
 });
 
 test('dock_node_read admits repeated tree join names at distinct retained paths', async () => {
