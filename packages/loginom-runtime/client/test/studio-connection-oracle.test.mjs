@@ -149,7 +149,14 @@ function oracleFixture(initial = {}, {
   function testConnection(address, login, list = false) {
     const errorResult = (message, detail, next = () => {}) => {
       const error = dialog('Loginom 7.4.2', message, [['ok', 'OK', next]]);
-      if (detail) el(error.el.dom, 'msgbox;cnt;cnt;MessagesView', detail);
+      if (detail && liveAuth?.detailsTid) {
+        const tid = liveAuth.detailsTid;
+        const panel = el(error.el.dom, tid);
+        el(panel, tid + ';btnDetais', 'Технические подробности', () => {
+          const expanded = el(panel, tid + ';pnlDetail');
+          el(expanded, tid + ';cmpDetailText', detail);
+        });
+      } else if (detail) el(error.el.dom, 'msgbox;cnt;cnt;MessagesView', detail);
       globals.bg.ext.errormessage = { ErrorMsg: { FInstance: { FMessageBox: error } } };
     };
     if (foreignTestError) {
@@ -522,6 +529,23 @@ test('tests an applied Oracle card with its prefilled login and a private file r
   assert.ok(fixture.steps.includes('DBLoginPromptForm;btnApply'));
   for (const privateValue of [file, password, address, login]) {
     assert.ok(!JSON.stringify([result, fixture.records]).includes(privateValue));
+  }
+});
+
+test('classifies an Oracle test error from expanded technical details', async t => {
+  const env = 'LOGINOM_ORACLE_SECRET_DETAILS_FIXTURE';
+  const password = 'synthetic-details-prompt';
+  const login = 'fixture-login';
+  process.env[env] = password;
+  t.after(() => { delete process.env[env]; });
+  for (const detailsTid of ['DetailPanel', 'DetailPanel-1']) {
+    const fixture = oracleFixture({ Login: login }, { liveAuth: { login, password, reject: true, detailsTid } });
+    const result = await fixture.run('test', { prompt_auth: { action: 'submit', password_ref: { env } } });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.test_result, 'auth_failed', detailsTid);
+    assert.deepEqual(fixture.steps.filter(tid => /;(btnDetais|ok)$/.test(tid)), [
+      detailsTid + ';btnDetais', 'msgbox;tlb;ok',
+    ]);
   }
 });
 

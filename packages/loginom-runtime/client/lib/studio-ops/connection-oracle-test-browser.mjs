@@ -49,16 +49,20 @@ export function bindOracleTest(ui, dialog, locator, wizardTid, modalOwner) {
     const error = box && box === errorBox() && box.cfg !== submission.error;
     const normal = box && box === globalThis.Ext?.Msg && box.cfg !== submission.normal;
     const ending = suffix => ui.one(ui.all('[data-tid]', modal).filter(el => el.getAttribute('data-tid').endsWith(';' + suffix)));
+    const detailControl = name => {
+      const pattern = new RegExp('(?:^|;)DetailPanel(?:-\\d+)?;' + name + '$');
+      return ui.one(ui.all('[data-tid]', modal).filter(el => pattern.test(el.getAttribute('data-tid'))));
+    };
     const title = box?.cfg?.title ?? box?.title ?? ui.text(ending('p.h;p.t'));
     const message = ui.text(box?.msg?.el?.dom ?? modal);
-    const detail = ending('DetailPanel;cmpDetailText');
+    const detail = detailControl('cmpDetailText');
     const diagnostics = [message, ui.text(ending('MessagesView')), ui.text(detail)].join(' ');
     const testTitle = title === 'Тестирование соединения';
     const testBanner = /^(?:Тестирование соединения|Ошибка проверки подключения|Ошибка тестирования соединения)(?:[.!: ]|$)/i.test(message);
     const passed = normal && message.includes('Тестирование соединения прошло успешно');
     if (command === 'oracleTestDetails' && submission.importActivation) {
-      return (normal || error) && !passed && !detail && !ending('DetailPanel;pnlDetail')
-        ? locator(ending('DetailPanel;btnDetais')) : null;
+      return (normal || error) && !passed && !detail && !detailControl('pnlDetail')
+        ? locator(detailControl('btnDetais')) : null;
     }
     const empty = !submission.address?.trim() && diagnostics.includes('Не указана строка подключения');
     const cancelled = submission.promptSeen && diagnostics.includes('Подключение прервано');
@@ -73,7 +77,7 @@ export function bindOracleTest(ui, dialog, locator, wizardTid, modalOwner) {
       : /libclntsh\.so|Cannot load OCI/i.test(diagnostics) ? 'oci_unavailable'
       : /connection refused|отказано в соединении/i.test(diagnostics) ? 'connection_refused' : 'other';
     if (command === 'oracleTestState') return { result };
-    if (command === 'oracleTestDetails' && result === 'other' && !detail) return locator(ending('DetailPanel;btnDetais'));
+    if (command === 'oracleTestDetails' && result === 'other' && !detail) return locator(detailControl('btnDetais'));
     const ok = ending('tlb;ok');
     if (command === 'oracleTestOK' && /^msgbox(?:-\d+)?;tlb;ok$/.test(ok?.getAttribute('data-tid') ?? '')) return locator(ok);
     return null;
