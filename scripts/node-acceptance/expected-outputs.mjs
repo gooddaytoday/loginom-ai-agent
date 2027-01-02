@@ -171,6 +171,20 @@ export function selectColdOutputReads(graph,outputs,{exportInput,savedNode}={}){
   return {node,ports:ports.map(port=>({port,content_candidate:!requested.includes(port)}))};
  });
 }
+export function selectDataminingColdRead(graph, plan) {
+ need(graph?.complete === true, 'COLD_DATAMINING_GRAPH_INCOMPLETE');
+ const nodes = graph.nodes.filter(n => n.type === plan.type);
+ need(nodes.length === 1 && nodes[0].ref.node_id === plan.node_id, 'COLD_DATAMINING_NODE');
+ const node = nodes[0];
+ const links = graph.links.filter(e => e.target === plan.node_id);
+ const sources = graph.nodes.filter(n => n.ref.node_id === plan.import_node_id);
+ need(links.length === 1 && links[0].source === plan.import_node_id && links[0].input === 0 && links[0].output === 0
+  && sources.length === 1 && sources[0].type === 'imports.text'
+  && sources[0].ref.document_id === node.ref.document_id && sources[0].ref.workflow_id === node.ref.workflow_id,
+  'COLD_DATAMINING_SOURCE_LINK');
+ return {node, ports: plan.table_ports.map(port => ({port}))};
+}
+
 export function resolveExportInput(graph,{destination,destinations,type='exports.text'}={}){
  const error='COLD_EXTRA_OR_MISSING_OUTPUT_NODE';
  need(graph?.complete===true&&Array.isArray(graph.nodes)&&Array.isArray(graph.links),error);

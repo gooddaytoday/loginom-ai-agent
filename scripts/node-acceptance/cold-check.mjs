@@ -20,7 +20,7 @@ import {excelColdExpected,verifyExcelColdSettings,verifyExcelColdBindings} from 
 import {execFileSync} from 'node:child_process'
 import {observeSamplingSavedSettings,parseSamplingExpected,checkSamplingCold,checkSamplingGraph,observeSamplingColdMapping} from './sampling-modes.mjs'
 import {checkClusteringRound,observeClusteringSavedSettings} from './clustering-normalized.mjs'
-import {parseExpectedVariableInventory,parseExpectedExternalEffects,verifyExternalWriteAudit,selectVariableInventoryNode,matchVariableInventoryOutput,matchVariableInventoryLinks,parseExpectedOutputs,matchExpectedOutputs,matchColdXmlTableOutputs,resolveExportInput,parseExportCsvHeader,selectColdOutputReads,selectStage1SeedTree,verifyStage1ColdTreeRead,verifyStage1NativeTreeRead} from "./expected-outputs.mjs"
+import {parseExpectedVariableInventory,parseExpectedExternalEffects,verifyExternalWriteAudit,selectVariableInventoryNode,matchVariableInventoryOutput,matchVariableInventoryLinks,parseExpectedOutputs,matchExpectedOutputs,matchColdXmlTableOutputs,resolveExportInput,parseExportCsvHeader,selectColdOutputReads,selectStage1SeedTree,verifyStage1ColdTreeRead,verifyStage1NativeTreeRead,selectDataminingColdRead} from "./expected-outputs.mjs"
 import { isDeepStrictEqual, parseArgs } from "node:util"
 import { readFile, mkdir, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -213,7 +213,9 @@ const sampling=expected.sampling_modes===undefined?null:parseSamplingExpected(ex
 if(sampling&&!args['sampling-baseline'])throw Error('SAMPLING_BASELINE_REQUIRED')
 if(!sampling&&args['sampling-baseline'])throw Error('SAMPLING_BASELINE_UNEXPECTED')
 const samplingBaseline=sampling?JSON.parse(await readFile(args['sampling-baseline'],'utf8')):null
-const {multiple,outputs:expectedOutputs}=sampling??parseExpectedOutputs(expected)
+const datamining = expected.datamining_plan;
+if (expected.datamining && !datamining) throw Error('COLD_DATAMINING_WARM_PROOF_REQUIRED');
+const {multiple,outputs:expectedOutputs}=datamining ? {multiple:true,outputs:[]} : sampling??parseExpectedOutputs(expected)
 const referenceChecks=expected.reference_checks
 if(referenceChecks&&(args.csv||args.xlsx||args['excel-books']))throw Error('COLD_REFERENCE_UNEXPECTED_EXPORT')
 if(referenceChecks&&(expected.reference_audit?.status!=='PASS'
@@ -376,12 +378,15 @@ page = context.pages()[0]
    const selectors=JSON.parse(await readFile(join(root,'runtime/executor/catalog/selectors.json'),'utf8'));
    const runtime=createActionRuntime({pinned:{actions:new Map(catalog.actions.map(a=>[a.action_key,a])),selectors:new Map(selectors.selectors.map(s=>[s.symbol,s])),pins:{}},execute,onRecord:record,targetOrigin:origin,targetBuild:'7.4.2',allowCandidate:true});
    const account=config.workflow_profile.loginom_user;
-   const before=await observeStaticSources({load,graph:{...graph,nodes:graph.nodes.filter(n=>n.type==='imports.text')},channelFor,account,revealSource});
+   const observeSources=graph=>datamining
+    ?observeDataminingImport({load,graph,channelFor,revealSource,plan:datamining})
+    :observeStaticSources({load,graph,channelFor,account,revealSource});
+   const before=await observeSources(datamining?graph:{...graph,nodes:graph.nodes.filter(n=>n.type==='imports.text')});
    const verified=await verifyStaticSourceBytes({load,runtime,execute,sources:before,allowed:expected.static_sources,account,origin,output:args.output});
    const returned=await adapter.activateWorkflow({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},{deadline:Date.now()+30000,receipt_id:'cold-return-from-files'});
    if(returned.status!=='SUCCEEDED'||!returned.verified||!returned.cleanup_complete)throw Error('COLD_SOURCE_RETURN_UNCONFIRMED');
    graph=await adapter.observe({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},Date.now()+30000);
-   staticSources=await observeStaticSources({load,graph,channelFor,account,revealSource});
+   staticSources=await observeSources(graph);
    for(const source of staticSources.imports){
     const old=before.imports.find(s=>s.node_id===source.node_id);
     if(!old||JSON.stringify(old.configuration.source)!==JSON.stringify(source.configuration.source)||JSON.stringify(old.configuration.format)!==JSON.stringify(source.configuration.format)||JSON.stringify(old.configuration.output_mapping)!==JSON.stringify(source.configuration.output_mapping))throw Error('COLD_SOURCE_SETTINGS_CHANGED');
@@ -505,8 +510,9 @@ page = context.pages()[0]
    ?await planStage1ColdTreeReads({graph,expected,prepared,load,execute,origin}):[];
   const reads=expectedOutputs.length===0&&(expected.xml_export||Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
    ||Boolean(variableInventory&&state.variableInventory&&state.variableInventory.outputs.length===variableInventory.outputs.length&&state.variableInventory.outputs.length>0)
-   ||(typeof externalEffects!=='undefined'&&externalEffects!==null))
+   ||(typeof externalEffects!=='undefined'&&externalEffects!==null)||expected.datamining_plan)
    ?[]:selectColdOutputReads(graph,expectedOutputs,{exportInput,savedNode:multiple?undefined:saved.node});
+  if(expected.datamining_plan)reads.push(selectDataminingColdRead(graph,expected.datamining_plan));
   if(expected.tree_outputs){
    if(expected.tree_stage1_seed){
     const node=selectStage1SeedTree(graph,expected.tree_stage1_seed);
@@ -657,6 +663,43 @@ page = context.pages()[0]
    javascriptAdmission={admission:javascriptAdmission,receipt,owner};
   }
   const run=()=>runColdExecution({driver,channel,node,operation,readReceipt,record});
+  if(expected.datamining_plan){
+   const datamining=expected.datamining_plan;
+   const source=staticSources?.imports.find(s=>s.node_id===datamining.import_node_id);
+   if(!source?.source?.bytes_verified)throw Error('COLD_DATAMINING_SOURCE_BYTES');
+   // The classifier needs independent native readings bracketing Apply.
+   if(expected.datamining==='neuralnetclass')throw Error('COLD_DATAMINING_NATIVE_MODEL_ID_UNAVAILABLE');
+   const execution=await run();
+   if(execution.status!=='completed'||execution.verified!==true||execution.owner_verified!==true)
+    throw Error('COLD_DATAMINING_EXECUTION');
+   ownedExecutions.push(execution);
+   const output={ports:[],variable_ports:[]};
+   for(const {port} of ports){
+    const read=await channel.readOutputPort({port,execution,sampleRows:100,requireExactNumbers:true});
+    if(!read.verified||!read.cleanup_complete)throw Error('COLD_DATAMINING_TABLE_READ');
+    output.ports.push(read.output);
+   }
+   if(datamining.summary_port!==null){
+    const read=await channel.readVariablePort({port:datamining.summary_port,execution});
+    if(!read.verified||!read.cleanup_complete)throw Error('COLD_DATAMINING_SUMMARY_READ');
+    output.variable_ports.push(read.output);
+   }
+   const sourceNode=graph.nodes.find(n=>n.ref.node_id===datamining.import_node_id).ref;
+   try {
+    execFileSync('python3',['-B','-c',
+     "import json,runpy,sys; v=json.load(sys.stdin); runpy.run_path(sys.argv[1])['datamining_cold'](**v)",
+     treeAuditPath], {input:JSON.stringify({kind:expected.datamining,rounds:datamining.rounds,package:saved.path,actual:{
+      package_ref:prepared.package_ref,node,execution,output,execute_count:ownedExecutions.length,source:{node:sourceNode,path:source.source.destination,
+       sha256:source.source.sha256,bytes:source.source.bytes,encoding:source.configuration.source.encoding},
+     }}),stdio:['pipe','pipe','pipe']});
+   }catch(error){
+    const code=String(error.stderr??'').match(/(?:ValueError|AssertionError): (DATAMINING_[A-Z_]+)\s*$/)?.[1];
+    throw Error(code??'COLD_DATAMINING_ORACLE_MISMATCH');
+   }
+   await record({phase:'cold_datamining_verified',node,execution,settings_applied:false});
+   state.dataminingVerified=true;
+   continue;
+  }
   let execution = javascriptAdmission
    ?await javascriptAdmission.admission.withEffect({receipt:javascriptAdmission.receipt,owner:javascriptAdmission.owner},run)
    :await run();
@@ -858,7 +901,8 @@ page = context.pages()[0]
    execFileSync('python3',['-B','-c',"import json, runpy, sys; audit=runpy.run_path(sys.argv[1]); audit[sys.argv[2]](**json.load(sys.stdin))",treeAuditPath,validator],
     {input:JSON.stringify(payload),stdio:['pipe','pipe','pipe']});
   }
-  const correspondence=typeof externalEffects!=='undefined'&&externalEffects&&expectedOutputs.length===0?[]:(xmlCorrespondence??samplingResult?.correspondence??matchExpectedOutputs(actual,expectedOutputs,{allowExtraPortReads:true,exportInput,exportCsv,factorSigns:expected.factor_signs}));
+  if(expected.datamining_plan&&!state.dataminingVerified)throw Error('COLD_DATAMINING_READ_MISSING');
+  const correspondence=expected.datamining_plan?[]:typeof externalEffects!=='undefined'&&externalEffects&&expectedOutputs.length===0?[]:(xmlCorrespondence??samplingResult?.correspondence??matchExpectedOutputs(actual,expectedOutputs,{allowExtraPortReads:true,exportInput,exportCsv,factorSigns:expected.factor_signs}));
   const matched=correspondence.map(m=>actual.find(a=>a.node.node_id===m.node.node_id&&a.output_port===m.output_port));
   if(typeof externalEffects!=='undefined'&&externalEffects){
    if(!args['external-audit'])throw Error('EXTERNAL_AUDIT_REQUIRED');
@@ -918,6 +962,7 @@ page = context.pages()[0]
       base_node_ids:execNodeAudit.bases.map(n=>n.node_id).sort(),
       port_guid:execNodeAudit.output.port_guid,
     }}:{}),
+    ...(state.dataminingVerified?{datamining_readback:'PASS'}:{}),
     ...(state.externalWriteAudit?{external_write_audit:state.externalWriteAudit}:{}),
     ...(graph.loop_for?{loop_for:graph.loop_for}:{}),
     ...(graph.supernode_variable_boundary?{supernode_variable_boundary:graph.supernode_variable_boundary}:{}),
@@ -1342,6 +1387,44 @@ async function verifyColdXmlBytesInBrowser(task,storageFilesSession){
  }catch(error){
   return {verified:false,cleanup_complete,error_code:typeof error?.message==='string'?error.message:'COLD_XML_SOURCE_BYTES_CHANGED'};
  }
+}
+
+async function observeDataminingImport({load,graph,channelFor,revealSource,plan}) {
+ selectDataminingColdRead(graph,plan);
+ const target=graph.nodes.find(n=>n.ref.node_id===plan.import_node_id);
+ const channel=channelFor(target.ref,'cold-datamining-import');
+ const {openPreparedWizard}=await load('client/lib/node-wizard-open.mjs');
+ const {closePreparedWizard}=await load('client/lib/node-wizard-close.mjs');
+ const {isTextImportSourceReady}=await load('client/lib/text-import-procedure.mjs');
+ const {selectPreparedGraphNode}=await load('client/lib/node-graph-selection.mjs');
+ const {showMissingValuesMappingTable}=await load('client/lib/missing-values-output.mjs');
+ await revealSource(target);
+ const selected=await channel.observe({condition:'cold saved import selection',
+  ready:s=>s.prepared_node_context?.verified===true&&s.prepared_node_context.surface==='graph'&&s.wizard?.status==='absent'});
+ await selectPreparedGraphNode(channel,selected,'cold select saved import',{refreshReplacedBody:true});
+ const cancel=async()=>{
+  const closed=await closePreparedWizard(channel);
+  if(!closed.verified||!closed.cleanup_complete||closed.settings_applied!==false)
+   throw Error('COLD_DATAMINING_IMPORT_CANCEL');
+ };
+ await openPreparedWizard(channel);
+ let source;
+ try {
+  const {wizard}=await channel.observe({condition:'cold saved import source',ready:isTextImportSourceReady});
+  const {source_path,encoding}=wizard.import_source.fields;
+  if(source_path.value!==plan.source_path)throw Error('COLD_DATAMINING_IMPORT_PATH');
+  if(plan.source_encoding&&encoding.value!==plan.source_encoding)throw Error('COLD_DATAMINING_IMPORT_ENCODING');
+  source={source_path:source_path.value,encoding:encoding.value};
+ }finally{await cancel();}
+ await channel.openOutputPort(0);
+ try {
+  await showMissingValuesMappingTable(channel);
+  const {node_mapping}=await channel.observe({condition:'cold saved import schema',readMappings:true,
+   ready:s=>s.node_mapping?.verified===true&&s.node_mapping.inventory_complete===true});
+  const fields=node_mapping.target_fields.filter(f=>!f.excluded).map(({name,label,type})=>({name,label,type}));
+  return {imports:[{node_id:target.ref.node_id,configuration:{source,output_mapping:{fields}}}],
+   collapses:[],crossTables:[]};
+ }finally{await cancel();}
 }
 
 async function recordColdPackageModified({execute,record,makeSavedPackageStateCode,options,stage}) {

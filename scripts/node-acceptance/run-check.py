@@ -784,6 +784,22 @@ def restore_source_modes(source):
             os.chmod(path, int(mode, 8) & 0o777)
 
 
+DATAMINING_INPUTS = {
+    'clope': ['transactions.csv'],
+    'emclust': ['points.csv', 'holdout.csv', 'replace.csv'],
+    'sonn': ['points.csv', 'holdout.csv', 'replace.csv'],
+    'neuralnetclass': ['binary/train.csv', 'binary/holdout.csv', 'binary/replace.csv'],
+    'neuralnetreg': ['train.csv', 'holdout.csv', 'replace.csv'],
+}
+DATAMINING_TYPES = {
+    'clope': 'datamining.clope',
+    'emclust': 'datamining.em_clust',
+    'sonn': 'datamining.sonn',
+    'neuralnetclass': 'datamining.neural_net_class',
+    'neuralnetreg': 'datamining.neural_net_reg',
+}
+
+
 def scenario(name, case_root=None, *, cases=None):
     xml_inputs = {
         'imports-xml': ['orders.xml', 'schema.xsd'],
@@ -963,6 +979,11 @@ def scenario(name, case_root=None, *, cases=None):
                     data=node / 'fixtures', input_files=['typed.csv', 'schema.json'] + (['typed-update.csv'] if export_case == 'overwrite' else []) if export else [{'standalone': 'source.lgd', 'properties': 'properties-stage0.lgd', 'corrupt': 'corrupt-block.lgd'}[variant]],
                     expected_name='expected-' + (export_case or variant) + '-run.json', base=None, lgd=variant, lgd_case=None if edges or name == 'lgd-export-compression' else export_case, lgd_empty_variant=edges, export_count=2 if edges else 1, lgd_export_compression=name == 'lgd-export-compression',
                     oracle=REPO / 'docs/node-development/nodes/imports-lgd/acceptance/oracle.py')
+    if name.startswith('datamining-') and name.removeprefix('datamining-') in DATAMINING_INPUTS:
+        kind = name.removeprefix('datamining-')
+        src = REPO / 'docs/node-development/nodes' / name / 'acceptance'
+        return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
+                    input_files=DATAMINING_INPUTS[kind], no_csv=True, datamining=kind, oracle=src / 'oracle.py')
     if name == 'clustering-apply':
         src = REPO / 'docs/node-development/nodes/datamining-clustering/acceptance/v040'
         return dict(source=src, prompt=src / 'task-apply.md', data=src.parent.parent / 'fixtures/v040', base=None,
@@ -2373,6 +2394,9 @@ def expected_for(case, package, cold=False):
         return dict(package_path=package, nodes=expected['nodes'], outputs=[],
                     xml_export=dict(file=file, settings=expected['xml'], effects=expected['external_effects'],
                                     schema=str(case['data'] / expected['xml']['schema'])))
+    if kind := case.get('datamining'):
+        return dict(package_path=package, nodes=[dict(type=t) for t in ('imports.text', DATAMINING_TYPES[kind])],
+                    outputs=[], datamining=kind)
     if case.get('rest_query_initial'):
         return rest_query_expected(case, package)
     if case.get('tree_only'):
@@ -3074,6 +3098,753 @@ def ports(value, receipt=None):
         for item in value.values(): yield from ports(item, receipt)
     if isinstance(value, list):
         for item in value: yield from ports(item, receipt)
+
+
+def datamining_need(condition, reason):
+    if not condition:
+        raise ValueError('DATAMINING_' + reason)
+
+
+def datamining_id(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def datamining_cell(cell, kind):
+    value = cell.get('value')
+    datamining_need(cell.get('type') == kind and cell.get('is_null') is False, 'CELL_TYPE_OR_NULL')
+    if kind == 'integer':
+        datamining_need(isinstance(value, str) and re.fullmatch(r'-?(0|[1-9][0-9]*)', value), 'INTEGER')
+        return int(value)
+    if kind == 'real':
+        datamining_need(type(value) in (int, float) and math.isfinite(value), 'REAL')
+    elif kind == 'boolean':
+        datamining_need(type(value) is bool, 'BOOLEAN')
+    else:
+        datamining_need(kind == 'string' and isinstance(value, str), 'STRING')
+    return value
+
+
+def datamining_table(port):
+    columns = [{k: c.get(k) for k in ('name', 'label', 'type')} for c in port.get('schema', [])]
+    names = [c['name'] for c in columns]
+    sample = port.get('sample')
+    datamining_need(columns and all(datamining_id(n) for n in names) and len(set(names)) == len(names)
+                    and all(datamining_id(c['label']) for c in columns), 'TABLE_SCHEMA')
+    datamining_need(port.get('sample_complete') is True and port.get('precision', {}).get('numbers_verified') is True
+                    and isinstance(sample, list) and port.get('row_count') == port.get('sample_rows') == len(sample),
+                    'TABLE_INCOMPLETE')
+    rows = []
+    for row in sample:
+        datamining_need(isinstance(row, list) and len(row) == len(columns), 'TABLE_WIDTH')
+        rows.append({c['name']: datamining_cell(v, c['type']) for c, v in zip(columns, row)})
+    return dict(columns=columns, rows=rows)
+
+
+def datamining_summary(kind, port):
+    inventory = port.get('variables', [])
+    coverage = port.get('completeness', {})
+    datamining_need(port.get('kind') == 'variables' and port.get('source') == 'execution'
+                    and port.get('native_source') == 'VariablesForm' and datamining_id(port.get('read_id'))
+                    and port.get('complete') is True and coverage.get('loaded') is True
+                    and all(coverage.get(k) == port.get('count') == len(inventory)
+                            for k in ('count', 'store_count', 'unique_ids')), 'SUMMARY_INCOMPLETE')
+    classification = kind == 'neuralnetclass'
+    expected = [(n, 'integer') for n in ('TotalSamples', 'TotalSelectedSamples', 'TrainSamples')]
+    errors = ('TrainClsErrorPercentage', 'TrainAvgCE') if classification else ('TrainAvgError', 'TrainAvgRelError')
+    expected += [(n, 'real') for n in ('TrainRMSError', *errors)]
+    for field in ('X', 'Y') if classification else ('X',):
+        expected += [(f'{n}_{field}', t) for n, t in (
+            ('GTest', 'real'), ('GTestDF', 'integer'), ('GTestPValue', 'real'), ('MutualInf', 'real'))]
+    datamining_need([(v.get('name'), v.get('type')) for v in inventory] == expected
+                    and all(v.get('index') == i and datamining_id(v.get('label')) and
+                            (type(v.get('id')) is int or datamining_id(v.get('id'))) for i, v in enumerate(inventory))
+                    and len({v['id'] for v in inventory}) == len(inventory), 'SUMMARY_SCHEMA')
+    datamining_need(all(v.get('cell', {}).get('precision') ==
+                        ('exact_integer' if v['type'] == 'integer' else '17_significant_digits')
+                        for v in inventory), 'SUMMARY_PRECISION')
+    return {v['name']: datamining_cell(v.get('cell', {}), v['type']) for v in inventory}
+
+
+def datamining_read_ports(kind, output, execution_id):
+    neural = kind in ('neuralnetclass', 'neuralnetreg')
+    tables = sorted(output.get('ports', []), key=lambda p: p.get('port', -1))
+    variables = output.get('variable_ports', [])
+    datamining_need([p.get('port') for p in tables] == ([0] if neural else [0, 1])
+                    and [p.get('port') for p in variables] == ([0] if neural else []), 'PORTS_MISSING_OR_EXTRA')
+    datamining_need(datamining_id(execution_id) and all(
+        p.get('execution_id') == execution_id and p.get('fresh') is True and datamining_id(p.get('port_guid'))
+        for p in [*tables, *variables]) and len({p['port_guid'] for p in [*tables, *variables]}) == 2,
+        'PORT_EXECUTION_OR_GUID')
+    datamining_need(all(p.get('freshness_basis') == 'completed_execution_port_source' for p in tables),
+                    'PORT_PROVENANCE')
+    return [datamining_table(p) for p in tables], datamining_summary(kind, variables[0]) if neural else None
+
+
+def datamining_schema(case, frozen, index):
+    kind = case['datamining']
+
+    def columns(*fields):
+        return [dict(name=name, type=kind, label=label[0] if label else name)
+                for name, kind, *label in fields]
+
+    source = [('RowID', 'integer'), ('X', 'real'), ('Y', 'real')]
+    cluster = ('Cluster', 'integer', 'Номер кластера')
+    if kind == 'clope':
+        return frozen['outputs'][index]['columns']
+    if kind == 'emclust':
+        return (columns(cluster, ('Probability', 'real', 'Вероятность принадлежности'), *source)
+                if index == 0 else columns(cluster, *source[1:]))
+    if kind == 'sonn':
+        node = ('Node', 'integer', 'Номер узла')
+        return (columns(cluster, node, ('Distance', 'real', 'Расстояние до узла'), *source)
+                if index == 0 else columns(node, cluster, *source[1:]))
+    if kind == 'neuralnetreg':
+        return [{k: c[k] for k in ('name', 'type', 'label')} for c in frozen['outputs'][0]['columns']]
+    return columns(('PredictedClsID', 'integer', 'ID класса|Прогноз'), ('ActualClsID', 'integer', 'ID класса|Факт'),
+                   ('Class_predicted', 'string', 'Class|Прогноз'), ('PredictedClsProb', 'real', 'Апостериорная вероятность'),
+                   ('GiniIndex', 'real', 'Индекс Джини'), *source, ('Class', 'string'), ('IsTest', 'boolean'))
+
+
+def datamining_check_schema(case, frozen, tables):
+    for index, table in enumerate(tables):
+        wanted = datamining_schema(case, frozen, index)
+        actual = [{k: c[k] for k in w} for c, w in zip(table['columns'], wanted)]
+        datamining_need(len(table['columns']) == len(wanted) and actual == wanted, 'NATIVE_SCHEMA')
+
+
+def datamining_em_round(frozen, phase, tables):
+    expected = frozen[phase]
+    tolerance = frozen['comparison']['center_atol']
+    centers = sorted(tables[1]['rows'], key=lambda row: row['X'])
+    datamining_need(len(centers) == len(expected['model_centers'])
+                    and len({c['Cluster'] for c in centers}) == len(centers), 'EM_CENTERS')
+    labels = {}
+    for center, (label, x, y) in zip(centers, expected['model_centers']):
+        datamining_need(abs(center['X'] - x) <= tolerance and abs(center['Y'] - y) <= tolerance, 'EM_CENTER_VALUE')
+        labels[center['Cluster']] = label
+    actual = tables[0]['rows']
+    datamining_need(len(actual) == len(expected['assignments']), 'EM_ROW_COUNT')
+    for row, (row_id, x, y, label, _) in zip(actual, expected['assignments']):
+        datamining_need([row['RowID'], row['X'], row['Y'], labels.get(row['Cluster'])] == [row_id, x, y, label]
+                        and 0 <= row['Probability'] <= 1, 'EM_ASSIGNMENT_OR_PROBABILITY')
+
+
+def datamining_em_same_model(frozen, before, after, *, compare_probabilities=False):
+    tolerance = frozen['comparison']['saved_model_repeat_atol']
+    a, b = [sorted(t[1]['rows'], key=lambda row: row['X']) for t in (before, after)]
+    datamining_need(all(abs(x[key] - y[key]) <= tolerance for x, y in zip(a, b) for key in ('X', 'Y')),
+                    'EM_MODEL_CHANGED')
+    if compare_probabilities:
+        datamining_need(all(abs(a['Probability'] - b['Probability']) <= tolerance
+                            for a, b in zip(before[0]['rows'], after[0]['rows'])), 'EM_PROBABILITY_CHANGED')
+
+
+def datamining_sonn_round(frozen, capture):
+    tables = capture['tables']
+    result = dict(node_id=capture['node']['node_id'], import_node_id=capture['source']['node']['node_id'])
+    for table, role in zip(tables, ('partition', 'coordinates')):
+        columns = frozen['outputs'][role]['columns']
+        result[role] = dict(columns=columns, rows=[[r[c['name']] for c in table['columns']] for r in table['rows']])
+    return result
+
+
+def datamining_class_round(capture, fit, expected, holdout):
+    rows = capture['tables'][0]['rows']
+    original = [(int(r['RowID']), float(r['X']), float(r['Y']), r['Class'], r['IsTest'] == 'true') for r in holdout]
+    datamining_need([(r['RowID'], r['X'], r['Y'], r['Class'], r['IsTest']) for r in rows] == original,
+                    'CLASS_HOLDOUT_SOURCE')
+    projection = [[r['RowID'], r['Class_predicted'], r['PredictedClsProb']] for r in rows]
+    datamining_need([r[:2] for r in projection] == expected['rows']
+                    and all(0 <= r[2] <= 1 for r in projection), 'CLASS_PREDICTIONS_OR_POSTERIOR')
+    return dict(rows=projection, fit_sha256=fit['source']['sha256'], train_rows=capture['summary']['TrainSamples'],
+                node_id=capture['node']['node_id'], model_id_before_apply=capture['model_id_before_apply'],
+                model_id=capture['model_id'])
+
+
+def datamining_values(case, rounds, *, reopened=False):
+    kind = case['datamining']
+    frozen = read(case['source'] / 'expected.json')
+    oracle = runpy.run_path(str(case['oracle']))
+    for capture in rounds.values():
+        datamining_check_schema(case, frozen, capture['tables'])
+    if kind == 'clope':
+        for capture in rounds.values():
+            outputs = [{**want, 'rows': actual['rows']}
+                       for want, actual in zip(frozen['outputs'], capture['tables'])]
+            oracle['check_actual']({'outputs': outputs}, frozen, oracle['read_transactions']())
+    elif kind == 'emclust':
+        for phase, capture in rounds.items():
+            datamining_em_round(frozen, 'holdout_retrained_model' if phase == 'reopened' else phase, capture['tables'])
+        for before, after in [('points', 'holdout_saved_model'), ('replace_retrained', 'holdout_retrained_model')]:
+            datamining_em_same_model(frozen, rounds[before]['tables'], rounds[after]['tables'])
+        if reopened:
+            datamining_em_same_model(frozen, rounds['holdout_retrained_model']['tables'],
+                                     rounds['reopened']['tables'], compare_probabilities=True)
+    elif kind == 'sonn':
+        actual = {name: datamining_sonn_round(frozen, capture) for name, capture in rounds.items()}
+        if reopened:
+            oracle['check_observed'](actual, frozen)
+        else:
+            final = actual.pop('final_holdout')
+            oracle['check_observed'](actual, frozen)
+            holdout_weights, _ = oracle['verify_geometry'](final, frozen['inputs']['holdout.csv']['rows'], frozen)
+            replacement_weights, _ = oracle['verify_geometry'](
+                actual['replacement'], frozen['inputs']['replace.csv']['rows'], frozen)
+            datamining_need(final['import_node_id'] == actual['holdout']['import_node_id']
+                            and holdout_weights.keys() == replacement_weights.keys()
+                            and all(holdout_weights[n][0] == w[0] and oracle['same_coordinates'](
+                                holdout_weights[n][1:], w[1:], frozen['same_model_absolute_tolerance'])
+                                for n, w in replacement_weights.items()), 'SONN_FINAL_HOLDOUT_MODEL')
+    elif kind == 'neuralnetreg':
+        for phase, capture in rounds.items():
+            want = frozen['checkpoints'].get(phase, frozen['outputs'][0])
+            oracle['verify_table'](capture['tables'][0], want)
+            train_rows = len(frozen['checkpoints']['initial_train']['rows'])
+            datamining_need(capture['summary']['TrainSamples'] == train_rows, 'TRAIN_SAMPLES')
+        if reopened:
+            warm = rounds['replacement']['tables'][0]['rows']
+            cold = rounds['reopened']['tables'][0]['rows']
+            datamining_need(all(abs(a['Y_predicted'] - b['Y_predicted']) <= 1e-8 for a, b in zip(warm, cold)),
+                            'REGRESSION_REOPEN_PREDICTION')
+    else:
+        profile = frozen['profiles']['binary']
+        holdout_path = case['data'] / profile['holdout']['input']
+        with holdout_path.open(newline='', encoding='utf-8') as file:
+            holdout = list(csv.DictReader(file))
+        actual = {}
+        for phase, fit_stage in [('initial', 'train'), ('retrained', 'replacement'), ('reopened', 'replacement')]:
+            if phase not in rounds:
+                continue
+            reference = profile['runs']['retrained' if phase == 'reopened' else phase]
+            actual[phase] = datamining_class_round(rounds[phase], rounds[fit_stage], reference, holdout)
+            datamining_need(actual[phase]['fit_sha256'] == reference['fit_sha256']
+                            and actual[phase]['train_rows'] == reference['train_rows'], 'CLASS_TRAIN_SOURCE_OR_COUNT')
+        if reopened:
+            oracle['check_readback'](dict(profile='binary', holdout_sha256=rounds['reopened']['source']['sha256'],
+                columns=[*frozen['columns'], dict(name='Posterior', type='real')], runs=actual), frozen,
+                read(case['source'].parent / 'fixtures/manifest.json'))
+
+
+# The order here is the frozen task order. Classification only requests
+# prediction reads on holdout. Regression saves with the replacement input.
+DATAMINING_ROUNDS = {
+    'clope': [('initial', 'train', 0)],
+    'emclust': [('points', 'train', 0), ('holdout_saved_model', 'apply', 1),
+                ('replace_retrained', 'train', 2), ('holdout_retrained_model', 'apply', 1)],
+    'sonn': [('initial', 'train', 0), ('repeat', 'train', 0), ('holdout', 'apply', 1),
+             ('replacement', 'train', 2), ('final_holdout', 'apply', 1)],
+    'neuralnetclass': [('train', 'train', 0), ('initial', 'apply', 1),
+                       ('replacement', 'train', 2), ('retrained', 'apply', 1)],
+    'neuralnetreg': [('initial_train', 'train', 0), ('holdout', 'apply', 1), ('replacement', 'train', 2)],
+}
+
+
+def datamining_training(node, source, mode, execution_id, finish, readback, seen_ids):
+    train = finish.get('training')
+    if mode == 'apply':
+        datamining_need(train is None and readback == {'status': 'not_requested'}, 'HIDDEN_TRAIN')
+        return
+    datamining_need(isinstance(train, dict) and train.get('status') == 'trained' and train.get('node') == node
+                    and train.get('source') == [dict(node=source, output=0, input=0)]
+                    and train == readback, 'TRAIN_RECEIPT')
+    train_id = train.get('execution_id')
+    datamining_need(datamining_id(train_id) and train_id != execution_id and train_id not in seen_ids,
+                    'TRAIN_EXECUTION_REUSED')
+    seen_ids.add(train_id)
+
+
+def datamining_settings(kind, frozen):
+    if kind == 'clope':
+        return dict(transaction_field='Transaction', item_field='Item', repulsion=float(frozen['reference']['repulsion']))
+    if kind == 'emclust':
+        return dict(frozen['requested_settings'], features=['X', 'Y'])
+    if kind == 'sonn':
+        s = frozen['settings']
+        return dict(topology='1d', features=s['used_fields'], size_x=s['size_x'],
+                    seed=s['seed'], normalization=s['normalization'])
+    shared = dict(hidden_layers=0, normalization='none', validation='none')
+    if kind == 'neuralnetclass':
+        return dict(shared, auto_select=False, input_fields=['X', 'Y'], target_field='Class', seed=2026, restarts=1,
+                    regularization=0.001, max_epochs=500, continue_training=False)
+    return dict(shared, input_field='X', target_field='Y', seed=1729, regularization=0,
+                restriction='none', autofit=False, continue_training=False, train_percent=100, test_percent=0)
+
+
+def datamining_source(graph, node):
+    links = [e for e in graph.get('links', []) if e.get('target') == node['node_id']]
+    datamining_need(len(links) == 1 and links[0].get('input') == links[0].get('output') == 0, 'INPUT_LINK')
+    sources = [n['ref'] for n in graph.get('nodes', [])
+               if n.get('type') == 'imports.text' and n.get('ref', {}).get('node_id') == links[0].get('source')]
+    datamining_need(len(sources) == 1 and all(sources[0].get(k) == node.get(k)
+                    for k in ('document_id', 'workflow_id')), 'INPUT_OWNER')
+    return sources[0]
+
+
+def datamining_execution_owner(execution, node):
+    execution_id = execution.get('execution_id')
+    group = execution.get('group_id')
+    child = execution.get('process_id')
+    return (execution.get('status') == 'completed' and execution.get('verified') is True
+            and execution.get('owner_verified') is True and datamining_id(execution_id)
+            and datamining_id(group) and datamining_id(child) and datamining_id(execution.get('process_record_id'))
+            and execution_id.startswith(node['document_id'] + ':') and execution_id.endswith(':' + group)
+            and child.startswith(group + '.'))
+
+
+def datamining_history(case, evidence):
+    kind = case['datamining']
+    types = {'imports.text', DATAMINING_TYPES[kind]}
+    owner_fields = ('session_id', 'action_key', 'action_revision', 'signature')
+    operations = {}
+    for position, event in enumerate(evidence):
+        token = event.get('operation_id')
+        if event.get('phase') == 'node_apply_prepared':
+            request = event['request']
+            if request.get('target', {}).get('type') in types:
+                datamining_need(token not in operations and datamining_id(token), 'OPERATION_REPEATED')
+                operations[token] = dict(id=token, session_id=event.get('session_id'), request=request, phases={}, launches={}, train_refs=set())
+                if request['target']['type'] == DATAMINING_TYPES['clope'] and request.get('finish') == 'close':
+                    owner = tuple(event.get(k) for k in owner_fields)
+                    datamining_need(all(map(datamining_id, owner)) and event.get('action_key') == 'node.apply'
+                                    and request.get('operation_id') == token, 'CANCEL_RECEIPT')
+                    operations[token]['cancel_owner'] = owner
+        if token not in operations:
+            continue
+        op = operations[token]
+        phase = event.get('phase')
+        if 'cancel_owner' in op and phase in ('node_phase_completed', 'node_checkpoint'):
+            datamining_need(tuple(event.get(k) for k in owner_fields) == op['cancel_owner']
+                            and 'result' not in op, 'CANCEL_RECEIPT')
+        if phase == 'node_phase_completed':
+            receipt = event['receipt']
+            name, value = receipt['phase'], receipt['value']
+            datamining_need(name not in op['phases'] and receipt.get('receipt_id') == token + ':' + name
+                            and receipt.get('status') == 'verified' and value.get('verified') is True
+                            and value.get('cleanup_complete') is True, 'PHASE_RECEIPT')
+            op['phases'][name] = value
+        elif phase == 'node_target_checkpoint' and event['target_state'].get('completed') is True:
+            op['graph'] = event['target_state']['final_graph']
+        elif phase == 'node_observation_completed':
+            snapshot = (event.get('outcome') or {}).get('output') or {}
+            if snapshot.get('node_training_read') is True:
+                op['train_refs'].update(
+                    el['ref'] for el in (snapshot.get('ui') or {}).get('elements', [])
+                    if isinstance(el, dict) and isinstance(el.get('ref'), str) and datamining_train_element(el))
+        elif phase == 'node_step_prepared':
+            action = event.get('action', {})
+            verb = action.get('verb')
+            if verb in ('execute_graph_node', 'execute_wizard') or verb == 'click' and action.get('ref') in op['train_refs']:
+                step = event['internal_operation_id']
+                datamining_need(step not in op['launches'], 'GESTURE_REPEATED')
+                op['launches'][step] = ('train' if verb == 'click' else 'execute', None)
+        elif phase == 'node_step_completed' and event.get('internal_operation_id') in op['launches']:
+            step = event['internal_operation_id']
+            verb, prior = op['launches'][step]
+            datamining_need(prior is None and event['outcome'].get('operation_id') == step, 'GESTURE_RECEIPT')
+            op['launches'][step] = (verb, event['outcome'])
+        elif phase == 'node_checkpoint':
+            op['result'] = event['result']
+            op['completed_at'] = position
+    return sorted(operations.values(), key=lambda op: op.get('completed_at', -1))
+
+
+def datamining_launches(op):
+    launches = []
+    for verb, proof in op['launches'].values():
+        datamining_need(isinstance(proof, dict) and proof.get('cleanup_complete') is True, 'GESTURE_UNCONFIRMED')
+        if proof.get('status') == 'NOT_APPLIED' and proof.get('effect_possible') is False:
+            continue
+        datamining_need(proof.get('status') == 'SUCCEEDED' and proof.get('output', {}).get('gesture_applied') is True,
+                        'GESTURE_UNCONFIRMED')
+        launches.append(verb)
+    return launches
+
+
+def datamining_launch_tid(tid):
+    if not isinstance(tid, str):
+        return False
+    return tid.split(';')[-1] in (
+        'btnRetrain', 'mniTeachNode', 'btnActivateAll',
+        'btnToggleActivateCurrent', 'mniActivateNode', 'mniActivateFrom',
+    )
+
+
+def datamining_train_element(el):
+    if not isinstance(el, dict) or 'click' not in (el.get('allowed_actions') or []):
+        return False
+    tid = el.get('tid')
+    if datamining_launch_tid(tid):
+        return True
+    return (el.get('label') == 'Обучить узел'
+            and ((tid or '').startswith('mn;') or el.get('role') == 'menuitem'))
+
+
+def datamining_check_standalone_launches(evidence):
+    train_refs = set()
+    scenario_ops, ui_ops = {}, {}
+    for event in evidence:
+        phase = event.get('phase')
+        action = event.get('action_key')
+        session_id = event.get('session_id')
+        if phase in ('node_observation_completed', 'observation_completed') or (action == 'ui.act' and phase == 'completed'):
+            snapshot = (event.get('outcome') or {}).get('output') or {}
+            if phase != 'node_observation_completed' or snapshot.get('node_training_read') is True:
+                train_refs.update(
+                    (session_id, el['ref'])
+                    for el in (snapshot.get('ui') or {}).get('elements', [])
+                    if isinstance(el, dict) and isinstance(el.get('ref'), str) and datamining_train_element(el))
+        token = event.get('operation_id')
+        key = (session_id, token)
+        if action == 'scenario.execution':
+            scenario_ops.setdefault(key, []).append(event)
+        elif action == 'ui.act':
+            ui_ops.setdefault(key, []).append(event)
+    for entries in scenario_ops.values():
+        if not any((e.get('parameters') or {}).get('mode') in ('activate_node', 'activate_from', 'activate_all')
+                   for e in entries):
+            continue
+        admitted = entries[0]
+        completed = entries[-1]
+        outcome = completed.get('outcome') or {}
+        settlements = entries[1:]
+        direct = completed.get('phase') == 'studio_op_completed' and len(settlements) == 1
+        recovered = (completed.get('phase') == 'receipt_recovered' and len(settlements) >= 1
+                     and all(e.get('phase') == 'studio_op_unconfirmed' for e in settlements[:-1]))
+        params = admitted.get('parameters')
+        same_params = all(e.get('parameters') == params for e in settlements)
+        same_identity = (outcome.get('operation_id') == admitted.get('operation_id')
+                         and outcome.get('action_key') == admitted.get('action_key')
+                         and outcome.get('action_revision') == admitted.get('action_revision'))
+        out = outcome.get('output') or {}
+        safe_unchanged = (outcome.get('status') == 'SUCCEEDED' and out.get('result') == 'unchanged'
+                          and all(out.get(k) == (params or {}).get(k)
+                                  for k in ('document_id', 'workflow_id', 'mode', 'node_id')))
+        safe_refused = outcome.get('status') == 'NOT_APPLIED'
+        datamining_need(admitted.get('phase') == 'studio_op_admitted' and (direct or recovered)
+                        and same_params and same_identity
+                        and outcome.get('effect_possible') is False
+                        and outcome.get('cleanup_complete') is True
+                        and (safe_refused or safe_unchanged), 'UNTRACKED_LAUNCH')
+    for (session_id, token), entries in ui_ops.items():
+        def launch_action(act):
+            verb = (act or {}).get('verb')
+            return verb in ('execute_graph_node', 'execute_wizard') or (
+                verb == 'click' and (session_id, act.get('ref')) in train_refs)
+        launch_target = any(
+            datamining_launch_tid(tid)
+            for e in entries
+            for tid in ((e.get('checkpoint') or {}).get('target_tids') or []))
+        applied_gesture = any(
+            step.get('event') == 'ui_gesture_applied'
+            for e in entries
+            for step in ((e.get('outcome') or {}).get('trace') or []))
+        is_launch = launch_target or any(
+            (e.get('phase') == 'prepared' and launch_action((e.get('parameters') or {}).get('action')))
+            for e in entries) or (applied_gesture and any(
+                launch_action((e.get('parameters') or {}).get('action'))
+                or any(step.get('event') == 'ui_gesture_applied'
+                       and launch_action(step) for step in ((e.get('outcome') or {}).get('trace') or []))
+                for e in entries))
+        if not is_launch:
+            continue
+        bad_outcome = any(
+            (out := e.get('outcome') or {})
+            and (out.get('status') == 'SUCCEEDED' or out.get('effect_possible') is True)
+            for e in entries)
+        safe = (not applied_gesture and not bad_outcome and any(
+            (out := e.get('outcome') or {}).get('operation_id') == token
+            and out.get('status') == 'NOT_APPLIED'
+            and out.get('effect_possible') is False
+            and out.get('cleanup_complete') is True
+            for e in entries))
+        datamining_need(safe, 'UNTRACKED_LAUNCH')
+
+
+def datamining_save(case, evidence, package, final_position):
+    if case['datamining'] in ('sonn', 'clope'):
+        datamining_single_save(case, evidence, package, final_position)
+        return
+    saves = [(i, o) for i, event in enumerate(evidence) if event.get('phase') == 'completed'
+             and (o := event.get('outcome', {})).get('status') == 'SUCCEEDED'
+             and o.get('cleanup_complete') is True
+             and o.get('action_key') in ('package.save_checkpoint', 'package.save_as')]
+    for i, receipt in reversed(saves):
+        output = receipt.get('output', {})
+        if (i > final_position and save_confirmed(case, receipt, package)
+                and package in (output.get('path'), (output.get('package_ref') or {}).get('path'))):
+            return
+    datamining_need(False, 'SAVE_ORDER_OR_REPEAT')
+
+
+def datamining_single_save(case, evidence, package, final_position):
+    prepared, settled, confirmed = {}, {}, {}
+    for position, event in enumerate(evidence):
+        action = event.get('action_key')
+        token = event.get('operation_id')
+        if action not in ('package.save_checkpoint', 'package.save_as') or not datamining_id(token):
+            continue
+        session_id = event.get('session_id')
+        datamining_need(datamining_id(session_id), 'SAVE_ORDER_OR_REPEAT')
+        phase = event.get('phase')
+        revision = event.get('action_revision')
+        path = (event.get('checkpoint') or {}).get('path')
+        operation = (session_id, token)
+        identity = (action, revision, path)
+        if phase == 'prepared':
+            datamining_need(datamining_id(revision) and datamining_id(path), 'SAVE_ORDER_OR_REPEAT')
+            # Recovery can report the same Save much later than its gesture,
+            # but a conflicting duplicate prepared record must fail closed.
+            if operation in prepared:
+                datamining_need(prepared[operation][0] == identity, 'SAVE_ORDER_OR_REPEAT')
+            else:
+                prepared[operation] = (identity, position)
+            continue
+        admission = prepared.get(operation)
+        if phase not in ('completed', 'receipt_recovered', 'reconciled'):
+            continue
+        datamining_need(admission is not None and admission[0] == identity, 'SAVE_ORDER_OR_REPEAT')
+        receipt = event.get('outcome', {})
+        datamining_need((receipt.get('operation_id'), receipt.get('action_key'), receipt.get('action_revision'))
+                        == (token, action, revision), 'SAVE_ORDER_OR_REPEAT')
+        if (receipt.get('status') == 'NOT_APPLIED' and receipt.get('effect_possible') is False
+                and receipt.get('cleanup_complete') is True):
+            datamining_need(operation not in confirmed and settled.get(operation) != 'ambiguous', 'SAVE_ORDER_OR_REPEAT')
+            settled[operation] = 'not_applied'
+            continue
+        if receipt.get('status') != 'SUCCEEDED' or receipt.get('cleanup_complete') is not True:
+            # Recovery records an intermediate AMBIGUOUS completed event before
+            # its final receipt_recovered/reconciled SUCCEEDED event.
+            datamining_need(operation not in confirmed, 'SAVE_ORDER_OR_REPEAT')
+            settled[operation] = 'ambiguous'
+            continue
+        datamining_need(settled.get(operation) != 'ambiguous' or phase in ('receipt_recovered', 'reconciled'),
+                        'SAVE_ORDER_OR_REPEAT')
+        output = receipt.get('output', {})
+        package_ref = output.get('package_ref') or {}
+        # Native reconciliation can verify Save As before the close/reopen step.
+        reconciled = (phase == 'reconciled' and action == 'package.save_as' and revision == '2'
+                      and receipt.get('phase') == 'verified'
+                      and output.get('reopened') is False
+                      and package_ref == dict(kind='package', path=path, active_identity=path)
+                      and any(step.get('event') == 'postcondition_verified'
+                              and step.get('proof') == 'save_receipt_and_unmodified_native_package'
+                              and step.get('package_path') == path for step in receipt.get('trace', [])))
+        datamining_need(reconciled or (save_confirmed(case, receipt, path)
+                        and path in (output.get('path'), package_ref.get('path'))), 'SAVE_ORDER_OR_REPEAT')
+        confirmed[operation] = (admission[1], path)
+        settled[operation] = 'confirmed'
+    datamining_need(all(settled.get(op) in ('not_applied', 'confirmed') for op in prepared), 'SAVE_ORDER_OR_REPEAT')
+    datamining_need(len(confirmed) == 1 and any(i > final_position and path == package
+                    for i, path in confirmed.values()), 'SAVE_ORDER_OR_REPEAT')
+
+
+DATAMINING_IMPORT_ENCODINGS = dict.fromkeys(('sonn', 'neuralnetclass'), 'UTF-8 (65001)')
+
+
+def datamining_import_encoding(kind, encoding):
+    if required := DATAMINING_IMPORT_ENCODINGS.get(kind):
+        datamining_need(encoding == required, 'IMPORT_ENCODING')
+
+
+def datamining_verify_settings(config, node, settings):
+    datamining_need(config.get('node') == node and config.get('values_are') == 'observed_ui_values'
+                    and all(isinstance(config.get(k), bool) == isinstance(v, bool) and config.get(k) == v for k, v in settings.items()), 'SETTINGS_READBACK')
+
+
+def datamining_warm(case, evidence, package):
+    kind = case['datamining']
+    frozen = read(case['source'] / 'expected.json')
+    settings = datamining_settings(kind, frozen)
+    manifest = read(case['source'].parent / 'fixtures/manifest.json')['files']
+    if kind == 'sonn':
+        by_name = {}
+        for filename in case['input_files']:
+            matches = [f for f in manifest if f.get('path') == '../acceptance/data/' + filename]
+            datamining_need(len(matches) == 1, 'FIXTURE_MANIFEST')
+            by_name[filename] = matches[0]
+        manifest = by_name
+    plan = DATAMINING_ROUNDS[kind]
+    rounds, imports, executions = {}, {}, {}
+    seen_ids, fit_source = set(), None
+    node, final_position = None, -1
+    history = datamining_history(case, evidence)
+    for op in history:
+        phases = op['phases']
+        finish = phases.get('finish', {})
+        target_type = op['request']['target']['type']
+        result = op.get('result', {})
+        native_node = phases.get('target', {}).get('node')
+        staged_commit = phases.get('node_finish', {}).get('settings_applied') is True
+        if (not result and 'cancel_owner' not in op and not op['launches'] and not staged_commit
+                and not any(k in phases for k in ('finish', 'execute'))):
+            continue  # Refusal before execution.
+        datamining_need(result.get('operation_id') == op['id']
+                        and result.get('node') == native_node and datamining_id((native_node or {}).get('node_id'))
+                        and result.get('status') == 'SUCCEEDED' and result.get('cleanup_complete') is True,
+                        'OPERATION_UNCONFIRMED')
+        if target_type == 'imports.text':
+            source = phases.get('source', {}).get('source')
+            if source or finish.get('settings_applied') is True:
+                configuration = result.get('configuration', {})
+                status = configuration.get('status')
+                if status in ('discarded', 'not_requested'):
+                    datamining_need(finish.get('settings_applied') is False and
+                                    (status != 'discarded' or (finish.get('mode') == 'close'
+                                     and finish.get('draft_discarded') is True)), 'IMPORT_NOT_COMMITTED')
+                    continue
+                datamining_need(source and status == 'applied' and finish.get('settings_applied') is True,
+                                'IMPORT_NOT_COMMITTED')
+                observed = configuration.get('readback', {})
+                observed_source = observed.get('source', {})
+                path, encoding = observed_source.get('source_path'), observed_source.get('encoding')
+                datamining_need(observed.get('kind') == 'text_import' and observed.get('node') == native_node
+                                and observed.get('values_are') == 'observed_ui_values'
+                                and path == source.get('destination') and datamining_id(path), 'IMPORT_READBACK')
+                datamining_import_encoding(kind, encoding)
+                imports[native_node['node_id']] = dict(node=native_node, path=path, sha256=source.get('sha256'),
+                                                       bytes=source.get('bytes'),
+                    columns=[{k: c[k] for k in ('name', 'label', 'type')}
+                             for c in observed.get('output_mapping', {}).get('fields', [])])
+            continue
+        datamining_need(node is None or node == native_node, 'NODE_REPLACED')
+        node = native_node
+        launches = datamining_launches(op)
+        execution = phases.get('execute', {})
+        execution_id = execution.get('execution_id')
+        configuration = result.get('configuration', {})
+        config = configuration.get('readback', {})
+        if kind == 'clope' and rounds and ('cancel_owner' in op or finish.get('mode') == 'close'
+                                         or configuration.get('status') == 'discarded'):
+            request = op['request']
+            target = phases.get('target', {}).get('target', {})
+            # Closing the wizard discards its draft, but does not undo earlier graph or port changes.
+            datamining_need('cancel_owner' in op and request['target'].get('kind') == 'existing'
+                            and request['target'].get('ref') == node and request.get('mappings') == []
+                            and target.get('created') is False and target.get('effects') == []
+                            and not result.get('replaced_links') and not staged_commit
+                            and result.get('checkpoint_kind') == 'local_node_cancellation'
+                            and configuration.get('status') == 'discarded' and finish.get('mode') == 'close'
+                            and finish.get('settings_applied') is False and finish.get('draft_discarded') is True
+                            and finish.get('execution_started') is False and finish.get('execution_id') is None
+                            and result.get('execution') == dict(status='not_requested', execution_id=None)
+                            and not launches and not finish.get('training')
+                            and not any(k in phases for k in ('materialization_start', 'materialization_execute', 'execute', 'read')),
+                            'CANCEL_RECEIPT')
+            continue
+        final_position = op['completed_at']
+        if rounds and (not execution or finish.get('execution_started') is False):
+            # Done can change stored settings while leaving output tables intact.
+            status = configuration.get('status')
+            committed = staged_commit or finish.get('settings_applied') is True
+            if committed or status == 'applied':
+                datamining_need(committed and status == 'applied', 'SETTINGS_READBACK')
+                datamining_verify_settings(config, node, settings)
+            else:
+                datamining_need(finish.get('settings_applied') is False and status == 'not_requested',
+                                'SETTINGS_READBACK')
+        if not execution:
+            datamining_need(not launches and not finish.get('training'), 'UNTRACKED_LAUNCH')
+            continue
+        datamining_need(datamining_execution_owner(execution, node)
+                        and result.get('execution', {}).get('execution_id') == execution_id
+                        and finish.get('execution_id') == execution_id and datamining_id(execution_id)
+                        and 'materialization_execute' not in phases, 'EXECUTION_RECEIPT')
+        source_node = datamining_source(op.get('graph', {}), node)
+        if finish.get('execution_started') is False:
+            datamining_need(not launches and not finish.get('training') and execution_id in executions
+                            and executions[execution_id]['source']['node'] == source_node
+                            and executions[execution_id]['source'] == imports.get(source_node['node_id']),
+                            'READ_FOREIGN_OR_REEXECUTED')
+            capture = executions[execution_id]
+        else:
+            datamining_need(finish.get('execution_started') is True
+                            and execution_id not in seen_ids and len(rounds) < len(plan), 'EXTRA_OR_REPEATED_EXECUTION')
+            phase, mode, file_index = plan[len(rounds)]
+            filename = case['input_files'][file_index]
+            fixture, source = manifest[filename], imports.get(source_node['node_id'])
+            datamining_need(source and source['node'] == source_node
+                            and all(source[k] == fixture[k] for k in ('sha256', 'bytes')), 'PHASE_SOURCE')
+            if mode == 'train':
+                datamining_need(fit_source is None or fit_source == source_node, 'TRAIN_IMPORT_REPLACED')
+                fit_source = source_node
+            # The classifier runtime has no independent native model ID read.
+            # A process ID or configuration projection cannot satisfy its oracle.
+            datamining_need(kind != 'neuralnetclass', 'NATIVE_MODEL_ID_UNAVAILABLE')
+            datamining_verify_settings(config, node, settings)
+            if kind == 'sonn':
+                datamining_need(config.get('mode') == ('apply' if mode == 'apply' else 'kohonen'), 'SETTINGS_READBACK')
+            elif kind == 'neuralnetreg':
+                datamining_need(config.get('mode') == ('apply' if mode == 'apply' else 'manual'), 'SETTINGS_READBACK')
+            datamining_training(node, source_node, mode, execution_id, finish, config.get('training'), seen_ids)
+            datamining_need(launches == (['train', 'execute'] if mode == 'train' else ['execute']), 'NATIVE_PHASE_ORDER')
+            capture = dict(node=node, source=source, execution_id=execution_id, ports={}, variable_ports={})
+            seen_ids.add(execution_id)
+            rounds[phase] = executions[execution_id] = capture
+        output = phases.get('read', {})
+        datamining_need(output.get('execution_id') == execution_id, 'READ_RECEIPT')
+        for key, complete in [('ports', 'sample_complete'), ('variable_ports', 'complete')]:
+            data = output.get(key, [])
+            datamining_need(len({p.get('port') for p in data}) == len(data), 'DUPLICATE_PORT')
+            for port in data:
+                if port.get(complete) is not True:
+                    continue
+                number = port['port']
+                previous = capture[key].get(number)
+                # Re-inspection can return a new read_id even for the same values.
+                datamining_need(previous is None or all(previous.get(k) == port.get(k) for k in
+                    ('port_guid', 'execution_id', 'schema', 'sample', 'variables')), 'PORT_READ_CHANGED')
+                capture[key][number] = port
+    datamining_need(list(rounds) == [name for name, _, _ in plan], 'MISSING_ROUNDS')
+    for phase, capture in rounds.items():
+        outputs = {k: list(capture.pop(k).values()) for k in ('ports', 'variable_ports')}
+        if kind == 'neuralnetclass' and phase in ('train', 'replacement') and not any(outputs.values()):
+            capture.update(tables=[], summary=None)
+            continue
+        tables, summary = datamining_read_ports(kind, outputs, capture['execution_id'])
+        capture.update(tables=tables, summary=summary)
+    datamining_check_standalone_launches(evidence)
+    datamining_save(case, evidence, package, final_position)
+    datamining_values(case, rounds)
+    return rounds
+
+
+def datamining_cold_plan(case, expected, rounds):
+    kind = case['datamining']
+    final = rounds[DATAMINING_ROUNDS[kind][-1][0]]
+    source = final['source']
+    neural = kind.startswith('neuralnet')
+    return dict(**expected, datamining_plan=dict(
+        type=DATAMINING_TYPES[kind], node_id=final['node']['node_id'], import_node_id=source['node']['node_id'],
+        source_path=source['path'], source_encoding=DATAMINING_IMPORT_ENCODINGS.get(kind),
+        table_ports=[0] if neural else [0, 1], summary_port=0 if neural else None,
+        rounds=rounds),
+        static_sources=[dict(sha256=source['sha256'], bytes=source['bytes'], columns=source['columns'])])
+
+
+def datamining_cold(kind, rounds, actual, package):
+    case = scenario('datamining-' + kind)
+    final = rounds[DATAMINING_ROUNDS[kind][-1][0]]
+    node, execution, source = (actual.get(k, {}) for k in ('node', 'execution', 'source'))
+    package_ref = actual.get('package_ref', {})
+    datamining_need(package_ref.get('persisted') is True and package_ref.get('path') == package, 'REOPEN_PACKAGE')
+    # Native node GUIDs survive a reload. The document and workflow IDs bind
+    # observations inside the new session, where both IDs can be regenerated.
+    owner = ('document_id', 'workflow_id')
+    datamining_need(node.get('node_id') == final['node']['node_id'] and all(datamining_id(node.get(k)) for k in owner)
+                    and actual.get('execute_count') == 1, 'REOPEN_NODE_OR_LAUNCH')
+    execution_id = execution.get('execution_id')
+    datamining_need(datamining_execution_owner(execution, node)
+                    and execution_id not in {c['execution_id'] for c in rounds.values()}, 'REOPEN_EXECUTION')
+    source_node = source.get('node', {})
+    datamining_need(all(source.get(k) == final['source'][k] for k in ('sha256', 'bytes', 'path'))
+                    and source_node.get('node_id') == final['source']['node']['node_id']
+                    and all(source_node.get(k) == node[k] for k in owner), 'REOPEN_SOURCE')
+    datamining_import_encoding(kind, source.get('encoding'))
+    datamining_need(kind != 'neuralnetclass', 'NATIVE_MODEL_ID_UNAVAILABLE')
+    tables, summary = datamining_read_ports(kind, actual.get('output', {}), execution_id)
+    capture = dict(node=node, source=source, tables=tables, summary=summary, execution_id=execution_id)
+    phase = 'reopened_holdout' if kind == 'sonn' else 'reopened'
+    datamining_values(case, {**rounds, phase: capture}, reopened=True)
 
 
 def check_coarse_frozen_trainings(replies):
@@ -4392,6 +5163,8 @@ class Runner:
                 prompt = 'Загрузи ' + str(spec['local_file']) + ' в Loginom.\n'
         source_dir = self.source_dir(spec, login)
         if spec.get('text_folder_masks'): prompt = prompt.replace('{{SOURCE_DIR}}', source_dir)
+        if spec.get('datamining'):
+            self.phase('fixture-oracle', [sys.executable, '-B', spec['oracle'], '--check'], folder, timeout=60)
         expected = bind_source_dir(expected_for(spec, package), source_dir)
         if spec.get('xml_case'):
             self.phase('fixture-oracle', [sys.executable, '-B', spec['oracle'], '--check'], folder, timeout=60)
@@ -4475,7 +5248,7 @@ class Runner:
             assert destinations == [login['package_directory'].rstrip('/') + '/' + prefix + name for name in exports], 'TEXT_FILE_VARIABLE_DESTINATIONS'
         if spec.get('text_mask'):
             prompt += '\nВыгрузи и скачай первоначальную таблицу в ' + destinations[0] + '. Новая выгрузка придёт следующим сообщением.'
-        if not spec.get('upload_only') and not spec.get('tree_stage1'):
+        if not spec.get('upload_only') and not spec.get('tree_stage1') and not spec.get('datamining'):
             if spec.get('logreg_normalization'):
                 prompt += '\n' + logreg_normalization_exports(destinations)
             if not spec.get('reference_stage1'):
@@ -4601,8 +5374,11 @@ class Runner:
             files = []
         for file in files:
             if not file.is_file(): continue
-            target = workspace / file.name
+            relative = file.relative_to(spec['data']) if spec.get('datamining') else Path(file.name)
+            target = workspace / ('data' if spec.get('datamining') == 'clope' else '') / relative
             if target.exists(): continue
+            if spec.get('datamining'):
+                target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, target)
             if spec.get('lgd') and target.suffix.lower() == '.lgd':
                 # Native binary input uses the existing local-path admission flow.
@@ -5098,6 +5874,13 @@ class Runner:
             xml_export['source_node_id'] = source['node_id']
             xml_export['actual_bytes'] = facts
             write(folder / 'expected.json', expected)
+        if kind := spec.get('datamining'):
+            evidence = [event for log in sorted(profile.rglob('execution-events.jsonl'))
+                        for _, event in strict_jsonl_records(log, 'DATAMINING_JOURNAL_INVALID')]
+            rounds = datamining_warm(spec, sorted(evidence, key=lambda e: e.get('recorded_at', '')), package)
+            write(folder / 'expected.json', datamining_cold_plan(spec, expected, rounds))
+            self.current.update({'datamining-warm': 'PASS', 'csv': '— (ports)'})
+            return session, expected, None, None
         if should_skip_csv_export(spec, expected):
             assert any(save_confirmed(spec, o, package) for _, o in replies), 'SAVE_NOT_CONFIRMED'
             if case == 'control-execnode':
@@ -5731,6 +6514,8 @@ class Runner:
                                 'cold_exports_executed': 0,
                             }, 'XML_EXPORT_COLD_BYTES_CHANGED'
                             r.update(cold_exports_executed=0, external_write_audit='PASS')
+                        if spec.get('datamining'):
+                            assert cold.get('datamining_readback') == 'PASS', 'DATAMINING_COLD_READ_MISSING'
                         if spec.get('condition_initial'):
                             verify_condition_cold_result(cold)
                         if spec.get('variable_audit') == 'variables-union-inputs':
@@ -5892,6 +6677,8 @@ def main():
     runs_warehouse = not args.prepare_only and any(name in DW_SCENARIOS for name in names)
     if runs_warehouse and not args.cold:
         raise ValueError('WAREHOUSE_COLD_REQUIRED: pass --cold')
+    if not args.prepare_only and not args.cold and any(name in {'datamining-' + k for k in DATAMINING_INPUTS} for name in names):
+        raise ValueError('DATAMINING_COLD_REQUIRED: pass --cold')
     pair = args.pair.expanduser().resolve()
     login = pair_login(read(pair / (args.role + '.json')), args.role + '.json', expected_url=args.expected_url)
     if runs_warehouse:
