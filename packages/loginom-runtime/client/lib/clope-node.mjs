@@ -5,6 +5,7 @@ import {clopeRoleObservation,configureClope,preflightClopeSettings} from './clop
 import {clopeConfigurationReadback} from './clope-readback.mjs';
 import {clopeOutputColumns,readClopeOutputs} from './clope-output.mjs';
 import {trainConfiguredNode} from './node-execution-procedure.mjs';
+import {verifyApplyActivationMode} from './node-activation-mode.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 
@@ -31,7 +32,9 @@ export function createClopeNodeSupport(config){
   readOutputs:readClopeOutputs,
   beforeInput:observeMainInput,
   async beforeGraphExecute(options,ctx,configuration,channel){
-   if(options.operation.nodeApply.request.mode==='apply')return {};
+   if(options.operation.nodeApply.request.mode==='apply'){
+    return {activation_mode:await verifyApplyActivationMode(channel,ctx.node,ctx.workflow_ref)};
+   }
    const source=await observeMainInput(options,ctx);
    const training=await trainConfiguredNode(channel,ctx.node);
    const after=await observeMainInput(options,ctx);

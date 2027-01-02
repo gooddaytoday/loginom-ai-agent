@@ -514,17 +514,20 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
         clopeInspectionStarted=true;
         if(state.last_graph)throw Error('CLOPE settings inspection already started; release without replay');
         state.last_graph=structuredClone(graph);
+        state.clope_inspection_pending=true;
         await commit();budget();
         const {closed,refusal}=await inspectClopeSettings(graph,{document_id:request.document_id,
           workflow_ref:request.workflow_ref,deadline:operation.deadline,signal});
         graph=await observe();budget();
         if(!sameDomainGraph(state.last_graph,graph))throw Error('CLOPE graph changed during settings inspection');
         if(refusal){
+          delete state.clope_inspection_pending;
           const error=Error('CLOPE: '+refusal);
           error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
             verification:'clope_input_preflight_refused',proof:{closed,graph_unchanged:true}};
           throw error;
         }
+        delete state.clope_inspection_pending;
         clopeInspectionStarted=false;
         state.effect_possible=true;
       }
@@ -708,6 +711,9 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
   const ack=await record(event);if(!same(ack?.target_state,journalCopy(event).target_state))throw new Error('Node target journal acknowledgement differs');
   operation.targetPhase=state;
   if(state.move_mismatch)return structuredClone(state.result);
+  if(state.clope_inspection_pending===true||request?.target.kind==='existing'&&request.target.type==='datamining.clope'&&!state.baseline&&state.last_graph){
+    return {status:'AMBIGUOUS',phase:'target_incomplete',cleanup_complete:false,pending:null,node_id:state.targetId,resume_available:false};
+  }
   return state.completed?{...structuredClone(state.result),cleanup_complete:true}:{status:'AMBIGUOUS',phase:'target_partial',cleanup_complete:true,pending:null,node_id:state.targetId,
     resume_available:!state.add_only_unowned_links&&!(request?.target.kind==='new'&&['transform.cross_table','transform.calculator','preprocessing.data_recovery'].includes(request.target.type)&&!state.baseline&&state.last_graph)};
 }
