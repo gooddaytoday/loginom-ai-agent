@@ -795,17 +795,19 @@ test('SONN target with an unverified icon refuses before a graph edit, even with
  assert.equal(mutate.mock.callCount(),0);
 });
 
-test('SONN creation is refused before palette access when the native icon is unverified',async()=>{
+test('SONN creation admits target.kind=new once bg-vendor-icon-sonn is verified',async()=>{
  const f=fixture();
  const request={...f.request,target:{kind:'new',type:'datamining.sonn'},inputs:[]};
- const observe=test.mock.fn();
+ const observe=test.mock.fn(async()=>{throw Error('stopped_at_observe');});
  const mutate=test.mock.fn();
  for(const mode of ['kohonen','add_only']){
-  await assert.rejects(prepareNodeTarget({
+  const result=await prepareNodeTarget({
    request,operation:{id:'sonn-new',deadline:Date.now()+1000,parameters:{mode}},
    adapter:{...f.adapter,observe,mutate},record:async event=>event,
-  }),/existing targets only/);
+  });
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.match(result.error,/stopped_at_observe/);
  }
- assert.equal(observe.mock.callCount(),0);
+ assert.equal(observe.mock.callCount(),2);
  assert.equal(mutate.mock.callCount(),0);
 });

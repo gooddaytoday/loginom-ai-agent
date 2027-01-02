@@ -39,7 +39,7 @@ const definitions = [
   ['research.corr_analysis','Корреляционный анализ','corranalysis',1,1,false,['pearson','spearman','kendall'],'processors/scrutiny/correlation-analysis.md'],
   ['integration.rest_request','REST-запрос','restclient',1,2,false,['request'],'processors/integration/rest-request.html'],
   ['datamining.lin_regression','Линейная регрессия','linregression',1,2,false,['enter','apply','forward','backward','stepwise','ridge','lasso','elastic'],'processors/datamining/linear-regression/README.md'],
-  ['datamining.sonn','Самоорганизующаяся сеть',null,1,2,false,['kohonen','apply'],'processors/datamining/self-organizing-network.md'],
+  ['datamining.sonn','Самоорганизующаяся сеть','sonn',1,2,false,['kohonen','apply'],'processors/datamining/self-organizing-network.md'],
   ['datamining.clustering','Кластеризация','clusterization',1,2,false,['k_means','g_means','apply'],'processors/datamining/clustering.md'],
   ['transform.cross_table','Кросс-таблица','crosstab',1,1,false,['pivot'],'processors/transformation/cross-table.html'],
   ['research.duplicates', 'Дубликаты и противоречия', 'duplicates', 1, 1, false, ['mark'], 'processors/scrutiny/duplicates.md'],
@@ -73,7 +73,6 @@ export const NODE_TYPES = freeze(Object.fromEntries(definitions.map(([type, titl
   ...(type==='variables.to_table'?{variable_inputs:1,input_kinds:['variables'],output_kinds:['table']}:{}),
   ...(type==='variables.user'?{target_modes:['existing'],variable_outputs:5}:['variables.replace','variables.calculator'].includes(type)?{variable_inputs:1,variable_outputs:1}:{}),
   ...(type==='control.supernode_output'?{target_modes:['existing']}:{}),
-  ...(type==='datamining.sonn'?{target_modes:['existing']}:{}),
   ...(type.startsWith('control.supernode')?{palette_group:'Управление'}:{}),
   ...(type==='variables.from_table'?{palette_group:'Переменные',variable_outputs:1}:{}),
   ...(type==='control.condition'?{variable_inputs:1,variable_outputs:2}:{}),
@@ -177,7 +176,7 @@ export function describeNodeTypes(types, pins = {}, actions = new Map(), candida
     const javascript=type==='programming.javascript'&&candidate?describeJavascriptKnowledge(observedBuild):null;
     const identity = { type, contract_revision: NODE_CONTRACT_REVISION, pins, candidate_handler_revision:candidate?.revision??null,
       ...(type==='programming.javascript'?{knowledge_sha256:JAVASCRIPT_KNOWLEDGE_SHA256}:{}) };
-    return { ...card, ...(type!=='datamining.sonn'&&card.target_modes?.includes('new')!==false?{
+    return { ...card, ...(card.target_modes?.includes('new')!==false?{
       add_only: 'Bare. existing: explicit params.'
     }:{}), catalog_add_available: admitted, platform_availability: 'requires_live_preflight',
       full_node_apply_available: false, cache_key: createHash('sha256').update(JSON.stringify(identity)).digest('hex'),

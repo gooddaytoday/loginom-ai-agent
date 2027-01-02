@@ -8,9 +8,9 @@ outside the feature set. Constant selected features are rejected by the
 handler before target preparation. Correct missing or invalid values at the
 source.
 
-SONN requires a verified native node type. Creation is disabled until the
-native icon class is confirmed; an existing node with an unrecognized type is
-refused before graph edits.
+SONN requires the verified native icon class `bg-vendor-icon-sonn` (palette
+`Data_Mining > Самоорганизующаяся сеть`). An existing node with an
+unrecognized type is refused before graph edits.
 
 <!-- mode: kohonen -->
 ## Train or retrain
