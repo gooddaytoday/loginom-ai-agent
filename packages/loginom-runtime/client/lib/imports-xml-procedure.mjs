@@ -57,6 +57,7 @@ async function xmlWizardPage(page,task,readContext) {
  const point=(locator,label='control')=>wait(async()=>{
   const count=await locator.count();
   need(count===1,'visible control missing or ambiguous ('+stage+': '+label+', count='+count+')');
+  await locator.scrollIntoViewIfNeeded({timeout:remaining()});
   return locator.evaluate(e=>{
    const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y);
    if(r.width>0&&r.height>0&&(hit===e||e.contains(hit))
@@ -89,17 +90,51 @@ async function xmlWizardPage(page,task,readContext) {
   const list=find(tid+';boundlist');
   await list.waitFor({state:'visible',timeout:remaining()});
   const displayWanted=byValue?(separatorLabels[wanted]??wanted):wanted;
-  const itemTid=byValue?await find(tid).evaluate((owner,target)=>{
-   const cmp=owner&&globalThis.Ext?.getCmp?.(owner.id);
-   const store=cmp?.getStore?.(),picker=cmp?.getPicker?.();
-   if(!cmp||cmp.el?.dom!==owner||!store||!picker||typeof store.getRange!=='function')return null;
-   const matches=store.getRange().filter(r=>String(r.get?.(cmp.valueField))===target);
-   if(matches.length!==1)return null;
-   const node=picker.getNode?.(matches[0]);
-   return node&&picker.el?.dom?.contains(node)?node.getAttribute?.('data-tid')??null:null;
-  },wanted):null;
-  const option=itemTid?find(itemTid):list.getByRole('option',{name:displayWanted,exact:true});
-  await click(option,itemTid??(tid+';boundlist:'+displayWanted));
+  const settleUntil=Math.min(deadline,Date.now()+2000);
+  const resolved=await wait(async()=>{
+   const probe=await find(tid).evaluate((owner,{target,displayWanted,byValue})=>{
+    const cmp=owner&&globalThis.Ext?.getCmp?.(owner.id);
+    const store=cmp?.getStore?.(),picker=cmp?.getPicker?.();
+    if(!cmp||cmp.el?.dom!==owner||!store||!picker||typeof store.getRange!=='function')return {mode:'dom'};
+    if(typeof store.isLoading==='function'&&store.isLoading())return {mode:'loading'};
+    const records=store.getRange(),field=byValue?cmp.valueField:(cmp.displayField??cmp.valueField);
+    const matches=records.filter(r=>{
+     const raw=r.get?.(field);
+     return raw!=null&&(byValue?String(raw)===target:String(raw).trim()===displayWanted);
+    });
+    if(matches.length>1)return {mode:'ambiguous',count:matches.length};
+    if(matches.length===1){
+     const node=picker.getNode?.(matches[0]);
+     if(!node||!picker.el?.dom?.contains(node))return {mode:'loading'};
+     if(typeof picker.getRecord==='function'&&picker.getRecord(node)!==matches[0])return {mode:'loading'};
+     const itemTid=node.getAttribute?.('data-tid')??null;
+     if(itemTid&&document.querySelectorAll('[data-tid='+JSON.stringify(itemTid)+']').length===1)return {mode:'tid',tid:itemTid};
+     const items=[...picker.el.dom.querySelectorAll('.x-boundlist-item,[role="option"]')];
+     const index=items.indexOf(node);
+     return index>=0?{mode:'index',index}:{mode:'loading'};
+    }
+    const sample=records.slice(0,10).map(r=>String(r.get?.(cmp.displayField??field)??'').trim());
+    return {mode:'missing',count:0,storeCount:records.length,sample};
+   },{target:wanted,displayWanted,byValue});
+   if(probe.mode==='tid'||probe.mode==='index'||probe.mode==='ambiguous')return probe;
+   if(probe.mode==='dom'){
+    const dom=await list.evaluate((el,expected)=>{
+     const items=[...el.querySelectorAll('.x-boundlist-item,[role="option"]')];
+     const hits=items.flatMap((n,index)=>n.textContent.trim()===expected?[index]:[]);
+     return {count:hits.length,index:hits[0],domCount:items.length,sample:items.slice(0,10).map(n=>n.textContent.trim())};
+    },displayWanted);
+    if(dom.count===1)return {mode:'index',index:dom.index};
+    if(dom.count>1)return {mode:'ambiguous',count:dom.count};
+    if(Date.now()>=settleUntil)return {mode:'missing',count:0,domCount:dom.domCount,sample:dom.sample};
+    return undefined;
+   }
+   if(probe.mode==='missing'&&Date.now()>=settleUntil)return probe;
+   return undefined;
+  });
+  need(resolved.mode==='tid'||resolved.mode==='index','visible control missing or ambiguous ('+stage+': '+tid+';boundlist:'+displayWanted
+   +', count='+(resolved.count??0)+(resolved.sample?', sample='+JSON.stringify(resolved.sample):'')+')');
+  const option=resolved.mode==='tid'?find(resolved.tid):list.locator('.x-boundlist-item,[role="option"]').nth(resolved.index);
+  await click(option,resolved.tid??(tid+';boundlist:'+displayWanted));
   await quiet();
   const selected=await wait(async()=>{
    const after=await readCombo(tid,byValue);
@@ -168,8 +203,8 @@ async function xmlWizardPage(page,task,readContext) {
     seen.add(record);
     pending.push(...[...record.childNodes].reverse());
     const row=view.getNode?.(record),checked=record.get?.('checked');
-    if(record.childNodes.length&&record!==root&&!record.isExpanded?.()){
-     const expander=row?.querySelector('.x-tree-expander');
+    if((record.childNodes.length||record.isLeaf?.()===false)&&record!==root&&!record.isExpanded?.()){
+     const expander=row?.querySelector('[data-tid$=";TreeExpander"],.x-tree-expander');
      const tid=expander?.getAttribute('data-tid');
      if(!tid||!tid.startsWith(fields+'colTreeNode_')||view.getRecord(row)!==record||!owner.contains(row))return null;
      return {expand:tid};
@@ -185,7 +220,10 @@ async function xmlWizardPage(page,task,readContext) {
    if(new Set(rows.map(r=>JSON.stringify(r.path))).size!==rows.length)return null;
    return {rows};
   },{tree,fields,rootName});
-  let state=await inventory();
+  let state=await wait(async()=>{
+   const result=await inventory();
+   return result?.expand||result?.rows?.length?result:undefined;
+  });
   for(let i=0;state?.expand&&i<32;i++){
    await click(find(state.expand),state.expand);
    const previous=state.expand;

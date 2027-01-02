@@ -201,3 +201,110 @@ test('XML wizard treats a mixed ARIA validation checkbox as unknown',async t=>{
  assert.match(result.error,/flag state is unknown: pedSchematronValidation/);
  assert.equal(result.effect_possible,false);
 });
+
+test('XML wizard selects cbxRoot via native Ext store after async load without role=option and waits for tree',async t=>{
+ const {page,run}=await fixture(t);
+ await page.evaluate(({fields})=>{
+  const rootOwner=document.querySelector('[data-tid="'+fields+'cbxRoot"]');
+  rootOwner.id='xml-root';
+  const rootInput=rootOwner.querySelector('input');
+  rootInput.value='';
+  const trigger=document.createElement('div');
+  trigger.dataset.tid=fields+'cbxRoot;trg_picker';
+  trigger.style.cssText='width:16px;height:16px;display:inline-block';
+  rootOwner.append(trigger);
+  const list=document.createElement('ul');
+  list.dataset.tid=fields+'cbxRoot;boundlist';
+  list.style.display='none';
+  rootOwner.parentElement.append(list);
+
+  let loading=false,records=[],treeLoading=true;
+  const itemNode=document.createElement('li');
+  itemNode.className='x-boundlist-item';
+  itemNode.dataset.tid=fields+'cbxRoot;boundlist;Order';
+  itemNode.textContent='Order';
+  let value='';
+  const rec={get:f=>f==='name'?'Order':1};
+  itemNode.onclick=()=>{
+   value='Order';rootInput.value='Order';list.style.display='none';
+   setTimeout(()=>{treeLoading=false;},60);
+  };
+  trigger.onclick=()=>{
+   list.style.display='block';
+   if(records.length===0){
+    loading=true;
+    setTimeout(()=>{records=[rec];list.append(itemNode);loading=false;},60);
+   }
+  };
+  const prevGetCmp=window.Ext.getCmp;
+  window.Ext.getCmp=id=>{
+   if(id==='xml-root')return {
+    el:{dom:rootOwner},valueField:'name',displayField:'name',
+    getValue:()=>value,getRawValue:()=>value,
+    getStore:()=>({isLoading:()=>loading,getRange:()=>records}),
+    getPicker:()=>({el:{dom:list},getNode:r=>r===rec?itemNode:null,getRecord:n=>n===itemNode?rec:null}),
+   };
+   const cmp=prevGetCmp(id);
+   if(cmp&&cmp.getRootNode){
+    const origStore=cmp.getStore?.();
+    return {...cmp,getStore:()=>({...(origStore||{}),isLoading:()=>treeLoading}),getRootNode:()=>treeLoading?{childNodes:[]}:cmp.getRootNode()};
+   }
+   return cmp;
+  };
+ },{fields});
+ const missing=await run({...settings,root:'Missing'});
+ assert.equal(missing.verified,false);
+ assert.match(missing.error,/cbxRoot;boundlist:Missing, count=0, sample=\["Order"\]/);
+ // Reload fixture cleanly for positive async Order + tree test
+ const f2=await fixture(t);
+ await f2.page.evaluate(({fields})=>{
+  const rootOwner=document.querySelector('[data-tid="'+fields+'cbxRoot"]');
+  rootOwner.id='xml-root';
+  const rootInput=rootOwner.querySelector('input');
+  rootInput.value='';
+  const trigger=document.createElement('div');
+  trigger.dataset.tid=fields+'cbxRoot;trg_picker';
+  trigger.style.cssText='width:16px;height:16px;display:inline-block';
+  rootOwner.append(trigger);
+  const list=document.createElement('ul');
+  list.dataset.tid=fields+'cbxRoot;boundlist';
+  list.style.display='none';
+  rootOwner.parentElement.append(list);
+
+  let loading=false,records=[],treeReady=false;
+  const itemNode=document.createElement('li');
+  itemNode.className='x-boundlist-item';
+  itemNode.dataset.tid=fields+'cbxRoot;boundlist;Order';
+  itemNode.textContent='Order';
+  let value='';
+  const rec={get:f=>f==='name'?'Order':1};
+  itemNode.onclick=()=>{
+   value='Order';rootInput.value='Order';list.style.display='none';
+   setTimeout(()=>{treeReady=true;},60);
+  };
+  trigger.onclick=()=>{
+   list.style.display='block';
+   if(records.length===0){
+    loading=true;
+    setTimeout(()=>{records=[rec];list.append(itemNode);loading=false;},60);
+   }
+  };
+  const treeEl=document.querySelector('[data-tid="'+fields+'trpXmlTree"]');
+  const treeId=treeEl?.id;
+  const prevGetCmp=window.Ext.getCmp;
+  window.Ext.getCmp=id=>{
+   if(id==='xml-root')return {
+    el:{dom:rootOwner},valueField:'name',displayField:'name',
+    getValue:()=>value,getRawValue:()=>value,
+    getStore:()=>({isLoading:()=>loading,getRange:()=>records}),
+    getPicker:()=>({el:{dom:list},getNode:r=>r===rec?itemNode:null,getRecord:n=>n===itemNode?rec:null}),
+   };
+   const cmp=prevGetCmp(id);
+   if(treeId&&id===treeId&&!treeReady)return {...cmp,getRootNode:()=>({childNodes:[]})};
+   return cmp;
+  };
+ },{fields});
+ const ok=await f2.run(settings);
+ assert.equal(ok.verified,true,ok.error);
+ assert.equal(ok.value.root,'Order');
+});
