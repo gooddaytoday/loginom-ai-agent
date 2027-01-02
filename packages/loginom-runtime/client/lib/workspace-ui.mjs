@@ -3794,11 +3794,11 @@ function readRenderedInputMapping(observation) {
           return null;
         }
         if(tag==='input'){
-          const byId=String(element.getAttribute('aria-labelledby')??'').trim().split(/\s+/).filter(Boolean).map(id=>document.getElementById(id)).filter(Boolean);
+          const byId=String(element.getAttribute('aria-labelledby')??'').trim().split(/\s+/).filter(Boolean).map(id=>document.getElementById?.(id)).filter(Boolean);
           const aria=clean(byId);
           if(aria.length===1)return aria[0];
           const valueInput='input:not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]):not([type="hidden"])';
-          for(let box=element.closest('[data-tid]');box&&(getTid(box)??'').startsWith(wizard.root_tid+';SONNWizard;');box=box.parentElement?.closest('[data-tid]')){
+          for(let box=element.parentElement?.closest('[data-tid]');box&&(getTid(box)??'').startsWith(wizard.root_tid+';SONNWizard;');box=box.parentElement?.closest('[data-tid]')){
             const inputs=[...box.querySelectorAll(valueInput)].filter(visible);
             if(inputs.length!==1||inputs[0]!==element)break;
             const texts=clean([...box.querySelectorAll('label,.x-form-item-label')].filter(node=>!node.classList.contains('x-form-cb-label')));
@@ -3914,7 +3914,7 @@ function readRenderedInputMapping(observation) {
         && (calculatorEditor.mode!=='python' || !!definitionPrefix && definitionPrefix===workflow?.prefix)
         && calculatorEditor.selected_expression && calculatorEditor.document.full_text_verified && calculatorEditor.document.writable;
       const readableSonnInput = sonnField && tag === 'input' && element.readOnly
-        && !['button','submit','checkbox','radio','range','color','hidden'].includes(element.getAttribute('type') ?? '');
+        && !['button','submit','checkbox','radio','range','color','hidden'].includes((element.getAttribute('type') ?? '').toLowerCase());
       const fullValue = (editable || readableSonnInput) && !sensitive(element) ? String(element.value ?? (element.isContentEditable ? element.textContent : '') ?? '') : undefined;
       const value = fullValue?.slice(0, 2048), valueTruncated = fullValue !== undefined && fullValue.length > 2048;
       const fieldValue = value === undefined ? {} : {value, value_truncated:valueTruncated, value_length_utf16:fullValue.length};

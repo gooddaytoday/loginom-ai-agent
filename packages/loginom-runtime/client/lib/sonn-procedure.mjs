@@ -135,10 +135,10 @@ function sonnNetworkSelection(state) {
 
 function settingsControls(state) {
   const controls = sonnPageControls(state);
-  const choices = selectedSonnOptions(controls);
+  const {networks, topologies} = sonnNetworkSelection(state);
   const diag = () => ' observed=' + observedSonnControls(controls);
-  need(choices.filter(value=>value === 'Сеть Кохонена').length === 1 &&
-    choices.filter(value=>value === '1D').length === 1,
+  need(networks.length === 1 && networks[0] === 'Сеть Кохонена' &&
+    topologies.length === 1 && topologies[0] === '1D',
   'only a verified 1D Kohonen network is supported;' + diag());
   const field = (label, minimum, maximum, tidSuffix = null) => {
     const matches = controls.filter(element =>

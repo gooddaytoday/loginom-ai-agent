@@ -60,7 +60,7 @@ test('SONNWizard ExtJS 6 DOM extracts loginom_ext radio labels, readOnly combobo
         <div class="row" data-tid="${sonn};multiFieldGroup">
           <label class="x-form-item-label">SharedGroupLabel:</label>
           <input type="text" value="1" data-tid="${sonn};multiFieldGroup;first">
-          <input type="text" value="2" data-tid="${sonn};multiFieldGroup;second">
+          <input type="text" value="2">
         </div>
       </div>
       <button data-tid="${root};btnNext">Next</button>
@@ -109,6 +109,7 @@ test('SONNWizard ExtJS 6 DOM extracts loginom_ext radio labels, readOnly combobo
   const topology = elements.find(e => e.tid === sonn + ';cbxTopology;InputEl');
   assert.ok(topology);
   assert.equal(topology.role, 'combobox');
+  assert.equal(topology.label, 'Топология');
   assert.equal(topology.signature?.value, '1D');
   assert.ok(!topology.allowed_actions.includes('fill'));
 
@@ -123,10 +124,20 @@ test('SONNWizard ExtJS 6 DOM extracts loginom_ext radio labels, readOnly combobo
   assert.equal(seed.signature?.value, '42');
 
   const firstMulti = elements.find(e => e.tid === sonn + ';multiFieldGroup;first');
-  const secondMulti = elements.find(e => e.tid === sonn + ';multiFieldGroup;second');
+  const secondMulti = elements.find(e => e.tid == null && e.identity?.anchor_tid === sonn + ';multiFieldGroup' && e.signature?.value === '2');
   assert.ok(firstMulti && secondMulti);
   assert.notEqual(firstMulti.label, 'SharedGroupLabel');
   assert.notEqual(secondMulti.label, 'SharedGroupLabel');
+
+  // Dual checked radios ('Сеть Кохонена' + 'Нейронный газ') must be refused before unchecking.
+  const dualChannel = {
+    observe: async ({ready}) => {
+      assert.ok(ready(observed.output));
+      return observed.output;
+    },
+    perform: async () => {throw Error('no mutation expected');},
+  };
+  await assert.rejects(() => configureSonnSettings(dualChannel, {size_x: 3, seed: 42}), /only a verified 1D Kohonen network is supported/);
 
   // Uncheck the mismatch radio so configureSonnSettings runs cleanly end-to-end against real DOM output.
   await page.evaluate(() => {

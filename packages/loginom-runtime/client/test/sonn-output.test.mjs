@@ -86,3 +86,13 @@ test('SONN schema mismatch reports observed and expected columns', async () => {
       && error.message.includes('"name":"Node"') && error.message.includes('"name":"Cluster"'),
   );
 });
+
+test('SONN unknown port reports schema mismatch instead of crashing on null schema', async () => {
+  const ports = nativePorts();
+  ports[0].port = 2;
+  const channel = {readOutputPort: async () => ({output: ports[0]})};
+  await assert.rejects(
+    () => readSonnOutputs(channel, {...read, ports: [2]}, context, configuration),
+    /port 2; observed=.* expected=null/,
+  );
+});
