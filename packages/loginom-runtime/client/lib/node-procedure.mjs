@@ -1,3 +1,4 @@
+import {makeNodeActivationModeContextCode} from './node-activation-mode.mjs';
 import {makeLoopConfigureCode,makeLoopInspectCode,makeLoopVendorCode} from './loop-procedure.mjs';
 import {makeVariablesReplaceConfigureCode} from './variables-replace-procedure.mjs';
 import {makeConditionConfigureCode} from './control-condition-procedure.mjs';
@@ -109,6 +110,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
   let evidenceSnapshot = null;
   let snapshotTableDialog = null;
   let snapshotWizardConfirmation = null;
+  let snapshotReadActivationMode = false;
   let launchConfirmed = false;
   let executionBaseline,launchEvidence,ownedErrorToast,reportedErrorToast;
   let launchConsoleControl;
@@ -217,7 +219,11 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     &&state.node_logregression.editor.record_ids.length>0&&state.node_logregression.editor.record_ids.every(id=>state.node_logregression.selected.includes(id));
   const allowedTreeConversionEditor=(dialog,state)=>{const c=state.node_tree,portal=c?.editor??c?.delete_confirmation;return state.wizard?.stage==='table_tree'&&c?.verified===true&&portal&&c.selected.length===1&&c.selected[0]===portal.selected_record_id&&(portal.root_tid==='msgbox'?state.ui.elements.some(e=>e.tid==='msgbox;tlb;yes'&&e.signature?.dialog_ref===dialog.ref):dialog.identity?.anchor_tid===portal.root_tid);};
   const allowedNodeEditor=(dialog,state)=>allowedLogRegressionEditor(dialog,state)||allowedSamplingFactorEditor(dialog,state)||allowedTreeConversionEditor(dialog,state)||allowedClusteringEditor(dialog,state)||allowedCrossTableEditor(dialog,state)||allowedMissingValuesEditor(dialog,state)||allowedFilterEditor(dialog,state)||allowedExpressionEditor(dialog,state)||allowedFactorEditor(dialog,state)||allowedDataToVarFactorEditor(dialog,state)||allowedPreview(dialog,state)||allowedCalculatorPreview(dialog,state)||allowedReformEditor(dialog,state);
-  const assertContext = (state, allowTransient = false, tableDialog = null, rootsOnly = false, wizardConfirmation = null) => {
+  const allowedActivationModeDialog=(dialog,state,allowActivationMode=false)=>allowActivationMode
+    &&state.wizard?.status==='absent'
+    &&state.prepared_node_context?.surface==='graph'
+    &&dialog.identity?.anchor_tid==='ConfigureBatchProcModesForm';
+  const assertContext = (state, allowTransient = false, tableDialog = null, rootsOnly = false, wizardConfirmation = null, allowActivationMode = false) => {
     if(preparedNodeContext) {
       const b=state.prepared_node_context;
       if(b?.verified!==true || b.document_id!==preparedNodeContext.document_id
@@ -235,12 +241,15 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     // A rediscovery never authorizes a gesture; its next full read checks them.
     if(rootsOnly)return;
     const closing=boundWizardConfirmation(state,wizardConfirmation,false);
+    const activationModal=state.ui?.dialogs?.length===1&&allowedActivationModeDialog(state.ui.dialogs[0],state,allowActivationMode);
     const expressionModal=state.ui?.dialogs?.length===1&&allowedNodeEditor(state.ui.dialogs[0],state);
+    const activationMask=m=>activationModal&&m.kind==='modal_background'&&!m.dialog_ref
+      &&[state.workflow_ref?.prefix,state.workflow_ref?.prefix+';ModelForm'].includes(m.target_tid);
     const expressionMask=m=>expressionModal&&m.kind==='modal_background'&&m.target_tid===state.wizard.root_tid&&m.ref===state.wizard.root_ref;
     if (!Array.isArray(state.ui?.masks) || !Array.isArray(state.ui?.dialogs)
-      || (!allowTransient && !closing && state.ui.masks.some(m=>!expressionMask(m)))
+      || (!allowTransient && !closing && state.ui.masks.some(m=>!expressionMask(m)&&!activationMask(m)))
       || !closing && state.ui.dialogs.some(d => !(ownedErrorToast&&d.ref===ownedErrorToast.ref
-        &&JSON.stringify(d.error_toast)===JSON.stringify(ownedErrorToast.error_toast)) && !allowedDialog(d,tableDialog) && !allowedOutputEditor(d,state) && !allowedNodeEditor(d,state) && (!allowTransient || d.identity?.anchor_tid !== 'toast' && !pendingFilterDialog(d,state) && !pendingPreviewDialog(d,state)))
+        &&JSON.stringify(d.error_toast)===JSON.stringify(ownedErrorToast.error_toast)) && !allowedDialog(d,tableDialog) && !allowedOutputEditor(d,state) && !allowedNodeEditor(d,state) && !allowedActivationModeDialog(d,state,allowActivationMode) && (!allowTransient || d.identity?.anchor_tid !== 'toast' && !pendingFilterDialog(d,state) && !pendingPreviewDialog(d,state)))
       || ['dialogs','masks'].some(key => state.ui.truncated?.[key] !== false)
       || state.scan?.complete !== true) {
       throw new Error('Node procedure is blocked by a mask or dialog');
@@ -516,7 +525,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         throw new NodeProcedureStepError(result);
       return structuredClone(result);
     },
-    async observe({ condition, ready, confirmIdentity, timeoutMs = 15000, importColumnPage, outputColumnPage, readAssnRules = false, readLogRegression = false, readLinRegression = false, readAutoCorrelation = false, readCorrAnalysis = false, readPython = false, readFactorAnalysis = false, readClustering = false, readTraining = false, readProcesses = false, pollExecution = false, readProcessControls = false, readOutputs = false, readMappings = false, mappingEditor, readVariablesColumnUnion = false, readVariablesCalculator = false, readCalculator = false, readSupernode = false, readJavascript = false, readGrouping = false, readDataToVar = false, readCrossTable = false, readSampling = false, readTrees = false, readSlidingWindow = false, readDateTime = false, readElimOutlier = false, readCoarseClasses = false, readBinning = false, readSmoothing = false, readCollapse = false, readMissingValues = false, readVariablesToTable = false, readSorting = false, readReplacement = false, readDuplicates = false, readReform = false, readFilter = false, readUngroup = false, readJoin = false, readUnion = false, readEnrich = false, readColUnion = false, readPreview = false, readNavigation = false, tablePage, tableDialog, tableFormatPage, wizardConfirmation, settleOutputPort, settleProcessConsole, releaseWizard = false, settleWizard, quietGraph = false } = {}) {
+    async observe({ condition, ready, confirmIdentity, timeoutMs = 15000, importColumnPage, outputColumnPage, readAssnRules = false, readLogRegression = false, readLinRegression = false, readAutoCorrelation = false, readCorrAnalysis = false, readPython = false, readFactorAnalysis = false, readClustering = false, readTraining = false, readActivationMode = false, readProcesses = false, pollExecution = false, readProcessControls = false, readOutputs = false, readMappings = false, mappingEditor, readVariablesColumnUnion = false, readVariablesCalculator = false, readCalculator = false, readSupernode = false, readJavascript = false, readGrouping = false, readDataToVar = false, readCrossTable = false, readSampling = false, readTrees = false, readSlidingWindow = false, readDateTime = false, readElimOutlier = false, readCoarseClasses = false, readBinning = false, readSmoothing = false, readCollapse = false, readMissingValues = false, readVariablesToTable = false, readSorting = false, readReplacement = false, readDuplicates = false, readReform = false, readFilter = false, readUngroup = false, readJoin = false, readUnion = false, readEnrich = false, readColUnion = false, readPreview = false, readNavigation = false, tablePage, tableDialog, tableFormatPage, wizardConfirmation, settleOutputPort, settleProcessConsole, releaseWizard = false, settleWizard, quietGraph = false } = {}) {
       checkBudget();
       if (typeof condition !== 'string' || !condition.trim() || typeof ready !== 'function'
         || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 15000) {
@@ -541,7 +550,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(tableDialog && (!['format','filter'].includes(tableDialog.kind)||!tableDialog.table))throw new Error('A typed Table dialog binding is required');
       if(tablePage)makeNodeTableContextCode(preparedNodeContext,tablePage.table,tablePage.page);
       if(tableDialog)makeNodeTableContextCode(preparedNodeContext,tableDialog.table,{row_offset:0,row_limit:0,column_offset:0,column_limit:1});
-      if ((readAssnRules || readLogRegression || readLinRegression || readProcesses || readProcessControls || readOutputs || readMappings || readVariablesColumnUnion || readVariablesCalculator || readCalculator || readSupernode || readJavascript || readGrouping || readDataToVar || readCrossTable || readSampling || readTrees || readSlidingWindow || readDateTime || readElimOutlier || readCoarseClasses || readBinning || readSmoothing || readCollapse || readMissingValues || readVariablesToTable || readSorting || readReplacement || readDuplicates || readReform || readFilter || readUngroup || readJoin || readUnion || readEnrich || readColUnion || readPreview) && !preparedNodeContext) throw new Error('Native process/output reads require a prepared node');
+      if ((readAssnRules || readLogRegression || readLinRegression || readProcesses || readProcessControls || readOutputs || readActivationMode || readMappings || readVariablesColumnUnion || readVariablesCalculator || readCalculator || readSupernode || readJavascript || readGrouping || readDataToVar || readCrossTable || readSampling || readTrees || readSlidingWindow || readDateTime || readElimOutlier || readCoarseClasses || readBinning || readSmoothing || readCollapse || readMissingValues || readVariablesToTable || readSorting || readReplacement || readDuplicates || readReform || readFilter || readUngroup || readJoin || readUnion || readEnrich || readColUnion || readPreview) && !preparedNodeContext) throw new Error('Native process/output reads require a prepared node');
       if(mappingEditor!==undefined){
         if(!readMappings||!preparedNodeContext)throw Error('Owned input editor requires a prepared full mapping read');
         makeNodeMappingContextCode(preparedNodeContext,mappingEditor);
@@ -552,6 +561,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       evidenceSnapshot = null;
       snapshotTableDialog=null;
       snapshotWizardConfirmation=null;
+      snapshotReadActivationMode=false;
       const step = nextStep(), id = operation.id + ':n' + step;
       // Bound Table and post-launch console settling share the parent's clock and deadline.
       // Other observation windows retain their monotonic elapsed-time policy.
@@ -730,6 +740,8 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         if(calculatorModeMenus.length>1)throw Error('Calculator language menu is ambiguous');
         const replacementTypeMenus=readReplacement&&wizard?.stage==='replacement'?(roots.output.ui?.elements??[]).filter(e=>e.tid===wizard.root_tid+';ReplaceColumnsWizard;btnTypeChange;mn'):[];
         if(replacementTypeMenus.length>1)throw Error('Replacement type menu is ambiguous');
+        const activationDialogs=readActivationMode&&wizard?.status==='absent'?(roots.output.ui?.elements??[]).filter(e=>e.tid==='ConfigureBatchProcModesForm'):[];
+        if(activationDialogs.length>1)throw Error('Activation mode dialog is ambiguous');
         const trainingRoot=readTraining?(roots.output.ui?.elements??[]).find(e=>e.tid==='mn')?.ref:undefined;
         const normEditor=(readClustering||readLogRegression)&&wizard?.stage==='normalization'?(roots.output.ui?.elements??[]).find(e=>e.tid===wizard.root_tid+';ColumnsEditForm')?.ref:undefined;
         const normPortal=(readClustering||readLogRegression)&&wizard?.stage==='normalization'&&portals[0]?.tid===wizard.root_tid+';ColumnsEditForm;cbxNormType;boundlist'?portals[0].ref:undefined;
@@ -739,7 +751,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         // dialog's complete selected-field/option proof for keyboard selection.
         const groupingConcatPortal=wizard?.stage==='grouping'&&expressionEditors.length===1
           &&['cbxConcatSeparator','cbxConcatWrapper','fc;cbxConcatSort'].some(k=>portals[0]?.tid===wizard.root_tid+';FactorEditDialog;cntCheckboxes;fs;'+k+';boundlist')?expressionEditors[0].ref:undefined;
-        const root = groupingConcatPortal ?? (readTrees&&wizard?.stage==='table_tree'?portals[0]?.ref:undefined) ?? treeEditor ?? treeQuestion ?? ownedErrorToast?.ref ?? normPortal ?? normEditor ?? trainingRoot ?? samplingFactorEditors[0]?.ref ?? crossTableEditors[0]?.ref ?? missingValuesDialogs[0]?.ref ?? rolePortal ?? produceMenus[0]?.ref ?? replacementTypeMenus[0]?.ref ?? calculatorModeMenus[0]?.ref ?? unionMenus[0]?.ref ?? joinMenus[0]?.ref ?? filterDialogs[0]?.ref ?? previewRoot ?? dialogRoot[0]?.ref ?? outputEditors[0]?.ref ?? navigationRoot ?? processRoot ?? outputRoot ?? (portals.length===1 ? portals[0].ref : expressionEditors[0]?.ref ?? (wizard?.status === 'observed' ? wizard.root_ref : graphRoot));
+        const root = groupingConcatPortal ?? (readTrees&&wizard?.stage==='table_tree'?portals[0]?.ref:undefined) ?? treeEditor ?? treeQuestion ?? ownedErrorToast?.ref ?? normPortal ?? normEditor ?? activationDialogs[0]?.ref ?? trainingRoot ?? samplingFactorEditors[0]?.ref ?? crossTableEditors[0]?.ref ?? missingValuesDialogs[0]?.ref ?? rolePortal ?? produceMenus[0]?.ref ?? replacementTypeMenus[0]?.ref ?? calculatorModeMenus[0]?.ref ?? unionMenus[0]?.ref ?? joinMenus[0]?.ref ?? filterDialogs[0]?.ref ?? previewRoot ?? dialogRoot[0]?.ref ?? outputEditors[0]?.ref ?? navigationRoot ?? processRoot ?? outputRoot ?? (portals.length===1 ? portals[0].ref : expressionEditors[0]?.ref ?? (wizard?.status === 'observed' ? wizard.root_ref : graphRoot));
         if (observationNow() >= deadline) break;
         // Polling repaints the native process console. Read its cache before
         // issuing final UI refs/epoch, so those refs do not age across the
@@ -874,7 +886,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             throw Error('Sampling factor native owner changed during observation');
         }
         try {
-          assertContext(result.output, true, tableDialog, false, wizardConfirmation);
+          assertContext(result.output, true, tableDialog, false, wizardConfirmation, readActivationMode);
         } catch (error) {
           // Keep the native read that caused the refusal; it must never become
           // a usable snapshot or authorize a gesture.
@@ -954,7 +966,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         // These are bounded reads of native UI caches and DOM, guarded by the
         // prepared node before and after. Preserve them in the same journal
         // observation; they are not an execution or data-freshness claim.
-        for (const [requested,key,makeCode] of [[readOutputs,'node_outputs',makeNodeOutputContextCode], [readMappings,'node_mapping',makeNodeMappingContextCode],
+        for (const [requested,key,makeCode] of [[readOutputs,'node_outputs',makeNodeOutputContextCode], [readActivationMode,'node_activation_mode',makeNodeActivationModeContextCode], [readMappings,'node_mapping',makeNodeMappingContextCode],
           [readSmoothing,'node_smoothing',makeSmoothingContextCode], [readCoarseClasses,'node_coarse_classes',makeCoarseClassesContextCode], [readBinning,'node_binning',makeBinningContextCode], [readTrees,'node_tree',makeTreeWizardContextCode], [readSampling,'node_sampling',makeSamplingContextCode], [readElimOutlier,'node_elim_outlier',makeElimOutlierContextCode], [readSlidingWindow,'node_sliding_window',makeSlidingWindowContextCode], [readCollapse,'node_collapse',makeCollapseContextCode], [readDateTime,'node_date_time',makeDateTimeContextCode], [readDuplicates,'node_duplicates',makeDuplicatesContextCode], [readEnrich,'node_enrich',makeEnrichContextCode], [readColUnion,'node_col_union',makeColUnionContextCode], [readUnion,'node_union',makeUnionContextCode], [readUngroup,'node_ungroup',makeUngroupContextCode], [readJoin,'node_join',makeJoinContextCode], [readVariablesColumnUnion,'node_variables_column_union',makeVariablesColumnUnionContextCode], [readVariablesCalculator,'node_variables_calculator',makeVariablesCalculatorContextCode], [readCalculator,'node_calculator',makeCalculatorContextCode], [readSupernode,'node_supernode',makeSupernodeContextCode], [readJavascript,'node_javascript_schema',makeJavascriptSchemaContextCode], [readGrouping,'node_grouping',makeGroupingContextCode], [readDataToVar,'node_datatovar',makeDataToVarContextCode], [readReplacement,'node_replacement',makeReplacementContextCode], [readVariablesToTable,'node_variables_to_table',makeVariablesToTableContextCode], [readSorting,'node_sorting',makeSortingContextCode], [readReform,'node_reform',makeReformContextCode]]) {
           if (!requested) continue;
           if (observationNow() >= deadline) break;
@@ -1216,9 +1228,11 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         satisfied = (ownedErrorToast&&result.output.ui.dialogs.length===1&&result.output.ui.dialogs[0].ref===ownedErrorToast.ref
             &&JSON.stringify(result.output.ui.dialogs[0].error_toast)===JSON.stringify(ownedErrorToast.error_toast)
           ||boundWizardConfirmation(result.output,wizardConfirmation)
-          || result.output.ui.masks.every(m=>result.output.ui.dialogs.length===1&&allowedNodeEditor(result.output.ui.dialogs[0],result.output)
-            &&m.kind==='modal_background'&&m.target_tid===result.output.wizard.root_tid&&m.ref===result.output.wizard.root_ref)
-            &&result.output.ui.dialogs.every(d=>allowedDialog(d,tableDialog)||allowedOutputEditor(d,result.output)||allowedNodeEditor(d,result.output)))
+          || result.output.ui.masks.every(m=>result.output.ui.dialogs.length===1&&(allowedNodeEditor(result.output.ui.dialogs[0],result.output)
+              &&m.kind==='modal_background'&&m.target_tid===result.output.wizard.root_tid&&m.ref===result.output.wizard.root_ref
+            ||allowedActivationModeDialog(result.output.ui.dialogs[0],result.output,readActivationMode)
+              &&m.kind==='modal_background'&&!m.dialog_ref&&[result.output.workflow_ref?.prefix,result.output.workflow_ref?.prefix+';ModelForm'].includes(m.target_tid)))
+            &&result.output.ui.dialogs.every(d=>allowedDialog(d,tableDialog)||allowedOutputEditor(d,result.output)||allowedNodeEditor(d,result.output)||allowedActivationModeDialog(d,result.output,readActivationMode)))
           && ready(result.output) === true;
         observedAt = observationNow();
         satisfied &&= observedAt < deadline;
@@ -1267,6 +1281,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       snapshot = structuredClone(result.output);
       snapshotTableDialog=tableDialog?structuredClone(tableDialog):null;
       snapshotWizardConfirmation=snapshot.node_wizard_confirmation??null;
+      snapshotReadActivationMode=readActivationMode===true;
       if(readProcessControls)rememberConsoleControl(snapshot);
       return structuredClone(snapshot);
       } catch(error) {
@@ -1312,7 +1327,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         if(operation.variablesUnionInputChangeDispatched)throw Error('Union lost-links policy may dispatch only once per operation');
       }
       validateNodeUiAction(action,snapshot,preparedNodeContext);
-      try {assertContext(snapshot,false,snapshotTableDialog,false,snapshotWizardConfirmation);}
+      try {assertContext(snapshot,false,snapshotTableDialog,false,snapshotWizardConfirmation,snapshotReadActivationMode);}
       catch(error){
         if(ownedErrorToast)await entry('node_observation_context_refused',{stage:'error_toast_close_context',reason:String(error.message),
           failed_conditions:['close_context'],expected:structuredClone(ownedErrorToast),outcome:{output:structuredClone(snapshot)}});
@@ -1451,6 +1466,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           readCorrAnalysis:initialObservation?.node_corr_analysis!==undefined,
           readPython:initialObservation?.node_python!==undefined,
           readTraining:initialObservation?.node_training_read===true,
+          readActivationMode:initialObservation?.node_activation_mode!==undefined,
           readCalculator:initialObservation?.node_calculator!==undefined,
           readSupernode:initialObservation?.node_supernode!==undefined,
           readJavascript:initialObservation?.node_javascript_schema!==undefined,

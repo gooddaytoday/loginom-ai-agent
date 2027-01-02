@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {verifyNodeTargetEffect} from '../lib/node-target.mjs';
+import {prepareNodeTarget,verifyNodeTargetEffect} from '../lib/node-target.mjs';
 import {createNodeTargetBrowserAdapter,readGraph} from '../lib/node-target-browser.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
 function fixture({portIndex=0,xsdSourceNodeId}={}){
  class PackageTreeNode{};class WorkFlowTreeNode{};class ModelForm{};
- const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'tab',navigation_path:[{tid:'crumb',label:'Scenario'}]}};
+ const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'crumb',label:'Scenario'}]}};
  const element=tid=>({getAttribute:()=>tid,textContent:'Scenario',getBoundingClientRect:()=>({width:10,height:10}),classList:{contains:()=>true}});
- const tab=element('tab'),root=element('MF;TF-1;ModelForm;cmpDiagram'),body=element('MF;TF-1;Graph;Calc'),portDom=element('MF;TF-1;Graph;Calc;Output_Data-0'),crumb=element('crumb'),labelDom=element('MF;TF-1;Graph;Calc;Label;Label');
+ const tab=element(request.workflow_ref.tab_tid),root=element('MF;TF-1;ModelForm;cmpDiagram'),body=element('MF;TF-1;Graph;Calc'),portDom=element('MF;TF-1;Graph;Calc;Output_Data-0'),crumb=element('crumb'),labelDom=element('MF;TF-1;Graph;Calc;Label;Label');
  const alternatePortDom=element(null),inside=[];let duplicateShape=false,wrongHit=false;
  root.contains=e=>e===body||e===portDom||e===alternatePortDom||e===labelDom||inside.includes(e);root.querySelectorAll=()=>[body,portDom,labelDom,...inside].filter(e=>e.getAttribute('data-tid'));
  let port={FCell:{visible:true}};
@@ -79,7 +79,17 @@ function fixture({portIndex=0,xsdSourceNodeId}={}){
   collection[index]=port;
   return port;
  };
- return {refreshPortProxy,page,request,adapter,diagram:model.FDiagram,reopened,crumb,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
+ const unverifiedSonn = () => {
+  request.target = {kind:'existing', type:'datamining.sonn', ref:{document_id:'doc', workflow_id:'wf', node_id:'n'}};
+  node.FIconCls = 'unknown-native-icon';
+  node.GetData = () => {throw Error('Graph observation must not call GetData');};
+  node.FLabel.FRawValue = 'Самоорганизующаяся сеть';
+  for (const [suffix, index, direction] of [['Input_Data-0',0,0],['Output_Data-1',1,1]]) {
+   const nativePort = addService(nodeTid + ';' + suffix).port;
+   Object.assign(nativePort,{FGuid:suffix, data:{}, FType:direction, FSubType:1, FPortIndex:index});
+  }
+ };
+ return {unverifiedSonn,refreshPortProxy,page,request,adapter,diagram:model.FDiagram,reopened,crumb,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
 }
 for(const readOnly of [false,true])test('reopened graph reads native bindings and the quiet package, readOnly='+readOnly,async()=>{
  const state=fixture().reopened(readOnly);
@@ -768,4 +778,36 @@ for(const [name,change,error] of [
  assert.equal(receipt.cleanup_complete,true);
  assert.match(receipt.error,error);
  assert.deepEqual(interactions,[]);
+});
+test('SONN target with an unverified icon refuses before a graph edit, even with its native caption and ports', async () => {
+ const f=fixture();
+ f.unverifiedSonn();
+ const request={...f.request,target:{...f.request.target,label:'Renamed SONN'},inputs:[]};
+ const mutate=test.mock.fn();
+ const result=await prepareNodeTarget({
+  request,operation:{id:'sonn-unverified',deadline:Date.now()+1000},
+  adapter:{...f.adapter,mutate},record:async event=>event,
+ });
+ assert.equal(result.status,'NOT_APPLIED');
+ assert.match(result.error,/different component type/);
+ assert.equal(result.partial_effect,false);
+ assert.equal(result.cleanup_complete,true);
+ assert.equal(mutate.mock.callCount(),0);
+});
+
+test('SONN creation admits target.kind=new once bg-vendor-icon-sonn is verified',async()=>{
+ const f=fixture();
+ const request={...f.request,target:{kind:'new',type:'datamining.sonn'},inputs:[]};
+ const observe=test.mock.fn(async()=>{throw Error('stopped_at_observe');});
+ const mutate=test.mock.fn();
+ for(const mode of ['kohonen','add_only']){
+  const result=await prepareNodeTarget({
+   request,operation:{id:'sonn-new',deadline:Date.now()+1000,parameters:{mode}},
+   adapter:{...f.adapter,observe,mutate},record:async event=>event,
+  });
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.match(result.error,/stopped_at_observe/);
+ }
+ assert.equal(observe.mock.callCount(),2);
+ assert.equal(mutate.mock.callCount(),0);
 });
