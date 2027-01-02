@@ -106,7 +106,7 @@ CRITERION = r"(?:criteria|критери\w*)"
 COUNT = r"(?:\d+|seven|семь)"
 CRITERION_COUNT = (
     rf"\b{CRITERION}[ \t]*\([ \t]*({COUNT})[ \t]*\)"
-    rf"|\b{CRITERION}(?:[ \t]*[:=—–-][ \t]*|[ \t]+)({COUNT})\b(?![ \t]*\)|(?<=\b[01])\.[ \t]+{CRITERION_ANY_LABEL})"
+    rf"|\b{CRITERION}(?:[ \t]*[:=—–-][ \t]*|[ \t]+)({COUNT})\b(?!(?<=\b[01])[.)][ \t]+{CRITERION_ANY_LABEL})"
     rf"|\b(?:({COUNT})[ \t]+(?:of|из)[ \t]+)?({COUNT})[ \t]+(?:(?:available|доступн\w*)[ \t]+)?{CRITERION}\b"
 )
 OTHER_METRIC = r"\b(?:rmse|mae|mse|mape|smape|msle|wape|mase|medae)\b"

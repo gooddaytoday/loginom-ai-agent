@@ -328,3 +328,22 @@ class TestOracle(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assert_failed("final-report", final_text=text)
+
+    def test_final_report_parenthesized_criterion_count_and_paren_list(self):
+        for text in (
+            "Линейная регрессия, модель не обучена (критериев: 7).",
+            "Linear regression, untrained (criteria: 7).",
+            "Линейная регрессия. Состояние обучения: модель не обучена. "
+            "Доступные критерии: 1) f_pvalue, 2) r2, 3) adj_r2, 4) aic, 5) aicc, 6) bic, 7) hqc.",
+        ):
+            with self.subTest(text=text):
+                result = self.run_case(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
+        for text in (
+            "Линейная регрессия, модель не обучена (критериев: 6): f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия, модель не обучена (критериев: 5). Доступно 7 критериев.",
+            "Linear regression, untrained (criteria: 5). Criteria: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия, модель не обучена. 7 критериев. Доступные критерии: 1)",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
