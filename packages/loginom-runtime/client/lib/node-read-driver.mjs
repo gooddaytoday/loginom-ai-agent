@@ -64,8 +64,9 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     if(!transient){
      try{execution=existingOutputExecution(snapshot,request.target.ref);}
      catch(error){refuse('NODE_OUTPUT_NOT_FRESH',String(error.message)+'. No Execute was sent. Ask whether to execute the node.');}
-     if(sourceExecutionId&&(execution.status!=='completed'||execution.execution_id!==sourceExecutionId))
-      refuse('NODE_OUTPUT_NOT_FRESH','The released table-to-tree execution is no longer the current completed execution.');
+     const expectedExecution=sourceExecutionId??(request.target.type==='trees.union'?request.parameters.schemas?.[0]?.source_execution_id:null);
+     if(expectedExecution&&(execution.status!=='completed'||execution.execution_id!==expectedExecution))
+      refuse('NODE_OUTPUT_NOT_FRESH','The '+(request.target.type==='trees.union'?'UnionTree':'released table-to-tree')+' execution is no longer the current completed execution.');
      const identity=execution.execution_id?JSON.stringify([execution.execution_id,execution.process_record_id]):null;
      if(pinned&&identity&&pinned!==identity)refuse('NODE_OUTPUT_NOT_FRESH','The native running execution was replaced. No Execute was sent.');
      if(execution.status==='completed')return verified({settings_changed:false,execution_started:false,execution_id:execution.execution_id});
@@ -167,15 +168,29 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     const result=await channel.readOutputPort({port,execution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
     const output=result.output;
     if(sourceExecutionId){
+     if(request.target.type==='trees.union'){
+      const root=output.tree?.schema?.[0];
+      if(port!==0||output.port_kind!=='tree'||output.sample_complete!==true||output.tree?.complete!==true
+       ||output.port_guid!==retained.port_guid||output.execution_id!==sourceExecutionId
+       ||root?.path!==''||root.is_container!==true||root.is_array!==true
+       ||new Set(output.tree.schema.map(node=>node.path)).size!==output.tree.schema.length)
+       throw Object.assign(Error('UnionTree released execution, port or schema changed'),{code:'NODE_READ_SCHEMA_CHANGED'});
+      ports.push(output);continue;
+     }
      need(port===0&&output.execution_id===sourceExecutionId,'Released table-to-tree output execution or port differs');
      if(output.port_kind!=='tree'||output.tree?.complete!==true||output.sample_complete!==true||!isDeepStrictEqual(output.tree.schema,schema))
       throw Object.assign(Error('Retained table-to-tree schema changed or tree is incomplete'),{code:'NODE_READ_SCHEMA_CHANGED'});
      ports.push(output);continue;
     }
     if(request.target.type==='trees.union'){
-     need(output.port_kind==='tree'&&output.sample_complete===true&&output.tree?.complete===true
-      &&output.port_guid===retained.port_guid&&output.execution_id===retained.source_execution_id
-      &&JSON.stringify(output.tree.schema)===JSON.stringify(schema),'UnionTree retained execution, port or schema changed');
+     const root=output.tree?.schema?.[0];
+     const validObserved=request.parameters.observed_schema===true&&schema===null
+      &&root?.path===''&&root.is_container===true&&root.is_array===true
+      &&new Set(output.tree.schema.map(node=>node.path)).size===output.tree.schema.length;
+     if(output.port_kind!=='tree'||output.sample_complete!==true||output.tree?.complete!==true
+      ||!validObserved&&(output.port_guid!==retained.port_guid||output.execution_id!==retained.source_execution_id
+       ||!isDeepStrictEqual(output.tree.schema,schema)))
+      throw Object.assign(Error('UnionTree retained execution, port or schema changed'),{code:'NODE_READ_SCHEMA_CHANGED'});
      ports.push(output);continue;
     }
     if(output.port_kind==='tree'){

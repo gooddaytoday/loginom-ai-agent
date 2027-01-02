@@ -113,4 +113,35 @@ test('UnionTree reread is scoped to the verified root array, port and completed 
  assert.deepEqual(read.parameters.schemas,[{port:0,schema,port_guid:'union-result',source_execution_id:'exec'}]);
  nodeReadHandler({}).validate(read.parameters,read.mode,read);
  assert.throws(()=>buildNodeReadRequest({operation_id:'read',source_operation_id:'union',execution:'execute'},source),/UnionTree rereads/);
+
+ const released={
+  parameters:{...request,finish:'execute',target:{kind:'existing',type:'trees.union',ref:node}},
+  outcome:{status:'FAILED',cleanup_complete:true,output:{
+   operation_id:'union',pending_phase:null,checkpoint_kind:'local_node_released',released_phase:'read',
+   node,cleanup_complete:true,execution:{status:'completed',execution_id:'exec'},
+   configuration:{status:'applied',readback:{
+    kind:'union_tree',output_port_guid:'union-result',node,
+    scope:'observed_before_verified_finish',values_are:'observed_ui_values',
+    receipt_ids:['configure','node_finish','output_mapping','finish'].map(phase=>'union:'+phase),
+   }},
+   phases:['configure','node_finish','output_mapping','finish','execute'].map(phase=>({
+    phase,status:'verified',receipt_id:'union:'+phase,
+   })),
+  }},
+ };
+ const releasedRead=buildNodeReadRequest({operation_id:'reread',source_operation_id:'union'},released);
+ assert.equal(releasedRead.parameters.source_execution_id,'exec');
+ assert.equal(releasedRead.parameters.observed_schema,true);
+ assert.deepEqual(releasedRead.parameters.schemas,[{port:0,schema:null,port_guid:'union-result',source_execution_id:'exec'}]);
+ nodeReadHandler({}).validate(releasedRead.parameters,releasedRead.mode,releasedRead);
+
+ assert.throws(()=>buildNodeReadRequest({operation_id:'recover',source_operation_id:'browser'},{
+  kind:'browser_recovery',status:'continuable',facts:['node_released_on_quiet_graph'],
+  node,execution:{status:'completed'},request:released.parameters,
+ }),/original released UnionTree operation/);
+ const recovered=buildNodeReadRequest({operation_id:'recover',source_operation_id:'browser'},{
+  kind:'browser_recovery',status:'continuable',facts:['node_released_on_quiet_graph'],
+  node,request:released.parameters,
+ });
+ nodeReadHandler({}).validate(recovered.parameters,recovered.mode,recovered);
 });

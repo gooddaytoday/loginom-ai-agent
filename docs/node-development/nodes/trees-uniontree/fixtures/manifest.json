@@ -59,8 +59,8 @@
       "sha256": "9facbe8fef42ee33c9dfd750303d5b9158c32bc596d0feec78ab389698e3827c"
     },
     "acceptance/stage1/data/sources.json": {
-      "bytes": 1880,
-      "sha256": "ef8fbc83cbfe8bfd1a6b9a47be9714582548b52bc12eb2e6ea20bcc59f2b5f88"
+      "bytes": 1874,
+      "sha256": "c0261ab53e08097ab65466052f962a5e3ae7ee556fc198bebd46133c4fb094be"
     },
     "acceptance/stage1/data/third.csv": {
       "bytes": 161,
