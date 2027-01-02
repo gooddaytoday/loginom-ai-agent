@@ -753,13 +753,17 @@ export async function applyNode({request, operation, handlers, drivers, record,
     return {operation_id:operation.id,status:state.verified_refusal?'FAILED':state.effect_possible?'AMBIGUOUS':'NOT_APPLIED',effect_possible:state.effect_possible,
       phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
       package_saved:false,cleanup_complete:state.cleanup_complete,warnings:[],
-      ...(state.existing_read_refusal?{next_step:{tool:'dock_node_read',original_operation_id:operation.id,
-        instruction:error.code==='NODE_EXECUTION_RUNNING'
-         ?'The native server execution is still running. To wait again, use a NEW operation_id and source_operation_id:"'+request.parameters.source_operation_id+'" to repeat the wait and read the same output.'
-         :'Current output freshness could not be proved. No Execute was sent. Explain the reason and ask whether to execute; only an explicit request permits execution:"execute".'}}:{}),
+      ...(state.existing_read_refusal?{next_step:error.code==='NODE_EXECUTION_RUNNING'
+        ?{tool:'dock_node_read',original_operation_id:operation.id,
+         instruction:'The native server execution is still running. To wait again, use a NEW operation_id and source_operation_id:"'+request.parameters.source_operation_id+'" to repeat the wait and read the same output.'}
+        :request.target.type==='trees.union'
+         ?{tool:'dock_node_apply',original_operation_id:operation.id,
+          instruction:'Current UnionTree output freshness could not be proved. No Execute was sent. Do not pass execution:"execute" to dock_node_read. Explain the reason and, only if asked, submit a NEW dock_node_apply operation in mode:"concatenate" on '+JSON.stringify(request.target.ref)+' with inputs:[], mappings:[], parameters:{} and finish:"execute".'}
+         :{tool:'dock_node_read',original_operation_id:operation.id,
+          instruction:'Current output freshness could not be proved. No Execute was sent. Explain the reason and ask whether to execute; only an explicit request permits execution:"execute".'}}:{}),
       ...(state.javascript_wizard_refusal&&state.verified_refusal?{configuration:{status:'discarded'},
         checkpoint_kind:'local_node_failed',persisted_package_verified:false}:{}),
-      ...(state.verified_refusal&&state.cleanup_complete&&!state.pending&&state.node&&request.target.type!=='variables.user'
+      ...(state.verified_refusal&&state.cleanup_complete&&!state.pending&&state.node&&request.target.type!=='variables.user'&&!state.existing_read_refusal
         ?{next_step:state.javascript_wizard_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'Loginom rejected the JavaScript draft. Its dialog and draft were closed; the committed source, native settings and complete graph were independently rechecked unchanged. Correct source_text and submit a NEW operation_id on the SAME existing target '+JSON.stringify(state.node)
             +' with expected_source_sha256:'+state.javascript_wizard_refusal.retained_source.source_sha256

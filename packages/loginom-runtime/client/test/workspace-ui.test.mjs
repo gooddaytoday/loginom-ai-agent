@@ -7,7 +7,7 @@ import { assertActionOutcome } from '../lib/action-catalog.mjs';
 import { NODE_TYPES } from '../lib/node-contracts.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
 
-import {Page,Element,Document,build,origin,clone,fixtureClock,scriptGraphFixture} from './support/workspace-ui-fixture.mjs';
+import {Page,Element,Document,build,origin,clone,fixtureClock,scriptGraphFixture,wizardStepFixture} from './support/workspace-ui-fixture.mjs';
 
 test('private quiet graph observation refuses only visible port menus even outside the scanned root',async()=>{
  const page=new Page(),menu=page.add('div','mn');
@@ -2051,14 +2051,6 @@ test('satisfied wizard field issues no keyboard or click and read-only editor de
   assert.deepEqual(page.events,[]);
   c.input.readOnly=true;assert.ok(!(await page.observe()).ui.elements.some(e=>e.wizard_field));
 });
-
-function wizardStepFixture(page,direction='next') {
-  const base='MF;TF-1;WizrdMCF',form=page.add('div',base);
-  const marker=page.add('div',base+';ImportTextFileParamsWizard;edtValueNull','',undefined,form);
-  const button=page.add('button',base+(direction==='next'?';btnNext':';btnPrev'),'Step',undefined,form);
-  const advance=()=>{marker.remove();page.add('div',base+';TuneDataSourceInputPortWizard;btnAddMappingColumn','',undefined,form);};
-  return {base,form,marker,button,advance};
-}
 
 test('replacement type portal exposes only items owned by the selected field and split button',async()=>{
  for(const foreign of [false,true])for(const type of ['Int','Boolean']){

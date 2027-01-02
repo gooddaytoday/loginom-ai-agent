@@ -122,6 +122,24 @@ function releasedTableTreeSchema(node,request,sourceId){
   return field;
  });
 }
+function requireReleasedUnionTree(node,request,sourceId){
+ const readback=node.configuration?.readback;
+ const phases=['configure','node_finish','output_mapping','finish'];
+ const sameNode=ref=>['document_id','workflow_id','node_id'].every(k=>ref?.[k]===node.node[k]);
+ need(node.operation_id===sourceId&&node.pending_phase===null&&request.mode==='concatenate'&&request.finish==='execute'
+  &&request.document_id===node.node.document_id&&request.workflow_ref.workflow_id===node.node.workflow_id
+  &&(request.target.kind==='new'||request.target.kind==='existing'&&sameNode(request.target.ref))
+  &&typeof node.execution.execution_id==='string'&&node.execution.execution_id.length>0
+  &&node.configuration?.status==='applied'&&readback?.kind==='union_tree'&&readback.mode==='concatenate'
+  &&typeof readback.output_port_guid==='string'&&readback.output_port_guid.length>0
+  &&readback.scope==='observed_before_verified_finish'&&readback.values_are==='observed_ui_values'
+  &&sameNode(readback.node)&&Array.isArray(readback.receipt_ids)&&readback.receipt_ids.length===phases.length
+  &&phases.every(p=>readback.receipt_ids.includes(sourceId+':'+p))
+  &&[...phases,'execute'].every(phase=>node.phases?.filter(p=>p.phase===phase&&p.status==='verified'
+   &&p.receipt_id===sourceId+':'+phase).length===1),
+  'Invalid parameters.source_operation_id: confirmed UnionTree configuration and execution required');
+ return readback.output_port_guid;
+}
 export function buildNodeReadRequest(args,source,{saves=[]}={}){
  if(source?.kind==='browser_recovery')return buildRecoveredReadRequest(args,source);
  const outcome=source?.outcome,node=outcome?.output,request=source?.parameters;
@@ -161,10 +179,28 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
    mappings:[],finish:'done',read:{ports:[0],sample_rows:args.read?.sample_rows??10,require_exact_numbers:true},
    budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
  }
+ if(releasedRead&&request.target.type==='trees.union'){
+  need((args.execution===undefined||args.execution==='existing')&&JSON.stringify(args.read?.ports??[0])==='[0]'
+   &&!(args.read?.variable_ports?.length),'Released UnionTree output reads require existing execution and port 0');
+  const portGuid=requireReleasedUnionTree(node,request,args.source_operation_id),budget=args.budget_ms??300000;
+  return {operation_id:args.operation_id,contract_revision:request.contract_revision,document_id:node.node.document_id,
+   workflow_ref:structuredClone(request.workflow_ref),target:{kind:'existing',type:request.target.type,ref:structuredClone(node.node)},
+   inputs:[],mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:'existing',
+    source_execution_id:node.execution.execution_id,observed_schema:true,
+    schemas:[{port:0,schema:null,port_guid:portGuid,source_execution_id:node.execution.execution_id}]},
+   mappings:[],finish:'done',read:{ports:[0],sample_rows:args.read?.sample_rows??10,require_exact_numbers:true},
+   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
+ }
  const javascript=request.target.type==='programming.javascript';
+ const unionTree=request.target.type==='trees.union';
  const readback=node.configuration?.readback;
  if(javascript)need(readback?.kind==='javascript', 'JavaScript output reread requires source-bound admission');
- const previews=node.output?.ports?.map(p=>({port:p.port,schema:p.port_kind==='tree'?p.tree.schema:p.schema}))??[];
+ if(unionTree)need(args.execution!=='execute'&&readback?.kind==='union_tree'
+  &&node.output?.ports?.length===1&&node.output.ports[0].port_kind==='tree'&&node.output.ports[0].sample_complete===true
+  &&node.output.ports[0].port_guid===readback.output_port_guid&&node.output.ports[0].execution_id===node.execution.execution_id,
+  'UnionTree rereads the verified existing tree; use dock_node_apply in concatenate mode for a fresh execution');
+ const previews=node.output?.ports?.map(p=>({port:p.port,schema:p.port_kind==='tree'?p.tree.schema:p.schema,
+  ...(unionTree?{port_guid:p.port_guid,source_execution_id:p.execution_id}:{})}))??[];
  // A verified local configuration retains the full mapping even when the
  // original operation requested no preview. Native freshness and table-schema
  // comparison remain mandatory in the read driver; callers cannot supply this.
@@ -187,7 +223,7 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',schemas:structuredClone(schemas.filter(p=>ports.includes(p.port))),
    ...(crossPolicy?{cross_table_policy:crossPolicy}:{}),
    ...(javascript?{javascript_source:javascriptReadSourceBinding(readback.source)}:{})},
-  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
+  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:unionTree?true:(args.read?.require_exact_numbers??false)},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
 }
 // A browser recovery receipt carries only runtime-proven release facts and the
@@ -200,6 +236,10 @@ function buildRecoveredReadRequest(args,receipt){
   'Invalid parameters.source_operation_id: this browser recovery receipt has no readable table node');
  need(request.target.type!=='trees.from_table'||receipt.execution?.status!=='completed',
   'Use the original released table-to-tree operation as source_operation_id to read its completed execution');
+ need(request.target.type!=='trees.union'||receipt.execution?.status!=='completed',
+  'Use the original released UnionTree operation as source_operation_id to read its completed execution');
+ need(request.target.type!=='trees.union'||args.execution!=='execute',
+  'UnionTree rereads the verified existing tree; use dock_node_apply in concatenate mode for a fresh execution');
  const ports=args.read?.ports??[0];
  const budget=args.budget_ms??300000;
  return {operation_id:args.operation_id,contract_revision:request.contract_revision,
@@ -207,7 +247,7 @@ function buildRecoveredReadRequest(args,receipt){
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(receipt.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',observed_schema:true,
    schemas:ports.map(port=>({port,schema:null}))},
-  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
+  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),sample_rows:args.read?.sample_rows??10,require_exact_numbers:request.target.type==='trees.union'?true:(args.read?.require_exact_numbers??false)},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
 }
 export function nodeReadHandler(handler){
@@ -224,17 +264,19 @@ export function nodeReadHandler(handler){
    const javascript=request.target.type==='programming.javascript';
    const observed=parameters?.observed_schema===true;
    const releasedTree=Object.hasOwn(parameters??{},'source_execution_id');
-   const schemaKeys=releasedTree?'schemas,source_execution_id,source_operation_id':javascript?'javascript_source,schemas,source_operation_id'
+   const schemaKeys=releasedTree
+    ?(observed?'observed_schema,schemas,source_execution_id,source_operation_id':'schemas,source_execution_id,source_operation_id')
+    :javascript?'javascript_source,schemas,source_operation_id'
     :parameters?.cross_table_policy?'cross_table_policy,schemas,source_operation_id':observed?'observed_schema,schemas,source_operation_id':'schemas,source_operation_id';
    need(parameters&&(parameters.execution_policy===undefined||['existing','execute'].includes(parameters.execution_policy))
     &&Object.keys(parameters).filter(k=>k!=='execution_policy').sort().join(',')===schemaKeys
     &&typeof parameters.source_operation_id==='string'
     &&Array.isArray(parameters.schemas)&&parameters.schemas.length===request.read.ports.length&&(parameters.schemas.length>0||request.read.variable_ports?.length>0),
     'Verified local output schemas required');
-   if(releasedTree)need(request.target.type==='trees.from_table'&&parameters.execution_policy==='existing'
+   if(releasedTree)need((observed?request.target.type==='trees.union':request.target.type==='trees.from_table')&&parameters.execution_policy==='existing'
     &&JSON.stringify(request.read.ports)==='[0]'&&!(request.read.variable_ports?.length)
     &&typeof parameters.source_execution_id==='string'&&parameters.source_execution_id.length>0,
-    'Released table-to-tree output reads require existing execution and port 0');
+    observed?'Released UnionTree output reads require existing execution and port 0':'Released table-to-tree output reads require existing execution and port 0');
    if(parameters.cross_table_policy)need(request.target.type==='transform.cross_table'
     &&parameters.cross_table_policy.kind==='crosstable_sliding'
     &&parameters.cross_table_policy.configuration?.category_mode==='sliding'
@@ -245,6 +287,23 @@ export function nodeReadHandler(handler){
      utf8_bytes:parameters.javascript_source?.source_utf8_bytes,lf_lines:parameters.javascript_source?.source_lf_lines});
     need(Object.keys(parameters.javascript_source).sort().join(',')==='source_lf_lines,source_sha256,source_utf8_bytes'
      &&parameters.schemas.length===1&&parameters.schemas[0].port===0,'Source-bound JavaScript output 0 required');
+   }
+   if(request.target.type==='trees.union'){
+    const port=parameters.schemas[0],root=port?.schema?.[0];
+    if(observed){
+     need(parameters.execution_policy==='existing'&&JSON.stringify(request.read.ports)==='[0]'
+      &&!(request.read.variable_ports?.length)&&port?.port===0&&port.schema===null
+      &&(!releasedTree||typeof port.port_guid==='string'&&port.port_guid.length>0
+       &&port.source_execution_id===parameters.source_execution_id),
+      'UnionTree observed reread requires existing execution and port 0');
+     return;
+    }
+    need(!releasedTree&&parameters.execution_policy==='existing'&&request.read.ports.length===1&&request.read.ports[0]===0
+     &&port?.port===0&&typeof port.port_guid==='string'&&port.port_guid.length>0&&typeof port.source_execution_id==='string'
+     &&Array.isArray(port.schema)
+     &&root?.path===''&&root.is_container===true&&root.is_array===true
+     &&new Set(port.schema.map(node=>node.path)).size===port.schema.length,'UnionTree reread requires its complete retained root array schema and native port');
+    return;
    }
    if(observed){
     need(!javascript&&request.read.ports.every(port=>parameters.schemas.filter(s=>s.port===port&&s.schema===null).length===1),

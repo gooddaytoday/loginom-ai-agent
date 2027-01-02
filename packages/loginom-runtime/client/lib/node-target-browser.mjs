@@ -18,6 +18,7 @@ export async function readGraph(page, task, inspectClone) {
   const observe = (task, inspectClone) => {
     const {request,types,origin,build,read_bindings=false,window_blocker_selector,
       track_link_guids=false,finishes,step_rebaseline=false,reopened}=task;
+    const unionTree=request.target?.type==='trees.union';
     const readClone=inspectClone?.({task,control:'graph'});
     if (inspectClone && !readClone) return null;
     const alternatePortTids=readClone && new Map();
@@ -203,7 +204,7 @@ export async function readGraph(page, task, inspectClone) {
         if (/^(Input|Output)_Connection-0$/.test(suffix) && p.parent===n && p.FCell.parent===n.FCell
           && [...exact(ptid)].filter(e=>containers[0].contains(e)).length===1)
           connectionPorts.set(ptid,{node:n,port:p});
-        if (m) { (m[1] === 'Input' ? inputs : outputs).push(Number(m[3])); byTid.set(ptid, {node:n.FGuid,index:Number(m[3]),direction:m[1],kind:m[2]?'tree':'data'}); }
+        if (m) { (m[1] === 'Input' ? inputs : outputs).push(Number(m[3])); byTid.set(ptid, {node:n.FGuid,index:Number(m[3]),direction:m[1],kind:m[2]?'tree':'data',port:p}); }
       }
       inputs.sort((a,b)=>a-b);outputs.sort((a,b)=>a-b);
       for(const ports of [variableInputs,variableOutputs])for(const kind of ['variables','control']){
@@ -212,18 +213,29 @@ export async function readGraph(page, task, inspectClone) {
         selected.forEach((p,i)=>{p.port=i;});
       }
       const variablePorts=variableInputs.length||variableOutputs.length?{variable_inputs:variableInputs,variable_outputs:variableOutputs}:{};
-      const kinds={};
+      const kinds={},treePorts={};
       for(const [direction,indexes] of [['Input',inputs],['Output',outputs]]){
         const ports=[...byTid.values()].filter(p=>p.node===n.FGuid&&p.direction===direction);
         if(ports.some(p=>p.kind==='tree')){
           if(new Set(indexes).size!==indexes.length)fail('Ambiguous typed port indexes');
           kinds[direction.toLowerCase()+'_kinds']=indexes.map(index=>ports.find(p=>p.index===index).kind);
+          if(unionTree&&(direction==='Output'||type==='trees.union')){
+            const descriptors=indexes.flatMap((native_index,port)=>{
+              const found=ports.find(p=>p.index===native_index);
+              if(found.kind!=='tree')return [];
+              if(typeof found.port.FGuid!=='string'||!found.port.FGuid||!Number.isInteger(found.port.FSubType)
+                ||type==='trees.union'&&found.port.FSubType!==2)fail('UnionTree native port identity changed');
+              return [{port,native_index,port_guid:found.port.FGuid}];
+            });
+            if(new Set(descriptors.map(p=>p.port_guid)).size!==descriptors.length)fail('Ambiguous native tree port identities');
+            treePorts['tree_'+direction.toLowerCase()+'_ports']=descriptors;
+          }
         }
       }
       nativeBindings.push({node_id:n.FGuid,label:tid.split(";Graph;")[1],inputs:[...inputs],outputs:[...outputs],...kinds,...variablePorts});
       for(const p of byTid.values())if(p.node===n.FGuid)p.index=(p.direction==='Input'?inputs:outputs).indexOf(p.index);
       return {ref:{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,node_id:n.FGuid},type,label,...(boundaryRole?{boundary_role:boundaryRole}:{}),dom_epoch:epoch(dom),
-        position:{x:n.FCell.geometry.x,y:n.FCell.geometry.y},inputs:inputs.map((_,i)=>i),outputs:outputs.map((_,i)=>i),...kinds,...variablePorts,
+        position:{x:n.FCell.geometry.x,y:n.FCell.geometry.y},inputs:inputs.map((_,i)=>i),outputs:outputs.map((_,i)=>i),...kinds,...treePorts,...variablePorts,
         other_ports:allPorts.filter(p=>! /^(Input|Output)_Data(?:Tree)?-\d+$/.test(p)).sort(),locked:n.FLocked===true};
     }).sort((a,b)=>a.ref.node_id.localeCompare(b.ref.node_id));
     const targetRequest=request.target;
@@ -245,7 +257,7 @@ export async function readGraph(page, task, inspectClone) {
         if (drawing) linkGuids.set(drawing,linkGuids.has(drawing)?null:id);
         if (pendingTid) pendingTids.set(pendingTid,pendingTids.has(pendingTid)?null:id);
       }
-    } else if(track_link_guids&&Array.isArray(nativeLinks)&&nativeLinks.length<=400){
+    } else if((track_link_guids||unionTree)&&Array.isArray(nativeLinks)&&nativeLinks.length<=400){
       for(const link of nativeLinks){
         const shape=link.FCell&&graph.view.getState(link.FCell)?.shape?.node;
         if(!shape||typeof link.FGuid!=='string'||!link.FGuid)continue;
@@ -262,9 +274,10 @@ export async function readGraph(page, task, inspectClone) {
         unboundLinkIds.push(pendingId);
         continue;
       }
-      const nativeIdentity=linkGuids.get(e)?{native_link_guid:linkGuids.get(e)}:{};
       const endpoints=body.split('|');
       const prefix=parts[0]+';Graph;',s=byTid.get(prefix+endpoints[0]+';'+endpoints[1]),t=byTid.get(prefix+endpoints[2]+';'+endpoints[3]);
+      const unionTreeLink=unionTree&&t?.port.parent?.FIconCls==='bg-vendor-icon-uniontree';
+      const nativeIdentity=(clone||track_link_guids||unionTreeLink)&&linkGuids.get(e)?{native_link_guid:linkGuids.get(e)}:{};
       const vs=variableByTid.get(prefix+endpoints[0]+';'+endpoints[1]),vt=variableByTid.get(prefix+endpoints[2]+';'+endpoints[3]);
       if(vs||vt){
         if(!vs||!vt||vs.direction!=='Output'||vt.direction!=='Input'||vs.kind!=='variables')fail('Incompatible variable/table link');
@@ -273,7 +286,20 @@ export async function readGraph(page, task, inspectClone) {
         if(edges?.length!==1)fail('Variable link native reciprocity changed');
         variable_links.push({source:vs.node,output:vs.descriptor.port,target:vt.node,input:vt.descriptor.port,kind:vt.kind,
           source_port_guid:vs.port.FGuid,target_port_guid:vt.port.FGuid,...nativeIdentity});
-      }else if(s&&t){if(s.kind!==t.kind)fail('Incompatible tree/table link');links.push({source:s.node,output:s.index,target:t.node,input:t.index,...nativeIdentity});}else {
+      }else if(s&&t){
+        if(s.kind!==t.kind)fail('Incompatible tree/table link');
+        let treeIdentity={};
+        if(unionTreeLink){
+          const native=nativeLinks?.filter(link=>link.FGuid===nativeIdentity.native_link_guid&&link.FSourcePort===s.port
+            &&link.FTargetPort===t.port&&link.FCell?.source===s.port.FCell&&link.FCell?.target===t.port.FCell
+            &&s.port.FCell.edges?.includes(link.FCell)&&t.port.FCell.edges?.includes(link.FCell)
+            &&graph.view.getState(link.FCell)?.shape?.node===e);
+          if(s.kind!=='tree'||s.direction!=='Output'||t.direction!=='Input'||!nativeIdentity.native_link_guid
+            ||native?.length!==1)fail('UnionTree native link identity changed');
+          treeIdentity={source_port_guid:s.port.FGuid,target_port_guid:t.port.FGuid};
+        }
+        links.push({source:s.node,output:s.index,target:t.node,input:t.index,...treeIdentity,...nativeIdentity});
+      }else {
         const source=connectionPorts.get(prefix+endpoints[0]+';'+endpoints[1]),target=connectionPorts.get(prefix+endpoints[2]+';'+endpoints[3]);
         const warehouse=source?.node.FIconCls==='bg-vendor-icon-fbddwconnection'&&target?.node.FIconCls==='bg-vendor-icon-ddwimport';
         if(endpoints[1]==='Output_Connection-0' && endpoints[3]==='Input_Connection-0'
@@ -566,14 +592,25 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         return node?.variable_inputs?.length===3&&node.variable_inputs[2].kind==='variables'&&node.variable_inputs[2].port===2;
       });
     }else if(kind==='add_input'){
+      const original=before.nodes.find(n=>n.ref.node_id===p.ref.node_id);
+      const ownLabel=original?.type==='transform.col_union_data';
+      const unionTree=original?.type==='trees.union';
+      if(unionTree&&(p.input!==2||original.locked||original.tree_input_ports?.length!==2))
+        throw Error('Exact owned UnionTree third input addition required');
       const tid=await targetTid(p.ref);const add=find(tid+';Input_Add');await point(add);effectPossible=true;await add.click({timeout:remaining()});
-      const ownLabel=before.nodes.find(n=>n.ref.node_id===p.ref.node_id)?.type==='transform.col_union_data';
       const choice=await wait('additional_table_input_or_type_menu',async()=>{
-        if(ownLabel){
+        if(ownLabel||unionTree){
           // SVG copies/descendants are not allocated input ports. The complete
           // native reader retains GUID, cell and rendered-port ownership checks.
           const current=await read(page,task),owners=current.nodes.filter(n=>n.ref.node_id===p.ref.node_id);
-          if(owners.length!==1||owners[0].type!=='transform.col_union_data')throw Error('ColUnion input owner changed');
+          if(owners.length!==1||owners[0].type!==original.type)throw Error(unionTree?'UnionTree input owner changed':'ColUnion input owner changed');
+          if(unionTree){
+            const ports=owners[0].tree_input_ports,previous=original.tree_input_ports;
+            if(!ports||JSON.stringify(ports.slice(0,2))!==JSON.stringify(previous))
+              throw Error('UnionTree input ownership changed');
+            if(ports.length===3&&ports[2].port===2&&ports[2].native_index===3)return 'created';
+            return null;
+          }
           if(owners[0].inputs.length>p.input)return 'created';
         }else if(await page.locator('[data-tid^='+JSON.stringify(tid+';Input_Data-')+']').count()>p.input)return 'created';
         if(await find(tid+';Input_Add;Data').count()===1)return 'choose';

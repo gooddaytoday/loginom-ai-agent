@@ -3179,7 +3179,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         + 'dock_browser_recovery refuses start for this step, the operation stays blocked: do not repeat dock_operation_recover or start; '
         + 'report it as a blocker.' };
   }
-  const isCompletedTableTree = (request, execution) => request.target.type === 'trees.from_table' && execution?.status === 'completed';
+  const isCompletedTableTree = (request, execution) => ['trees.from_table', 'trees.union'].includes(request.target.type) && execution?.status === 'completed';
   const browserRecoveryApi = {
     browserRecoveryBasis(operationId) {
       if (!browserRecovery) throw new Error('Browser recovery is unavailable in this session');
@@ -3208,6 +3208,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         how: 'Leave node views and visualizers through the scenario breadcrumb (Сценарий); never close workspace tabs or the package.',
         required_result: 'Leave this node unlocked on the quiet graph with no wizard, dialog or mask open'
           + (trigger.reason === 'REPEATED_PHASE_FAILURE' && !isCompletedTableTree(request, operation.nodeApply.execution)
+            && request.target.type !== 'trees.union'
             ? ', its settings and ports completed as in the original request'
             + (request.finish === 'execute' ? ' and the node executed' : '') : '') + '.' } };
     },
@@ -3272,7 +3273,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       } finally { running = false; }
       const request = operation.nodeApply.request;
       const readable = step.kind!=='node_target'&&reason === 'REPEATED_PHASE_FAILURE'
-        && !isCompletedTableTree(request, result.execution) && !['programming.javascript', 'exports.text'].includes(request.target.type);
+        && !operation.nodeApply.read_schema_changed
+        && !isCompletedTableTree(request, result.execution) && !['programming.javascript', 'exports.text', 'trees.union'].includes(request.target.type);
       const receipt = { id: operation.id + ':br' + (++recoverySequence), kind: 'browser_recovery', status: 'continuable',
         source_operation_id: operation.id, step: structuredClone(step), reason,
         facts: [step.kind==='node_target'?'pretarget_released_on_quiet_graph':'node_released_on_quiet_graph', 'no_wizard_dialog_or_mask'], attested_by_model: structuredClone(attested),

@@ -114,6 +114,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |Binning| [`preprocessing.binning`](references/nodes/preprocessing.binning.md) / internal, apply|
 |JSON to tree| [`trees.from_json`](references/nodes/trees.from_json.md) / auto_structure|
 |Tree to table| [`trees.to_table`](references/nodes/trees.to_table.md) / selected_nodes|
+|UnionTree| [`trees.union`](references/nodes/trees.union.md) / concatenate|
 |Table to tree| [`trees.from_table`](references/nodes/trees.from_table.md) / manual_structure|
 |id/parent_id| `programming.javascript` [recipe](references/nodes/parent-child-recipe.md)|
 |Tree to JSON| [`trees.to_json`](references/nodes/trees.to_json.md) / serialize|
