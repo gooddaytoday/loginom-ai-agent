@@ -172,4 +172,67 @@ test('UnionTree existing_read_refusal points to dock_node_apply concatenate inst
  assert.equal(res.next_step?.tool,'dock_node_apply');
  assert.match(res.next_step?.instruction??'',/mode:"concatenate"/);
  assert.match(res.next_step?.instruction??'',/Do not pass execution:"execute" to dock_node_read/);
+
+ const readError=Object.assign(Error('The UnionTree execution is no longer the current completed execution.'),{code:'NODE_OUTPUT_NOT_FRESH'});
+ readError.nodePhaseRefusal={phase:'read',status:'FAILED',effect_possible:false,cleanup_complete:true,
+  verification:'existing_output_read_only',node};
+ const readRes=await applyNode({request:{...readReq,operation_id:'stale-read-2'},operation:{id:'stale-read-2',parameters:readReq},handlers,
+  record:async e=>e,drivers:{
+   verifySource:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),
+   prepareTarget:async()=>({verified:true,cleanup_complete:true,effect_possible:false,node}),
+   finishGraph:async()=>({verified:true,cleanup_complete:true,effect_possible:false,mode:'done',settings_applied:false,execution_started:false,execution_id:'old-exec'}),
+   waitExecution:async()=>({verified:true,cleanup_complete:true,status:'completed',execution_id:'old-exec'}),
+   readOutput:async()=>{throw readError;},
+  }});
+ assert.equal(readRes.next_step?.tool,'dock_node_apply');
+ assert.match(readRes.next_step?.instruction??'',/mode:"concatenate"/);
+ assert.match(readRes.next_step?.instruction??'',/Do not pass execution:"execute" to dock_node_read/);
+});
+
+test('UnionTree browserRecoveryBasis omits manual execute on repeated finish failure',async()=>{
+ const {createActionRuntime}=await import('../lib/executor.mjs');
+ const node=ref('union');
+ const baseReq={contract_revision:'1.0.0',document_id:'doc',
+  workflow_ref:request.workflow_ref,target:{kind:'existing',type:'trees.union',ref:node},
+  inputs:[],mode:'concatenate',parameters:{},mappings:[],finish:'execute',
+  read:{ports:[0],sample_rows:10,require_exact_numbers:true},
+  budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
+ const events=[];
+ const handler={revision:'union-tree-concatenate-v1',modes:['concatenate'],validate(){},configure:async()=>({verified:true})};
+ const proved={verified:true,cleanup_complete:true,effect_possible:false,
+  cleanup:{wizard_closed:true,read_view_restored:false,node_unlocked:true,masks_absent:true,dialogs_absent:true},
+  node_context:{verified:true,surface:'graph',locked:false,...node}};
+ const runtime=createActionRuntime({
+  pinned:{actions:new Map(),selectors:new Map(),pins:{}},allowCandidate:true,browserRecovery:true,
+  execute:async()=>({}),nodeTargetAdapterFactory:()=>({observe:async()=>({})}),
+  nodeApplyHandlers:new Map([['trees.union',handler]]),
+  nodeApplyDriverFactory:()=>({
+   verifySource:async()=>({verified:true,cleanup_complete:true}),
+   prepareTarget:async()=>({verified:true,cleanup_complete:true,node}),
+   mapPorts:async()=>({verified:true,cleanup_complete:true}),
+   openWizard:async()=>({verified:true,cleanup_complete:true}),
+   configureCalculator:async()=>({verified:true,cleanup_complete:true}),
+   finish:async()=>({verified:true,cleanup_complete:true,mode:'done'}),
+   finishGraph:async()=>{throw Error('finish boom');},
+   waitExecution:async()=>({verified:true,cleanup_complete:true,status:'completed',execution_id:'e'}),
+   readOutput:async()=>({verified:true,cleanup_complete:true,status:'complete',execution_id:'e',evidence_ref:'r',ports:[]}),
+   recoveryReleasePending:async()=>proved,
+   verifyContinuation:async()=>true,
+  }),
+  onRecord:async e=>{events.push(e);return structuredClone(e);},
+ });
+ // First op fails in finish and is released through browser recovery (populates recoveredSteps).
+ runtime.startNodeApply({...baseReq,operation_id:'union-br-1'});
+ await runtime.waitNodeApply('union-br-1',{timeoutMs:5000});
+ const basis1=runtime.browserRecoveryBasis('union-br-1');
+ assert.equal((await runtime.browserRecoveryHandoff('union-br-1')).stopped,true);
+ const v1=await runtime.verifyBrowserRecovery({operationId:'union-br-1',step:basis1.step,attested:{actions_performed:['Returned to the scenario graph']}});
+ assert.equal(v1.status,'continuable',JSON.stringify(v1));
+ // Second op hits the same finish failure -> REPEATED_PHASE_FAILURE.
+ runtime.startNodeApply({...baseReq,operation_id:'union-br-2'});
+ await runtime.waitNodeApply('union-br-2',{timeoutMs:5000});
+ const basis2=runtime.browserRecoveryBasis('union-br-2');
+ assert.equal(basis2.reason,'REPEATED_PHASE_FAILURE');
+ assert.doesNotMatch(basis2.goal.required_result,/and the node executed/);
+ await runtime.closeNodeOperations();
 });

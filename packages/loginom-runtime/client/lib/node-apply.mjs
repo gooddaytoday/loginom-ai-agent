@@ -763,7 +763,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
           instruction:'Current output freshness could not be proved. No Execute was sent. Explain the reason and ask whether to execute; only an explicit request permits execution:"execute".'}}:{}),
       ...(state.javascript_wizard_refusal&&state.verified_refusal?{configuration:{status:'discarded'},
         checkpoint_kind:'local_node_failed',persisted_package_verified:false}:{}),
-      ...(state.verified_refusal&&state.cleanup_complete&&!state.pending&&state.node&&request.target.type!=='variables.user'
+      ...(state.verified_refusal&&state.cleanup_complete&&!state.pending&&state.node&&request.target.type!=='variables.user'&&!state.existing_read_refusal
         ?{next_step:state.javascript_wizard_refusal?{tool:'dock_node_apply',original_operation_id:operation.id,
           instruction:'Loginom rejected the JavaScript draft. Its dialog and draft were closed; the committed source, native settings and complete graph were independently rechecked unchanged. Correct source_text and submit a NEW operation_id on the SAME existing target '+JSON.stringify(state.node)
             +' with expected_source_sha256:'+state.javascript_wizard_refusal.retained_source.source_sha256

@@ -16,7 +16,7 @@
           {"name": "mark", "type": "container", "children": [
             {"name": "enabled", "type": "boolean"}
           ]},
-          {"name": "rank", "type": "integer", "label": "Client rank", "data_kind": "discrete", "purpose": "input"}
+          {"name": "rank", "type": "integer", "label": "Client rank", "data_kind": "discrete", "purpose": "unspecified"}
         ]}
       ]
     },

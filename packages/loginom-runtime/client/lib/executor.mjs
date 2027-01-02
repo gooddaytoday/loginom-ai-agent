@@ -3208,6 +3208,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         how: 'Leave node views and visualizers through the scenario breadcrumb (Сценарий); never close workspace tabs or the package.',
         required_result: 'Leave this node unlocked on the quiet graph with no wizard, dialog or mask open'
           + (trigger.reason === 'REPEATED_PHASE_FAILURE' && !isCompletedTableTree(request, operation.nodeApply.execution)
+            && request.target.type !== 'trees.union'
             ? ', its settings and ports completed as in the original request'
             + (request.finish === 'execute' ? ' and the node executed' : '') : '') + '.' } };
     },
