@@ -219,7 +219,7 @@ class DataminingTests(unittest.TestCase):
         phases = [('initial_train', 'train.csv'), ('holdout', 'holdout.csv'), ('replacement', 'replace.csv')]
         for group, (phase, filename) in enumerate(phases, start=1):
             fit = phase != 'holdout'
-            settings = dict(runner.datamining_settings('neuralnetreg', frozen), mode='train' if fit else 'apply')
+            settings = dict(runner.datamining_settings('neuralnetreg', frozen), mode='manual' if fit else 'apply')
             fixture = manifest[filename]
             source_node = journal.import_csv('import-' + phase, 'fit-input' if fit else 'holdout-input',
                                              '/test/' + filename, fixture)
@@ -731,6 +731,60 @@ class DataminingTests(unittest.TestCase):
         done_j.save('/test/model.lgp')
         with self.assertRaisesRegex(ValueError, 'DATAMINING_SETTINGS_READBACK'):
             runner.datamining_warm(case, done_j.events, '/test/model.lgp')
+
+        # Standalone ui.act click on 'Обучить узел' observed via observation_completed must fail.
+        tr_j = base_journal()
+        tr_j.events.append(dict(session_id='s', operation_id='obs-1', phase='observation_completed',
+                                outcome=dict(output=dict(ui=dict(elements=[
+                                    dict(ref='ui-tr', label='Обучить узел', tid='mn;train', allowed_actions=['click'])])))))
+        tr_j.events.append(dict(session_id='s', operation_id='sneaky-tr', action_key='ui.act', phase='prepared',
+                                parameters=dict(action=dict(verb='click', ref='ui-tr'))))
+        tr_j.events.append(dict(session_id='s', operation_id='sneaky-tr', action_key='ui.act', phase='completed',
+                                outcome=dict(operation_id='sneaky-tr', status='SUCCEEDED', effect_possible=True,
+                                             cleanup_complete=True, trace=[dict(event='ui_gesture_applied')])))
+        tr_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
+            runner.datamining_warm(case, tr_j.events, '/test/model.lgp')
+
+        # tid=None on 'Обучить узел' must not crash with AttributeError.
+        null_tid_j = base_journal()
+        null_tid_j.events.append(dict(session_id='s', operation_id='obs-n', phase='observation_completed',
+                                      outcome=dict(output=dict(ui=dict(elements=[
+                                          dict(ref='ui-n', label='Обучить узел', tid=None, allowed_actions=['click'])])))))
+        null_tid_j.save('/test/model.lgp')
+        runner.datamining_warm(case, null_tid_j.events, '/test/model.lgp')
+
+        # Forged scenario.execution with mismatched identity must fail.
+        bad_sc_j = base_journal()
+        bad_sc_j.events.append(dict(session_id='s', operation_id='sc-bad', action_key='scenario.execution',
+                                    action_revision='1', phase='studio_op_admitted',
+                                    parameters=dict(document_id='warm', workflow_id='warm-flow', mode='activate_node', node_id='n1')))
+        bad_sc_j.events.append(dict(session_id='s', operation_id='sc-bad', action_key='scenario.execution',
+                                    action_revision='1', phase='studio_op_completed',
+                                    parameters=dict(document_id='warm', workflow_id='warm-flow', mode='activate_node', node_id='n1'),
+                                    outcome=dict(operation_id='wrong-op', action_key='other.action', action_revision='99',
+                                                 status='SUCCEEDED', effect_possible=False, cleanup_complete=True,
+                                                 output=dict(document_id='warm', workflow_id='warm-flow', mode='deactivate_node', node_id='other', result='unchanged'))))
+        bad_sc_j.save('/test/model.lgp')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_UNTRACKED_LAUNCH'):
+            runner.datamining_warm(case, bad_sc_j.events, '/test/model.lgp')
+
+        # AMBIGUOUS save followed by NOT_APPLIED must fail (cannot erase effect_possible).
+        amb_na = NativeJournal()
+        amb_na.add('final-read', 'node_checkpoint')
+        amb_na.events.append(dict(operation_id='s1', action_key='package.save_as', action_revision='2',
+                                  session_id='warm-session', checkpoint={'path': '/test/model.lgp'}, phase='prepared'))
+        amb_na.events.append(dict(operation_id='s1', action_key='package.save_as', action_revision='2',
+                                  session_id='warm-session', checkpoint={'path': '/test/model.lgp'}, phase='completed',
+                                  outcome=dict(operation_id='s1', action_key='package.save_as', action_revision='2',
+                                               status='AMBIGUOUS', effect_possible=True)))
+        amb_na.events.append(dict(operation_id='s1', action_key='package.save_as', action_revision='2',
+                                  session_id='warm-session', checkpoint={'path': '/test/model.lgp'}, phase='completed',
+                                  outcome=dict(operation_id='s1', action_key='package.save_as', action_revision='2',
+                                               status='NOT_APPLIED', effect_possible=False, cleanup_complete=True)))
+        amb_na.save('/test/model.lgp', token='s2')
+        with self.assertRaisesRegex(ValueError, 'DATAMINING_SAVE_ORDER_OR_REPEAT'):
+            runner.datamining_save(case, amb_na.events, '/test/model.lgp', 0)
 
         # Incomplete node_finish commit on non-CLOPE node must fail OPERATION_UNCONFIRMED.
         staged_j = base_journal()

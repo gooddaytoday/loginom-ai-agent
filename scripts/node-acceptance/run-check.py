@@ -3402,7 +3402,7 @@ def datamining_history(case, evidence):
             request = event['request']
             if request.get('target', {}).get('type') in types:
                 datamining_need(token not in operations and datamining_id(token), 'OPERATION_REPEATED')
-                operations[token] = dict(id=token, request=request, phases={}, launches={}, train_refs=set())
+                operations[token] = dict(id=token, session_id=event.get('session_id'), request=request, phases={}, launches={}, train_refs=set())
                 if request['target']['type'] == DATAMINING_TYPES['clope'] and request.get('finish') == 'close':
                     owner = tuple(event.get(k) for k in owner_fields)
                     datamining_need(all(map(datamining_id, owner)) and event.get('action_key') == 'node.apply'
@@ -3464,51 +3464,75 @@ def datamining_check_standalone_launches(evidence, known_launch_steps):
     train_refs = set()
     scenario_ops, ui_ops = {}, {}
     for event in evidence:
-        if event.get('phase') == 'node_observation_completed':
-            snapshot = event.get('outcome', {}).get('output', {})
-            if snapshot.get('node_training_read') is True:
-                train_refs.update(el['ref'] for el in snapshot.get('ui', {}).get('elements', [])
-                    if el.get('label') == 'Обучить узел' and el.get('tid', '').startswith('mn;')
+        phase = event.get('phase')
+        if phase in ('node_observation_completed', 'observation_completed'):
+            snapshot = (event.get('outcome') or {}).get('output') or {}
+            if phase == 'observation_completed' or snapshot.get('node_training_read') is True:
+                train_refs.update(el['ref'] for el in (snapshot.get('ui') or {}).get('elements', [])
+                    if el.get('label') == 'Обучить узел' and (el.get('tid') or '').startswith('mn;')
                     and 'click' in el.get('allowed_actions', []))
         action = event.get('action_key')
         token = event.get('operation_id')
+        key = (event.get('session_id'), token)
         if action == 'scenario.execution':
-            scenario_ops.setdefault((event.get('session_id'), token), []).append(event)
-        elif action == 'ui.act' and token not in known_launch_steps:
-            ui_ops.setdefault((event.get('session_id'), token), []).append(event)
+            scenario_ops.setdefault(key, []).append(event)
+        elif action == 'ui.act' and key not in known_launch_steps:
+            ui_ops.setdefault(key, []).append(event)
     for entries in scenario_ops.values():
-        if not any(e.get('parameters', {}).get('mode') in ('activate_node', 'activate_from', 'activate_all')
+        if not any((e.get('parameters') or {}).get('mode') in ('activate_node', 'activate_from', 'activate_all')
                    for e in entries):
             continue
-        admitted = next((e for e in entries if e.get('phase') == 'studio_op_admitted'), None)
+        admitted = entries[0]
         completed = entries[-1]
         outcome = completed.get('outcome') or {}
-        direct = completed.get('phase') == 'studio_op_completed'
-        recovered = completed.get('phase') == 'receipt_recovered'
-        safe_unchanged = (outcome.get('status') == 'SUCCEEDED'
-                          and (outcome.get('output') or {}).get('result') == 'unchanged')
+        settlements = entries[1:]
+        direct = completed.get('phase') == 'studio_op_completed' and len(settlements) == 1
+        recovered = (completed.get('phase') == 'receipt_recovered' and len(settlements) >= 1
+                     and all(e.get('phase') == 'studio_op_unconfirmed' for e in settlements[:-1]))
+        params = admitted.get('parameters')
+        same_params = all(e.get('parameters') == params for e in settlements)
+        same_identity = (outcome.get('operation_id') == admitted.get('operation_id')
+                         and outcome.get('action_key') == admitted.get('action_key')
+                         and outcome.get('action_revision') == admitted.get('action_revision'))
+        out = outcome.get('output') or {}
+        safe_unchanged = (outcome.get('status') == 'SUCCEEDED' and out.get('result') == 'unchanged'
+                          and all(out.get(k) == (params or {}).get(k)
+                                  for k in ('document_id', 'workflow_id', 'mode', 'node_id')))
         safe_refused = outcome.get('status') == 'NOT_APPLIED'
-        datamining_need(admitted is not None and (direct or recovered)
+        datamining_need(admitted.get('phase') == 'studio_op_admitted' and (direct or recovered)
+                        and same_params and same_identity
                         and outcome.get('effect_possible') is False
                         and outcome.get('cleanup_complete') is True
                         and (safe_refused or safe_unchanged), 'UNTRACKED_LAUNCH')
     for (session_id, token), entries in ui_ops.items():
-        if token in known_launch_steps:
+        if (session_id, token) in known_launch_steps:
             continue
+        def launch_action(act):
+            verb = (act or {}).get('verb')
+            return verb in ('execute_graph_node', 'execute_wizard') or (verb == 'click' and act.get('ref') in train_refs)
+        applied_gesture = any(
+            step.get('event') == 'ui_gesture_applied'
+            for e in entries
+            for step in ((e.get('outcome') or {}).get('trace') or []))
         is_launch = any(
-            e.get('phase') == 'prepared'
-            and ((act := (e.get('parameters') or {}).get('action') or {}).get('verb') in ('execute_graph_node', 'execute_wizard')
-                 or act.get('verb') == 'click' and act.get('ref') in train_refs)
-            for e in entries)
+            (e.get('phase') == 'prepared' and launch_action((e.get('parameters') or {}).get('action')))
+            for e in entries) or (applied_gesture and any(
+                launch_action((e.get('parameters') or {}).get('action'))
+                or any(step.get('event') == 'ui_gesture_applied'
+                       and launch_action(step) for step in ((e.get('outcome') or {}).get('trace') or []))
+                for e in entries))
         if not is_launch:
             continue
-        safe = any(
+        bad_outcome = any(
+            (out := e.get('outcome') or {})
+            and (out.get('status') == 'SUCCEEDED' or out.get('effect_possible') is True)
+            for e in entries)
+        safe = (not applied_gesture and not bad_outcome and any(
             (out := e.get('outcome') or {}).get('operation_id') == token
             and out.get('status') == 'NOT_APPLIED'
             and out.get('effect_possible') is False
             and out.get('cleanup_complete') is True
-            and not any(step.get('event') == 'ui_gesture_applied' for step in out.get('trace', []))
-            for e in entries)
+            for e in entries))
         datamining_need(safe, 'UNTRACKED_LAUNCH')
 
 
@@ -3560,7 +3584,7 @@ def datamining_single_save(case, evidence, package, final_position):
                         == (token, action, revision), 'SAVE_ORDER_OR_REPEAT')
         if (receipt.get('status') == 'NOT_APPLIED' and receipt.get('effect_possible') is False
                 and receipt.get('cleanup_complete') is True):
-            datamining_need(operation not in confirmed, 'SAVE_ORDER_OR_REPEAT')
+            datamining_need(operation not in confirmed and settled.get(operation) != 'ambiguous', 'SAVE_ORDER_OR_REPEAT')
             settled[operation] = 'not_applied'
             continue
         if receipt.get('status') != 'SUCCEEDED' or receipt.get('cleanup_complete') is not True:
@@ -3569,6 +3593,8 @@ def datamining_single_save(case, evidence, package, final_position):
             datamining_need(operation not in confirmed, 'SAVE_ORDER_OR_REPEAT')
             settled[operation] = 'ambiguous'
             continue
+        datamining_need(settled.get(operation) != 'ambiguous' or phase in ('receipt_recovered', 'reconciled'),
+                        'SAVE_ORDER_OR_REPEAT')
         output = receipt.get('output', {})
         package_ref = output.get('package_ref') or {}
         # Native reconciliation can verify Save As before the close/reopen step.
@@ -3598,7 +3624,7 @@ def datamining_import_encoding(kind, encoding):
 
 def datamining_verify_settings(config, node, settings):
     datamining_need(config.get('node') == node and config.get('values_are') == 'observed_ui_values'
-                    and all(config.get(k) == v for k, v in settings.items()), 'SETTINGS_READBACK')
+                    and all(isinstance(config.get(k), bool) == isinstance(v, bool) and config.get(k) == v for k, v in settings.items()), 'SETTINGS_READBACK')
 
 
 def datamining_warm(case, evidence, package):
@@ -3618,7 +3644,14 @@ def datamining_warm(case, evidence, package):
     seen_ids, fit_source = set(), None
     node, final_position = None, -1
     history = datamining_history(case, evidence)
-    known_launch_steps = set().union(*(op['launches'] for op in history)) if history else set()
+    known_launch_steps = {
+        (op.get('session_id'), step)
+        for op in history
+        for step, (_, proof) in op['launches'].items()
+        if isinstance(proof, dict) and proof.get('status') == 'SUCCEEDED'
+        and proof.get('cleanup_complete') is True
+        and (proof.get('output') or {}).get('gesture_applied') is True
+    }
     for op in history:
         phases = op['phases']
         finish = phases.get('finish', {})
@@ -3724,8 +3757,8 @@ def datamining_warm(case, evidence, package):
             datamining_verify_settings(config, node, settings)
             if kind == 'sonn':
                 datamining_need(config.get('mode') == ('apply' if mode == 'apply' else 'kohonen'), 'SETTINGS_READBACK')
-            elif kind == 'neuralnetreg' and mode == 'apply':
-                datamining_need(config.get('mode') == 'apply', 'SETTINGS_READBACK')
+            elif kind == 'neuralnetreg':
+                datamining_need(config.get('mode') == ('apply' if mode == 'apply' else 'manual'), 'SETTINGS_READBACK')
             datamining_training(node, source_node, mode, execution_id, finish, config.get('training'), seen_ids)
             datamining_need(launches == (['train', 'execute'] if mode == 'train' else ['execute']), 'NATIVE_PHASE_ORDER')
             capture = dict(node=node, source=source, execution_id=execution_id, ports={}, variable_ports={})
