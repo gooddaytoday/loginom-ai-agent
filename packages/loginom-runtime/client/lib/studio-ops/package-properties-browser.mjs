@@ -90,10 +90,18 @@ export async function packagePropertiesSession(ui, task, operate) {
     }
     return { complete: true, reason: null, items: [...items] };
   };
+  const isOnscreen = (el) => !el.closest('.x-hidden-offsets');
+  const visible = (el) => ui.visible(el) && isOnscreen(el);
+  const isMsgbox = (el) =>
+    /^msgbox(?:-\d+)?$/.test(el.getAttribute('data-tid') ?? '') ||
+    ui.all('[data-tid]', el).some(
+      (child) => isOnscreen(child) && /^msgbox(?:-\d+)?;/.test(child.getAttribute('data-tid') ?? ''),
+    );
   const matching = (name, root) => {
     const floating = /^(?:msgbox|mn)(?:;|$)/.test(name);
     return ui.one(
       ui.all('[data-tid]', root).filter((el) => {
+        if (!isOnscreen(el)) return false;
         const tid = el.getAttribute('data-tid');
         if (floating) return tid?.replace(/^(msgbox|mn)-\d+(?=;|$)/, '$1') === name;
         return tid === name || tid?.endsWith(';' + name);
@@ -103,16 +111,9 @@ export async function packagePropertiesSession(ui, task, operate) {
   };
   const popup = (name) => {
     entry.expectedDialogs.add(name);
-    const el =
-      matching(name) ??
-      (name === 'msgbox'
-        ? (
-            matching('msgbox;cnt;cnt;cmp') ??
-            matching('msgbox;cnt;cnt') ??
-            matching('msgbox;p.h') ??
-            matching('msgbox;p.h;p.t')
-          )?.closest('.x-window,.x-message-box,[role="dialog"]')
-        : null);
+    const el = name === 'msgbox'
+      ? ui.one(ui.classifyOverlays({ prep }).dialogs.filter(isOnscreen).filter(isMsgbox), name)
+      : matching(name);
     if (el) entry.dialogs.add(el);
     return el;
   };
@@ -127,19 +128,19 @@ export async function packagePropertiesSession(ui, task, operate) {
       const dimmed =
         modal &&
         !modal.contains(el) &&
-        view?.contains(el) &&
+        (view?.contains(el) || owns(el)) &&
         el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
       return !backdrop && !dimmed;
     });
     return (
       !masked &&
-      (modal ? overlay.foreignDialogs.every(owns) : !overlay.dialogs.length) &&
+      (modal ? overlay.foreignDialogs.filter(isOnscreen).every(owns) : !overlay.dialogs.some(isOnscreen)) &&
       !overlay.menus.length
     );
   };
   const unavailable = (el, cmp = ui.native(el)) =>
     !el ||
-    !ui.visible(el) ||
+    !visible(el) ||
     el.disabled === true ||
     cmp?.isDisabled?.() === true ||
     cmp?.disabled === true ||
@@ -155,7 +156,7 @@ export async function packagePropertiesSession(ui, task, operate) {
   const navigate = async (node) => {
     guard();
     if (active() === node) return;
-    const navigationReady = () => ready() && ![...entry.dialogs].some(ui.visible);
+    const navigationReady = () => ready() && ![...entry.dialogs].some(visible);
     await wait(navigationReady, 'PACKAGE_PROPERTIES_NAVIGATION_BLOCKED');
     const record = await wait(() => {
       const current = context.controller.FMapStore?.GetNodeByRef(node);
@@ -171,30 +172,29 @@ export async function packagePropertiesSession(ui, task, operate) {
       matching(context.prefix + ';ModelForm;cmpDiagram') &&
     Boolean(matching(context.prefix + ';ModelForm;cmpDiagram'));
   const close = async (dialog, button = 'btnCancel') => {
-    if (!ui.visible(dialog)) return;
+    if (!visible(dialog)) return;
     click(typeof button === 'string' ? matching(button, dialog) : button, { modal: dialog });
-    await wait(() => !ui.visible(dialog), 'PACKAGE_PROPERTIES_DIALOG_OPEN');
+    await wait(() => !visible(dialog), 'PACKAGE_PROPERTIES_DIALOG_OPEN');
   };
   const restore = async () => {
     guard();
-    const windows = ui.classifyOverlays({ prep }).dialogs.filter(
+    const windows = ui.classifyOverlays({ prep }).dialogs.filter(isOnscreen).filter(
       (dialog) =>
         entry.dialogs.has(dialog) ||
-        (entry.expectedDialogs.has('msgbox') &&
-          ui
-            .all('[data-tid]', dialog)
-            .some((el) => /^msgbox(?:-\d+)?;/.test(el.getAttribute('data-tid') ?? ''))) ||
+        (entry.expectedDialogs.has('msgbox') && isMsgbox(dialog)) ||
         entry.expectedDialogs.has(dialog.getAttribute('data-tid')?.split(';').at(-1)),
     );
-    const dialogs = new Set([...entry.dialogs].filter((d) => ui.visible(d) && !windows.includes(d)));
+    const dialogs = new Set([...entry.dialogs].filter((d) => visible(d) && !windows.includes(d)));
     for (const dialog of windows) {
       dialogs.add(dialog);
       entry.dialogs.add(dialog);
     }
-    for (const dialog of [...dialogs].reverse()) {
-      if (!ui.visible(dialog)) continue;
+    const closingOrder = [...dialogs].reverse();
+    closingOrder.sort((left, right) => Number(isMsgbox(right)) - Number(isMsgbox(left)));
+    for (const dialog of closingOrder) {
+      if (!visible(dialog)) continue;
       const button = await wait(() => {
-        if (!ui.visible(dialog)) return true;
+        if (!visible(dialog)) return true;
         const dismiss =
           ['msgbox;tlb;cancel', 'msgbox;tlb;no', 'btnCancel', 'msgbox;tlb;ok']
             .map((name) => matching(name, dialog))
@@ -223,7 +223,7 @@ export async function packagePropertiesSession(ui, task, operate) {
         active() === entry.returnTo &&
         canvas() &&
         ready() &&
-        ![...entry.dialogs].some(ui.visible)
+        ![...entry.dialogs].some(visible)
       ) {
         return entry.result;
       }
@@ -265,6 +265,7 @@ export async function packagePropertiesSession(ui, task, operate) {
       wait,
       matching,
       popup,
+      visible,
       ready,
       click,
       navigate,
@@ -315,6 +316,7 @@ export async function packagePropertiesInStudio(api) {
     wait,
     matching,
     popup,
+    visible,
     ready,
     click,
     navigate,
@@ -336,7 +338,7 @@ export async function packagePropertiesInStudio(api) {
     return cmp;
   };
   const message = (root) =>
-    ui.text(matching('msgbox;cnt;cnt;cmp', root) ?? matching('msgbox;cnt;cnt', root));
+    ui.text(matching('msgbox;cnt;cnt;cmp', root) ?? matching('msgbox;cnt;cnt', root) ?? root);
   const textDisabled = (cmp) =>
     unavailable(cmp.el?.dom, cmp) ||
     cmp.readOnly === true ||
@@ -613,7 +615,7 @@ export async function packagePropertiesInStudio(api) {
 
   const outcome = await wait(() => {
     const msg = popup('msgbox');
-    if (msg && ui.visible(msg)) {
+    if (msg && visible(msg)) {
       if (!ready(msg)) return null;
       const confirmBtn = matching('msgbox;tlb;yes', msg) ?? matching('msgbox;tlb;ok', msg);
       const cancelBtn = matching('msgbox;tlb;cancel', msg) ?? matching('msgbox;tlb;no', msg);
@@ -623,7 +625,7 @@ export async function packagePropertiesInStudio(api) {
         (!cancelBtn || !unavailable(cancelBtn));
       return readyButtons ? { msg, confirmBtn, cancelBtn } : null;
     }
-    if (!ui.visible(modal) && ready()) return { closed: true };
+    if (!visible(modal) && ready()) return { closed: true };
     return null;
   }, 'PACKAGE_PROPERTIES_APPLY_UNCONFIRMED');
 
@@ -640,7 +642,7 @@ export async function packagePropertiesInStudio(api) {
         /локал|locale/i.test(text);
       if (!isLocaleConfirmation) {
         click(cancelBtn, { modal: msg });
-        await wait(() => !ui.visible(msg) && ui.visible(modal), 'PACKAGE_PROPERTIES_DIALOG_OPEN');
+        await wait(() => !visible(msg) && visible(modal), 'PACKAGE_PROPERTIES_DIALOG_OPEN');
         await close(modal, 'btnCancel');
         const reopened = await reopenAndRead(root);
         if (propsEqual(reopened.properties, before.properties)) {
@@ -652,7 +654,7 @@ export async function packagePropertiesInStudio(api) {
       confirmationText = text;
       if (input.confirm_locale_change === false) {
         click(cancelBtn, { modal: msg });
-        await wait(() => !ui.visible(msg) && ui.visible(modal), 'PACKAGE_PROPERTIES_DIALOG_OPEN');
+        await wait(() => !visible(msg) && visible(modal), 'PACKAGE_PROPERTIES_DIALOG_OPEN');
         await close(modal, 'btnCancel');
         const reopened = await reopenAndRead(root);
         if (!propsEqual(reopened.properties, before.properties)) {
@@ -669,11 +671,11 @@ export async function packagePropertiesInStudio(api) {
         };
       }
       click(confirmBtn, { modal: msg, effect: true });
-      await wait(() => !ui.visible(msg) && !ui.visible(modal) && ready(), 'PACKAGE_PROPERTIES_APPLY_UNCONFIRMED');
+      await wait(() => !visible(msg) && !visible(modal) && ready(), 'PACKAGE_PROPERTIES_APPLY_UNCONFIRMED');
     } else {
       if (confirmBtn && !unavailable(confirmBtn)) {
         click(confirmBtn, { modal: msg });
-        await wait(() => !ui.visible(msg), 'PACKAGE_PROPERTIES_DIALOG_OPEN');
+        await wait(() => !visible(msg), 'PACKAGE_PROPERTIES_DIALOG_OPEN');
       }
       await close(modal, 'btnCancel');
       const reopened = await reopenAndRead(root);

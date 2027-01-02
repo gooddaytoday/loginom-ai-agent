@@ -10,6 +10,13 @@ import {
 import { createStudioFixture } from './support/studio-fixture.mjs';
 
 const toolName = 'dock_package_properties';
+const studioLocalePrompt = [
+  'Применение новой локали',
+  'После смены локали сравнение строк может работать по-другому.',
+  'Вы действительно хотите изменить локаль?',
+  'Изменить',
+  'Отмена',
+].join('\n');
 
 function breadcrumbs(f, pkgLabel = 'Draft_1') {
   const names = ['Server', 'Packages', pkgLabel, 'Scenario', 'Сценарий'];
@@ -49,6 +56,8 @@ function createPackagePropertiesFixture({
   invalidOnBlur = {},
   confirmLocale = false,
   confirmPromptText = 'Изменение локали пакета может изменить интерпретацию данных. Продолжить?',
+  studioLocaleDialog = false,
+  onLocalePrompt = null,
   alwaysConfirmPrompt = false,
   confirmDelayMaskMs = 0,
   applyError = null,
@@ -58,11 +67,12 @@ function createPackagePropertiesFixture({
   deactivationSelectValue = undefined,
   breadcrumbMode = 'full',
   onModalOpen = null,
+  packagePath = null,
   packageRef = null,
   transportLoss = null,
   publish = true,
 } = {}) {
-  const f = createStudioFixture({ readOnly });
+  const f = createStudioFixture({ readOnly, packagePath });
   const scope = runInNewContext('globalThis', { ...f.globals, setTimeout, Date });
   f.page.evaluate = async (expr) => structuredClone(await scope.eval(expr));
   const prefix = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix;
@@ -163,6 +173,7 @@ function createPackagePropertiesFixture({
     cancels: 0,
     checkboxClicks: [],
     msgboxActions: [],
+    closedDialogs: [],
     blurred: [],
   };
   const flags = {
@@ -178,6 +189,18 @@ function createPackagePropertiesFixture({
     deactivationSelectValue,
     breadcrumbMode,
   };
+
+  const hiddenMsgbox = studioLocaleDialog
+    ? f.addElement(f.document.body, 'div', {
+        tid: 'msgbox',
+        className: 'x-window x-message-box x-hidden-offsets',
+      })
+    : null;
+  if (hiddenMsgbox) {
+    hiddenMsgbox.style.display = 'none';
+    hiddenMsgbox.rect.x = -10000;
+    f.addElement(hiddenMsgbox, 'div', { tid: 'msgbox;cnt;cnt;cmp', text: 'Предыдущее сообщение' });
+  }
 
   makeButton(packagesRoot, 'btnEdit', () => {
     events.opens++;
@@ -367,6 +390,7 @@ function createPackagePropertiesFixture({
 
     makeButton(modal, 'btnCancel', () => {
       events.cancels++;
+      events.closedDialogs.push('PackageForm');
       modal.remove();
     }, 'Отмена', false);
 
@@ -387,24 +411,34 @@ function createPackagePropertiesFixture({
         return;
       }
       if (flags.alwaysConfirmPrompt || (flags.confirmLocale && draft.locale !== state.locale)) {
+        if (hiddenMsgbox) hiddenMsgbox.style.display = '';
+        const dimmer = studioLocaleDialog
+          ? f.addElement(modal, 'div', { className: 'bg-mask-message' })
+          : null;
         const msg = f.addElement(f.document.body, 'div', {
-          tid: 'msgbox',
+          tid: studioLocaleDialog ? null : 'msgbox',
+          text: studioLocaleDialog ? studioLocalePrompt : '',
           className: 'x-window x-message-box',
           attrs: { role: 'dialog', 'aria-modal': 'true' },
           ext: { $className: 'Ext.window.MessageBox', modal: true },
         });
-        f.addElement(msg, 'div', {
-          tid: 'msgbox;cnt;cnt;cmp',
-          text: flags.confirmPromptText,
-        });
+        if (!studioLocaleDialog) {
+          f.addElement(msg, 'div', { tid: 'msgbox;cnt;cnt;cmp', text: flags.confirmPromptText });
+        }
+        const closePrompt = () => {
+          events.closedDialogs.push('msgbox');
+          if (studioLocaleDialog) msg.classList.add('x-hidden-offsets');
+          else msg.remove();
+          dimmer?.remove();
+        };
         const okBtn = makeButton(msg, 'msgbox;tlb;ok', () => {
           events.msgboxActions.push('confirm-locale');
-          msg.remove();
+          closePrompt();
           commit();
-        }, 'OK', flags.confirmDelayMaskMs > 0);
+        }, studioLocaleDialog ? 'Изменить' : 'OK', flags.confirmDelayMaskMs > 0);
         const cancelBtn = makeButton(msg, 'msgbox;tlb;cancel', () => {
           events.msgboxActions.push('cancel-locale');
-          msg.remove();
+          closePrompt();
         }, 'Отмена', flags.confirmDelayMaskMs > 0);
         if (flags.confirmDelayMaskMs > 0) {
           const mask = f.addElement(f.document.body, 'div', {
@@ -424,6 +458,7 @@ function createPackagePropertiesFixture({
             }
           }, flags.confirmDelayMaskMs);
         }
+        onLocalePrompt?.(modal);
         return;
       }
       commit();
@@ -720,6 +755,54 @@ test('PKGM-116 locale change confirmation supports cancel, confirm, empty, and r
   const rootLoc = await noConfirm.run({ action: 'set', locale: 'root' });
   assert.equal(rootLoc.status, 'SUCCEEDED', JSON.stringify(rootLoc));
   assert.equal(rootLoc.output.properties.locale, 'root');
+});
+
+for (const confirm of [false, true]) {
+  test(`PKGM-116 Studio 7.4.2 locale dialog without root data-tid (confirm=${confirm})`, async () => {
+    const f = createPackagePropertiesFixture({
+      initial: { locale: 'en_US' },
+      packagePath: '/test/LocaleTest.lgp',
+      nameDisabled: true,
+      confirmLocale: true,
+      studioLocaleDialog: true,
+    });
+    const result = await f.run({ action: 'set', locale: 'ru_RU', confirm_locale_change: confirm });
+    const expectedLocale = confirm ? 'ru_RU' : 'en_US';
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.applied, confirm);
+    assert.equal(result.output.cancelled, !confirm);
+    assert.equal(result.output.confirmation_prompted, true);
+    assert.equal(result.output.confirmation_text, studioLocalePrompt.replaceAll('\n', ' '));
+    assert.equal(result.effect_possible, confirm);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(result.output.package_saved, false);
+    assert.equal(result.output.properties.locale, expectedLocale);
+    assert.equal(f.state.locale, expectedLocale);
+    assert.deepEqual(f.events.msgboxActions, [confirm ? 'confirm-locale' : 'cancel-locale']);
+  });
+}
+
+test('PKGM-116 Studio 7.4.2 recovery cancels the locale dialog before closing PackageForm', async () => {
+  const f = createPackagePropertiesFixture({
+    initial: { locale: 'en_US' },
+    packagePath: '/test/LocaleTest.lgp',
+    nameDisabled: true,
+    confirmLocale: true,
+    studioLocaleDialog: true,
+    onLocalePrompt(modal) {
+      // The topmost popup can precede PackageForm in DOM order.
+      modal.parentElement.appendChild(modal);
+      throw Error('Apply failed after opening the locale dialog');
+    },
+  });
+  const result = await f.run({ action: 'set', locale: 'ru_RU', confirm_locale_change: true });
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, true, JSON.stringify(result));
+  assert.deepEqual(f.events.msgboxActions, ['cancel-locale']);
+  assert.deepEqual(f.events.closedDialogs, ['msgbox', 'PackageForm']);
+  assert.equal(f.state.locale, 'en_US');
+  assert.equal(f.nav.at(-1), f.workflow);
 });
 
 test('PKGM-124 sets cbxDeactivateUpstreamOnCompletion modes 1, 2, 0 despite readOnly inputEl', async () => {
