@@ -17,11 +17,19 @@
 набора задайте `sample_rows:100` и `require_exact_numbers:true`. Полноту
 подтверждают `sample_complete:true` и совпадение `sample_rows` с `row_count`.
 
-После обновления данных источника запустите ту же ссылку с её прежним
-`target.ref`, `parameters:{}` и `finish:"execute"`. Сопоставьте
-`output.reference_source.source_node` и ID портов с первым запуском.
-`source_became_active` отмечает наблюдаемый переход источника из неактивного
-состояния после запуска ссылки. Прочитайте обновлённые строки той же таблицы.
+Если задача просит выполнить именно ссылку, не запускайте отдельно вышестоящие
+`imports.text`, `transform.calculator` или `dock_scenario_execution`
+(`activate_*`). Завершайте настройку `imports.text` (при создании и при замене
+файла) и обоих `transform.calculator` через `finish:"done"`: Калькулятор
+проходит preflight по неактивному настроенному импорту, а запуск ссылки
+(`finish:"execute"`) сам активирует и вычисляет цепочку источника
+(`source_became_active:true`).
+
+После обновления данных источника (на `imports.text` через `finish:"done"`)
+запустите ту же ссылку ровно один раз с её прежним `target.ref`,
+`parameters:{}` и `finish:"execute"`. Не вызывайте `dock_node_read` с
+`execution:"execute"`. Сопоставьте `output.reference_source.source_node` и ID
+портов с первым запуском. Прочитайте обновлённые строки той же таблицы.
 Сохранение пакета выполняется отдельно, когда этого просит пользователь.
 <!-- /mode -->
 
