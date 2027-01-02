@@ -198,7 +198,8 @@ export function verifyWaitingExecutionContinuation({node,finish,surface,checkpoi
   const group=groups[0],completed=group.state==='completed';
   if(!completed&&!(group.progress_state?.verified===true&&group.progress_state.terminal===false
     &&['running','not_responding','not_started'].includes(group.progress_state.state)))return false;
-  const port=p=>Object.fromEntries(Object.entries(p).filter(([k])=>k!=='active'));
+  const transientPortKeys=new Set(['active','port_icon','native_status','table_state']);
+  const port=p=>Object.fromEntries(Object.entries(p).filter(([k])=>!transientPortKeys.has(k)));
   return JSON.stringify(before.node_outputs.ports.map(port))===JSON.stringify(surface.node_outputs.ports.map(port))
     &&(!completed||surface.node_outputs.ports.every(p=>p.active===true));
 }
