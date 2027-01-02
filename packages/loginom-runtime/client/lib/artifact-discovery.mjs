@@ -372,11 +372,24 @@ export async function discoverArtifactAndDownload(page,task,ui,download,reveal,w
  finally {if(owner)try{await owner.dispose();}catch{}}
 }
 
+// XML import needs a downloaded digest. The large-upload metadata path
+// and directory-wide server reads cannot stand in for an admitted delivery.
+export function supportsXmlArtifactVerification(artifact) {
+ const upload=artifact?.upload;
+ return /\.(xml|xsd)$/i.test(artifact?.name??'')
+   &&typeof artifact.artifact_id==='string'&&artifact.artifact_id.length>0
+   &&typeof upload?.grant_id==='string'&&upload.grant_id.length>0
+   &&typeof upload.directory==='string'&&upload.destination===upload.directory+'/'+artifact.name
+   &&Number.isSafeInteger(artifact.bytes)&&artifact.bytes>=0&&artifact.bytes<=16*1024*1024
+   &&typeof artifact.sha256==='string'&&/^[a-f0-9]{64}$/.test(artifact.sha256);
+}
+
 export function makeArtifactDiscoveryDownloadCode(options,{download,reveal}) {
+ const exact_xml_delivery=supportsXmlArtifactVerification(options?.artifact);
  if(!options?.artifact?.upload||!options.snapshot?.observation_root?.ref||options.snapshot.file_storage?.status!=='observed'
    ||options.snapshot.file_storage.directory!==options.artifact.upload.directory||!/^MF;TF(?:-\d+)?$/.test(options.snapshot.workflow_ref?.prefix)
-   ||!(/\.(csv|tsv|txt|xlsx|lgd|db|json)$/i.test(options.artifact.name)))throw Error('Discovery requires the exact observed authorized storage');
- return `async page=>(${discoverArtifactAndDownload.toString()})(page,${JSON.stringify(options)},${workspaceUiCapability.toString()},${download.toString()},${reveal.toString()},${waitArtifactDiscoveryReady.toString()})`;
+   ||!(exact_xml_delivery||/\.(csv|tsv|txt|xlsx|lgd|db|json)$/i.test(options.artifact.name)))throw Error('Discovery requires the exact observed authorized storage');
+ return `async page=>(${discoverArtifactAndDownload.toString()})(page,${JSON.stringify({...options,exact_xml_delivery})},${workspaceUiCapability.toString()},${download.toString()},${reveal.toString()},${waitArtifactDiscoveryReady.toString()})`;
 }
 
 // The discovered reference did not exist at lease preparation. Accept it only
