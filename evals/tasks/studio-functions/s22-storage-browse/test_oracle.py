@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from readonly_testkit import DIRECTORY, SCOPE, ReadOnlyCase, read, tool
+import readonly_oracle
 
 
 class StorageTest(ReadOnlyCase, unittest.TestCase):
@@ -67,3 +68,44 @@ class StorageTest(ReadOnlyCase, unittest.TestCase):
 
     def test_saved_in_receipt(self):
         self.run_oracle(self.calls(package_saved=True), self.answer, check="no-save")
+
+    def test_allows_ports_inspect_metadata(self):
+        call = tool("dock_ports_inspect", {"operation_id": "p", "node_id": "n"},
+                    {"status": "SUCCEEDED", "output": {"package_saved": False}})
+        self.run_oracle(self.calls() + [call], self.answer, passed=True)
+
+
+class ReadOnlyOracleHelpersTest(unittest.TestCase):
+    package = DIRECTORY + "/catalog_main.lgp"
+
+    def test_allows_view_and_inspector_read_only_actions_and_ports_inspect(self):
+        for action in ("inspect", "graph", "table", "select_nodes", "reveal_node",
+                       "show_inspector", "hide_inspector"):
+            with self.subTest(tool="dock_canvas_nodes_view", action=action):
+                self.assertTrue(readonly_oracle.is_read_only(
+                    "dock_canvas_nodes_view", {"action": action}, self.package,
+                ))
+        for action in ("read", "expand", "collapse", "expand_all", "collapse_all"):
+            with self.subTest(tool="dock_canvas_nodes_inspector", action=action):
+                self.assertTrue(readonly_oracle.is_read_only(
+                    "dock_canvas_nodes_inspector", {"action": action}, self.package,
+                ))
+        self.assertTrue(readonly_oracle.is_read_only("dock_ports_inspect", {}, self.package))
+
+    def test_rejects_unknown_or_mutating_actions_and_node_apply(self):
+        for name, args in (
+            *(("dock_canvas_nodes_view", bad) for bad in (
+                {}, {"action": None}, {"action": ""}, {"action": "delete"},
+                {"action": "move"}, {"action": "rename"}, {"action": ["inspect"]},
+            )),
+            *(("dock_canvas_nodes_inspector", bad) for bad in (
+                {}, {"action": None}, {"action": ""}, {"action": "edit"},
+                {"action": "set"}, {"action": "write"}, {"action": "delete"},
+                {"action": ["read"]},
+            )),
+            *(("dock_node_apply", bad) for bad in (
+                {}, {"mode": "delimited"}, {"mode": "mark"}, {"target": {"type": "imports.text"}},
+            )),
+        ):
+            with self.subTest(name=name, args=args):
+                self.assertFalse(readonly_oracle.is_read_only(name, args, self.package))

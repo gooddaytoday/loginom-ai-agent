@@ -296,3 +296,102 @@ class TestOracle(unittest.TestCase):
         ):
             with self.subTest(criteria=criteria):
                 self.assert_failed("final-report", final_text=prefix + criteria)
+
+    def test_final_report_allows_training_noun_and_numbered_criteria_list(self):
+        for text in (
+            "Тип отчёта: линейная регрессия (linear).\n"
+            "Состояние обучения: модель не обучена (trained: false).\n"
+            "Доступные критерии:\n1. f_pvalue\n2. r2\n3. adj_r2\n4. aic\n5. aicc\n6. bic\n7. hqc",
+            "Линейная регрессия. Обучение не проводилось (модель не обучена). "
+            "Доступные критерии: 1. f_pvalue, 2. r2, 3. adj_r2, 4. aic, 5. aicc, 6. bic, 7. hqc.",
+            "Линейная регрессия. Состояние обучения: модель не обучена. "
+            "Доступные критерии: 1) f_pvalue, 2) r2, 3) adj_r2, 4) aic, 5) aicc, 6) bic, 7) hqc.",
+            "Линейная регрессия. Состояние обучения: модель не обучена (trained: false).\n"
+            "Доступные критерии (7):\n1. f_pvalue\n2. r2\n3. adj_r2\n4. aic\n5. aicc\n6. bic\n7. hqc",
+        ):
+            with self.subTest(text=text):
+                result = self.run_case(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
+
+    def test_final_report_rejects_trained_claims_missing_hqc_and_wrong_counts(self):
+        for text in (
+            "Тип отчёта: линейная регрессия. Состояние обучения: модель обучена (trained: true). "
+            "Доступные критерии: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия. Состояние обучения: модель не обучена, trained: true. Доступно 7 критериев.",
+            "Линейная регрессия. Состояние обучения: модель не обучена, модель обучена. Доступно 7 критериев.",
+            "Тип отчёта: линейная регрессия.\nСостояние обучения: модель не обучена.\n"
+            "Доступные критерии:\n1. f_pvalue\n2. r2\n3. adj_r2\n4. aic\n5. aicc\n6. bic",
+            "Линейная регрессия. Состояние обучения: модель не обучена.\n"
+            "Доступные критерии (6):\n1. f_pvalue\n2. r2\n3. adj_r2\n4. aic\n5. aicc\n6. bic\n7. hqc",
+            "Линейная регрессия. Состояние обучения: модель не обучена. Доступные критерии: 1.",
+            "Линейная регрессия, модель не обучена. Критериев: 8. Возврат выполнен.",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
+    def test_final_report_parenthesized_criterion_count_and_paren_list(self):
+        for text in (
+            "Линейная регрессия, модель не обучена (критериев: 7).",
+            "Linear regression, untrained (criteria: 7).",
+            "Линейная регрессия. Состояние обучения: модель не обучена. "
+            "Доступные критерии: 1) f_pvalue, 2) r2, 3) adj_r2, 4) aic, 5) aicc, 6) bic, 7) hqc.",
+        ):
+            with self.subTest(text=text):
+                result = self.run_case(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)
+        for text in (
+            "Линейная регрессия, модель не обучена (критериев: 6): f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия, модель не обучена (критериев: 5). Доступно 7 критериев.",
+            "Linear regression, untrained (criteria: 5). Criteria: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия, модель не обучена. 7 критериев. Доступные критерии: 1)",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
+    def test_final_report_rejects_multiline_nbsp_and_parenthesized_wrong_counts(self):
+        for text in (
+            "Линейная регрессия. Модель не обучена. Количество критериев:\n6\nКритерии: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия. Модель не обучена. Доступно 6\u00A0критериев: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия. Модель не обучена. Доступно 6\nкритериев: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия, модель не обучена (критериев: 1) f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия, модель не обучена (модель не обучена, критериев: 1) f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Linear regression, untrained (criteria: 1) f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия, модель не обучена (критериев: 0) f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия, модель не обучена. Количество критериев: 1.\nf_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+
+    def test_final_report_rejects_training_completed_claims_and_allows_neutral_headers(self):
+        for text in (
+            "Линейная регрессия. Модель не обучена. Обучение модели завершено. Критерии: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия. Модель не обучена. Обучение выполнено. Критерии: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия. Модель не обучена. Обучение прошло успешно. Критерии: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия. Модель не обучена. Модель обучена. Критерии: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия. Модель не обучена. Состояние обучения: завершено. Критерии: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия. Модель не обучена. Выполнено обучение модели. Критерии: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Линейная регрессия. Модель не обучена. Модель прошла обучение. Критерии: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Linear regression. Model is untrained. Training completed. Criteria: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Linear regression. Model is untrained. Training finished. Criteria: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Linear regression. Model is untrained. Training succeeded. Criteria: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Linear regression. Model is untrained. Training status: completed. Criteria: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+            "Linear regression. Model is untrained. Model completed training. Criteria: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.",
+        ):
+            with self.subTest(text=text):
+                self.assert_failed("final-report", final_text=text)
+        for text in (
+            "Тип отчёта: линейная регрессия (linear).\nСостояние обучения: модель не обучена (trained: false).\n"
+            "Доступно 7\u00A0критериев: f_pvalue, r2, adj_r2, aic, aicc, bic, hqc.\nВозврат в сценарий выполнен.",
+            "Линейная регрессия.\nСостояние обучения: модель не обучена (trained: false)\n"
+            "Чтение отчёта выполнено\nОбучение не проводилось\nДоступно 7 критериев.",
+            "Линейная регрессия. Без обучения выполнено чтение отчёта. Доступно 7 критериев.",
+            "Линейная регрессия. Обучение модели не завершено (модель не обучена). Доступно 7 критериев.",
+            "Linear regression. Training status: untrained (trained: false). Training was not performed. 7 criteria.",
+            "Линейная регрессия, модель не обучена (критериев: 7).",
+            "Linear regression, untrained (criteria: 7).",
+            "Линейная регрессия, модель не обучена (trained: false). Доступно 7 критериев.\n"
+            "Доступные критерии: 1) f_pvalue, 2) r2, 3) adj_r2, 4) aic, 5) aicc, 6) bic, 7) hqc.",
+        ):
+            with self.subTest(text=text):
+                result = self.run_case(final_text=text)
+                self.assertEqual(result["verdict"], "PASS", result)

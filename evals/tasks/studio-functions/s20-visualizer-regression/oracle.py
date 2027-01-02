@@ -88,16 +88,34 @@ def verified_readback(events):
     return outcome is not None and expected_readback(*outcome)
 
 
-TRAINED = r"(?:trained|обучен\w*)"
+TRAINED = r"(?:trained|обучен(?:[аоы]|н\w*)?)"
 UNTRAINED = (
     rf"\b(?:untrained|not (?:yet )?{TRAINED}|not been trained|"
     rf"не\s*{TRAINED}|{TRAINED}\s*[:=—-]\s*(?:no|false|нет)|без обучения)\b"
 )
-CRITERION = r"(?:criteria|критери\w*)"
-COUNT = r"(?:\d+|seven|семь)"
-CRITERION_COUNT = (
-    rf"\b{CRITERION}(?:\s*[:=—(–-]\s*|\s+)({COUNT})\b|"
-    rf"\b(?:({COUNT})\s+(?:of|из)\s+)?({COUNT})\s+(?:(?:available|доступн\w*)\s+)?{CRITERION}\b"
+RU_NEG = r"(?:не|нет|без|ни)"
+RU_TRAIN_DONE = (
+    r"(?:завершен[аоы]?|завершенн\w*|выполнен[аоы]?|выполненн\w*"
+    r"|проведен[аоы]?|проведенн\w*|пройден[аоы]?|пройденн\w*"
+    r"|закончен[аоы]?|окончен[аоы]?|прошл[аои]|прошел"
+    r"|(?:завершил|выполнил|закончил|окончил|состоял)[аои]?с[ья]|успешн\w*)"
+)
+RU_TRAIN_DONE_KV = rf"(?:{RU_TRAIN_DONE}|да|true|yes)"
+RU_TRAIN_DONE_PRE = (
+    r"(?:завершен[аоы]?|завершенн\w*|выполнен[аоы]?|выполненн\w*"
+    r"|проведен[аоы]?|проведенн\w*|пройден[аоы]?|пройденн\w*"
+    r"|закончен[аоы]?|окончен[аоы]?|прошл[аои]|прошел|завершил[аои]?|выполнил[аои]?|провел[аои]?)"
+)
+EN_NEG = r"(?:not|no|never|without)"
+EN_TRAIN_DONE = r"(?:completed?|finished|succeeded|successful(?:ly)?|done|passed|performed|executed)"
+EN_TRAIN_DONE_KV = rf"(?:{EN_TRAIN_DONE}|yes|true)"
+TRAINING_COMPLETED = (
+    rf"(?<!\bбез )\bобучени[ея](?:\s+(?!\b{RU_NEG}\b)\w+){{0,3}}\s*[:=—–-]\s*(?:(?!\b{RU_NEG}\b)\w+\s+){{0,2}}{RU_TRAIN_DONE_KV}\b"
+    rf"|(?<!\bбез )\bобучение\s+(?:(?!\b{RU_NEG}\b)\w+\s+){{0,3}}{RU_TRAIN_DONE}\b"
+    rf"|(?<!\bне )(?<!\bбез )(?<!\bне было )(?<!\bне была )(?<!\bне был )(?<!\bне были )\b{RU_TRAIN_DONE_PRE} (?:(?!\b{RU_NEG}\b)\w+ ){{0,2}}обучени[ея]\b"
+    rf"|(?<!\bno )(?<!\bwithout )\btraining(?:\s+(?!\b{EN_NEG}\b)\w+){{0,3}}\s*[:=—–-]\s*(?:(?!\b{EN_NEG}\b)\w+\s+){{0,2}}{EN_TRAIN_DONE_KV}\b"
+    rf"|(?<!\bno )(?<!\bwithout )\btraining\s+(?:(?!\b{EN_NEG}\b)\w+\s+){{0,3}}{EN_TRAIN_DONE}\b"
+    rf"|(?<!\bnot )(?<!\bno )(?<!\bnever )(?<!\bwithout )(?<!\bnot yet )\b{EN_TRAIN_DONE} (?:(?!\b{EN_NEG}\b)\w+ ){{0,2}}training\b"
 )
 R_SQUARED = r"(?:r\s*(?:\^?\s*2|²|[- ]?squared))"
 ADJUSTED_R_SQUARED = rf"(?:adj(?:usted)?[_. -]+|скорректированн\w*\s+){R_SQUARED}"
@@ -107,19 +125,53 @@ CRITERION_LABELS = (
     ADJUSTED_R_SQUARED,
     r"aic", r"aicc", r"bic", r"hqc",
 )
+CRITERION_ANY_LABEL = "(?:" + "|".join(CRITERION_LABELS) + ")"
+CRITERION = r"(?:criteria|критери\w*)"
+COUNT = r"(?:\d+|seven|семь)"
+CRITERION_COUNT = (
+    rf"\b{CRITERION}\s*\(\s*({COUNT})\s*\)"
+    rf"|\b{CRITERION}(?:\s*[:=—–-]\s*|\s+)({COUNT})\b"
+    rf"|\b(?:({COUNT})\s+(?:of|из)\s+)?({COUNT})\s+(?:(?:available|доступн\w*)\s+)?{CRITERION}\b"
+)
+CRITERION_LIST_MARKER = re.compile(rf"([.)]) {CRITERION_ANY_LABEL}")
 OTHER_METRIC = r"\b(?:rmse|mae|mse|mape|smape|msle|wape|mase|medae)\b"
 
 
+def normalize_lines(text):
+    cleaned = text.translate(str.maketrans("", "", "*`")).casefold().replace("ё", "е")
+    return "\n".join(re.sub(r"[^\S\r\n]+", " ", line).strip() for line in cleaned.splitlines())
+
+
+def inside_open_paren(text, pos):
+    depth = 0
+    for ch in text[:pos]:
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+    return depth > 0
+
+
 def final_report_matches(text):
+    lines = normalize_lines(text)
     text = plain_report(text)
-    counts = {count for match in re.findall(CRITERION_COUNT, text) for count in match if count}
+    counts = set()
+    has_count_colon = False
+    for match in re.finditer(CRITERION_COUNT, lines):
+        if match.group(2) in ("0", "1"):
+            marker = CRITERION_LIST_MARKER.match(lines, match.end())
+            if marker and (marker.group(1) == "." or not inside_open_paren(lines, match.start())):
+                continue
+        counts.update(value for value in match.groups() if value)
+        if re.match(r"\s*:", lines[match.end():]):
+            has_count_colon = True
     without_adjusted = re.sub(ADJUSTED_R_SQUARED, "", text)
     labels = {
         label
         for label in CRITERION_LABELS
         if re.search(rf"(?<!\w){label}(?!\w)", without_adjusted if label == R_SQUARED else text)
     }
-    has_list = labels or re.search(rf"(?:{CRITERION_COUNT})\s*:", text)
+    has_list = bool(labels) or has_count_colon
     return (
         re.search(r"\b(?:linear|линейн\w*)\b", text)
         and re.search(r"\b(?:regression|регресси\w*)\b", text)
@@ -127,6 +179,7 @@ def final_report_matches(text):
         and re.search(UNTRAINED, text)
         and not re.search(r"\b(?:not|не)\s+(?:untrained|необучен\w*)\b", text)
         and not re.search(rf"\b{TRAINED}\b", re.sub(UNTRAINED, "", text))
+        and not re.search(TRAINING_COMPLETED, lines)
         and not re.search(OTHER_METRIC, text)
         and counts <= {str(len(CRITERIA)), "seven", "семь"}
         and (len(labels) == len(CRITERION_LABELS) if has_list else bool(counts))
