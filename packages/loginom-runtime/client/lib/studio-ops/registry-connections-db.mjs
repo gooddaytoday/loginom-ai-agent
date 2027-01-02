@@ -5,6 +5,8 @@ import {connectionUiOp} from './connection-ui.mjs';
 import {connectionSelectionOp} from './connection-selection.mjs';
 import {connectionDialogOp} from './connection-dialog.mjs';
 import {connectionSqliteOp} from './connection-sqlite-ops.mjs';
+import {connectionOracleScenarioOp} from './connection-oracle-scenario.mjs';
+import {connectionOracleOp} from './connection-oracle.mjs';
 import {connectionSqliteManageOp} from './connection-sqlite-manage.mjs';
 import {connectionPostgresOp} from './connection-postgres.mjs';
 import {connectionPostgresManageOp} from './connection-postgres-manage.mjs';
@@ -23,6 +25,8 @@ export const CONNECTIONS_DB_STUDIO_OPS = Object.freeze([
   connectionSelectionOp,
   connectionDialogOp,
   connectionSqliteOp,
+  connectionOracleOp,
+  connectionOracleScenarioOp,
   connectionSqliteManageOp,
   connectionPostgresOp,
   connectionPostgresManageOp,

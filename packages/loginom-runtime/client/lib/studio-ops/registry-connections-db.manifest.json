@@ -48,6 +48,18 @@
     "action_key": "connection.odbc.read"
   },
   {
+    "module": "./connection-oracle-scenario.mjs",
+    "symbol": "connectionOracleScenarioOp",
+    "tool": "dock_connection_oracle_scenario",
+    "action_key": "connection.oracle.scenario"
+  },
+  {
+    "module": "./connection-oracle.mjs",
+    "symbol": "connectionOracleOp",
+    "tool": "dock_connection_oracle",
+    "action_key": "connection.oracle"
+  },
+  {
     "module": "./connection-postgres-manage.mjs",
     "symbol": "connectionPostgresManageOp",
     "tool": "dock_connection_postgres_manage",
