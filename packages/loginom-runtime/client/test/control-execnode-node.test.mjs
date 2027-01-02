@@ -27,7 +27,7 @@ const {nodeApplyHandlers,nodeApplyDriverFactory}=createCandidateNodeSupport(stud
 const validate=r=>validateNodeApplyRequest(r,nodeApplyHandlers);
 const tableInput={source:ref('new-input'),output:0,input:0};
 
-function executionFixture({input='new-input',ownConfiguration=false,baseAvailable=true,
+function executionFixture({input='new-input',links,variableLinks,ownConfiguration=false,baseAvailable=true,
  vendor={Guid:'00000000-0000-0000-0000-000000000001'},modelUnit}={}){
  const initialRequest=existing;
  const node=initialRequest.target.ref;
@@ -51,7 +51,8 @@ function executionFixture({input='new-input',ownConfiguration=false,baseAvailabl
   }}}}},
  }};
  const graph={complete:true,document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,
-  links:[{source:input,output:0,target:node.node_id,input:0}]};
+  links:links??[{source:input,output:0,target:node.node_id,input:0}],
+  ...(variableLinks?{variable_links:variableLinks}:{})};
  const executionProcedure=Error('Reached the common execution procedure');
  const driver=parameters=>nodeApplyDriverFactory({
   operation:{id:parameters.operation_id,parameters,nodeTargetAdapter:{observe:async()=>graph}},
@@ -101,6 +102,48 @@ test('dock_node_read Execute checks the current input and delegates when it is s
  await assert.rejects(executionFixture({input:'base'}).reread,/instead of the selected Calculator output/);
  const f=executionFixture();
  await assert.rejects(f.reread,error=>error===f.executionProcedure);
+});
+
+test('refuses indirect base Calculator ancestors through graph.links',async()=>{
+ const requested={...existing,inputs:[{source:ref('filter'),output:0,input:0}]};
+ const unlinked=executionFixture({links:[{source:'base',output:0,target:'filter',input:0}]});
+ await assert.rejects(()=>unlinked.driver(requested).beforeTarget(unlinked.ctx),/instead of the selected Calculator output/);
+
+ const chain=[{source:'base',output:0,target:'filter',input:0},{source:'filter',output:0,target:'exec',input:0}];
+ const linked=executionFixture({links:chain});
+ await assert.rejects(()=>linked.driver(existing).beforeTarget(linked.ctx),/instead of the selected Calculator output/);
+ await assert.rejects(linked.reread,/instead of the selected Calculator output/);
+});
+
+test('refuses indirect base Calculator ancestors through graph.variable_links',async()=>{
+ const variableLinks=[{source:'base',output:0,target:'filter',input:0,kind:'variables'}];
+ const linked=executionFixture({links:[{source:'filter',output:0,target:'exec',input:0}],variableLinks});
+ await assert.rejects(()=>linked.driver(existing).beforeTarget(linked.ctx),/instead of the selected Calculator output/);
+ await assert.rejects(linked.reread,/instead of the selected Calculator output/);
+
+ const requested={...existing,inputs:[{source:ref('filter'),output:0,input:0}]};
+ const unlinked=executionFixture({links:[],variableLinks});
+ await assert.rejects(()=>unlinked.driver(requested).beforeTarget(unlinked.ctx),/instead of the selected Calculator output/);
+});
+
+test('replace_existing allows replacing an indirect chain and terminates on upstream cycles',async()=>{
+ const chain=[{source:'base',output:0,target:'filter',input:0},{source:'filter',output:0,target:'exec',input:0}];
+ const f=executionFixture({links:chain});
+ const driver=f.driver({...existing,inputs:[{...tableInput,replace_existing:true}]});
+ await driver.beforeTarget(f.ctx);
+ await assert.rejects(()=>driver.finishGraph('execute',f.ctx),/instead of the selected Calculator output/);
+ f.graph.links[1].source=tableInput.source.node_id;
+ await assert.rejects(()=>driver.finishGraph('execute',f.ctx),error=>error===f.executionProcedure);
+
+ const cyclic=executionFixture({links:[
+  {source:'a',output:0,target:'b',input:0},
+  {source:'b',output:0,target:'a',input:0},
+  {source:'a',output:0,target:'new-input',input:0},
+  {source:'new-input',output:0,target:'exec',input:0},
+ ]});
+ const cyclicDriver=cyclic.driver(existing);
+ await cyclicDriver.beforeTarget(cyclic.ctx);
+ await assert.rejects(()=>cyclicDriver.finishGraph('execute',cyclic.ctx),error=>error===cyclic.executionProcedure);
 });
 
 test('vendor readback skips empty or invalid GUIDs at each fallback',async()=>{

@@ -36,8 +36,16 @@ export function createExecNodeSupport(config){
    // Before target preparation, only an authorized replacement supersedes
    // an existing link. At Execute, use the graph alone.
    const source=requested?.replace_existing===true?requested.source.node_id:current??requested?.source.node_id;
-   if(source===base.node_id)
-    throw Error('ExecNode: connect new input data instead of the selected Calculator output');
+   const edges=[...graph.links,...(graph.variable_links??[])];
+   const seen=new Set(),queue=source?[source]:[];
+   while(queue.length){
+    const id=queue.pop();
+    if(id===base.node_id)
+     throw Error('ExecNode: connect new input data instead of the selected Calculator output');
+    if(seen.has(id))continue;
+    seen.add(id);
+    for(const link of edges)if(link.target===id&&link.source&&!seen.has(link.source))queue.push(link.source);
+   }
   };
   let configured,saved;
   return {...reader,
