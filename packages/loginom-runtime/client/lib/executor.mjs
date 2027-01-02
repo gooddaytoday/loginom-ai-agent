@@ -3350,6 +3350,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       outcome: outcome ?? operation?.outcome ?? null, cleanup_confirmed: operation ? operation.cleanupConfirmed === true : true,
       effect_state: !operation ? 'none' : operation.transportUncertain ? 'unknown' : pending === operation ? 'partial_or_unverified'
         : operation.outcome?.resolution ? 'observed_unverified' : 'verified',
+      ...(operation?.parameters?.target?.type ? { target_type: operation.parameters.target.type } : {}),
       ...recoveryAdvice(operation),
     } });
   const retainObservation = (outcome, options) => {

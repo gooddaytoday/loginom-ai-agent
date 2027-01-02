@@ -72,6 +72,9 @@ test('tree calculator admits reserved names for tree property reads and still re
     'return new ($Root.Order.Promise)(2);',
     'return $Root.Order.require.call(null);',
     'return $Root.Order.require`example`;',
+    'let flag = false; flag ||= true; return require("example");',
+    'const amount = 1_000; return new Promise(resolve => resolve(amount));',
+    'const broken = @; return require("example");',
   ]) assert.throws(() => validate(code), /does not support modules, promises/);
 });
 
@@ -235,4 +238,58 @@ test('tree calculator rereads an owned result with same-named leaves in differen
   const duplicate = structuredClone(request);
   duplicate.parameters.schemas[0].schema[4].path = '/Left/Value';
   assert.throws(() => validateNodeApplyRequest(duplicate, handlers), /tree paths/);
+
+  const wrongPort = structuredClone(request);
+  wrongPort.parameters.observed_schema = true;
+  wrongPort.parameters.schemas = [{port: 1, schema: null}];
+  wrongPort.read.ports = [1];
+  assert.throws(() => validateNodeApplyRequest(wrongPort, handlers), /port 0 only/);
+
+  const released = {
+    parameters: {contract_revision: '1.0.0', document_id: node.document_id, finish: 'execute',
+      target: {kind: 'existing', type: 'trees.calculator', ref: node},
+      workflow_ref: source.parameters.workflow_ref},
+    outcome: {status: 'FAILED', cleanup_complete: true, output: {
+      operation_id: 'completed', pending_phase: null, checkpoint_kind: 'local_node_released',
+      released_phase: 'read', node, cleanup_complete: true,
+      execution: {status: 'completed', execution_id: 'execution'},
+      configuration: {status: 'applied', readback: {
+        kind: 'tree_calculator', mode: 'javascript', scope: 'observed_before_verified_finish',
+        values_are: 'observed_ui_values', node,
+        receipt_ids: ['configure', 'node_finish', 'output_mapping', 'finish'].map(phase => 'completed:' + phase),
+      }},
+      phases: ['configure', 'node_finish', 'output_mapping', 'finish', 'execute'].map(phase => ({
+        phase, status: 'verified', receipt_id: 'completed:' + phase,
+      })),
+    }},
+  };
+  const releasedRequest = buildNodeReadRequest({operation_id: 'reread', source_operation_id: 'completed'}, released);
+  assert.equal(releasedRequest.parameters.source_execution_id, 'execution');
+  assert.equal(releasedRequest.parameters.observed_schema, true);
+  assert.doesNotThrow(() => validateNodeApplyRequest(releasedRequest, handlers));
+});
+
+test('tree calculator budget trims oversized complete tree on reread and inspect without leaking target_type', async () => {
+  const {compactActionResult, compactNodeResult} = await import('../lib/user-results.mjs');
+  const {previewWireSize, USER_PREVIEW_WIRE_BUDGET} = await import('../lib/user-preview-budget.mjs');
+  const instances = [{path: '', index: 0, parent: null, type: 'object', is_null: false,
+    children: Array.from({length: 80}, (_, i) => i + 1)},
+  ...Array.from({length: 80}, (_, i) => ({path: '/Item' + i, index: i + 1, parent: 0,
+    type: 'string', is_null: false, value: 'x'.repeat(700)}))];
+  const port = {port: 0, port_guid: 'tree', port_kind: 'tree', fresh: true, execution_id: 'exec',
+    freshness_basis: 'completed_execution_port_source', sample_complete: true,
+    tree: {complete: true, node_count: instances.length, max_depth: 1,
+      schema: [{path: '', name: 'Root', label: 'Root', type: 'object'}], instances}};
+  const outcome = {status: 'SUCCEEDED', action_key: 'node.apply', cleanup_complete: true,
+    output: {configuration: {status: 'not_requested'}, execution: {status: 'completed', execution_id: 'exec'},
+      output: {status: 'complete', execution_id: 'exec', evidence_ref: 'ref', ports: [port]}}};
+  const reread = compactNodeResult({operation_id: 'read', state: 'settled', target_type: 'trees.calculator', outcome});
+  assert.ok(previewWireSize(reread) <= USER_PREVIEW_WIRE_BUDGET);
+  assert.equal(reread.output.status, 'partial');
+  assert.equal(reread.output.ports[0].sample_complete, false);
+  const inspected = compactActionResult({status: 'SUCCEEDED', action_key: 'operation.inspect',
+    operation_id: 'read', output: {operation_id: 'read', state: 'resolved', target_type: 'trees.calculator', outcome}});
+  assert.ok(previewWireSize(inspected) <= USER_PREVIEW_WIRE_BUDGET);
+  assert.equal('target_type' in inspected.output, false);
+  assert.equal(inspected.output.outcome.output.output.status, 'partial');
 });

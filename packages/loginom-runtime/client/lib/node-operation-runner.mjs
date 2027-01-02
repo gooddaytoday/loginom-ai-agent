@@ -13,7 +13,8 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
  const find=id=>{checkId(id);const job=jobs.get(id);if(!job)throw Error('Unknown node operation');return job;};
  const snapshot=job=>structuredClone({operation_id:job.id,attempt:job.attempt,state:job.state,
   cancel_requested:job.controller.signal.aborted,server_stop_requested:job.stopController.signal.aborted,
-  progress:progress(job.id),outcome:job.outcome??null,error:job.error??null});
+  progress:progress(job.id),outcome:job.outcome??null,error:job.error??null,
+  ...(job.request?.target?.type?{target_type:job.request.target.type}:{})});
  const launch=(request,signature,attempt,resume,previous,scanReceipt=previous?.scanReceipt)=>{
   const job={id:request.operation_id,request:structuredClone(request),scanReceipt:structuredClone(scanReceipt),signature,attempt,state:'running',controller:new AbortController(),stopController:new AbortController()};
   jobs.set(job.id,job);

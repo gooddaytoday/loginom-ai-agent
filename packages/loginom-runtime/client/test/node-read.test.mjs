@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {isDeepStrictEqual} from 'node:util';
 import {readFileSync} from 'node:fs';
 import {managedJavascriptPreviewAdmission} from '../lib/javascript-output-preview.mjs';
 import {preflightSortingSource,preflightTabularSource} from '../lib/sorting-preflight.mjs';
@@ -69,7 +70,7 @@ function portReadFixture(request,output,snapshots,{admit,now=()=>1,sleep=setTime
   createNodeProcedure:()=>channel,createNodeExecutionProcedure:()=>({async prepare(){},async waitCompleted(){return execution;}}),
   finishConfiguredGraph:async()=>{launches++;return {verified:true,cleanup_complete:true,execution_id:'fresh'};},
   need:(ok,message)=>{if(!ok)throw Error(message);},verified:value=>({verified:true,cleanup_complete:true,...value}),
-  alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,resolveCrossTableSchema,openNewOutputTable:table,existingOutputExecution,treeCalculatorOutput,setTimeout:sleep,
+  alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,resolveCrossTableSchema,openNewOutputTable:table,existingOutputExecution,treeCalculatorOutput,isDeepStrictEqual,setTimeout:sleep,
   createJavascriptSourceAdmission:({expectedSource})=>({admit:async()=>admit?admit(expectedSource):({intent:'preserve',effective_source:{...expectedSource,policy:'javascript-module-v1'},settings_sha256:'b'.repeat(64)})}),
   createJavascriptManagedSourceAdapter:()=>({}),withJavascriptSourcePolicyBoundary:(_,run)=>run(),
  });
@@ -119,7 +120,13 @@ test('recovered tree calculator reread accepts only the complete observed schema
  const retained=buildNodeReadRequest(args,prior);
  assert.deepEqual((await portReadFixture(retained,output).run()).ports[0],output);
  const changed={...output,tree:{...output.tree,schema:[fields[0],{...fields[1],label:'New label'}]}};
- await assert.rejects(()=>portReadFixture(retained,changed).run(),/Retained tree calculator schema changed/);
+ await assert.rejects(()=>portReadFixture(retained,changed).run(),error=>error.code==='NODE_READ_SCHEMA_CHANGED'&&/Retained tree calculator schema changed/.test(error.message));
+ const released={...retained,finish:'done',parameters:{source_operation_id:'prior',execution_policy:'existing',
+  source_execution_id:'doc:root:1',observed_schema:true,schemas:[{port:0,schema:null}]}};
+ const releasedOutput={...output,execution_id:'doc:root:1'};
+ assert.deepEqual((await portReadFixture(released,releasedOutput,[nativeExecution()]).run()).ports[0],releasedOutput);
+ await assert.rejects(()=>portReadFixture(released,{...releasedOutput,sample_complete:false},[nativeExecution()]).run(),
+  error=>error.code==='NODE_READ_SCHEMA_CHANGED');
 });
 for(const running of [false,true])test('production current-output read '+(running?'waits for native completion':'preserves execution')+' without Execute or wizard',async()=>{
  const request=buildNodeReadRequest({...args,execution:undefined},source());

@@ -75,7 +75,7 @@ function treePropertyReads(code) {
   const reads = new Set();
   let syntax;
   try {
-    syntax = parse(code, {ecmaVersion: 2020, allowReturnOutsideFunction: true});
+    syntax = parse(code, {ecmaVersion: 'latest', allowReturnOutsideFunction: true});
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     return reads;
@@ -104,7 +104,7 @@ function treePropertyReads(code) {
 // Keep native syntax diagnostics. Only parsed tree property reads exempt a
 // reserved token from the existing feature check.
 export function verifyTreeCalculatorSource(code) {
-  const tokens = tokenizer(code, {ecmaVersion: 2020});
+  const tokens = tokenizer(code, {ecmaVersion: 'latest'});
   let propertyReads;
   for (;;) {
     let token;
@@ -112,6 +112,9 @@ export function verifyTreeCalculatorSource(code) {
       token = tokens.getToken();
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
+      const tail = code.slice(Number.isInteger(error.pos) ? Math.max(0, error.pos) : 0);
+      requireTreeCalculator(!/\b(?:require|import|export|Promise)\b/.test(tail),
+        'Tree calculator stage 1 does not support modules, promises or input variables');
       return;
     }
     if (token.type.label === 'eof') return;
