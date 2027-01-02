@@ -115,12 +115,12 @@ test('UnionTree reread is scoped to the verified root array, port and completed 
  assert.throws(()=>buildNodeReadRequest({operation_id:'read',source_operation_id:'union',execution:'execute'},source),/UnionTree rereads/);
 
  const released={
-  parameters:{...request,finish:'execute',target:{kind:'existing',type:'trees.union',ref:node}},
+  parameters:{...request,mode:'concatenate',finish:'execute',target:{kind:'existing',type:'trees.union',ref:node}},
   outcome:{status:'FAILED',cleanup_complete:true,output:{
    operation_id:'union',pending_phase:null,checkpoint_kind:'local_node_released',released_phase:'read',
    node,cleanup_complete:true,execution:{status:'completed',execution_id:'exec'},
    configuration:{status:'applied',readback:{
-    kind:'union_tree',output_port_guid:'union-result',node,
+    kind:'union_tree',mode:'concatenate',output_port_guid:'union-result',node,
     scope:'observed_before_verified_finish',values_are:'observed_ui_values',
     receipt_ids:['configure','node_finish','output_mapping','finish'].map(phase=>'union:'+phase),
    }},
@@ -132,9 +132,11 @@ test('UnionTree reread is scoped to the verified root array, port and completed 
  const releasedRead=buildNodeReadRequest({operation_id:'reread',source_operation_id:'union'},released);
  assert.equal(releasedRead.parameters.source_execution_id,'exec');
  assert.equal(releasedRead.parameters.observed_schema,true);
+ assert.equal(releasedRead.read.require_exact_numbers,true);
  assert.deepEqual(releasedRead.parameters.schemas,[{port:0,schema:null,port_guid:'union-result',source_execution_id:'exec'}]);
  nodeReadHandler({}).validate(releasedRead.parameters,releasedRead.mode,releasedRead);
 
+ assert.equal(read.read.require_exact_numbers,true);
  assert.throws(()=>buildNodeReadRequest({operation_id:'recover',source_operation_id:'browser'},{
   kind:'browser_recovery',status:'continuable',facts:['node_released_on_quiet_graph'],
   node,execution:{status:'completed'},request:released.parameters,
@@ -143,5 +145,31 @@ test('UnionTree reread is scoped to the verified root array, port and completed 
   kind:'browser_recovery',status:'continuable',facts:['node_released_on_quiet_graph'],
   node,request:released.parameters,
  });
+ assert.equal(recovered.read.require_exact_numbers,true);
  nodeReadHandler({}).validate(recovered.parameters,recovered.mode,recovered);
+});
+
+test('UnionTree existing_read_refusal points to dock_node_apply concatenate instead of dock_node_read execute',async()=>{
+ const {applyNode}=await import('../lib/node-apply.mjs');
+ const {nodeReadHandler}=await import('../lib/node-read-contract.mjs');
+ const node=ref('union');
+ const readReq={operation_id:'stale-read',contract_revision:'1.0.0',document_id:'doc',
+  workflow_ref:request.workflow_ref,target:{kind:'existing',type:'trees.union',ref:node},
+  inputs:[],mode:'read_existing_output',parameters:{source_operation_id:'union',execution_policy:'existing',
+   schemas:[{port:0,port_guid:'union-result',source_execution_id:'old-exec',
+    schema:[{path:'',name:'user',label:'User',type:'object',is_container:true,is_array:true}]}]},
+  mappings:[],finish:'done',read:{ports:[0],sample_rows:10,require_exact_numbers:true},
+  budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
+ const handlers=new Map([['trees.union',nodeReadHandler({revision:'union-tree-concatenate-v1'})]]);
+ const error=Object.assign(Error('The UnionTree execution is no longer the current completed execution.'),{code:'NODE_OUTPUT_NOT_FRESH'});
+ error.nodePhaseRefusal={phase:'source',status:'FAILED',effect_possible:false,cleanup_complete:true,
+  verification:'existing_output_read_only',node};
+ const res=await applyNode({request:readReq,operation:{id:'stale-read',parameters:readReq},handlers,
+  record:async e=>e,drivers:{
+   prepareTarget:async()=>({verified:true,cleanup_complete:true,effect_possible:false,node}),
+   verifySource:async()=>{throw error;},
+  }});
+ assert.equal(res.next_step?.tool,'dock_node_apply');
+ assert.match(res.next_step?.instruction??'',/mode:"concatenate"/);
+ assert.match(res.next_step?.instruction??'',/Do not pass execution:"execute" to dock_node_read/);
 });

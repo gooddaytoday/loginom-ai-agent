@@ -169,11 +169,12 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     const output=result.output;
     if(sourceExecutionId){
      if(request.target.type==='trees.union'){
-      const root=output.tree?.schema?.[0];
+      const list=Array.isArray(output.tree?.schema)?output.tree.schema:null;
+      const root=list?.[0];
       if(port!==0||output.port_kind!=='tree'||output.sample_complete!==true||output.tree?.complete!==true
        ||output.port_guid!==retained.port_guid||output.execution_id!==sourceExecutionId
-       ||root?.path!==''||root.is_container!==true||root.is_array!==true
-       ||new Set(output.tree.schema.map(node=>node.path)).size!==output.tree.schema.length)
+       ||!list||root?.path!==''||root.is_container!==true||root.is_array!==true
+       ||new Set(list.map(node=>node.path)).size!==list.length)
        throw Object.assign(Error('UnionTree released execution, port or schema changed'),{code:'NODE_READ_SCHEMA_CHANGED'});
       ports.push(output);continue;
      }
@@ -183,13 +184,14 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
      ports.push(output);continue;
     }
     if(request.target.type==='trees.union'){
-     const root=output.tree?.schema?.[0];
+     const list=Array.isArray(output.tree?.schema)?output.tree.schema:null;
+     const root=list?.[0];
      const validObserved=request.parameters.observed_schema===true&&schema===null
-      &&root?.path===''&&root.is_container===true&&root.is_array===true
-      &&new Set(output.tree.schema.map(node=>node.path)).size===output.tree.schema.length;
+      &&list&&root?.path===''&&root.is_container===true&&root.is_array===true
+      &&new Set(list.map(node=>node.path)).size===list.length;
      if(output.port_kind!=='tree'||output.sample_complete!==true||output.tree?.complete!==true
       ||!validObserved&&(output.port_guid!==retained.port_guid||output.execution_id!==retained.source_execution_id
-       ||!isDeepStrictEqual(output.tree.schema,schema)))
+       ||!list||!isDeepStrictEqual(list,schema)))
       throw Object.assign(Error('UnionTree retained execution, port or schema changed'),{code:'NODE_READ_SCHEMA_CHANGED'});
      ports.push(output);continue;
     }

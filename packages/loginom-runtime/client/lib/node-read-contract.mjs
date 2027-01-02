@@ -126,11 +126,11 @@ function requireReleasedUnionTree(node,request,sourceId){
  const readback=node.configuration?.readback;
  const phases=['configure','node_finish','output_mapping','finish'];
  const sameNode=ref=>['document_id','workflow_id','node_id'].every(k=>ref?.[k]===node.node[k]);
- need(node.operation_id===sourceId&&node.pending_phase===null&&request.finish==='execute'
+ need(node.operation_id===sourceId&&node.pending_phase===null&&request.mode==='concatenate'&&request.finish==='execute'
   &&request.document_id===node.node.document_id&&request.workflow_ref.workflow_id===node.node.workflow_id
   &&(request.target.kind==='new'||request.target.kind==='existing'&&sameNode(request.target.ref))
   &&typeof node.execution.execution_id==='string'&&node.execution.execution_id.length>0
-  &&node.configuration?.status==='applied'&&readback?.kind==='union_tree'
+  &&node.configuration?.status==='applied'&&readback?.kind==='union_tree'&&readback.mode==='concatenate'
   &&typeof readback.output_port_guid==='string'&&readback.output_port_guid.length>0
   &&readback.scope==='observed_before_verified_finish'&&readback.values_are==='observed_ui_values'
   &&sameNode(readback.node)&&Array.isArray(readback.receipt_ids)&&readback.receipt_ids.length===phases.length
@@ -223,7 +223,7 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',schemas:structuredClone(schemas.filter(p=>ports.includes(p.port))),
    ...(crossPolicy?{cross_table_policy:crossPolicy}:{}),
    ...(javascript?{javascript_source:javascriptReadSourceBinding(readback.source)}:{})},
-  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
+  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:unionTree?true:(args.read?.require_exact_numbers??false)},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
 }
 // A browser recovery receipt carries only runtime-proven release facts and the
@@ -247,7 +247,7 @@ function buildRecoveredReadRequest(args,receipt){
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(receipt.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',observed_schema:true,
    schemas:ports.map(port=>({port,schema:null}))},
-  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
+  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),sample_rows:args.read?.sample_rows??10,require_exact_numbers:request.target.type==='trees.union'?true:(args.read?.require_exact_numbers??false)},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
 }
 export function nodeReadHandler(handler){
