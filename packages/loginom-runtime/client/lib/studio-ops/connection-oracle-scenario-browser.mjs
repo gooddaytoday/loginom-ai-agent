@@ -4,8 +4,12 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
   const { action, document_id, workflow_id } = request;
   const consumerAction = action === 'inspect_consumer' || action === 'update_consumer';
   let handle, abortedGraph, clean = true, failure, output = {}, restoring = false, pending = false, changed = false;
+  let lastPhase = 'init';
   const trace = [];
-  const mark = phase => { if (trace.length < 64) trace.push(phase); };
+  const mark = phase => {
+    if (!restoring) lastPhase = phase;
+    if (trace.length < 64) trace.push(phase);
+  };
   const send = (name, value) => handle.evaluate((dispatch, args) => dispatch(...args), [name, value]);
   const wait = (step, ms = 4500) => poll(page, Math.min(Date.now() + ms, task.deadline - (restoring ? 0 : 8000)), step);
   const until = (name, value) => wait(() => send(name, value));
@@ -258,20 +262,34 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
       for (const edge of before.edges) if (edge[1] === id) downstream.add(edge[3]);
     }
     if (downstream.has(source)) throw Error('ORACLE_SCENARIO_LINK_CYCLE');
+    mark('link:points');
     const points = await until('linkPoints', before);
     await page.mouse.move(points.from.x, points.from.y);
     try {
+      mark('link:drag');
       await page.mouse.down();
       let pointer = points.to;
       await page.mouse.move(pointer.x, pointer.y, { steps: 12 });
+      let rehovers = 0, lastRehoverAt = Date.now();
+      mark('link:drop');
       await wait(async () => {
         const drop = await send('dropReady', before);
         if (!drop) return false;
         if (drop.incompatible) throw Error('ORACLE_SCENARIO_LINK_INCOMPATIBLE');
-        const { targetCenter, ready } = drop;
-        if (targetCenter.x === pointer.x && targetCenter.y === pointer.y) return ready;
+        const { targetCenter, ready, rehover } = drop;
+        if (targetCenter.x === pointer.x && targetCenter.y === pointer.y) {
+          if (ready) return true;
+          if (rehover && rehovers < 3 && Date.now() - lastRehoverAt >= 250) {
+            rehovers += 1;
+            lastRehoverAt = Date.now();
+            await page.mouse.move(pointer.x + 1, pointer.y, { steps: 1 });
+            await page.mouse.move(targetCenter.x, targetCenter.y, { steps: 2 });
+          }
+          return false;
+        }
         await page.mouse.move(targetCenter.x, targetCenter.y);
         pointer = targetCenter;
+        lastRehoverAt = Date.now();
         return false;
       });
       pending = true;
@@ -279,11 +297,16 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
       abortedGraph = before;
       try { await page.mouse.move(points.from.x, points.from.y); }
       catch { clean = false; }
+      try { await page.keyboard.press('Escape'); }
+      catch { clean = false; }
+      try { await send('cancelDrag'); }
+      catch { clean = false; }
       throw error;
     } finally {
       try { await page.mouse.up(); }
       catch { clean = false; throw Error('ORACLE_SCENARIO_DROP_UNCONFIRMED'); }
     }
+    mark('link:proof');
     const unchanged = before.edges.filter(edge => edge !== existing);
     const linkId = await wait(async () => {
       const after = await send('graph');
@@ -346,11 +369,13 @@ export async function runOracleScenario(page, task, runtime, poll, _evaluate, bi
     }
   }
   const ambiguous = pending || !clean || failure === 'ORACLE_SCENARIO_UNCONFIRMED';
+  const code = ambiguous ? 'ORACLE_SCENARIO_UNCONFIRMED' : failure;
   return receipt(task, {
     actionKey: 'connection.oracle.scenario',
     status: ambiguous ? 'AMBIGUOUS' : failure ? 'NOT_APPLIED' : 'SUCCEEDED',
     output: failure || ambiguous ? {} : { ...output, document_id, workflow_id, action, node_id: guid(request.node_id) },
-    effectPossible: changed || ambiguous, cleanupComplete: clean, code: ambiguous ? 'ORACLE_SCENARIO_UNCONFIRMED' : failure,
+    effectPossible: changed || ambiguous, cleanupComplete: clean, code,
+    message: code ? `${code} (${lastPhase})` : null,
     trace,
   });
 }
@@ -393,7 +418,12 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
     const source = findSource(), target = node();
     if (source?.FIconCls !== icon || source.FRunning || source.FLocked || !target || target.FLocked || target.FRunning) return null;
     const output = graphPort(source, 'Output_Connection-0'), input = graphPort(target, 'Input_Connection-0');
-    const outputEl = shape(output?.FCell), inputEl = shape(input?.FCell);
+    if (!output || !input) return null;
+    for (const port of [output, input]) {
+      const el = shape(port.FCell);
+      if (!onCanvas(el) || !ui.hitPoint(el)) graph.scrollCellToVisible?.(port.FCell);
+    }
+    const outputEl = shape(output.FCell), inputEl = shape(input.FCell);
     if (!onCanvas(outputEl) || !onCanvas(inputEl)) return null;
     const from = ui.hitPoint(outputEl), to = ui.hitPoint(inputEl);
     if (!from || !to) return null;
@@ -471,10 +501,19 @@ export function bindOracleScenario(task, runtime, canvasSurface, canvasNodeBody,
         const drawing = shape(to);
         if (!onCanvas(drawing)) return null;
         const { x, y, width, height } = drawing.getBoundingClientRect();
+        const canvasBox = graph.container.getBoundingClientRect();
         const targetCenter = { x: x + width / 2, y: y + height / 2 };
-        if (!(width > 0 && height > 0 && targetCenter.x >= 0 && targetCenter.x < innerWidth
-          && targetCenter.y >= 0 && targetCenter.y < innerHeight)) return null;
-        return { targetCenter, ready: compatible === true && handler.marker?.validState?.cell === to && handler.error == null };
+        if (!(width > 0 && height > 0
+          && targetCenter.x >= Math.max(0, canvasBox.x) && targetCenter.x < Math.min(innerWidth, canvasBox.x + canvasBox.width)
+          && targetCenter.y >= Math.max(0, canvasBox.y) && targetCenter.y < Math.min(innerHeight, canvasBox.y + canvasBox.height))) return null;
+        const ready = compatible === true && handler.marker?.validState?.cell === to && handler.error == null;
+        return { targetCenter, ready, rehover: compatible === true && !ready };
+      }
+      if (command === 'cancelDrag') {
+        if (current.model !== model || model.FDiagram !== diagram || diagram.FmxGraph !== graph) return false;
+        const handler = graph.connectionHandler;
+        if (drag && handler?.previous?.cell === drag.from) handler.reset?.();
+        return !handler?.first;
       }
       const menuCommand = command === 'resetMenuItem' || command === 'resetMenuOpen';
       const currentCanvas = canvasSurface(ui, task, { allowMenus: menuCommand });

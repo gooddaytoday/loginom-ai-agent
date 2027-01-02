@@ -11,13 +11,17 @@ function scenarioFixture(kind = 'inherited', {
   missingBase = false, compatibility = true, markerDelay = 240, wizardLoad = 'immediate', liveAuth,
   transitionRace = false, intermediateGuid = null, loadingMask = false, modelFormMask = false,
   closeConfirm = false, modelFormQueueBusy = false, failEarlyCleanup = false,
+  rehoverRequired = false, stickyDrag = false, offscreenTarget = false, disableScroll = false,
 } = {}) {
   const ui = createStudioFixture();
   const { globals, controller, components, document, workflow, workspaceContext } = ui;
+  const baseElementFromPoint = document.elementFromPoint.bind(document);
+  document.elementFromPoint = (x, y) => (x >= 0 && x < globals.innerWidth && y >= 0 && y < globals.innerHeight
+    ? baseElementFromPoint(x, y) : null);
   const ref = workspaceContext.studioWorkspace.metadata.workflowRef;
   const prefix = ref.prefix;
   const model = controller.FController;
-  const handlers = new Map(), clicks = [], fills = [];
+  const handlers = new Map(), clicks = [], fills = [], moves = [], dragEvents = [], scrolledCells = [];
   const cmp = el => components.get(el.id);
   const el = (parent, tid, caption = '', click, className = '') => {
     const node = ui.addElement(parent, 'div', { tid, text: caption, ext: {}, className });
@@ -28,6 +32,7 @@ function scenarioFixture(kind = 'inherited', {
   const form = el(document.body, formTid);
   model.FView.el.dom = form;
   const canvas = el(form, formTid + ';cmpDiagram');
+  canvas.rect = { x: 0, y: 0, width: 1000, height: 800 };
   const toggle = el(form, formTid + ';btnWorkFlow');
   toggle.rect = { x: 500, y: 40, width: 30, height: 20 };
   cmp(toggle).pressed = true;
@@ -43,7 +48,7 @@ function scenarioFixture(kind = 'inherited', {
   const port = (owner, name) => {
     const portCell = { id: owner.FGuid + ':' + name };
     const shape = el(canvas, formTid + ';Graph;synthetic-' + owner.FGuid + ';' + name);
-    const x = name.startsWith('Output') ? 30 : 240;
+    const x = name.startsWith('Output') ? 30 : offscreenTarget && name === 'Input_Connection-0' ? 1500 : 240;
     shape.rect = { x, y: name.includes('_Data') ? 70 : 30, width: 10, height: 10 };
     portCells.set(portCell, shape);
     return { FCell: portCell, parent: owner };
@@ -57,7 +62,20 @@ function scenarioFixture(kind = 'inherited', {
     node.FPorts = [{ FCollection: [importerInput] }];
   }
   const graph = {
-    container: canvas, getSelectionCells: () => [cell], getCellAt: () => cell, connectionHandler: {},
+    container: canvas, getSelectionCells: () => [cell], getCellAt: () => cell,
+    connectionHandler: {
+      reset() {
+        dragEvents.push('reset');
+        this.first = null;
+        this.previous = null;
+        this.marker = { validState: null };
+      },
+    },
+    scrollCellToVisible: disableScroll ? undefined : targetCell => {
+      scrolledCells.push(targetCell);
+      const s = portCells.get(targetCell);
+      if (s && s.rect.x >= 1000) s.rect.x = 240;
+    },
     view: { getState: drawing => ({ shape: { node: portCells.get(drawing) ?? nodeDrawings.get(drawing) } }) },
   };
   const edges = importerInput && ['import', 'sql', 'export'].includes(kind) ? [{
@@ -407,9 +425,14 @@ function scenarioFixture(kind = 'inherited', {
       advanceTransition?.();
       advanceWizard?.();
       if (validateAt && tick >= validateAt) cache[output.FCell.id][importerInput.FCell.id] = compatibility;
-      if (markAt && tick >= markAt && pointer.x === 250) {
+      if (!rehoverRequired && markAt && tick >= markAt && pointer.x === 250) {
         graph.connectionHandler.marker.validState = { cell: importerInput.FCell };
       }
+    },
+    keyboard: {
+      async press(key) {
+        dragEvents.push('key:' + key);
+      },
     },
     locator(value) {
       const selector = value.replace(/:visible$/, '');
@@ -433,12 +456,21 @@ function scenarioFixture(kind = 'inherited', {
     mouse: {
       async move(x, y) {
         pointer = { x, y };
+        moves.push({ x, y });
         if (down && x === 245 && importerInput) {
           validateAt = tick + 120;
           portCells.get(importerInput.FCell).rect.width = 20;
         }
-        if (x === 250) markAt = tick + markerDelay;
-        graph.connectionHandler.marker = { validState: null };
+        if (rehoverRequired) {
+          if (down && x === 250 && importerInput && cache[output.FCell.id][importerInput.FCell.id] === true) {
+            graph.connectionHandler.marker = { validState: { cell: importerInput.FCell } };
+          } else {
+            graph.connectionHandler.marker = { validState: null };
+          }
+        } else {
+          if (x === 250) markAt = tick + markerDelay;
+          graph.connectionHandler.marker = { validState: null };
+        }
       },
       async down() {
         down = pointer;
@@ -447,6 +479,7 @@ function scenarioFixture(kind = 'inherited', {
         graph.connectionHandler.previous = { cell: output.FCell };
       },
       async up() {
+        dragEvents.push('up');
         releases.push(pointer);
         if (down.x === 35 && pointer.x === 250 && cache[output.FCell.id][importerInput.FCell.id] === true
           && graph.connectionHandler.marker.validState?.cell === importerInput.FCell) {
@@ -458,7 +491,7 @@ function scenarioFixture(kind = 'inherited', {
         }
         down = null;
         graph.isMouseDown = false;
-        graph.connectionHandler.first = null;
+        if (!stickyDrag) graph.connectionHandler.first = null;
       },
       async click(_x, _y, options) {
         if (options?.button === 'right') {
@@ -477,7 +510,7 @@ function scenarioFixture(kind = 'inherited', {
   };
   const runtime = createActionRuntime({ ...workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page) });
-  return { values, clicks, fills, edges, otherEdge, releases, document, elapsed: () => tick - started, async run(action, args = {}, { expectClean = true, expectClosed = true } = {}) {
+  return { values, clicks, fills, moves, dragEvents, scrolledCells, edges, otherEdge, releases, document, elapsed: () => tick - started, async run(action, args = {}, { expectClean = true, expectClosed = true } = {}) {
     const op = findStudioOp('dock_connection_oracle_scenario');
     assert.ok(op, 'Oracle scenario operation must be registered');
     const result = await runtime.runStudioOp(op, {
@@ -868,4 +901,61 @@ test('records static phase trace without leaking private Oracle values', async (
   assert.ok(Array.isArray(fail.trace) && fail.trace.length > 0);
   assert.ok(!JSON.stringify(fail.trace).includes('PRIVATE_SVC'));
   assert.ok(!JSON.stringify(fail.trace).includes('oracle.example.test'));
+});
+
+test('rehover triggers valid target marker after async compatibility cache fill', async () => {
+  const fixture = scenarioFixture('unlinked', { rehoverRequired: true });
+  const result = await fixture.run('link_consumer', { source_node_id: id(2) });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.link_id, id(3));
+  assert.equal(fixture.edges.length, 2);
+  const shiftIndex = fixture.moves.findIndex(m => m.x === 251 && m.y === 35);
+  assert.ok(shiftIndex >= 0, `Expected rehover micro-shift in ${JSON.stringify(fixture.moves)}`);
+  assert.deepEqual(fixture.moves[shiftIndex + 1], { x: 250, y: 35 });
+});
+
+test('resets a failed sticky drag with Escape and cancelDrag before mouse.up', async () => {
+  const fixture = scenarioFixture('unlinked', { markerDelay: Infinity, stickyDrag: true });
+  const result = await fixture.run('link_consumer', { source_node_id: id(2) });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.error.code, 'ORACLE_SCENARIO_UNAVAILABLE');
+  assert.equal(result.error.message, 'ORACLE_SCENARIO_UNAVAILABLE (link:drop)');
+  const escapeIdx = fixture.dragEvents.indexOf('key:Escape');
+  const resetIdx = fixture.dragEvents.indexOf('reset');
+  const upIdx = fixture.dragEvents.indexOf('up');
+  assert.ok(escapeIdx >= 0 && resetIdx >= 0 && upIdx >= 0, `Expected Escape, reset, up in ${JSON.stringify(fixture.dragEvents)}`);
+  assert.ok(escapeIdx < upIdx && resetIdx < upIdx, `Expected Escape and reset before up in ${JSON.stringify(fixture.dragEvents)}`);
+  assert.deepEqual(fixture.releases, [{ x: 35, y: 35 }]);
+  assert.deepEqual(fixture.edges, [fixture.otherEdge]);
+});
+
+test('scrolls offscreen ports into view and reports static phase tags in error.message without leaking private data', async () => {
+  const scrolled = scenarioFixture('unlinked', { offscreenTarget: true });
+  const ok = await scrolled.run('link_consumer', { source_node_id: id(2) });
+  assert.equal(ok.status, 'SUCCEEDED', JSON.stringify(ok));
+  assert.equal(ok.cleanup_complete, true);
+  assert.equal(ok.output.link_id, id(3));
+  assert.ok(scrolled.scrolledCells.length > 0);
+
+  const noScroll = scenarioFixture('unlinked', { offscreenTarget: true, disableScroll: true });
+  const pointsFail = await noScroll.run('link_consumer', { source_node_id: id(2) });
+  assert.equal(pointsFail.status, 'NOT_APPLIED', JSON.stringify(pointsFail));
+  assert.equal(pointsFail.error.message, 'ORACLE_SCENARIO_UNAVAILABLE (link:points)');
+
+  const incompatible = scenarioFixture('unlinked', { compatibility: false });
+  const incompatFail = await incompatible.run('link_consumer', { source_node_id: id(2) });
+  assert.equal(incompatFail.status, 'NOT_APPLIED', JSON.stringify(incompatFail));
+  assert.equal(incompatFail.error.code, 'ORACLE_SCENARIO_LINK_INCOMPATIBLE');
+  assert.equal(incompatFail.error.message, 'ORACLE_SCENARIO_LINK_INCOMPATIBLE (link:drop)');
+
+  const stalled = scenarioFixture('inherited', { wizardLoad: 'stalled', closeConfirm: true });
+  stalled.values.DatabasePath = 'oracle.example.test:1521/PRIVATE_PHASE_SVC';
+  const stalledFail = await stalled.run('read_inherited', { expect_address: 'oracle.example.test:1521/PRIVATE_PHASE_SVC' });
+  assert.equal(stalledFail.status, 'NOT_APPLIED', JSON.stringify(stalledFail));
+  assert.equal(stalledFail.error.message, 'ORACLE_SCENARIO_UNAVAILABLE (open:wizard)');
+  assert.ok(!JSON.stringify(stalledFail).includes('PRIVATE_PHASE_SVC'));
+  assert.ok(!JSON.stringify(stalledFail).includes('oracle.example.test'));
 });
