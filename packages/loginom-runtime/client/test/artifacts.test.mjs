@@ -240,3 +240,36 @@ test('download rejects symlink bytes and transfer cleanup leaves the target unto
     }
   } finally {await chmod(join(directory,'source'),0o600);await rm(directory,{recursive:true,force:true});}
 });
+
+test('native XML output is byte-verified only inside the assigned export directory', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-native-xml-'));
+  const storageDirectories = {packages:'/qa/packages', inputs:'/qa/inputs', exports:'/qa/exports'};
+  const binding = {
+    session_id:'session', document_id:'document', workflow_id:'workflow', node_id:'node',
+    execution_id:'original-execution', destination:'/qa/exports/report.xml',
+  };
+  const xml = Buffer.from('\uFEFF<Results/>\n');
+  try {
+    const store = await createArtifactStore({directory, sessionId:'session', storageDirectories});
+    await assert.rejects(() => store.stageOutput({...binding, destination:'/qa/exports-other/report.xml'}),
+      /outside the selected Loginom directory/);
+    await assert.rejects(() => store.stageOutput({...binding, destination:'/qa/exports/../inputs/report.xml'}),
+      /exact absolute Loginom storage path/);
+    const legacy = await createArtifactStore({directory, sessionId:'session'});
+    await assert.rejects(() => legacy.stageOutput({...binding, destination:'/test-2/report.xml'}), /explicitly assigned/);
+
+    const lease = await store.stageOutput(binding);
+    await writeFile(lease.path, xml, {flag:'wx'});
+    await assert.rejects(() => lease.verify('report.xml', xml.length + 1), /bounded downloaded file/);
+    await lease.verify('report.xml', xml.length);
+    const artifact = await lease.retain();
+    assert.partialDeepStrictEqual(artifact, {
+      destination:binding.destination, execution_id:binding.execution_id,
+      bytes:xml.length, sha256:createHash('sha256').update(xml).digest('hex'),
+    });
+    assert.deepEqual((await store.resolveOutput(artifact.artifact_id)).buffer, xml);
+    await lease.release();
+  } finally {
+    await rm(directory, {recursive:true, force:true});
+  }
+});
