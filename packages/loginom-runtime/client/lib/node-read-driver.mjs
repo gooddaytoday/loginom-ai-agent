@@ -1,4 +1,5 @@
 import {isDeepStrictEqual} from 'node:util';
+import {verifyApplyActivationMode} from './node-activation-mode.mjs';
 import {resolveCrossTableSchema} from './crosstable-schema.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
@@ -134,6 +135,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     need(native.mode===request.mode,'Preserved join mode differs from requested mode');
    }
    driver=createNodeExecutionProcedure(channel,ctx.node,{allowDeactivate:true});await driver.prepare();
+   if(request.target.type==='datamining.neural_net_class')await verifyApplyActivationMode(channel,ctx.node,ctx.workflow_ref);
    const result=await finishConfiguredGraph(channel,driver,mode,ctx.node);
    // finishConfiguredGraph normally follows a committed wizard; here only
    // execution occurred. Do not claim a configuration readback or commit.
@@ -166,6 +168,11 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     const result=await channel.readOutputPort({port,execution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
     const output=result.output;
     if(sourceExecutionId){
+     if(request.target.type==='datamining.neural_net_class'){
+      if(port!==0||output.execution_id!==sourceExecutionId||output.fresh!==true)
+       throw Object.assign(Error('Released neural classification output execution or port changed'),{code:'NODE_READ_SCHEMA_CHANGED'});
+      ports.push(output);continue;
+     }
      need(port===0&&output.execution_id===sourceExecutionId,'Released table-to-tree output execution or port differs');
      if(output.port_kind!=='tree'||output.tree?.complete!==true||output.sample_complete!==true||!isDeepStrictEqual(output.tree.schema,schema))
       throw Object.assign(Error('Retained table-to-tree schema changed or tree is incomplete'),{code:'NODE_READ_SCHEMA_CHANGED'});

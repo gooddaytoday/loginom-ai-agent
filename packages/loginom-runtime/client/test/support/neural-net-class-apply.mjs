@@ -74,9 +74,14 @@ function readPartitionSeed(seed){
  return vm.runInNewContext('('+readNeuralNetClassBrowser.toString()+')(prefix)',{document,Ext,prefix:workflow.prefix});
 }
 
-function snapshot(){
- const graph=[element(tid,'click',{graph_node:{part:'body'},interaction:{state:'point_observed'}}),
-  element(tid+';Setting','begin_wizard',{wizard_open:opening})];
+let activationStage='graph';
+function snapshot({readActivationMode}={}){
+ const graph=activationStage==='menu'
+  ?[element('mn;mniNodeBatchMode','click')]
+  :activationStage==='dialog'
+   ?[element('ConfigureBatchProcModesForm;btnCancel','click')]
+   :[element(tid,'click',{allowed_actions:['click','right_click'],graph_node:{part:'body'},interaction:{state:'point_observed'}}),
+    element(tid+';Setting','begin_wizard',{wizard_open:opening})];
  const controls=confirmation?[
   element('msgbox;tlb;yes','click',{label:'Да',signature:{dialog_ref:'confirm'}}),
   element('msgbox;tlb;no','click',{label:'Нет',signature:{dialog_ref:'confirm'}}),
@@ -95,8 +100,9 @@ function snapshot(){
  }[stage];
  return {prepared_node_context:{...node,tid,verified:true,locked:false,surface:stage?'wizard':'graph'},
   wizard:stage?{status:'observed',root_tid:root,root_ref:'wizard',owner_context:owner,stage}:{status:'absent'},
-  ui:{elements:stage?controls:graph,dialogs:confirmation?[{ref:'confirm',title:'Подтвердить',text:closeText}]:[],masks:[]},
+  ui:{elements:stage?controls:graph,dialogs:confirmation?[{ref:'confirm',title:'Подтвердить',text:closeText}]:activationStage==='dialog'?[{tid:'ConfigureBatchProcModesForm'}]:[],masks:[]},
   node_outputs:{verified:true,node_selected:true},node_processes:{verified:true},
+  ...(readActivationMode&&activationStage==='dialog'?{node_activation_mode:{verified:true,own_mode:'command_line',is_submodel:false}}:{}),
   ...(logistic?{node_logregression:{verified:true,...logistic}}:{}),
   ...(stage==='learn_partition'?{node_neural_class:readPartitionSeed(profile==='invalid-seed'?null:currentSeed)}:
    neural?{node_neural_class:nativeFields(neural)}:{})};
@@ -119,8 +125,8 @@ mock.module(new URL('../../lib/node-procedure.mjs',import.meta.url),{namedExport
     port,kind:'variables',native_source:'VariablesForm',source:'execution',fresh:true,execution_id:execution.execution_id,
     port_guid:'summary',read_id:'summary-read',freshness_basis:'completed_execution_variables_preview'}};
   },
-  async observe({condition,ready}){
-   const state=snapshot();
+  async observe({condition,ready,readActivationMode}){
+   const state=snapshot({readActivationMode});
    assert.ok(ready(state),condition);
    return state;
   },
@@ -128,7 +134,13 @@ mock.module(new URL('../../lib/node-procedure.mjs',import.meta.url),{namedExport
    const state=snapshot();
    assert.ok(ready(state),condition);
    const action=resolve(state);
-   if(action.verb==='begin_wizard'){
+   if(action.verb==='right_click'&&action.ref===tid){
+    activationStage='menu';
+   }else if(action.verb==='click'&&action.ref==='mn;mniNodeBatchMode'){
+    activationStage='dialog';
+   }else if(action.verb==='click'&&action.ref==='ConfigureBatchProcModesForm;btnCancel'){
+    activationStage='graph';
+   }else if(action.verb==='begin_wizard'){
     actions.push('Open');stage='input_mapping';
    }else if(action.verb==='wizard_step'){
     assert.equal(action.ref,root+';btnNext');

@@ -122,6 +122,22 @@ function releasedTableTreeSchema(node,request,sourceId){
   return field;
  });
 }
+function requireReleasedNeuralNetClass(node,request,sourceId){
+ const readback=node.configuration?.readback;
+ const sameNode=ref=>['document_id','workflow_id','node_id'].every(k=>ref?.[k]===node.node[k]);
+ const phases=['input_mapping','configure',...(readback?.receipt_ids?.includes(sourceId+':node_finish')?['node_finish']:[]),'output_mapping','finish'];
+ need(node.operation_id===sourceId&&node.pending_phase===null&&request.finish==='execute'
+  &&request.document_id===node.node.document_id&&request.workflow_ref.workflow_id===node.node.workflow_id
+  &&(request.target.kind==='new'||request.target.kind==='existing'&&sameNode(request.target.ref))
+  &&typeof node.execution.execution_id==='string'&&node.execution.execution_id.length>0
+  &&node.configuration?.status==='applied'&&readback?.kind==='neural_net_class'
+  &&readback.scope==='observed_before_verified_finish'&&readback.values_are==='observed_ui_values'
+  &&sameNode(readback.node)&&Array.isArray(readback.receipt_ids)&&readback.receipt_ids.length===phases.length
+  &&phases.every(p=>readback.receipt_ids.includes(sourceId+':'+p))
+  &&[...phases,'execute'].every(phase=>node.phases?.filter(p=>p.phase===phase&&p.status==='verified'
+   &&p.receipt_id===sourceId+':'+phase).length===1),
+  'Invalid parameters.source_operation_id: confirmed neural classification configuration and execution required');
+}
 export function buildNodeReadRequest(args,source,{saves=[]}={}){
  if(source?.kind==='browser_recovery')return buildRecoveredReadRequest(args,source);
  const outcome=source?.outcome,node=outcome?.output,request=source?.parameters;
@@ -159,6 +175,22 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
    inputs:[],mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:'existing',
     source_execution_id:node.execution.execution_id,schemas:[{port:0,schema}]},
    mappings:[],finish:'done',read:{ports:[0],sample_rows:args.read?.sample_rows??10,require_exact_numbers:true},
+   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
+ }
+ if(releasedRead&&request.target.type==='datamining.neural_net_class'){
+  const ports=args.read?.ports??request.read?.ports??[0];
+  const variablePorts=args.read?.variable_ports??request.read?.variable_ports??[];
+  need((args.execution===undefined||args.execution==='existing')
+   &&ports.every(p=>p===0)&&variablePorts.every(p=>p===0)&&(ports.length>0||variablePorts.length>0),
+   'Released neural classification output reads require existing execution, port 0 and/or variable port 0');
+  requireReleasedNeuralNetClass(node,request,args.source_operation_id);
+  const budget=args.budget_ms??300000;
+  return {operation_id:args.operation_id,contract_revision:request.contract_revision,document_id:node.node.document_id,
+   workflow_ref:structuredClone(request.workflow_ref),target:{kind:'existing',type:request.target.type,ref:structuredClone(node.node)},
+   inputs:[],mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:'existing',
+    source_execution_id:node.execution.execution_id,observed_schema:true,schemas:ports.map(port=>({port,schema:null}))},
+   mappings:[],finish:'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),
+    sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??true},
    budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
  }
  const javascript=request.target.type==='programming.javascript';
@@ -200,14 +232,17 @@ function buildRecoveredReadRequest(args,receipt){
   'Invalid parameters.source_operation_id: this browser recovery receipt has no readable table node');
  need(request.target.type!=='trees.from_table'||receipt.execution?.status!=='completed',
   'Use the original released table-to-tree operation as source_operation_id to read its completed execution');
+ need(request.target.type!=='datamining.neural_net_class'||receipt.execution?.status!=='completed',
+  'Use the original released neural classification operation as source_operation_id to read its completed execution');
  const ports=args.read?.ports??[0];
+ const variablePorts=args.read?.variable_ports??request.read?.variable_ports??[];
  const budget=args.budget_ms??300000;
  return {operation_id:args.operation_id,contract_revision:request.contract_revision,
   document_id:receipt.node.document_id,workflow_ref:structuredClone(request.workflow_ref),
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(receipt.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',observed_schema:true,
    schemas:ports.map(port=>({port,schema:null}))},
-  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
+  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
 }
 export function nodeReadHandler(handler){
@@ -224,17 +259,20 @@ export function nodeReadHandler(handler){
    const javascript=request.target.type==='programming.javascript';
    const observed=parameters?.observed_schema===true;
    const releasedTree=Object.hasOwn(parameters??{},'source_execution_id');
-   const schemaKeys=releasedTree?'schemas,source_execution_id,source_operation_id':javascript?'javascript_source,schemas,source_operation_id'
+   const schemaKeys=releasedTree
+    ?(observed?'observed_schema,schemas,source_execution_id,source_operation_id':'schemas,source_execution_id,source_operation_id')
+    :javascript?'javascript_source,schemas,source_operation_id'
     :parameters?.cross_table_policy?'cross_table_policy,schemas,source_operation_id':observed?'observed_schema,schemas,source_operation_id':'schemas,source_operation_id';
    need(parameters&&(parameters.execution_policy===undefined||['existing','execute'].includes(parameters.execution_policy))
     &&Object.keys(parameters).filter(k=>k!=='execution_policy').sort().join(',')===schemaKeys
     &&typeof parameters.source_operation_id==='string'
     &&Array.isArray(parameters.schemas)&&parameters.schemas.length===request.read.ports.length&&(parameters.schemas.length>0||request.read.variable_ports?.length>0),
     'Verified local output schemas required');
-   if(releasedTree)need(request.target.type==='trees.from_table'&&parameters.execution_policy==='existing'
-    &&JSON.stringify(request.read.ports)==='[0]'&&!(request.read.variable_ports?.length)
+   if(releasedTree)need((observed?request.target.type==='datamining.neural_net_class':request.target.type==='trees.from_table')&&parameters.execution_policy==='existing'
+    &&(observed?request.read.ports.every(p=>p===0)&&(request.read.variable_ports??[]).every(p=>p===0)
+     :JSON.stringify(request.read.ports)==='[0]'&&!(request.read.variable_ports?.length))
     &&typeof parameters.source_execution_id==='string'&&parameters.source_execution_id.length>0,
-    'Released table-to-tree output reads require existing execution and port 0');
+    observed?'Released neural classification output reads require existing execution, port 0 and/or variable port 0':'Released table-to-tree output reads require existing execution and port 0');
    if(parameters.cross_table_policy)need(request.target.type==='transform.cross_table'
     &&parameters.cross_table_policy.kind==='crosstable_sliding'
     &&parameters.cross_table_policy.configuration?.category_mode==='sliding'

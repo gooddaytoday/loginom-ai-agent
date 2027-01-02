@@ -3,6 +3,7 @@ import {neuralNetClassParametersSchema,resolveNeuralNetClassRoles,validateNeural
 import {configureNeuralNetClass} from './neural-net-class-procedure.mjs';
 import {neuralNetClassConfigurationReadback,verifyNeuralNetClassPredictions} from './neural-net-class-readback.mjs';
 import {trainConfiguredNode} from './node-execution-procedure.mjs';
+import {verifyApplyActivationMode} from './node-activation-mode.mjs';
 
 export function createNeuralNetClassNodeSupport(config){
  const support=createTabularTransformNodeSupport(config,{
@@ -19,7 +20,9 @@ export function createNeuralNetClassNodeSupport(config){
     fields:configuration.fields,parameters:p.neural_net};
   },
   async beforeGraphExecute(options,ctx,configuration,channel){
-   if(options.operation.parameters.mode==='apply')return;
+   if(options.operation.parameters.mode==='apply'){
+    return {activation_mode:await verifyApplyActivationMode(channel,ctx.node,ctx.workflow_ref)};
+   }
    const request={document_id:ctx.document_id,workflow_ref:ctx.workflow_ref};
    const observe=async()=>{
     const graph=await options.operation.nodeTargetAdapter.observe(request,ctx.deadline);
