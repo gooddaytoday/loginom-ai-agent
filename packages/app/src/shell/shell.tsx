@@ -7,7 +7,6 @@ import { prefersReducedMotion } from "@opencode/ui/motion"
 import { Titlebar } from "@/shell/titlebar/titlebar"
 import { usePlatform } from "@/runtime/platform/platform"
 import { createToastHeaderClearance, ToastHeaderContext, ToastRegion } from "@/shell/notifications/toast"
-import { createTipToasts } from "@/tips/model"
 import { UploadToastHost } from "@/composer/attachments/uploads"
 import { useSettingsSurface } from "@/settings/surface"
 import { useSettings } from "@/settings/model"
@@ -59,7 +58,6 @@ export default function Layout(props: ParentProps) {
   createComputed(() => preferences.setProduct(!!navigation()))
 
   const toastHeader = createToastHeaderClearance()
-  createTipToasts()
 
   const [state, setState] = createStore<{
     tabsWidth: number

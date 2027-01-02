@@ -1642,13 +1642,6 @@ export const dict = {
   "voice.failure.microphone": "Для звонка разрешите доступ к микрофону.",
   "voice.failure.dropped": "Звонок прервался.",
   "voice.failure.connection": "Не удалось начать звонок.",
-  "tips.browse.title": "Управляйте браузером",
-  "tips.browse.description":
-    "Loginom AI Agent может работать в браузере с вашими вкладками, аккаунтами и расширениями.",
-  "tips.browse.install": "Установить",
-  "tips.hex.title": "Диктуйте запросы",
-  "tips.hex.description": "Удерживайте клавишу и говорите. Диктовка работает на вашем компьютере в любом приложении.",
-  "tips.hex.install": "Установить",
   "lab.components": "Компоненты",
   "lab.search": "Поиск компонентов",
   "lab.theme": "Светлая или тёмная тема",
