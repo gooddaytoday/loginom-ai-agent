@@ -6,6 +6,7 @@ import {managedJavascriptPreviewAdmission} from '../lib/javascript-output-previe
 import {preflightSortingSource,preflightTabularSource} from '../lib/sorting-preflight.mjs';
 import {resolveSortingParameters} from '../lib/sorting-parameters.mjs';
 import {createNodeReadDrivers} from '../lib/node-read-driver.mjs';
+import {EXTRACT_XML_TYPE,requireExtractXmlPortPair} from '../lib/extract-xml-contract.mjs';
 import {resolveCrossTableSchema} from '../lib/crosstable-schema.mjs';
 import {buildNodeReadRequest,alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
 import {applyNode,releaseNodeApply,validateNodeApplyRequest} from '../lib/node-apply.mjs';
@@ -68,7 +69,7 @@ function portReadFixture(request,output,snapshots,{admit,now=()=>1,sleep=setTime
   createNodeProcedure:()=>channel,createNodeExecutionProcedure:()=>({async prepare(){},async waitCompleted(){return execution;}}),
   finishConfiguredGraph:async()=>{launches++;return {verified:true,cleanup_complete:true,execution_id:'fresh'};},
   need:(ok,message)=>{if(!ok)throw Error(message);},verified:value=>({verified:true,cleanup_complete:true,...value}),
-  alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,resolveCrossTableSchema,openNewOutputTable:table,existingOutputExecution,setTimeout:sleep,
+  alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,resolveCrossTableSchema,openNewOutputTable:table,existingOutputExecution,setTimeout:sleep,EXTRACT_XML_TYPE,requireExtractXmlPortPair,
   createJavascriptSourceAdmission:({expectedSource})=>({admit:async()=>admit?admit(expectedSource):({intent:'preserve',effective_source:{...expectedSource,policy:'javascript-module-v1'},settings_sha256:'b'.repeat(64)})}),
   createJavascriptManagedSourceAdapter:()=>({}),withJavascriptSourcePolicyBoundary:(_,run)=>run(),
  });

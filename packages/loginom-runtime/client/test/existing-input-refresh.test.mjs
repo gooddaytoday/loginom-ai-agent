@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {applyNode} from '../lib/node-apply.mjs';
 import {createCandidateNodeSupport,nodeOutputForJournal} from '../lib/node-support.mjs';
+import {EXTRACT_XML_TYPE} from '../lib/extract-xml-contract.mjs';
+import {createExtractXmlDrivers,extractXmlHandler} from '../lib/extract-xml-node.mjs';
 import {verifyDeferredTextImportSources} from '../lib/text-import-node.mjs';
 import {createNodeReadDrivers} from '../lib/node-read-driver.mjs';
 import {createRedactor} from '../lib/redact.mjs';
@@ -52,7 +54,7 @@ function fixture(type,{savedMode='inner',mode='inner',foreign=false,unknown=fals
  // Replace browser/execution dependencies only; execute product dispatch, the
  // read-driver methods and the entire applyNode phase machine together.
  const driverContext={
-  structuredClone,Date,isUnchangedTransformExecution,isUnchangedTextImportExecution:contract.isUnchangedTextImportExecution,
+  structuredClone,Date,EXTRACT_XML_TYPE,isUnchangedTransformExecution,isUnchangedTextImportExecution:contract.isUnchangedTextImportExecution,
   need:(ok,message)=>{if(!ok)throw Error(message);},verified:v=>({verified:true,cleanup_complete:true,effect_possible:false,...v}),
   createNodeProcedure:()=>channel,
   selectPreparedGraphNode:async()=>{calls.push('select');},
@@ -89,7 +91,7 @@ function fixture(type,{savedMode='inner',mode='inner',foreign=false,unknown=fals
  });
  const context={createRedactor,nodeOutputForJournal,verifyDeferredTextImportSources,NODE_READ_MODE:contract.NODE_READ_MODE,
   isUnchangedTextImportExecution:contract.isUnchangedTextImportExecution,isUnchangedTransformExecution,
-  createNodeReadDrivers:readFactory};
+  createNodeReadDrivers:readFactory,EXTRACT_XML_TYPE,createExtractXmlDrivers,extractXmlHandler};
  for(const name of ['Loop','Supernode','SupernodeOutput','DatabaseImport','WarehouseImport','Condition','VariablesReplace','VariablesColumnUnion','VariablesCalculator','DataToVar','VariablesToTable','UserVariables','LgdImport','LgdExport','Quality','ColUnion','CoarseClasses','FactorAnalysis','TreeConversion','AssnRules','Enrich','Ungroup','Binning','AutoCorrelation','ExcelExport','Tree','ElimOutlier','CorrAnalysis','Sampling','DataPartition','ExcelImport','LinRegression','LogRegression','Clustering','RestRequest','CrossTable','TextExport','Collapse','MissingValues',
   'Smoothing','DateTime','SlidingWindow','Duplicates','Replacement','Union','Join','Filter','TextImport','Calculator','Grouping','Sorting','Reform','JavascriptCode','Python'])
   context['create'+name+'NodeSupport']=()=>({nodeApplyHandlers:real.nodeApplyHandlers,

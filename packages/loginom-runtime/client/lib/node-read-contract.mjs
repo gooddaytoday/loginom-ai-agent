@@ -1,5 +1,6 @@
 import {retainCrossTableReadPolicy} from './crosstable-schema.mjs';
 import {validateTreeConversionParameters} from './tree-conversion-parameters.mjs';
+import {EXTRACT_XML_MODE,EXTRACT_XML_TYPE,extractXmlGraphBinding,requireExtractXmlPortPair,requireExtractXmlRead,validExtractXmlSource} from './extract-xml-contract.mjs';
 // A reread is built from a completed local node receipt, never caller-provided
 // formulas or arbitrary browser/node identities. Its runtime uses the same gate.
 export const NODE_READ_MODE='read_existing_output';
@@ -24,6 +25,8 @@ export function isUnchangedTransformExecution(request,handler){
   &&Array.isArray(request.mappings)&&request.mappings.length===0
   &&p&&typeof p==='object'&&!Array.isArray(p)
   &&(type==='variables.from_table'&&request.mode==='aggregate'&&Object.keys(p).length===0&&!(request.variable_inputs?.length)
+   ||type===EXTRACT_XML_TYPE&&request.mode===EXTRACT_XML_MODE&&Object.keys(p).length===1
+    &&validExtractXmlSource(p.xsd_source_node_id,request.target)&&!request.variable_inputs?.length
    ||handler?.binding_schema&&['transform.group_data','transform.sorting'].includes(type)&&request.mode===(type==='transform.group_data'?'aggregate':'keys')&&Object.keys(p).length===0&&!(request.bindings?.length)&&!(request.variable_inputs?.length)
    ||type==='control.supernode'&&['tabular_boundary','variable_boundary'].includes(request.mode)&&Object.keys(p).length===0
    ||type==='research.quality'&&request.mode==='profile'&&Object.keys(p).length===0
@@ -161,10 +164,21 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
    mappings:[],finish:'done',read:{ports:[0],sample_rows:args.read?.sample_rows??10,require_exact_numbers:true},
    budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
  }
- const javascript=request.target.type==='programming.javascript';
+ const javascript=request.target.type==='programming.javascript',extractXml=request.target.type===EXTRACT_XML_TYPE;
+ const xsdSource=extractXml?request.parameters?.xsd_source_node_id:undefined;
+ let extractXmlBinding;
+ if(extractXml){
+  need(validExtractXmlSource(xsdSource,request.target),'ExtractXml reread requires the source operation with verified existing XSD');
+  requireExtractXmlPortPair(node.output?.ports,node.execution.execution_id);
+  need(source.targetPhase?.completed===true&&source.targetPhase.final_graph
+   &&['document_id','workflow_id','node_id'].every(k=>node.node[k]===request.target.ref[k]),
+   'ExtractXml reread requires a verified source graph');
+  extractXmlBinding=extractXmlGraphBinding(source.targetPhase.final_graph,request);
+ }
  const readback=node.configuration?.readback;
  if(javascript)need(readback?.kind==='javascript', 'JavaScript output reread requires source-bound admission');
- const previews=node.output?.ports?.map(p=>({port:p.port,schema:p.port_kind==='tree'?p.tree.schema:p.schema}))??[];
+ const previews=node.output?.ports?.map(p=>({port:p.port,schema:p.port_kind==='tree'?p.tree.schema:p.schema,
+  ...(extractXml?{port_guid:p.port_guid}:{})}))??[];
  // A verified local configuration retains the full mapping even when the
  // original operation requested no preview. Native freshness and table-schema
  // comparison remain mandatory in the read driver; callers cannot supply this.
@@ -180,14 +194,17 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
  const ports=args.read?.ports??schemas.map(p=>p.port);
  need((ports.length>0||variablePorts.length>0)&&ports.every(p=>schemas.some(s=>s.port===p)),
   'Invalid parameters.read.ports: choose ports present in the completed source result');
+ const exactNumbers=args.read?.require_exact_numbers??extractXml;
+ if(extractXml)requireExtractXmlRead({ports,variable_ports:variablePorts,require_exact_numbers:exactNumbers});
  const budget=args.budget_ms??300000;
  return {operation_id:args.operation_id,contract_revision:request.contract_revision,
   document_id:node.node.document_id,workflow_ref:structuredClone(request.workflow_ref),
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(node.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',schemas:structuredClone(schemas.filter(p=>ports.includes(p.port))),
    ...(crossPolicy?{cross_table_policy:crossPolicy}:{}),
+   ...(extractXml?{xsd_source_node_id:xsdSource,extract_xml_binding:extractXmlBinding}:{}),
    ...(javascript?{javascript_source:javascriptReadSourceBinding(readback.source)}:{})},
-  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
+  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:exactNumbers},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
 }
 // A browser recovery receipt carries only runtime-proven release facts and the
@@ -196,7 +213,7 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
 function buildRecoveredReadRequest(args,receipt){
  const request=receipt.request;
  need(receipt.status==='continuable'&&receipt.facts?.includes('node_released_on_quiet_graph')&&receipt.node&&request?.target
-  &&!['programming.javascript','exports.text','exports.excel','exports.lgd','exports.warehouse'].includes(request.target.type),
+  &&!['programming.javascript',EXTRACT_XML_TYPE,'exports.text','exports.excel','exports.lgd','exports.warehouse'].includes(request.target.type),
   'Invalid parameters.source_operation_id: this browser recovery receipt has no readable table node');
  need(request.target.type!=='trees.from_table'||receipt.execution?.status!=='completed',
   'Use the original released table-to-tree operation as source_operation_id to read its completed execution');
@@ -221,11 +238,12 @@ export function nodeReadHandler(handler){
    need(mode===NODE_READ_MODE&&request.target.kind==='existing'&&request.inputs.length===0&&request.mappings.length===0
     &&request.finish===(parameters.execution_policy==='existing'?'done':'execute')&&request.read.coverage!== 'full'&&handler.fileOutput!==true,
     'Existing-output reads cannot create nodes, configure ports or export files');
-   const javascript=request.target.type==='programming.javascript';
+   const javascript=request.target.type==='programming.javascript',extractXml=request.target.type===EXTRACT_XML_TYPE;
    const observed=parameters?.observed_schema===true;
    const releasedTree=Object.hasOwn(parameters??{},'source_execution_id');
    const schemaKeys=releasedTree?'schemas,source_execution_id,source_operation_id':javascript?'javascript_source,schemas,source_operation_id'
-    :parameters?.cross_table_policy?'cross_table_policy,schemas,source_operation_id':observed?'observed_schema,schemas,source_operation_id':'schemas,source_operation_id';
+    :extractXml?'extract_xml_binding,schemas,source_operation_id,xsd_source_node_id':parameters?.cross_table_policy?'cross_table_policy,schemas,source_operation_id'
+     :observed?'observed_schema,schemas,source_operation_id':'schemas,source_operation_id';
    need(parameters&&(parameters.execution_policy===undefined||['existing','execute'].includes(parameters.execution_policy))
     &&Object.keys(parameters).filter(k=>k!=='execution_policy').sort().join(',')===schemaKeys
     &&typeof parameters.source_operation_id==='string'
@@ -235,6 +253,13 @@ export function nodeReadHandler(handler){
     &&JSON.stringify(request.read.ports)==='[0]'&&!(request.read.variable_ports?.length)
     &&typeof parameters.source_execution_id==='string'&&parameters.source_execution_id.length>0,
     'Released table-to-tree output reads require existing execution and port 0');
+   if(extractXml){
+    requireExtractXmlRead(request.read);
+    need(validExtractXmlSource(parameters.xsd_source_node_id,request.target)&&parameters.extract_xml_binding
+     &&parameters.schemas.every((p,i)=>p.port===i&&typeof p.port_guid==='string'&&p.port_guid.length>0)
+     &&parameters.schemas[0].port_guid!==parameters.schemas[1].port_guid,
+     'ExtractXml reread requires the existing XSD source and two distinct retained table ports');
+   }
    if(parameters.cross_table_policy)need(request.target.type==='transform.cross_table'
     &&parameters.cross_table_policy.kind==='crosstable_sliding'
     &&parameters.cross_table_policy.configuration?.category_mode==='sliding'
@@ -271,7 +296,7 @@ function javascriptReadSourceBinding(source){
  'JavaScript output reread requires a complete retained source identity');
  return {source_sha256:source.sha256,source_utf8_bytes:source.utf8_bytes,source_lf_lines:source.lf_lines};
 }
-export function alignReadSchema(actual,expected){
+export function alignReadSchema(actual,expected,{strict=false}={}){
  // Observed-schema reads (browser recovery receipts) take the fresh schema as evidence.
  if(expected===null){
   need(actual.length>0&&new Set(actual.map(f=>f.name)).size===actual.length,'Observed output schema is empty or ambiguous');
@@ -287,8 +312,9 @@ export function alignReadSchema(actual,expected){
  if(!(actual.length===expected.length&&new Set(actual.map(f=>f.name)).size===actual.length))
   changed('Output schema changed since the source operation');
  return actual.map((field,index)=>{
-  const prior=expected.find(f=>f.name===field.name);
-  if(!(prior&&field.index===index&&['name','label','type'].every(k=>field[k]===prior[k])))
+  const prior=strict?expected[index]:expected.find(f=>f.name===field.name);
+  if(!(prior&&field.index===index&&['name','label','type'].every(k=>field[k]===prior[k])
+   &&(!strict||field.data_kind===prior.data_kind)))
    changed('Output field identity changed since the source operation');
   return {...prior,index};
  });

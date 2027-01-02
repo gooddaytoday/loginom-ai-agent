@@ -175,6 +175,38 @@ test('link_xsd connects only the named input on each of the four XML consumers',
   assert.deepEqual(inspected.output.nodes[0].outgoing_xsd.map(link=>link.link_id),before.map(edge=>edge.FGuid));
 });
 
+test('ExtractXml links the existing XSD without disturbing its connected table input', async () => {
+  const ui = scenario();
+  const {presses} = wireUi(ui);
+  const schema = ui.makeNode('schema').node.FPorts[0].FCollection[0];
+  const table = ui.makeNode('documents','table','bg-vendor-icon-importtextfile');
+  const extract = ui.makeNode('extract','xml','bg-vendor-icon-extractxml');
+  const xsdInput = extract.port('Input_Connection-0','XSDConnection',0,6);
+  extract.port('Input_Var-1','ControlVariables',0,4,1);
+  const dataInput = extract.port('Input_Data-2','InputDataSource',0,1,2);
+  const tableLink = connect(ui,table.port('Output_Data-0','DataSet',1,1),dataInput);
+  const target = {source_node_id:'schema',target_node_id:'extract'};
+
+  const refused = await run(ui,'link_xsd',{...target,target_port_tid:'Input_Data-2'});
+  assert.partialDeepStrictEqual(refused,{status:'NOT_APPLIED',effect_possible:false,error:{code:'XSD_INCOMPATIBLE_PORT'}});
+  assert.deepEqual(presses,[]);
+  assert.deepEqual(ui.links,[tableLink]);
+
+  const xsdTarget = {...target,target_port_tid:'Input_Connection-0'};
+  const applied = await run(ui,'link_xsd',xsdTarget);
+  assert.partialDeepStrictEqual(applied,{status:'SUCCEEDED',output:{linked:true,package_saved:false,
+    link:{...target,source_port:'Output_Connection-0',target_port:'Input_Connection-0'}}});
+  assert.equal(ui.links.length,2);
+  assert.equal(ui.links[0],tableLink);
+  assert.equal(ui.links[1].FTargetPort,xsdInput);
+
+  const repeated = await run(ui,'link_xsd',xsdTarget);
+  assert.partialDeepStrictEqual(repeated,{status:'SUCCEEDED',effect_possible:false,
+    output:{linked:true,link:{link_id:applied.output.link.link_id}}});
+  assert.deepEqual(presses,[schema]);
+  assert.equal(ui.links.length,2);
+});
+
 test('link_xsd connects when a hover layer covers the source after mouse move', async () => {
   const ui = scenario();
   const {presses} = wireUi(ui);
