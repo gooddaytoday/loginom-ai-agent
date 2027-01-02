@@ -163,3 +163,59 @@ test('verifyApplyActivationMode works end-to-end through real createNodeProcedur
  assert.equal(badCancel.stage(),'dialog');
 });
 
+test('released neural_net_class reread enforces prediction schema and Summary predictor order',async()=>{
+ const {createNodeReadDrivers}=await import('../lib/node-read-driver.mjs');
+ const workflow_ref={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'s',label:'Scenario'}]};
+ const execId='doc:root:1';
+ const req={operation_id:'reread',contract_revision:'1.0.0',document_id:'doc',workflow_ref,
+  target:{kind:'existing',type:'datamining.neural_net_class',ref:node},inputs:[],
+  mode:'read_existing_output',parameters:{source_operation_id:'nn-op',execution_policy:'existing',source_execution_id:execId,
+   observed_schema:true,schemas:[{port:0,schema:null}]},
+  mappings:[],finish:'done',read:{ports:[0],sample_rows:10,require_exact_numbers:true},
+  budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
+ const sourceHistory=[{request:{operation_id:'nn-op'},outcome:{output:{node,execution:{status:'completed',execution_id:execId},
+  configuration:{readback:{kind:'neural_net_class',input_fields:['X','Y'],target_field:'Class'}}}}}];
+ const baseSchema=[
+  {name:'PredictedClsID',type:'integer'},{name:'ActualClsID',type:'integer'},{name:'Class_predicted',type:'string'},
+  {name:'PredictedClsProb',type:'real'},{name:'GiniIndex',type:'real'},
+  {name:'X',type:'real'},{name:'Y',type:'real'},{name:'Class',type:'string'},
+ ];
+ const makeOutput=schema=>({port:0,fresh:true,freshness_basis:'completed_execution_port_source',execution_id:execId,sample_complete:true,schema,
+  sample:[[{type:'integer',is_null:false,value:0},{type:'integer',is_null:false,value:0},{type:'string',is_null:false,value:'A'},
+   {type:'real',is_null:false,value:0.9},{type:'real',is_null:false,value:0.1}]]});
+ const runRead=async schema=>{
+  const drivers=createNodeReadDrivers({
+   operation:{id:'reread',action:{action_key:'node.apply',revision:'1'},parameters:req,nodeApply:{request:req,phases:[]}},
+   execute:async code=>{
+    if(typeof code==='string'&&code.includes('existingOutput'))return {verified:true,show_completed:true,inventory_complete:true,
+     root_id:'root',node_context:{...node,verified:true,surface:'graph'},native_state:{active:true,running:false,locked:false},
+     processes:[{process_id:'1',record_id:'g',parent_id:null,error:false,children_loaded:true,progress_state:{verified:true,source:'native_progress_record',state:'completed'}},
+      {process_id:'1.1',record_id:'c',parent_id:'1',error:false,progress_state:{verified:true,source:'native_progress_record',state:'completed'},
+       owner:{verified:true,node_id:node.node_id,source:'native_process_model_identity'}}]};
+    return {verified:true,cleanup_complete:true,node_context:{...node,verified:true},output:makeOutput(schema)};
+   },
+   onRecord:async e=>structuredClone(e),now:()=>1,receiptOptions:()=>({}),nodeHistory:()=>sourceHistory,
+  },{targetOrigin:'https://app.loginom.ai/',targetBuild:'7.4.2',handler:{}});
+  await drivers.verifySource({}, {document_id:'doc',workflow_ref,node,deadline:10000,receipt_id:'reread:source'});
+  return drivers.readOutput(req.read,{document_id:'doc',workflow_ref,node,execution:{verified:true,owner_verified:true,execution_id:execId},deadline:10000,receipt_id:'reread:read'});
+ };
+ const okOut=await runRead(baseSchema);
+ assert.equal(okOut.ports.length,1);
+ const renamed=baseSchema.map(f=>f.name==='PredictedClsProb'?{...f,name:'RenamedProb'}:f);
+ await assert.rejects(()=>runRead(renamed),error=>error.code==='NODE_READ_SCHEMA_CHANGED');
+
+ const {readNeuralNetClassSummary}=await import('../lib/neural-net-class-readback.mjs');
+ const names=['TotalSamples','TotalSelectedSamples','TrainSamples','TrainRMSError','TrainClsErrorPercentage','TrainAvgCE',
+  'GTest_X','GTestDF_X','GTestPValue_X','MutualInf_X','GTest_Y','GTestDF_Y','GTestPValue_Y','MutualInf_Y'];
+ const mkVars=list=>list.map((name,index)=>{
+  const type=/^(?:Total|TrainSamples|GTestDF_)/.test(name)?'integer':'real';
+  return {index,name,type,cell:{type,is_null:false,value:0}};
+ });
+ const ch=list=>({readVariablePort:async()=>({verified:true,cleanup_complete:true,
+  output:{port:0,kind:'variables',native_source:'VariablesForm',source:'execution',fresh:true,execution_id:execId,
+   complete:true,count:list.length,variables:mkVars(list)}})});
+ await readNeuralNetClassSummary(ch(names),{execution:{execution_id:execId},predictorNames:['X','Y']});
+ const swapped=[...names.slice(0,6),...names.slice(10),...names.slice(6,10)];
+ await assert.rejects(()=>readNeuralNetClassSummary(ch(swapped),{execution:{execution_id:execId},predictorNames:['X','Y']}),
+  /Summary schema differs/);
+});

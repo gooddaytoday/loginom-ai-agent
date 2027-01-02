@@ -227,7 +227,9 @@ export function createCandidateNodeSupport(config) {
    let value=await drivers.readOutput(...args);
    const [read,ctx]=args;
    const nodeRequest=options.operation.parameters;
-   const neuralNetClassRead=type==='datamining.neural_net_class'&&nodeRequest.mode!==NODE_READ_MODE;
+   const neuralNetClassReread=type==='datamining.neural_net_class'&&nodeRequest.mode===NODE_READ_MODE
+    &&nodeRequest.parameters?.execution_policy==='existing'&&typeof nodeRequest.parameters?.source_execution_id==='string';
+   const neuralNetClassRead=type==='datamining.neural_net_class'&&(nodeRequest.mode!==NODE_READ_MODE||neuralNetClassReread);
    const fullImportVerification=await readDeferredImportCounts(options,ctx,config);
    if(fullImportVerification.length)value={...value,full_import_verification:fullImportVerification};
    if(type!=='variables.user'&&read.variable_ports?.length){
@@ -239,8 +241,14 @@ export function createCandidateNodeSupport(config) {
      preparedNodeContext:{document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:ctx.node},
      wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...options.receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
     const variable_ports=[];
-    const predictors=neuralNetClassRead?options.operation.nodeApply.phases.find(p=>p.phase==='configure')?.value?.configuration?.fields
-     .filter(field=>field.usage_type===3).map(field=>field.name):null;
+    const sourceOp=neuralNetClassReread?options.nodeHistory?.().find(h=>h.request?.operation_id===nodeRequest.parameters.source_operation_id):null;
+    const readback=neuralNetClassReread?sourceOp?.outcome?.output?.configuration?.readback:null;
+    const sameOwner=!neuralNetClassReread||(['document_id','workflow_id','node_id'].every(k=>sourceOp?.outcome?.output?.node?.[k]===ctx.node[k])
+     &&sourceOp?.outcome?.output?.execution?.execution_id===nodeRequest.parameters.source_execution_id);
+    const predictors=neuralNetClassReread
+     ?(sameOwner&&readback?.kind==='neural_net_class'&&Array.isArray(readback.input_fields)?readback.input_fields:null)
+     :neuralNetClassRead?options.operation.nodeApply.phases.find(p=>p.phase==='configure')?.value?.configuration?.fields
+      .filter(field=>field.usage_type===3).map(field=>field.name):null;
     if(neuralNetClassRead&&predictors?.length!==2)throw Error('NeuralnetClass: verified native predictor order required');
     for(const port of read.variable_ports){
      const result=neuralNetClassRead?await readNeuralNetClassSummary(channel,{execution,predictorNames:predictors})
