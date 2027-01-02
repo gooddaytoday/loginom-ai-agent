@@ -45,6 +45,8 @@ async function setupExportTimeline(
     localExports?: readonly (typeof localFile)[]
     turnExports?: ReadonlyMap<string, typeof receipts.single>
     download?: (name: string) => Promise<string>
+    /** The web service: its page saves the file, there is no Desktop. */
+    sent?: boolean
   },
   first = receipts.single,
   beforeReply?: (turn: string) => Promise<typeof RpcError.Type | void>,
@@ -53,19 +55,22 @@ async function setupExportTimeline(
     localExports = [localFile],
     turnExports,
     download = async (name: string) => `/data/downloads/${name}`,
+    sent,
     ...timeline
   } = input
   return setupTimeline(page, {
     ...timeline,
     async beforeNavigate() {
-      if (timeline.desktopReveal) {
+      if (timeline.desktopReveal || sent !== undefined) {
         await page.route(turnPath.replace(/turn$/, "localFile"), async (route) => {
           if (route.request().method() !== "POST") return route.fallback()
           const { input } = route.request().postDataJSON()
           const file = localExports.find((file) => file.artifact_id === input.artifactId && file.name === input.name)
           await route.fulfill({
             headers: { "access-control-allow-origin": "*" },
-            json: { output: input.sessionID === sessionID && file ? { path: file.path } : null },
+            json: {
+              output: input.sessionID === sessionID && file ? { path: file.path, ...(sent && { sent }) } : null,
+            },
           })
         })
         await page.route(turnPath.replace(/turn$/, "download"), async (route) => {
@@ -189,6 +194,33 @@ test("shows one quiet export card and downloads the file after the answer", asyn
   expect(revealed).toEqual([downloaded])
   await page.screenshot({ path: testInfo.outputPath("loginom-exports-1280.png"), animations: "disabled" })
 })
+
+for (const sent of [true, false])
+  test(`in a browser the export card ${sent ? "downloads the file in the web service" : "offers no download from another computer"}`, async ({
+    page,
+  }) => {
+    const downloads: string[] = []
+    await setupExportTimeline(page, {
+      sent,
+      async download(name) {
+        downloads.push(name)
+        return name
+      },
+      locale: "ru",
+      settings: { newTimeline: true },
+      messages: [userMessage([userText("Выгрузи CSV.")]), assistantMessage([confirmed("prt_export"), answer()])],
+    })
+
+    const card = page.getByRole("group", { name: report.name })
+    await expect(card.getByText(/512\s*Б/)).toBeVisible()
+
+    if (!sent) return expect(card.getByRole("button")).toHaveCount(0)
+
+    await card.getByRole("button", { name: "Скачать", exact: true }).click()
+    await expect(card.getByRole("status")).toHaveText(`Скачано в «Загрузки»: ${report.name}`)
+    await expect(card.getByRole("button")).toHaveCount(0)
+    expect(downloads).toEqual([report.name])
+  })
 
 test("keeps the export card visible under a collapsed profile-instructions summary", async ({ page }) => {
   const reply = assistantMessage([confirmed("prt_instructed_export"), answer()])

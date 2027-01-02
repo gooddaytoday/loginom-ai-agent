@@ -18,7 +18,9 @@ import {
 import type definition from "./index"
 import { fileSize, type ExportReceipt } from "./export-receipt"
 
-const decodeLocalFile = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.NonEmptyString }))
+const decodeLocalFile = Schema.decodeUnknownOption(
+  Schema.Struct({ path: Schema.NonEmptyString, sent: Schema.optionalKey(Schema.Literal(true)) }),
+)
 
 export function ExportCard(props: { receipt: ExportReceipt; sessionKey?: string }) {
   const ctx = usePlugin<typeof definition>()
@@ -26,7 +28,7 @@ export function ExportCard(props: { receipt: ExportReceipt; sessionKey?: string 
   const session = () => {
     const current = ctx.sessions.current()
 
-    if (desktop && current?.server.local && current.key === props.sessionKey) return current
+    if ((!desktop || current?.server.local) && current?.key === props.sessionKey) return current
   }
 
   const size = () => {
@@ -82,14 +84,15 @@ export function ExportCard(props: { receipt: ExportReceipt; sessionKey?: string 
       )
       const file = Option.getOrUndefined(decodeLocalFile(output))
 
-      if (!file || signal.aborted) return
+      // A browser can take the file only from the web service, which sends it. Desktop finds it on this computer.
+      if (!file || signal.aborted || (!desktop && !file.sent)) return
 
       return {
         sessionKey: target.session.key,
         artifactId,
         name,
         path: file.path,
-        exists: await desktop?.reveal(file.path, { checkOnly: true }).catch(() => false),
+        exists: desktop ? await desktop.reveal(file.path, { checkOnly: true }).catch(() => false) : true,
       }
     },
   )
@@ -242,16 +245,18 @@ export function ExportCard(props: { receipt: ExportReceipt; sessionKey?: string 
               </>
             }
           >
-            <Button
-              data-primary-action
-              variant="neutral"
-              size="small"
-              class="shrink-0"
-              disabled={!canReveal(revealState())}
-              onClick={() => void reveal()}
-            >
-              {ctx.t("export.show")}
-            </Button>
+            <Show when={desktop}>
+              <Button
+                data-primary-action
+                variant="neutral"
+                size="small"
+                class="shrink-0"
+                disabled={!canReveal(revealState())}
+                onClick={() => void reveal()}
+              >
+                {ctx.t("export.show")}
+              </Button>
+            </Show>
             <div role="status" class="basis-full text-v2-text-text-muted">
               {ctx.t("export.downloaded", { name: saved()!.split(/[\\/]/).at(-1)! })}
             </div>

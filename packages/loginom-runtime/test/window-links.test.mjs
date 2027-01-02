@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { once } from "node:events"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { createServer } from "node:http"
 import { createServer as createSocketServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, beforeEach, test } from "node:test"
 import { productBrowserExecutable } from "../client/test/support/chromium-fixture.mjs"
-import { sendLinksOut } from "../src/window-links.mjs"
+import { sendDownloadsOut, sendLinksOut } from "../src/window-links.mjs"
 
 const require = createRequire(new URL("../client/package.json", import.meta.url))
 const { chromium } = require("playwright-core")
@@ -20,7 +20,7 @@ const listen = async server => {
   await once(server, "listening")
   return `http://127.0.0.1:${server.address().port}`
 }
-const shared = { links: [] }
+const shared = { links: [], files: [], busy: false }
 before(async () => {
   if (skip) return
   // Accepts the connection and never answers, as a site that is blocked on the way.
@@ -46,6 +46,7 @@ before(async () => {
   shared.page = shared.context.pages()[0]
   await shared.page.goto(shared.origin)
   await sendLinksOut(shared.context, shared.page, shared.origin, link => shared.links.push(link))
+  sendDownloadsOut(shared.page, () => shared.busy, file => shared.files.push(file))
   shared.browser = await shared.context.newCDPSession(shared.page)
 })
 after(async () => {
@@ -54,7 +55,7 @@ after(async () => {
   shared.silent?.close()
   if (shared.profile) await rm(shared.profile, { recursive: true, force: true })
 })
-beforeEach(() => { shared.links = [] })
+beforeEach(() => Object.assign(shared, { links: [], files: [], busy: false }))
 
 const until = async (ready, limit = 7_000) => {
   const end = Date.now() + limit
@@ -98,11 +99,19 @@ test("an empty tab is closed without a link", { skip }, async () => {
   assert.deepEqual(shared.links, [])
 })
 
-test("a download of Loginom itself is not cut short", { skip }, async () => {
+test("a file the person downloads in the window is handed over whole", { skip }, async () => {
+  await shared.page.click("#file")
+  await until(async () => shared.files.length > 0 && await alone())
+  assert.deepEqual(shared.files.map(file => file.name), ["a.csv"])
+  assert.equal(await readFile(shared.files[0].path, "utf8"), "a")
+  assert.deepEqual(shared.links, [])
+})
+
+test("a file the agent downloads stays with the agent", { skip }, async () => {
+  shared.busy = true
   const download = shared.page.waitForEvent("download")
   await shared.page.click("#file")
-  assert.equal((await download).suggestedFilename(), "a.csv")
   assert.equal(await (await download).failure(), null)
   await until(alone)
-  assert.deepEqual(shared.links, [])
+  assert.deepEqual(shared.files, [])
 })

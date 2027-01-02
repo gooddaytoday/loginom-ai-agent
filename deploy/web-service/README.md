@@ -7,12 +7,14 @@
 | `127.0.0.1:18100` | интерфейс и API агента (`loginom-ai-agent-cli serve`) |
 | `127.0.0.1:18101` | экран: `/websockify` и файлы noVNC. Человек работает через [studio/](studio/); `/vnc.html` — только для диагностики: раскладку он не выбирает, и русские буквы через него не вводятся |
 
-Образ `loginom-web-proto:0.5.0-3` собран из ветки `web-service`. Отличия от Desktop и CLI включает
+Образ `loginom-web-proto:0.5.0-4` собран из ветки `web-service`. Отличия от Desktop и CLI включает
 `LOGINOM_AI_AGENT_LIVE_WINDOW=1`:
 
 - защита окна от одновременных действий и плашка агента, как в Desktop;
 - новые вкладки Chromium закрываются, а их адреса уходят странице `studio/` и открываются в браузере человека. Вкладок и
-  адресной строки страница не показывает, и вторая вкладка закрыла бы Loginom без возврата.
+  адресной строки страница не показывает, и вторая вкладка закрыла бы Loginom без возврата;
+- файл, который человек скачал в окне или агент выгрузил по его просьбе, копируется в `/data/work/.downloads`, и страница
+  `studio/` сохраняет его в «Загрузки» человека. Копия живёт десять минут.
 
 ## Сборка
 
@@ -45,7 +47,7 @@ ln -f $BUILD/tools/bun-linux-x64-baseline/bun $BUILD/bun-cache/bun-linux-x64-bas
 (cd packages/cli && BUN_INSTALL_CACHE_DIR=$BUILD/bun-cache LOGINOM_AI_AGENT_TARGET=linux-x64-baseline \
   bun script/build.ts --standalone --single --skip-install --outdir=$BUILD/out/web)
 
-docker build -t loginom-web-proto:0.5.0-3 --build-context cli=$BUILD/out/cli \
+docker build -t loginom-web-proto:0.5.0-4 --build-context cli=$BUILD/out/cli \
   --build-context web=$BUILD/out/web/cli-linux-x64-baseline deploy/web-service
 ```
 
@@ -88,7 +90,7 @@ docker compose down -v   # удалить и данные: разговоры, �
 
 ```sh
 docker compose stop
-docker run --rm --entrypoint rm -v loginom-web_data:/data loginom-web-proto:0.5.0-3 -r /data/profile/.writer
+docker run --rm --entrypoint rm -v loginom-web_data:/data loginom-web-proto:0.5.0-4 -r /data/profile/.writer
 docker compose up -d
 ```
 

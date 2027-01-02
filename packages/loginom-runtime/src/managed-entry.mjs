@@ -502,8 +502,13 @@ async function handle(message) {
       await state.browserServer.connect(browserServerTransport)
       state.windowPage ??= authenticated.page
       if (state.windowControl && process.env.LOGINOM_AI_AGENT_LIVE_WINDOW === "1") {
-        const { sendLinksOut } = await import("./window-links.mjs")
+        const { sendDownloadsOut, sendLinksOut } = await import("./window-links.mjs")
         await sendLinksOut(authenticated.context, state.windowPage, state.owner.origin, link => send({ panelAction: { link } }))
+        sendDownloadsOut(
+          state.windowPage,
+          () => Boolean(state.controller || state.nodeOutput || state.packageAction || state.bridge?.hasActiveWork()),
+          file => send({ panelAction: { file } }),
+        )
       }
       // Only the conversation's window on the person's own computer has a panel. The agent works the same without it. A
       // window the command line opened keeps its plain warning.

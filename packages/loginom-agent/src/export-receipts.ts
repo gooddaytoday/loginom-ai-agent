@@ -159,7 +159,10 @@ export const exportReceiptsRpc = {
   methods: {
     localFile: {
       input: Schema.toStandardSchemaV1(localFileInput),
-      output: Schema.toStandardSchemaV1(Schema.NullOr(Schema.Struct({ path: Schema.NonEmptyString }))),
+      // `sent`: the web service, where `download` sends the file to the person's browser.
+      output: Schema.toStandardSchemaV1(
+        Schema.NullOr(Schema.Struct({ path: Schema.NonEmptyString, sent: Schema.optionalKey(Schema.Literal(true)) })),
+      ),
       errors: {},
     },
     download: {

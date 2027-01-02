@@ -14,6 +14,8 @@ stale=$(sed -n 's/^{"pid":\([0-9]*\),.*/\1/p' "$LOGINOM_AI_AGENT_CLI_PROFILE/.wr
 (until : & [ "$!" -gt "${stale:-0}" ]; do :; done; wait)
 
 mkdir -p /data/work
+# Копии файлов, которые человек уже скачал.
+rm -rf /data/work/.downloads
 cd /data/work
 if [ $# -gt 0 ]; then
   # Не exec: команда получила бы номер этого сценария, и после её аварии его было бы не освободить.

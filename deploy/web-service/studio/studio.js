@@ -17,12 +17,22 @@ function showChat(open) {
 
 toggle.addEventListener("click", () => showChat(root.dataset.chat === "closed"))
 
-// «Открыть чат» в плашке окна Loginom и ссылки из самого Loginom: новые вкладки там закрываются, адрес приходит сюда.
+// «Открыть чат» в плашке окна Loginom, ссылки из самого Loginom (новые вкладки там закрываются, адрес приходит сюда) и
+// файлы: скачанные в окне и выгруженные агентом.
 new EventSource("/api/event").addEventListener("message", (event) => {
-  const { type, data } = JSON.parse(event.data)
+  const { type, data, location } = JSON.parse(event.data)
   if (type === "rpc.loginom.windows.openChat") showChat(true)
   if (type === "rpc.loginom.windows.openLink") open(data.url, "_blank", "noopener")
+  if (type === "rpc.loginom.windows.saveFile") saveFile(data.path, location.directory)
 })
+
+function saveFile(path, directory) {
+  const link = document.createElement("a")
+  const query = new URLSearchParams({ "location[directory]": directory })
+  link.href = `/api/fs/read/${path.split("/").map(encodeURIComponent).join("/")}?${query}`
+  link.download = ""
+  link.click()
+}
 
 function setChatWidth(width) {
   chat.style.setProperty("--width", `${Math.round(width)}px`)

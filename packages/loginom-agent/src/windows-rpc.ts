@@ -22,5 +22,7 @@ export const windowsRpc = Rpc.define({
     openChat: { schema: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.NonEmptyString })) },
     // A link of Loginom in the web service, whose page opens it in the person's own browser.
     openLink: { schema: Schema.toStandardSchemaV1(Schema.Struct({ url: Schema.NonEmptyString })) },
+    // A file for the person's computer, in the folder of this Location. The same page saves it.
+    saveFile: { schema: Schema.toStandardSchemaV1(Schema.Struct({ path: Schema.NonEmptyString })) },
   },
 })

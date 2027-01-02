@@ -2,7 +2,9 @@ import { conversationPackageAction, localPackageUploadPermission, packagePermiss
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
-import { join } from "node:path"
+import { randomUUID } from "node:crypto"
+import { copyFile, mkdir, rm } from "node:fs/promises"
+import { basename, join } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
@@ -1452,12 +1454,18 @@ export default (
       summary: appVerifiedHandler(ctx.session, ownsSession, storedAssistants),
     })
     await ctx.rpc.register(exportReceiptsRpc, {
-      localFile: async (input) =>
-        (await ownsSession(input.sessionID).catch(() => false)) ? receipts.localFile(input) : null,
-      download: async (input) =>
-        (await ownsSession(input.sessionID).catch(() => false))
-          ? receipts.download(input, await userDownloadsFolder())
-          : null,
+      localFile: async (input) => {
+        const file = (await ownsSession(input.sessionID).catch(() => false)) ? receipts.localFile(input) : null
+        return file && ServiceHost.liveWindow ? { ...file, sent: true as const } : file
+      },
+      download: async (input) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false))) return null
+        if (!ServiceHost.liveWindow) return receipts.download(input, await userDownloadsFolder())
+        const file = receipts.localFile(input)
+        if (!file) return null
+        await sendFile(file.path, input.name)
+        return { path: input.name }
+      },
       turn: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))
           return call.error("not_found", "Turn not found")
@@ -1924,6 +1932,15 @@ export default (
         return visible.filter((row) => row !== undefined)
       },
     })
+    // The server gives out only files of the conversation's folder, so the page finds a copy there.
+    const sendFile = async (source: string, name: string) => {
+      const folder = join(".downloads", randomUUID())
+      const directory = join(ctx.location.directory, folder)
+      await mkdir(directory, { recursive: true })
+      await copyFile(source, join(directory, basename(name)))
+      setTimeout(() => void rm(directory, { recursive: true, force: true }), 10 * 60_000).unref()
+      await windows.events.emit("saveFile", { path: join(folder, basename(name)) })
+    }
     await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
     await ctx.rpc.register(ConversationSkillRpc, {
       available: async () => ({ available: skillDraftAvailable() }),
@@ -1938,7 +1955,8 @@ export default (
       if (!adopted && !(await ownsSession(sessionID))) return false
       if (action === "stop") await panels.stop(sessionID)
       else if (action === "chat") await windows.events.emit("openChat", { sessionID: await conversation(sessionID) })
-      else await windows.events.emit("openLink", { url: action.link })
+      else if ("link" in action) await windows.events.emit("openLink", { url: action.link })
+      else await sendFile(action.file.path, action.file.name)
       return true
     })
     const unsubscribeApplication = ServiceHost.connectionSettings.onApplication((outcome, event) => {

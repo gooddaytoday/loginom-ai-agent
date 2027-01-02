@@ -64,6 +64,9 @@ type Started = {
 const restartDefaults = { delays: [0, 1_000, 5_000, 15_000, 60_000], steady: 60_000 } as const
 type Restart = { readonly delays: readonly number[]; readonly steady: number }
 
+/** The web service: the person sees the Loginom window over VNC and has no files of this computer. */
+export const liveWindow = process.env.LOGINOM_AI_AGENT_LIVE_WINDOW === "1"
+
 /** Leases of a Host that is gone. */
 const orphaned = new WeakSet<Lease>()
 export const lost = (lease: Lease) => orphaned.has(lease)
@@ -628,9 +631,8 @@ function nodeHost(root: string, resources: string, browserRecovery?: boolean, ne
       // recovery holds for a server of a CLI profile started with it, as for each process of 0.4's CLI; never for
       // Desktop's (`loginom-host/AGENTS.md`).
       headless: process.env.LOGINOM_AI_AGENT_HEADLESS === "1",
-      // The web service shows this window to a person too, over VNC, so it needs the same guard and panel.
-      desktopWindow:
-        process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop" || process.env.LOGINOM_AI_AGENT_LIVE_WINDOW === "1",
+      // The web service shows this window to a person too, so it needs the same guard and panel.
+      desktopWindow: process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop" || liveWindow,
       // Desktop's service gets the application version (B4.9), as 0.4's Desktop Host did; a built CLI's Host reads its
       // version from `cli-manifest.json`, so a profile's service ignores the value a Desktop terminal passed down.
       resourceVersion:

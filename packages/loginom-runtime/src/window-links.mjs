@@ -37,4 +37,13 @@ export async function sendLinksOut(context, page, origin, onLink) {
   })
 }
 
+// A file the person downloads in that window would stay on the server. `busy` tells the agent's own downloads apart.
+export function sendDownloadsOut(page, busy, onFile) {
+  page.on("download", async (download) => {
+    if (busy()) return
+    const path = await download.path().catch(() => undefined)
+    if (path) onFile({ path, name: download.suggestedFilename() })
+  })
+}
+
 const isWeb = (url) => /^https?:/.test(url)
