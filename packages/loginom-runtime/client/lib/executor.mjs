@@ -3272,7 +3272,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       } finally { running = false; }
       const request = operation.nodeApply.request;
       const readable = step.kind!=='node_target'&&reason === 'REPEATED_PHASE_FAILURE'
-        && !isCompletedTableTree(request, result.execution) && !['programming.javascript', 'exports.text'].includes(request.target.type);
+        && !isCompletedTableTree(request, result.execution) && !['programming.javascript', 'exports.text', 'control.reference_node'].includes(request.target.type);
       const receipt = { id: operation.id + ':br' + (++recoverySequence), kind: 'browser_recovery', status: 'continuable',
         source_operation_id: operation.id, step: structuredClone(step), reason,
         facts: [step.kind==='node_target'?'pretarget_released_on_quiet_graph':'node_released_on_quiet_graph', 'no_wizard_dialog_or_mask'], attested_by_model: structuredClone(attested),
