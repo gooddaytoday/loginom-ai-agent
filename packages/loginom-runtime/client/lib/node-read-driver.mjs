@@ -1,4 +1,5 @@
 import {isDeepStrictEqual} from 'node:util';
+import {treeCalculatorOutput} from './trees-calculatortree-readback.mjs';
 import {resolveCrossTableSchema} from './crosstable-schema.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
@@ -65,7 +66,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
      try{execution=existingOutputExecution(snapshot,request.target.ref);}
      catch(error){refuse('NODE_OUTPUT_NOT_FRESH',String(error.message)+'. No Execute was sent. Ask whether to execute the node.');}
      if(sourceExecutionId&&(execution.status!=='completed'||execution.execution_id!==sourceExecutionId))
-      refuse('NODE_OUTPUT_NOT_FRESH','The released table-to-tree execution is no longer the current completed execution.');
+      refuse('NODE_OUTPUT_NOT_FRESH','The released '+(request.target.type==='trees.calculator'?'tree calculator':'table-to-tree')+' execution is no longer the current completed execution.');
      const identity=execution.execution_id?JSON.stringify([execution.execution_id,execution.process_record_id]):null;
      if(pinned&&identity&&pinned!==identity)refuse('NODE_OUTPUT_NOT_FRESH','The native running execution was replaced. No Execute was sent.');
      if(execution.status==='completed')return verified({settings_changed:false,execution_started:false,execution_id:execution.execution_id});
@@ -166,9 +167,36 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     const result=await channel.readOutputPort({port,execution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
     const output=result.output;
     if(sourceExecutionId){
+     if(request.target.type==='trees.calculator'){
+      if(port!==0||output.execution_id!==sourceExecutionId||output.port_kind!=='tree'
+       ||output.tree?.complete!==true||output.sample_complete!==true)
+       throw Object.assign(Error('Released tree calculator output execution changed or tree is incomplete'),{code:'NODE_READ_SCHEMA_CHANGED'});
+      treeCalculatorOutput(output,sourceExecutionId);
+      const actual=output.tree.schema;
+      need(Array.isArray(actual)&&actual.every((field,index)=>typeof field?.path==='string'
+       &&(index===0?field.path==='':field.path.startsWith('/'))&&typeof field.name==='string'
+       &&typeof field.label==='string'&&typeof field.type==='string')
+       &&new Set(actual.map(field=>field.path)).size===actual.length,
+      'Complete schema with unique tree paths required for the observed tree calculator output');
+      ports.push(output);continue;
+     }
      need(port===0&&output.execution_id===sourceExecutionId,'Released table-to-tree output execution or port differs');
      if(output.port_kind!=='tree'||output.tree?.complete!==true||output.sample_complete!==true||!isDeepStrictEqual(output.tree.schema,schema))
       throw Object.assign(Error('Retained table-to-tree schema changed or tree is incomplete'),{code:'NODE_READ_SCHEMA_CHANGED'});
+     ports.push(output);continue;
+    }
+    if(request.target.type==='trees.calculator'){
+     treeCalculatorOutput(output,ctx.execution.execution_id);
+     const actual=output.tree.schema;
+     if(schema===null&&request.parameters.observed_schema===true){
+      need(Array.isArray(actual)&&actual.every((field,index)=>typeof field?.path==='string'
+       &&(index===0||field.path.startsWith('/'))&&typeof field.name==='string'
+       &&typeof field.label==='string'&&typeof field.type==='string')
+       &&new Set(actual.map(field=>field.path)).size===actual.length,
+      'Complete schema with unique tree paths required for the observed tree calculator output');
+     }else if(!isDeepStrictEqual(actual,schema)){
+      throw Object.assign(Error('Retained tree calculator schema changed'),{code:'NODE_READ_SCHEMA_CHANGED'});
+     }
      ports.push(output);continue;
     }
     if(output.port_kind==='tree'){

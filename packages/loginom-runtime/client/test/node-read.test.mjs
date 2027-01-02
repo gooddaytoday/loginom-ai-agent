@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {isDeepStrictEqual} from 'node:util';
 import {readFileSync} from 'node:fs';
 import {managedJavascriptPreviewAdmission} from '../lib/javascript-output-preview.mjs';
 import {preflightSortingSource,preflightTabularSource} from '../lib/sorting-preflight.mjs';
@@ -15,6 +16,7 @@ import {javascriptCodeReadback} from '../lib/javascript-code-node.mjs';
 import {restRequestReadback} from '../lib/rest-request-node.mjs';
 import {warehouseImportReadback} from '../lib/imports-warehouse-readback.mjs';
 import {existingOutputExecution} from '../lib/node-execution-evidence.mjs';
+import {treeCalculatorOutput} from '../lib/trees-calculatortree-readback.mjs';
 const node={document_id:'doc',workflow_id:'wf',node_id:'node'};
 const schema=[{index:0,name:'value',label:'Value',type:'real'}];
 const source=()=>({parameters:{contract_revision:'1.0.0',target:{type:'transform.calculator',label:'Calculation'},workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'MF;TF-1;path',label:'Scenario'}]}},outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{node,cleanup_complete:true,execution:{status:'completed'},output:{ports:[{port:0,schema}]}}}});
@@ -68,7 +70,7 @@ function portReadFixture(request,output,snapshots,{admit,now=()=>1,sleep=setTime
   createNodeProcedure:()=>channel,createNodeExecutionProcedure:()=>({async prepare(){},async waitCompleted(){return execution;}}),
   finishConfiguredGraph:async()=>{launches++;return {verified:true,cleanup_complete:true,execution_id:'fresh'};},
   need:(ok,message)=>{if(!ok)throw Error(message);},verified:value=>({verified:true,cleanup_complete:true,...value}),
-  alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,resolveCrossTableSchema,openNewOutputTable:table,existingOutputExecution,setTimeout:sleep,
+  alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,resolveCrossTableSchema,openNewOutputTable:table,existingOutputExecution,treeCalculatorOutput,isDeepStrictEqual,setTimeout:sleep,
   createJavascriptSourceAdmission:({expectedSource})=>({admit:async()=>admit?admit(expectedSource):({intent:'preserve',effective_source:{...expectedSource,policy:'javascript-module-v1'},settings_sha256:'b'.repeat(64)})}),
   createJavascriptManagedSourceAdapter:()=>({}),withJavascriptSourcePolicyBoundary:(_,run)=>run(),
  });
@@ -86,6 +88,46 @@ function nativeExecution({running=false,active=true}={}){
    {process_id:'1.1',record_id:'child',parent_id:'1',error:false,progress_state,
     owner:{verified:true,node_id:node.node_id,source:'native_process_model_identity'}}]};
 }
+test('recovered tree calculator reread accepts only the complete observed schema of its owned output',async()=>{
+ const prior=source();
+ prior.parameters.target.type='trees.calculator';
+ const fields=[
+  {path:'',name:'Root',label:'Root',type:'object'},
+  {path:'/Total',name:'Total',label:'Total',type:'integer'},
+ ];
+ const output={port:0,port_guid:'tree-port',port_kind:'tree',fresh:true,freshness_basis:'completed_execution_port_source',
+  execution_id:'fresh',sample_complete:true,tree:{complete:true,schema:fields,node_count:2,
+   instances:[{path:''},{path:'/Total',type:'integer',value:'9007199254740993'}]}};
+ const recovered=buildNodeReadRequest(args,{kind:'browser_recovery',status:'continuable',
+  facts:['node_released_on_quiet_graph'],node,request:prior.parameters});
+ assert.equal(recovered.parameters.observed_schema,true);
+ assert.deepEqual(recovered.parameters.schemas,[{port:0,schema:null}]);
+ const f=portReadFixture(recovered,output);
+ const result=await f.run();
+ assert.deepEqual(result.ports[0],output);
+ assert.equal(f.calls[0].execution,f.execution);
+ assert.equal(f.calls[0].port,0);
+ assert.equal(f.launches,1);
+ assert.equal(f.tableActions,0);
+
+ const invalid={...output,tree:{...output.tree,schema:[...fields,{...fields[1]}]}};
+ await assert.rejects(()=>portReadFixture(recovered,invalid).run(),/unique tree paths/);
+ await assert.rejects(()=>portReadFixture(recovered,{...output,port:1}).run(),/output 0/);
+ await assert.rejects(()=>portReadFixture(recovered,{...output,execution_id:'previous'}).run(),/owned execution/);
+ await assert.rejects(()=>portReadFixture(recovered,{...output,sample_complete:false}).run(),/complete native tree/);
+
+ prior.outcome.output.output.ports=[output];
+ const retained=buildNodeReadRequest(args,prior);
+ assert.deepEqual((await portReadFixture(retained,output).run()).ports[0],output);
+ const changed={...output,tree:{...output.tree,schema:[fields[0],{...fields[1],label:'New label'}]}};
+ await assert.rejects(()=>portReadFixture(retained,changed).run(),error=>error.code==='NODE_READ_SCHEMA_CHANGED'&&/Retained tree calculator schema changed/.test(error.message));
+ const released={...retained,finish:'done',parameters:{source_operation_id:'prior',execution_policy:'existing',
+  source_execution_id:'doc:root:1',observed_schema:true,schemas:[{port:0,schema:null}]}};
+ const releasedOutput={...output,execution_id:'doc:root:1'};
+ assert.deepEqual((await portReadFixture(released,releasedOutput,[nativeExecution()]).run()).ports[0],releasedOutput);
+ await assert.rejects(()=>portReadFixture(released,{...releasedOutput,sample_complete:false},[nativeExecution()]).run(),
+  error=>error.code==='NODE_READ_SCHEMA_CHANGED');
+});
 for(const running of [false,true])test('production current-output read '+(running?'waits for native completion':'preserves execution')+' without Execute or wizard',async()=>{
  const request=buildNodeReadRequest({...args,execution:undefined},source());
  const output={port:0,port_guid:'p',fresh:true,execution_id:'doc:root:1',schema,sample_complete:true};

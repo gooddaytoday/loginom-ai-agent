@@ -122,6 +122,22 @@ function releasedTableTreeSchema(node,request,sourceId){
   return field;
  });
 }
+function requireReleasedTreeCalculator(node,request,sourceId){
+ const readback=node.configuration?.readback;
+ const phases=['configure','node_finish','output_mapping','finish'];
+ const sameNode=ref=>['document_id','workflow_id','node_id'].every(k=>ref?.[k]===node.node[k]);
+ need(node.operation_id===sourceId&&node.pending_phase===null&&request.finish==='execute'
+  &&request.document_id===node.node.document_id&&request.workflow_ref.workflow_id===node.node.workflow_id
+  &&(request.target.kind==='new'||request.target.kind==='existing'&&sameNode(request.target.ref))
+  &&typeof node.execution.execution_id==='string'&&node.execution.execution_id.length>0
+  &&node.configuration?.status==='applied'&&readback?.kind==='tree_calculator'&&readback.mode==='javascript'
+  &&readback.scope==='observed_before_verified_finish'&&readback.values_are==='observed_ui_values'
+  &&sameNode(readback.node)&&Array.isArray(readback.receipt_ids)&&readback.receipt_ids.length===phases.length
+  &&phases.every(p=>readback.receipt_ids.includes(sourceId+':'+p))
+  &&[...phases,'execute'].every(phase=>node.phases?.filter(p=>p.phase===phase&&p.status==='verified'
+   &&p.receipt_id===sourceId+':'+phase).length===1),
+  'Invalid parameters.source_operation_id: confirmed tree calculator configuration and execution required');
+}
 export function buildNodeReadRequest(args,source,{saves=[]}={}){
  if(source?.kind==='browser_recovery')return buildRecoveredReadRequest(args,source);
  const outcome=source?.outcome,node=outcome?.output,request=source?.parameters;
@@ -158,6 +174,18 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
    workflow_ref:structuredClone(request.workflow_ref),target:{kind:'existing',type:request.target.type,ref:structuredClone(node.node)},
    inputs:[],mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:'existing',
     source_execution_id:node.execution.execution_id,schemas:[{port:0,schema}]},
+   mappings:[],finish:'done',read:{ports:[0],sample_rows:args.read?.sample_rows??10,require_exact_numbers:true},
+   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
+ }
+ if(releasedRead&&request.target.type==='trees.calculator'){
+  need((args.execution===undefined||args.execution==='existing')&&JSON.stringify(args.read?.ports??[0])==='[0]'
+   &&!(args.read?.variable_ports?.length),'Released tree calculator output reads require existing execution and port 0');
+  requireReleasedTreeCalculator(node,request,args.source_operation_id);
+  const budget=args.budget_ms??300000;
+  return {operation_id:args.operation_id,contract_revision:request.contract_revision,document_id:node.node.document_id,
+   workflow_ref:structuredClone(request.workflow_ref),target:{kind:'existing',type:request.target.type,ref:structuredClone(node.node)},
+   inputs:[],mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:'existing',
+    source_execution_id:node.execution.execution_id,observed_schema:true,schemas:[{port:0,schema:null}]},
    mappings:[],finish:'done',read:{ports:[0],sample_rows:args.read?.sample_rows??10,require_exact_numbers:true},
    budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
  }
@@ -198,16 +226,21 @@ function buildRecoveredReadRequest(args,receipt){
  need(receipt.status==='continuable'&&receipt.facts?.includes('node_released_on_quiet_graph')&&receipt.node&&request?.target
   &&!['programming.javascript','exports.text','exports.excel','exports.lgd','exports.warehouse'].includes(request.target.type),
   'Invalid parameters.source_operation_id: this browser recovery receipt has no readable table node');
- need(request.target.type!=='trees.from_table'||receipt.execution?.status!=='completed',
-  'Use the original released table-to-tree operation as source_operation_id to read its completed execution');
+ need(!['trees.from_table','trees.calculator'].includes(request.target.type)||receipt.execution?.status!=='completed',
+  request.target.type==='trees.calculator'
+   ?'Use the original released tree calculator operation as source_operation_id to read its completed execution'
+   :'Use the original released table-to-tree operation as source_operation_id to read its completed execution');
  const ports=args.read?.ports??[0];
+ const variablePorts=args.read?.variable_ports??[];
+ need(request.target.type!=='trees.calculator'||!variablePorts.length&&JSON.stringify(ports)==='[0]',
+  'Tree calculator output reads support port 0 only');
  const budget=args.budget_ms??300000;
  return {operation_id:args.operation_id,contract_revision:request.contract_revision,
   document_id:receipt.node.document_id,workflow_ref:structuredClone(request.workflow_ref),
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(receipt.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',observed_schema:true,
    schemas:ports.map(port=>({port,schema:null}))},
-  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
+  mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
   budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
 }
 export function nodeReadHandler(handler){
@@ -224,17 +257,19 @@ export function nodeReadHandler(handler){
    const javascript=request.target.type==='programming.javascript';
    const observed=parameters?.observed_schema===true;
    const releasedTree=Object.hasOwn(parameters??{},'source_execution_id');
-   const schemaKeys=releasedTree?'schemas,source_execution_id,source_operation_id':javascript?'javascript_source,schemas,source_operation_id'
+   const schemaKeys=releasedTree
+    ?(observed?'observed_schema,schemas,source_execution_id,source_operation_id':'schemas,source_execution_id,source_operation_id')
+    :javascript?'javascript_source,schemas,source_operation_id'
     :parameters?.cross_table_policy?'cross_table_policy,schemas,source_operation_id':observed?'observed_schema,schemas,source_operation_id':'schemas,source_operation_id';
    need(parameters&&(parameters.execution_policy===undefined||['existing','execute'].includes(parameters.execution_policy))
     &&Object.keys(parameters).filter(k=>k!=='execution_policy').sort().join(',')===schemaKeys
     &&typeof parameters.source_operation_id==='string'
     &&Array.isArray(parameters.schemas)&&parameters.schemas.length===request.read.ports.length&&(parameters.schemas.length>0||request.read.variable_ports?.length>0),
     'Verified local output schemas required');
-   if(releasedTree)need(request.target.type==='trees.from_table'&&parameters.execution_policy==='existing'
+   if(releasedTree)need((observed?request.target.type==='trees.calculator':request.target.type==='trees.from_table')&&parameters.execution_policy==='existing'
     &&JSON.stringify(request.read.ports)==='[0]'&&!(request.read.variable_ports?.length)
     &&typeof parameters.source_execution_id==='string'&&parameters.source_execution_id.length>0,
-    'Released table-to-tree output reads require existing execution and port 0');
+    observed?'Released tree calculator output reads require existing execution and port 0':'Released table-to-tree output reads require existing execution and port 0');
    if(parameters.cross_table_policy)need(request.target.type==='transform.cross_table'
     &&parameters.cross_table_policy.kind==='crosstable_sliding'
     &&parameters.cross_table_policy.configuration?.category_mode==='sliding'
@@ -247,6 +282,8 @@ export function nodeReadHandler(handler){
      &&parameters.schemas.length===1&&parameters.schemas[0].port===0,'Source-bound JavaScript output 0 required');
    }
    if(observed){
+    if(request.target.type==='trees.calculator')need(JSON.stringify(request.read.ports)==='[0]'&&!(request.read.variable_ports?.length),
+     'Tree calculator output reads support port 0 only');
     need(!javascript&&request.read.ports.every(port=>parameters.schemas.filter(s=>s.port===port&&s.schema===null).length===1),
      'Observed-schema reads bind every read port without a retained schema');
     return;
@@ -256,6 +293,14 @@ export function nodeReadHandler(handler){
     need(matches.length===1&&Array.isArray(matches[0].schema)&&matches[0].schema.length>0,
      'Unique retained schema required for every read port');
     const fields=matches[0].schema;
+    if(request.target.type==='trees.calculator'){
+     need(port===0&&fields.every((field,index)=>typeof field?.path==='string'
+      &&typeof field.name==='string'&&typeof field.label==='string'&&typeof field.type==='string'
+      &&(index===0?field.path==='':field.path.startsWith('/')))
+      &&new Set(fields.map(field=>field.path)).size===fields.length,
+     'Complete schema with unique tree paths required for the tree calculator output');
+     continue;
+    }
     need(new Set(fields.map(f=>releasedTree?f.path:f.name)).size===fields.length&&fields.every(f=>typeof f.name==='string'
      &&typeof f.label==='string'&&typeof f.type==='string'&&(!releasedTree||typeof f.path==='string')),
      'Complete named output schema required');
