@@ -2,10 +2,13 @@ import {configureClusteringRoles} from './clustering-procedure.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {trainConfiguredNode} from './node-execution-procedure.mjs';
 import {selectPreparedGraphNode} from './node-graph-selection.mjs';
+import {verifyApplyActivationMode} from './node-activation-mode.mjs';
 
 export async function beforeSonnExecute({operation}, context, _configuration, channel) {
   const request = operation.nodeApply.request;
-  if (request.mode === 'apply') return {};
+  if (request.mode === 'apply') {
+    return {activation_mode: await verifyApplyActivationMode(channel, context.node, context.workflow_ref)};
+  }
   if (request.mode !== 'kohonen') throw Error('SONN: explicit Kohonen training mode required');
   const observeSource = () => observeSonnInput(operation, context);
 
