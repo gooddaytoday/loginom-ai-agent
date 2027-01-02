@@ -172,8 +172,12 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
      ports.push(output);continue;
     }
     if(output.port_kind==='tree'){
-     need(request.target.type==='trees.from_json'&&typeof output.tree?.complete==='boolean'&&output.sample_complete===output.tree.complete
-      &&JSON.stringify(output.tree.schema)===JSON.stringify(schema),'Retained tree schema changed');
+     const treeReadAllowed=request.target.type==='trees.from_json'
+      ||request.target.type==='trees.join'&&output.tree?.complete===true;
+     const schemaOk=request.parameters.observed_schema===true&&schema===null
+      ?output.tree?.schema!=null:JSON.stringify(output.tree.schema)===JSON.stringify(schema);
+     need(treeReadAllowed&&typeof output.tree?.complete==='boolean'&&output.sample_complete===output.tree.complete
+      &&schemaOk,'Retained tree schema changed');
      ports.push(output);continue;
     }
     const policy=operation.parameters.parameters.cross_table_policy;

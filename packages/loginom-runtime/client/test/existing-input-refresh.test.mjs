@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {applyNode} from '../lib/node-apply.mjs';
 import {createCandidateNodeSupport,nodeOutputForJournal} from '../lib/node-support.mjs';
+import {createTreeJoinNodeSupport} from '../lib/trees-joindatatree-node.mjs';
 import {verifyDeferredTextImportSources} from '../lib/text-import-node.mjs';
 import {createNodeReadDrivers} from '../lib/node-read-driver.mjs';
 import {createRedactor} from '../lib/redact.mjs';
@@ -89,7 +90,7 @@ function fixture(type,{savedMode='inner',mode='inner',foreign=false,unknown=fals
  });
  const context={createRedactor,nodeOutputForJournal,verifyDeferredTextImportSources,NODE_READ_MODE:contract.NODE_READ_MODE,
   isUnchangedTextImportExecution:contract.isUnchangedTextImportExecution,isUnchangedTransformExecution,
-  createNodeReadDrivers:readFactory};
+  createNodeReadDrivers:readFactory,createTreeJoinNodeSupport};
  for(const name of ['Loop','Supernode','SupernodeOutput','DatabaseImport','WarehouseImport','Condition','VariablesReplace','VariablesColumnUnion','VariablesCalculator','DataToVar','VariablesToTable','UserVariables','LgdImport','LgdExport','Quality','ColUnion','CoarseClasses','FactorAnalysis','TreeConversion','AssnRules','Enrich','Ungroup','Binning','AutoCorrelation','ExcelExport','Tree','ElimOutlier','CorrAnalysis','Sampling','DataPartition','ExcelImport','LinRegression','LogRegression','Clustering','RestRequest','CrossTable','TextExport','Collapse','MissingValues',
   'Smoothing','DateTime','SlidingWindow','Duplicates','Replacement','Union','Join','Filter','TextImport','Calculator','Grouping','Sorting','Reform','JavascriptCode','Python'])
   context['create'+name+'NodeSupport']=()=>({nodeApplyHandlers:real.nodeApplyHandlers,

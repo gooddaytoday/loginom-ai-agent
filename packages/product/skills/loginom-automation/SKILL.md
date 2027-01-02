@@ -113,6 +113,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |Coarse classes| [`preprocessing.coarse_classes`](references/nodes/preprocessing.coarse_classes.md) / internal, apply|
 |Binning| [`preprocessing.binning`](references/nodes/preprocessing.binning.md) / internal, apply|
 |JSON to tree| [`trees.from_json`](references/nodes/trees.from_json.md) / auto_structure|
+|Join trees| [`trees.join`](references/nodes/trees.join.md) / container|
 |Tree to table| [`trees.to_table`](references/nodes/trees.to_table.md) / selected_nodes|
 |Table to tree| [`trees.from_table`](references/nodes/trees.from_table.md) / manual_structure|
 |id/parent_id| `programming.javascript` [recipe](references/nodes/parent-child-recipe.md)|
