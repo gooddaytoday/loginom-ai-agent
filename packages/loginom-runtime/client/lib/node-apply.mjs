@@ -882,6 +882,10 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
       :readSource?{tool:'dock_node_read',original_operation_id:operation.id,
       instruction:(readingOnly?'This output read was released. ':'The node is configured and executed; only reading its output stopped. ')
         +'To read the output, call dock_node_read with a NEW operation_id and source_operation_id:"'+readSource+'". Saving the package and work on other nodes are allowed now.'}
+      :request.target.type==='control.reference_node'&&pending.phase==='read'&&execution.status==='completed'?{tool:'dock_action_run',original_operation_id:operation.id,
+      instruction:'The Reference Node is configured and its execution completed, but reading output port 0 stopped before a verified reference_source and port binding were recorded. '
+        +'Do not resume this operation, call dock_node_read with this operation ID, or re-run Execute. Report the output read as unconfirmed. Work on other nodes can continue. '
+        +'Save the package only if the user explicitly asked to save it.'}
       :{tool:'dock_node_apply',original_operation_id:operation.id,
       instruction:'Configuration: '+configuration.status+'. Execution: '+execution.status+'. Do not recreate the node and do not resume this released operation. To continue with this node, submit a NEW operation_id with target:'
         +JSON.stringify({kind:'existing',type:request.target.type,ref:state.node})
