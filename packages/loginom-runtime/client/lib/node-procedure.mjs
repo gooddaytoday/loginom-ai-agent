@@ -1,5 +1,6 @@
 import {makeLoopConfigureCode,makeLoopInspectCode,makeLoopVendorCode} from './loop-procedure.mjs';
 import {makeVariablesReplaceConfigureCode} from './variables-replace-procedure.mjs';
+import {makeExecNodeConfigureCode} from './control-execnode-procedure.mjs';
 import {makeConditionConfigureCode} from './control-condition-procedure.mjs';
 import {makeVariablesColumnUnionContextCode} from './variables-coluniondatavar-context.mjs';
 import {makeSupernodeContextCode} from './supernode-context.mjs';
@@ -249,7 +250,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
   const crossTableOwnedStep=async(verb,payload,makeCode)=>{
     checkBudget();
     if(!preparedNodeContext)throw Error('Prepared CrossTable owner required');
-    const step=nextStep(),id=operation.id+':n'+step,actionKey=(verb.startsWith('variable_')||verb.startsWith('user_')?'node.variables.':'node.crosstable.')+verb+'.internal',action={verb,...payload};
+    const step=nextStep(),id=operation.id+':n'+step,actionKey=(verb==='exec_node'?'node.control.':verb.startsWith('variable_')||verb.startsWith('user_')?'node.variables.':'node.crosstable.')+verb+'.internal',action={verb,...payload};
     const signature=digest([id,action,preparedNodeContext]);snapshot=null;evidenceSnapshot=null;
     const prepared=await entry('node_step_prepared',{step,internal_operation_id:id,action,signature});
     if(prepared?.signature!==signature||JSON.stringify(prepared.action)!==JSON.stringify(action))throw Error('CrossTable step was not durably prepared');
@@ -420,6 +421,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     async readExcelImportSource() {return crossTableOwnedStep('excel_source_read',{},makeExcelSourceReadCode);},
     async readUserVariables() {return crossTableOwnedStep('user_snapshot',{},makeUserVariablesSnapshotCode);},
     async configureVariablesReplace(settings){return crossTableOwnedStep('variable_replace',settings,makeVariablesReplaceConfigureCode);},
+    async configureExecNode(settings){return crossTableOwnedStep('exec_node',settings,makeExecNodeConfigureCode);},
     async configureCondition(settings){return crossTableOwnedStep('condition',settings,makeConditionConfigureCode);},
     async configureVariablesColumnUnion(settings){return crossTableOwnedStep('variable_column_union',{...settings,source_fields:operation.variablesColumnUnionPreflight?.outputs.flatMap((o,input)=>o.variables.map(v=>({input,name:v.name,label:v.label,type:v.type})))??[]},makeVariablesColumnUnionConfigureCode);},
     async configureLoop(parameters){return crossTableOwnedStep('loop_group_rows',{parameters,source:operation.loopSource},makeLoopConfigureCode);},
