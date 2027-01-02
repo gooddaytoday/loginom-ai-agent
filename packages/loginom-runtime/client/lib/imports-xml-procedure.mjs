@@ -52,31 +52,61 @@ async function xmlWizardPage(page,task,readContext) {
   }
  };
  const quiet=()=>wait(async()=>await page.locator('.x-mask-msg:visible,.bg-mask-message:visible,.x-window:visible,[role="dialog"]:visible').count()===0?true:undefined);
- const point=locator=>wait(async()=>{
-  need(await locator.count()===1,'visible control missing or ambiguous');
+ const separatorLabels={'.':'Точка (.)','|':'Вертикальная черта (|)',' ':'Пробел ( )','-':'Дефис (-)','_':'Подчёркивание (_)'};
+ const separatorByLabel=Object.fromEntries(Object.entries(separatorLabels).map(([k,v])=>[v,k]));
+ const point=(locator,label='control')=>wait(async()=>{
+  const count=await locator.count();
+  need(count===1,'visible control missing or ambiguous ('+stage+': '+label+', count='+count+')');
   return locator.evaluate(e=>{
    const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y);
    if(r.width>0&&r.height>0&&(hit===e||e.contains(hit))
     &&!e.closest('[aria-disabled="true"],.x-item-disabled,.x-btn-disabled'))return {x,y};
   });
  });
- const click=async locator=>{
-  await quiet();const p=await point(locator);effect=true;
+ const click=async(locator,label='control')=>{
+  await quiet();const p=await point(locator,label);effect=true;
   await page.mouse.click(p.x,p.y);
  };
  const input=tid=>find(tid).locator('input:not([type="hidden"])');
- const choose=async(tid,wanted)=>{
-  const box=input(tid),current=await box.inputValue({timeout:remaining()});
-  if(inspect||wanted===undefined||current===wanted)return current;
-  await click(find(tid+';trg_picker'));
+ const readCombo=async(tid,byValue=false)=>{
+  const box=input(tid);
+  const raw=await box.inputValue({timeout:remaining()});
+  const native=await find(tid).evaluate(owner=>{
+   const cmp=owner&&globalThis.Ext?.getCmp?.(owner.id);
+   if(!cmp||cmp.el?.dom!==owner||typeof cmp.getValue!=='function')return null;
+   const value=cmp.getValue(),display=typeof cmp.getRawValue==='function'?cmp.getRawValue():null;
+   return {value:value==null?'':String(value),display:display==null?null:String(display)};
+  });
+  const value=native?native.value:(byValue?(separatorByLabel[raw]??raw):raw);
+  const display=native?.display??raw;
+  return {value,display};
+ };
+ const choose=async(tid,wanted,byValue=false)=>{
+  const current=await readCombo(tid,byValue);
+  const currentKey=byValue?current.value:current.display;
+  if(inspect||wanted===undefined||currentKey===wanted)return currentKey;
+  await click(find(tid+';trg_picker'),tid+';trg_picker');
   const list=find(tid+';boundlist');
   await list.waitFor({state:'visible',timeout:remaining()});
-  const option=list.getByRole('option',{name:wanted,exact:true});
-  await click(option);
+  const displayWanted=byValue?(separatorLabels[wanted]??wanted):wanted;
+  const itemTid=byValue?await find(tid).evaluate((owner,target)=>{
+   const cmp=owner&&globalThis.Ext?.getCmp?.(owner.id);
+   const store=cmp?.getStore?.(),picker=cmp?.getPicker?.();
+   if(!cmp||cmp.el?.dom!==owner||!store||!picker||typeof store.getRange!=='function')return null;
+   const matches=store.getRange().filter(r=>String(r.get?.(cmp.valueField))===target);
+   if(matches.length!==1)return null;
+   const node=picker.getNode?.(matches[0]);
+   return node&&picker.el?.dom?.contains(node)?node.getAttribute?.('data-tid')??null:null;
+  },wanted):null;
+  const option=itemTid?find(itemTid):list.getByRole('option',{name:displayWanted,exact:true});
+  await click(option,itemTid??(tid+';boundlist:'+displayWanted));
   await quiet();
-  const selected=await box.inputValue({timeout:remaining()});
-  need(selected===wanted,'exact dropdown value unavailable');
-  return selected;
+  const selected=await wait(async()=>{
+   const after=await readCombo(tid,byValue);
+   return (byValue?after.value:after.display)===wanted?after:undefined;
+  });
+  need((byValue?selected.value:selected.display)===wanted,'exact dropdown value unavailable ('+tid+': '+wanted+')');
+  return byValue?selected.value:selected.display;
  };
  const flag=async name=>{
   const tid=fields+name+';ValueControl',loc=find(tid);
@@ -107,7 +137,7 @@ async function xmlWizardPage(page,task,readContext) {
     &&!await find(file+'edtFileName;VariableControl').isVisible(),'a literal XML filename is required');
    const original=await literal.inputValue({timeout:remaining()});
    if(!inspect&&original!==sourcePath){
-    await point(literal);effect=true;
+    await point(literal,file+'edtFileName;ValueControl');effect=true;
     await literal.fill(sourcePath,{timeout:remaining()});
     await literal.press('Tab',{timeout:remaining()});
    }
@@ -119,7 +149,7 @@ async function xmlWizardPage(page,task,readContext) {
    repeat_parents:'pedRepeatUniqueValues'};
   const separator=fields+'pedCompositeDisplayNameSeparator;ValueControl';
   const options=Object.fromEntries(await Promise.all(Object.entries(controls).map(async([key,name])=>[key,await flag(name)])));
-  const originalSeparator=await input(separator).inputValue({timeout:remaining()});
+  const originalSeparator=(await readCombo(separator,true)).value;
   need(!await flag('pedStrictValidation')&&!await flag('pedSchematronValidation'),'this slice requires saved XSD and Schematron validation flags to be off');
   const namespace=await choose(fields+'cbxNamespace',settings.namespace);
   const rootName=await choose(fields+'cbxRoot',settings.root);
@@ -157,7 +187,7 @@ async function xmlWizardPage(page,task,readContext) {
   },{tree,fields,rootName});
   let state=await inventory();
   for(let i=0;state?.expand&&i<32;i++){
-   await click(find(state.expand));
+   await click(find(state.expand),state.expand);
    const previous=state.expand;
    state=await wait(async()=>{
     const result=await inventory();
@@ -173,14 +203,14 @@ async function xmlWizardPage(page,task,readContext) {
     if(row.checked===intended)continue;
     const before=(await inventory())?.rows?.find(r=>r.tid===row.tid);
     need(before,'XML tree changed before selection');
-    if(before.checked!==intended)await click(find(row.tid));
+    if(before.checked!==intended)await click(find(row.tid),row.tid);
    }
    for(const [key,name] of Object.entries(controls)){
     const wanted=settings[key]??options[key];
-    if(await flag(name)!==wanted)await click(find(fields+name+';ValueControl;DisplayEl'));
+    if(await flag(name)!==wanted)await click(find(fields+name+';ValueControl;DisplayEl'),fields+name+';ValueControl;DisplayEl');
    }
   }
-  const labelSeparator=await choose(separator,settings.label_separator??originalSeparator);
+  const labelSeparator=await choose(separator,settings.label_separator??originalSeparator,true);
   await quiet();await guard();
   const observed=(await inventory())?.rows;
   need(observed&&observed.filter(r=>r.checked).every(r=>r.leaf),'only exact XML leaves may be selected');

@@ -27,9 +27,27 @@ async function fixture(t) {
   const crumb=binding.workflow_ref.navigation_path[0];
   add(document.body,'div',crumb.tid).textContent=crumb.label;
   const wizard=add(document.body,'div',root);
-  for(const [name,value] of [['cbxNamespace',settings.namespace],['cbxRoot',settings.root],
-   ['pedCompositeDisplayNameSeparator;ValueControl',settings.label_separator]])
+  for(const [name,value] of [['cbxNamespace',settings.namespace],['cbxRoot',settings.root]])
    add(add(wizard,'div',fields+name),'input').value=value;
+  // Realistic ExtJS ComboBox for pedCompositeDisplayNameSeparator: valueField is single char,
+  // visible <input> and boundlist options show localized RU labels.
+  const sepTid=fields+'pedCompositeDisplayNameSeparator;ValueControl';
+  const sepLabels=[['.','Точка (.)'],['|','Вертикальная черта (|)'],[' ','Пробел ( )'],['-','Дефис (-)'],['_','Подчёркивание (_)']];
+  const sepOwner=add(wizard,'div',sepTid);sepOwner.id='xml-sep';
+  const sepInput=add(sepOwner,'input');sepInput.value=sepLabels.find(([v])=>v===settings.label_separator)[1];
+  const sepTrigger=add(sepOwner,'div',sepTid+';trg_picker');sepTrigger.style.cssText='width:16px;height:16px;display:inline-block';
+  const sepList=add(wizard,'ul',sepTid+';boundlist');sepList.style.display='none';
+  let sepValue=settings.label_separator;
+  const sepRecords=sepLabels.map(([v,d])=>{
+   const li=add(sepList,'li',sepTid+';boundlist;'+d.replaceAll(' ','_'));
+   li.setAttribute('role','option');li.textContent=d;li.style.cssText='width:180px;height:20px;display:block';
+   const rec={get:k=>k==='val'?v:d,_el:li};
+   li.onclick=()=>{sepValue=v;sepInput.value=d;sepList.style.display='none';};
+   return rec;
+  });
+  sepTrigger.onclick=()=>{sepList.style.display='block';};
+  const sepCmp={el:{dom:sepOwner},valueField:'val',getValue:()=>sepValue,getRawValue:()=>sepInput.value,
+   getStore:()=>({getRange:()=>sepRecords}),getPicker:()=>({el:{dom:sepList},getNode:r=>r._el})};
   for(const [name,selected] of [['pedCompositeColumnNames',true],['pedCompositeColumnDisplayNames',false],
    ['pedRepeatUniqueValues',false],['pedStrictValidation',false],['pedSchematronValidation',false]]){
    const tid=fields+name+';ValueControl',owner=add(wizard,'div',tid);
@@ -51,7 +69,7 @@ async function fixture(t) {
   const leaf={childNodes:[],get:key=>key==='checked'?true:undefined};
   const view={getStore:()=>({getRoot:()=>({childNodes:[leaf]})}),getNode:()=>row,getRecord:()=>leaf};
   const treeComponent={el:{dom:tree},getView:()=>view};
-  globalThis.Ext={getCmp:id=>id===tree.id?treeComponent:undefined};
+  globalThis.Ext={getCmp:id=>id===tree.id?treeComponent:id===sepOwner.id?sepCmp:undefined};
   class PackageTreeNode{} class WorkFlowTreeNode{} class ModelNodeTreeNode{} class WizardModelComponentForm{}
   const packageNode=new PackageTreeNode();
   const workflow=Object.assign(new WorkFlowTreeNode(),{ParentNode:packageNode});
@@ -136,6 +154,42 @@ test('XML wizard treats an indeterminate native validation checkbox as unknown',
  assert.equal(result.verified,false);
  assert.match(result.error,/flag state is unknown: pedStrictValidation/);
  assert.equal(result.effect_possible,false);
+});
+
+test('XML wizard switches localized separator combo by canonical value and reads it back',async t=>{
+ const {page,run}=await fixture(t);
+ // Start from default '.' ('Точка (.)'), switch to '|' ('Вертикальная черта (|)'), then inspect.
+ await page.evaluate(()=>{
+  const owner=document.querySelector('[data-tid$="pedCompositeDisplayNameSeparator;ValueControl"]');
+  const dot=[...document.querySelectorAll('[role="option"]')].find(e=>e.textContent==='Точка (.)');
+  owner.querySelector('[data-tid$=";trg_picker"]').click();
+  dot.click();
+ });
+ const omitted=await run({...settings,label_separator:undefined},true);
+ assert.equal(omitted.verified,true,omitted.error);
+ assert.equal(omitted.value.label_separator,'.');
+ const switched=await run({...settings,label_separator:'|'});
+ assert.equal(switched.verified,true,switched.error);
+ assert.equal(switched.effect_possible,true);
+ assert.equal(switched.value.label_separator,'|');
+ const reopened=await run({...settings,label_separator:'|'},true);
+ assert.equal(reopened.verified,true,reopened.error);
+ assert.equal(reopened.effect_possible,false);
+ assert.equal(reopened.value.label_separator,'|');
+});
+
+test('XML wizard reports stage, label and count on missing or ambiguous control',async t=>{
+ const {page,run}=await fixture(t);
+ await page.evaluate(()=>{
+  const trigger=document.querySelector('[data-tid$="pedCompositeDisplayNameSeparator;ValueControl;trg_picker"]');
+  trigger.after(trigger.cloneNode());
+  const dot=[...document.querySelectorAll('[role="option"]')].find(e=>e.textContent==='Точка (.)');
+  document.querySelector('[data-tid$="pedCompositeDisplayNameSeparator;ValueControl;trg_picker"]').click();
+  dot.click();
+ });
+ const result=await run({...settings,label_separator:'|'});
+ assert.equal(result.verified,false);
+ assert.match(result.error,/^XML import: visible control missing or ambiguous \(fields: .*pedCompositeDisplayNameSeparator;ValueControl;trg_picker, count=2\)$/);
 });
 
 test('XML wizard treats a mixed ARIA validation checkbox as unknown',async t=>{

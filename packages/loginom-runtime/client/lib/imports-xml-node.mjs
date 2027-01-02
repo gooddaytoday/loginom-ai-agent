@@ -11,7 +11,7 @@ import {verifiedLocalDelivery,verifyUploadLineage} from './upload-lineage.mjs';
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {validateXmlImportParameters,xmlImportParametersSchema} from './imports-xml-parameters.mjs';
 
-const need=(ok,message)=>{if(!ok)throw Error('XML import: '+message);};
+const need=(ok,message)=>{if(!ok)throw Error(String(message).startsWith('XML import: ')?message:'XML import: '+message);};
 const verified=value=>({verified:true,cleanup_complete:true,effect_possible:false,...value});
 
 function delivery(request,history,documentId,extension) {
