@@ -10,7 +10,8 @@ import { createActionRuntime } from '../../../packages/loginom-runtime/client/li
 import { createNodeProcedure } from '../../../packages/loginom-runtime/client/lib/node-procedure.mjs'
 import { cancelledWizardReady, closePreparedWizard } from '../../../packages/loginom-runtime/client/lib/node-wizard-close.mjs'
 import { boundWizardDeactivationConfirmation, openPreparedWizard } from '../../../packages/loginom-runtime/client/lib/node-wizard-open.mjs'
-import { createStorageBinding } from '../../../packages/loginom-runtime/client/lib/storage-policy.mjs'
+import { createStorageBinding, requireStorageDestination } from '../../../packages/loginom-runtime/client/lib/storage-policy.mjs'
+import { prepareStorageFiles, storageFilesSession } from '../../../packages/loginom-runtime/client/lib/studio-ops/storage-files-session.mjs'
 import { matchColdXmlTableOutputs, parseExpectedOutputs } from '../expected-outputs.mjs'
 
 const directory = '/test/xml-run'
@@ -214,7 +215,9 @@ function exportSettingsFixture(owner, workflow, journal, {active = true, retaine
   return fixture
 }
 
-async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal = [], exportSettings }) {
+async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal = [], exportSettings,
+  privateFileOverrides = {}, releaseFails = false, wrongOrigin = false,
+  inputPath = directory + '/source.csv', inputBody = 'id\n1\n', extraDestination, expectedShaOverride, expectedBytesOverride } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'cold-xml-audit-'))
   t.after(() => rmSync(tmp, {recursive: true, force: true}))
   const source = readFileSync(new URL('../cold-check.mjs', import.meta.url), 'utf8')
@@ -232,8 +235,7 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
       return state.xmlExport
     })()
   `)
-  const destination = directory + '/output/result.xml'
-  const inputPath = directory + '/source.csv'
+  const destination = extraDestination ?? directory + '/output/result.xml'
   const xsdPath = directory + '/schema.xsd'
   const workflow = {workflow_id: 'workflow', prefix: 'MF;TF-1',
     tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', navigation_path: [{tid: 'scenario', label: 'Scenario'}]}
@@ -243,12 +245,12 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
   const link = {link_id: 'schema-link', target_node_id: owner.node_id, target_port: 3}
   const files = new Map([
     [destination, '<rows><row/></rows>'],
-    [inputPath, 'id\n1\n'],
+    [inputPath, inputBody],
     [xsdPath, '<schema/>'],
   ].map(([path, body]) => {
     const localPath = join(tmp, path.split('/').at(-1))
     writeFileSync(localPath, body)
-    return [path, {localPath, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex')}]
+    return [path, {body, localPath, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex')}]
   }))
   const {bytes, sha256} = files.get(destination)
   const receipt = output => ({status: 'SUCCEEDED', state: 'settled', cleanup_complete: true, output})
@@ -266,16 +268,23 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
         return receipt({directory: request.path, complete: true, truncated: false, entries})
       }
       if (tool === 'dock_storage_source') {
+        if (/\.(xml|xsd)$/i.test(request.path)) {
+          throw Error('Server source must be CSV/TSV/TXT/XLSX/LGD')
+        }
         return receipt({source: {path: request.path, bytes: files.get(request.path).bytes, server_source_ref: request.path}})
       }
       assert.equal(tool, 'dock_storage_download_start')
+      if (/\.(xml|xsd)$/i.test(request.server_source_ref)) {
+        throw Error('LOGINOM_DOWNLOAD_FORMAT_UNSUPPORTED')
+      }
       return receipt({coverage: 'downloaded_copy', path: files.get(request.server_source_ref).localPath})
     },
     async cleanupServerCache() { return {cleanup_complete: true} },
   }
   const modules = {
     'executor': {createActionRuntime: () => runtime},
-    'storage-policy': {createStorageBinding: () => ({})},
+    'storage-policy': {createStorageBinding, requireStorageDestination},
+    'storage-files-session': {prepareStorageFiles, storageFilesSession},
     'connection-xsd-scenario': {connectionXsdScenarioOp: 'scenario'},
     'connection-xsd-wizard': {connectionXsdWizardOp: 'wizard'},
     'node-wizard-open': {boundWizardDeactivationConfirmation,
@@ -294,8 +303,77 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
   const root = {contains: element => element === form || element === field}
   const elements = savedName === undefined ? {[rootTid]: [root]} :
     {[rootTid]: [root], [formTid]: [form], [fieldTid]: [field]}
+  const nativeSession = {}
+  const localSession = {}
+  const remoteSession = {}
+  const activeTab = {Controller: {Node: {data: {node: {}}}}}
+  const conn = {
+    Connected: true,
+    UserName: 'worker',
+    Session: nativeSession,
+    FSession: localSession,
+    FRemoteSession: remoteSession,
+  }
+  const statCounts = new Map()
+  nativeSession.get_FileStorage = async () => ({
+    async FileExists(path) {
+      const ov = privateFileOverrides[path]
+      if (ov?.exists === false) return false
+      return files.has(path)
+    },
+    async GetFileInfo(path) {
+      const ov = privateFileOverrides[path]
+      const f = files.get(path)
+      if (!f) return null
+      const count = statCounts.get(path) ?? 0
+      statCounts.set(path, count + 1)
+      return {Size: ov?.size ?? f.bytes, Time: new Date(ov?.mtimeChanges && count > 0 ? 2000 : 1000)}
+    },
+    async OpenFile(path) {
+      const ov = privateFileOverrides[path]
+      const f = files.get(path)
+      const raw = Buffer.from(ov?.body ?? f.body, 'utf8')
+      let cursor = 0
+      return {
+        async ReadBuffer(buf) {
+          const slice = raw.subarray(cursor, cursor + buf.length)
+          buf.set(slice)
+          cursor += slice.length
+          return slice.length
+        },
+      }
+    },
+  })
+  const main = {
+    FReconnecting: false,
+    FMapTree: {FServerConnection: conn},
+    Items: {Workspace: {getActiveTab: () => activeTab}},
+  }
+  const prepDoc = {querySelectorAll: selector => elements[JSON.parse(selector.slice(10, -1))] ?? []}
+  const prep = {
+    id: owner.document_id,
+    document: prepDoc,
+    receipts: new Map([['cold-open', {
+      phase: 'verified',
+      stepSession: {account: 'worker', connection: conn, nativeSession, local: localSession, remote: remoteSession},
+    }]]),
+  }
   const browser = {
-    document: {querySelectorAll: selector => elements[JSON.parse(selector.slice(10, -1))] ?? []},
+    location: {origin: wrongOrigin ? 'https://evil.test' : 'https://loginom.test', pathname: '/app'},
+    document: prepDoc,
+    bg: {
+      app: {Version: '7.4.2', Application: {FInstance: {FMainForm: main}}},
+      TBGFileOpenMode: {fomRead: 0},
+      TBGShareFileMode: {sfmShareDenyWrite: 1},
+    },
+    __loginomDockPreparationV1: prep,
+    ReleaseObject: async () => releaseFails ? false : true,
+    crypto: globalThis.crypto,
+    Uint8Array,
+    Array,
+    Number,
+    Error,
+    Date,
     Ext: {getCmp: id => id === field.id ? {el: {dom: field}, getValue: () => savedName} : undefined},
     page: {
       owner: () => ({...(active?.wizard ? owner : activeWizard), ...(foreignOwner ? {node_id: 'other-export'} : {}),
@@ -306,16 +384,17 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
   try {
     return await audit({
       expected: {xml_export: {owner, source_node_id: input.node_id, destination,
-        effects: {kind: 'create_xml'}, actual_bytes: {bytes, sha256},
+        effects: {kind: 'create_xml'}, actual_bytes: {bytes: expectedBytesOverride ?? bytes, sha256: expectedShaOverride ?? sha256},
         input: {destination: inputPath, ...files.get(inputPath)},
         xsd: {link, connection_id: 'connection', file: {destination: xsdPath, ...files.get(xsdPath)}}}},
       graph: {nodes: [{type: 'exports.xml', ref: owner}, {type: 'imports.text', ref: input}],
         links: [{source: input.node_id, target: owner.node_id, input: 0, output: 0}]},
       load: async file => modules[file.split('/').at(-1).replace('.mjs', '')] ?? assert.fail(file),
-      prepared: {document_id: owner.document_id, workflow_ref: workflow},
+      prepared: {status: 'READY', document_id: owner.document_id, loginom_account: 'worker',
+        target: {loginom_build: '7.4.2'}, workflow_ref: workflow},
       execute: code => runInNewContext('(' + code + ')(page)', browser),
       origin: 'https://loginom.test', session: 'cold',
-      config: {workflow_profile: {package_directory: directory}}, args: {output: tmp},
+      config: {loginom_url: 'https://loginom.test/app', workflow_profile: {package_directory: directory}}, args: {output: tmp},
       record: async entry => journal.push(entry),
       adapter: {async activateWorkflow() { return {...receipt({}), verified: true} }},
       channelFor: node => node === owner && active ? active.channel : ({
@@ -417,4 +496,52 @@ test('cold XML destination does not replay No or certify cancellation after a lo
   assert.deepEqual(fixture.gestures.map(g => g.ref), ['ui-export-settings', 'ui-answer-cancel'])
   assert.equal(journal.find(entry => entry.phase === 'cold_xml_export_deactivation_cancel')?.verified, false)
   assert.ok(journal.every(entry => entry.phase !== 'cold_xml_export_destination_verified'))
+})
+
+test('cold XML private read verifies XML input and XSD bytes without public download', async t => {
+  const destination = directory + '/output/result.xml'
+  const journal = []
+  const result = await auditColdXmlExport(t, {
+    savedName: destination,
+    inputPath: directory + '/input.xml',
+    inputBody: '<orders><id>1</id></orders>',
+    journal,
+    exportSettings: (owner, workflow, entries) => exportSettingsFixture(owner, workflow, entries, {active: false}),
+  })
+  assert.equal(result.destination, destination)
+  const verified = journal.filter(e => e.phase === 'cold_xml_source_verified' || e.phase === 'cold_xml_export_verified')
+  assert.equal(verified.length, 3)
+  assert.ok(verified.every(e => e.transport === 'private_storage_binding_hash'))
+})
+
+test('cold XML private read fails closed on tampered bytes, mtime change, missing file, release failure and wrong origin', async t => {
+  const destination = directory + '/output/result.xml'
+  const xsdPath = directory + '/schema.xsd'
+  await assert.rejects(
+    auditColdXmlExport(t, {savedName: destination, privateFileOverrides: {[xsdPath]: {body: '<tamper/>'}}}),
+    /COLD_XML_SOURCE_BYTES_CHANGED/,
+  )
+  await assert.rejects(
+    auditColdXmlExport(t, {savedName: destination, privateFileOverrides: {[xsdPath]: {mtimeChanges: true}}}),
+    /COLD_XML_SOURCE_BYTES_CHANGED/,
+  )
+  await assert.rejects(
+    auditColdXmlExport(t, {savedName: destination, privateFileOverrides: {[xsdPath]: {exists: false}}}),
+    /COLD_XML_FILE_UNLOCATED/,
+  )
+  await assert.rejects(
+    auditColdXmlExport(t, {savedName: destination, releaseFails: true}),
+    /COLD_XML_DOWNLOAD_CLEANUP/,
+  )
+  await assert.rejects(
+    auditColdXmlExport(t, {savedName: destination, wrongOrigin: true}),
+    /COLD_XML_SESSION_CHANGED/,
+  )
+})
+
+test('cold XML private read rejects a path outside storageBinding.directories', async t => {
+  await assert.rejects(
+    auditColdXmlExport(t, {savedName: '/other/output/result.xml', extraDestination: '/other/output/result.xml'}),
+    /Destination is outside the selected Loginom directory/,
+  )
 })

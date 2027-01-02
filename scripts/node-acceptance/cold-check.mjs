@@ -1164,18 +1164,20 @@ async function readColdXmlExportPath(page,binding,readOwner){
 
 async function verifyColdXmlFiles({contract,load,prepared,execute,origin,session,config,record,output}){
  const {createActionRuntime}=await load('client/lib/executor.mjs');
- const {createStorageBinding}=await load('client/lib/storage-policy.mjs');
+ const {createStorageBinding,requireStorageDestination}=await load('client/lib/storage-policy.mjs');
+ const {prepareStorageFiles,storageFilesSession}=await load('client/lib/studio-ops/storage-files-session.mjs');
  const {connectionXsdScenarioOp}=await load('client/lib/studio-ops/connection-xsd-scenario.mjs');
  const {connectionXsdWizardOp}=await load('client/lib/studio-ops/connection-xsd-wizard.mjs');
  const directory=config.workflow_profile?.package_directory?.replace(/\/$/,'');
  const binding=createStorageBinding({sessionId:session,origin,build:'7.4.2',documentId:prepared.document_id,
   account:prepared.loginom_account,directories:{inputs:directory,exports:directory,packages:directory}});
+ const studioWorkspace={loginomUrl:config.loginom_url,metadata:{
+  sessionId:session,workspaceReady:true,workflowRef:prepared.workflow_ref,
+  workspacePreparation:{operation_id:'cold-open',state:prepared},
+ }};
  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},execute,onRecord:record,
   targetOrigin:origin,targetBuild:'7.4.2',getStorageBinding:()=>binding,allowCandidate:true,
-  cacheDirectory:join(output,'xml-source-cache'),studioWorkspace:{loginomUrl:config.loginom_url,metadata:{
-   sessionId:session,workspaceReady:true,workflowRef:prepared.workflow_ref,
-   workspacePreparation:{operation_id:'cold-open',state:prepared},
-  }}});
+  cacheDirectory:join(output,'xml-source-cache'),studioWorkspace});
  const ids={document_id:prepared.document_id,workflow_id:prepared.workflow_ref.workflow_id};
  const {link,file,connection_id}=contract.xsd??{};
  if(!file?.destination||!link?.link_id||!connection_id)throw Error('COLD_XML_XSD_PROOF_MISSING');
@@ -1187,11 +1189,23 @@ async function verifyColdXmlFiles({contract,load,prepared,execute,origin,session
  const files=card.output?.settings?.files;
  if(card.status!=='SUCCEEDED'||card.cleanup_complete!==true||files?.length!==1||files[0]!==file.destination)
   throw Error('COLD_XML_XSD_CARD_CHANGED');
+ const checkBoundFile=(want,isExport)=>{
+  if(!want||typeof want.destination!=='string'||want.destination.endsWith('/')||/[*?]/.test(want.destination))
+   throw Error('COLD_XML_FILE_UNLOCATED');
+  const normalized=requireStorageDestination(want.destination,binding.directories,'inputs');
+  if(isExport&&!normalized.startsWith(binding.directories.exports+'/'))
+   throw Error('Destination is outside the selected Loginom directory');
+  if(!Number.isSafeInteger(want.bytes)||want.bytes<0||want.bytes>16777216
+     ||typeof want.sha256!=='string'||!/^[0-9a-f]{64}$/.test(want.sha256))
+   throw Error('COLD_XML_SOURCE_BYTES_CHANGED');
+  return normalized;
+ };
  let exportFile;
  try{
   const wanted=[file,contract.input??contract.stages?.at(-1)?.input];
   if(contract.effects?.kind==='create_xml'){
-   const directory=contract.destination.slice(0,contract.destination.lastIndexOf('/'));
+   checkBoundFile({destination:contract.destination,bytes:contract.actual_bytes?.bytes,sha256:contract.actual_bytes?.sha256},true);
+   const exportDirectory=contract.destination.slice(0,contract.destination.lastIndexOf('/'));
    const listOnlyEntry=async (path,operation_id)=>{
     const listed=await runtime.serverDownload({operation_id,path},'dock_storage_list');
     const inventory=listed.output;
@@ -1200,17 +1214,47 @@ async function verifyColdXmlFiles({contract,load,prepared,execute,origin,session
      throw Error('COLD_XML_EXPORT_DIRECTORY_DIFF');
     return inventory.entries[0];
    };
-   const separator=directory.lastIndexOf('/');
-   const parentEntry=await listOnlyEntry(directory.slice(0,separator),'cold-xml-parent-inventory');
-   if(parentEntry?.kind!=='folder'||parentEntry.name!==directory.slice(separator+1))
+   const separator=exportDirectory.lastIndexOf('/');
+   const parentEntry=await listOnlyEntry(exportDirectory.slice(0,separator),'cold-xml-parent-inventory');
+   if(parentEntry?.kind!=='folder'||parentEntry.name!==exportDirectory.slice(separator+1))
     throw Error('COLD_XML_EXPORT_DIRECTORY_DIFF');
-   const entry=await listOnlyEntry(directory,'cold-xml-inventory');
+   const entry=await listOnlyEntry(exportDirectory,'cold-xml-inventory');
    if(entry?.kind!=='file'||entry.path!==contract.destination||entry.bytes!==contract.actual_bytes?.bytes)
     throw Error('COLD_XML_EXPORT_DIRECTORY_DIFF');
    exportFile={destination:entry.path,bytes:entry.bytes,sha256:contract.actual_bytes.sha256};
    wanted.push(exportFile);
   }
-  for(const [i,want] of wanted.entries()){
+  const privateXmlFiles=[];
+  const publicDownloadFiles=[];
+  for(const want of wanted){
+   const isExport=want.destination===contract.destination;
+   const path=checkBoundFile(want,isExport);
+   if(/\.(?:xml|xsd)$/i.test(path))privateXmlFiles.push({...want,destination:path,isExport});
+   else publicDownloadFiles.push({...want,destination:path,isExport});
+  }
+  // Decision A1 (stage1-batch5-cold-xml-calctree-r01-2026): verify XML/XSD bytes
+  // privately in the browser via storageBinding without widening storage-policy downloads.
+  if(privateXmlFiles.length>0){
+   const preparedSession=prepareStorageFiles({getStorageBinding:()=>binding,studioWorkspace});
+   const task={...preparedSession,deadline:Date.now()+60000,
+    files:privateXmlFiles.map(want=>({path:want.destination,bytes:want.bytes,sha256:want.sha256}))};
+   const proof=await execute('async page=>page.evaluate(({task})=>('
+    +verifyColdXmlBytesInBrowser.toString()+')(task,'+storageFilesSession.toString()+'),'+JSON.stringify({task})+')');
+   if(proof?.cleanup_complete!==true)throw Error('COLD_XML_DOWNLOAD_CLEANUP');
+   if(proof?.verified!==true)throw Error(proof?.error_code||'COLD_XML_SOURCE_BYTES_CHANGED');
+   if(!Array.isArray(proof.files)||proof.files.length!==privateXmlFiles.length)
+    throw Error('COLD_XML_SOURCE_BYTES_CHANGED');
+   for(const [i,want] of privateXmlFiles.entries()){
+    const actual=proof.files[i];
+    if(actual?.path!==want.destination||actual?.bytes!==want.bytes
+       ||actual?.sha256!==want.sha256||!Number.isFinite(actual?.mtime))
+     throw Error('COLD_XML_SOURCE_BYTES_CHANGED');
+    await record({phase:want.isExport?'cold_xml_export_verified':'cold_xml_source_verified',
+     ...ids,destination:want.destination,bytes:want.bytes,sha256:want.sha256,
+     transport:'private_storage_binding_hash'});
+   }
+  }
+  for(const [i,want] of publicDownloadFiles.entries()){
    const source=await runtime.serverDownload({operation_id:'cold-xml-source-'+i,path:want.destination},'dock_storage_source');
    const located=source.output?.source;
    const ref=located?.server_source_ref;
@@ -1224,13 +1268,80 @@ async function verifyColdXmlFiles({contract,load,prepared,execute,origin,session
    const bytes=await readFile(receipt.output.path);
    if(bytes.length!==want.bytes||createHash('sha256').update(bytes).digest('hex')!==want.sha256)
     throw Error('COLD_XML_SOURCE_BYTES_CHANGED');
-   await record({phase:want.destination===contract.destination?'cold_xml_export_verified':'cold_xml_source_verified',
+   await record({phase:want.isExport?'cold_xml_export_verified':'cold_xml_source_verified',
     ...ids,destination:want.destination,bytes:want.bytes,sha256:want.sha256});
   }
  }finally{
   if((await runtime.cleanupServerCache())?.cleanup_complete!==true)throw Error('COLD_XML_DOWNLOAD_CLEANUP');
  }
  return exportFile;
+}
+
+async function verifyColdXmlBytesInBrowser(task,storageFilesSession){
+ let cleanup_complete=true;
+ const need=(condition,code='COLD_XML_SOURCE_BYTES_CHANGED')=>{if(!condition)throw Error(code);};
+ const verified_files=[];
+ try{
+  const {guard:guardSession,main,conn}=storageFilesSession({need:ok=>need(ok,'COLD_XML_SESSION_CHANGED')},task);
+  const workspace=main?.Items?.Workspace;
+  const tab=workspace?.getActiveTab?.();
+  const controller=tab?.Controller;
+  const workflow=controller?.Node?.data?.node;
+  const guard=()=>{
+   guardSession();
+   need(workflow&&main.Items.Workspace===workspace&&workspace.getActiveTab()===tab
+    &&tab.Controller===controller&&controller.Node?.data?.node===workflow,'COLD_XML_SESSION_CHANGED');
+  };
+  const withResource=async(open,read)=>{
+   guard();
+   let resource;
+   try{resource=await open();}
+   catch(error){cleanup_complete=false;throw error;}
+   need(resource,'COLD_XML_FILE_UNLOCATED');
+   try{return await read(resource);}
+   finally{
+    try{need(await globalThis.ReleaseObject(resource,true)!==false,'COLD_XML_DOWNLOAD_CLEANUP');}
+    catch(error){cleanup_complete=false;throw error;}
+   }
+  };
+  guard();
+  const mode=globalThis.bg?.TBGFileOpenMode?.fomRead;
+  const share=globalThis.bg?.TBGShareFileMode?.sfmShareDenyWrite;
+  need(Number.isInteger(mode)&&Number.isInteger(share)&&typeof globalThis.ReleaseObject==='function'
+   &&typeof globalThis.crypto?.subtle?.digest==='function','COLD_XML_FILE_READ_UNAVAILABLE');
+  const storage=await conn.Session.get_FileStorage();
+  need(storage&&typeof storage.FileExists==='function'&&typeof storage.GetFileInfo==='function'
+   &&typeof storage.OpenFile==='function','COLD_XML_FILE_READ_UNAVAILABLE');
+  for(const {path,bytes,sha256} of task.files){
+   need(await storage.FileExists(path)===true,'COLD_XML_FILE_UNLOCATED');
+   const stamp=()=>withResource(()=>storage.GetFileInfo(path),async info=>{
+    need(await info.Size===bytes,'COLD_XML_SOURCE_BYTES_CHANGED');
+    const time=(await info.Time)?.getTime();
+    need(Number.isFinite(time),'COLD_XML_SOURCE_BYTES_CHANGED');
+    return time;
+   });
+   const before=await stamp();
+   await withResource(()=>storage.OpenFile(path,mode,share),async stream=>{
+    need(typeof stream.ReadBuffer==='function','COLD_XML_FILE_READ_UNAVAILABLE');
+    const content=new Uint8Array(bytes);
+    for(let offset=0;offset<bytes;offset+=16384){
+     guard();
+     const block=content.subarray(offset,offset+16384);
+     const count=await stream.ReadBuffer(block);
+     need(count==null||count===block.length,'COLD_XML_SOURCE_BYTES_CHANGED');
+    }
+    need(await stamp()===before,'COLD_XML_SOURCE_BYTES_CHANGED');
+    const digest=await globalThis.crypto.subtle.digest('SHA-256',content);
+    const actual=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+    need(actual===sha256,'COLD_XML_SOURCE_BYTES_CHANGED');
+    verified_files.push({path,bytes,sha256:actual,mtime:before});
+   });
+  }
+  guard();
+  return {verified:true,cleanup_complete,files:verified_files};
+ }catch(error){
+  return {verified:false,cleanup_complete,error_code:typeof error?.message==='string'?error.message:'COLD_XML_SOURCE_BYTES_CHANGED'};
+ }
 }
 
 async function recordColdPackageModified({execute,record,makeSavedPackageStateCode,options,stage}) {
