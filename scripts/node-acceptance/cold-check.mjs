@@ -1039,6 +1039,8 @@ async function loadSaved(value) {
   throw Error("SAVED_SHAPE_INVALID")
 }
 
+}
+
 async function verifyColdXmlSourceSetting({load,channel,execute,prepared,source,input,record}){
  const {openPreparedWizard}=await load('client/lib/node-wizard-open.mjs');
  const {closePreparedWizard}=await load('client/lib/node-wizard-close.mjs');
