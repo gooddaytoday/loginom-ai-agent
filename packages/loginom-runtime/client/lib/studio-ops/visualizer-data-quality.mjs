@@ -304,8 +304,22 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
         await wait('reset');
       }
       if (!await inspect('ready')) {
-        await click('control', 'btnCalculateQualityStatistics', true);
-        await wait('ready');
+        const calculate = 'btnCalculateQualityStatistics';
+        await click('control', calculate, true);
+        let started = false, retries = 0, waits = 0;
+        await poll(page, task.deadline - 5000, async () => {
+          const state = await inspect('ready', calculate);
+          if (state?.ready) return true;
+          started ||= state?.calculating === true;
+          // Give Studio five 250 ms intervals to show that calculation started.
+          if (started || retries === 2 || ++waits < 6 || !state?.point) return false;
+          stage = 'control';
+          await mouse(state.point);
+          stage = 'ready';
+          retries++;
+          waits = 0;
+          return false;
+        }, {intervalMs: 250, label: 'ready'});
       }
     }
     let layout, detailPage;

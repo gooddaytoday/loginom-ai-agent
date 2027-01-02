@@ -90,6 +90,7 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
   if (step === 'cleanup_overlay') return cleanupOverlay();
   if (step === 'settings' || step === 'settings_button' || step === 'settings_closed') return settingsStep();
   if (['menu_mode', 'search_submit', 'search_state', 'search_cancel', 'search_closed'].includes(step)) return menuStep();
+  if (step === 'ready' && arg && base.FCalculating === true) return {calculating: true};
   if (overlay.hasBlockingOverlay && !ownProgress || base.FStatus !== 4 || !tab) return null;
 
   if (step === 'plan') {
@@ -157,7 +158,11 @@ export function qualityViewSurface(ctx, quality, planSelection, snapshot, projec
     plan.tabButton = quality.tabs[plan.tab][0];
     return plan;
   }
-  if (step === 'ready') return base.FReadyFlag === true && !base.FCalculating;
+  if (step === 'ready') {
+    const ready = base.FReadyFlag === true && !base.FCalculating;
+    if (!arg) return ready;
+    return {ready, point: base.FReadyFlag === false && !base.FCalculating ? button(item(arg)) : null};
+  }
   if (step === 'reset') {
     need(!base.FCalculating, 'Data Quality is calculating');
     if (base.FReadyFlag) base.SetReadyFlag(false);

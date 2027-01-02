@@ -225,9 +225,11 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     if (hitPoint(close)) close.click();
     return false;
   }
-  if (exportBack || step==='dq_ready' || step==='dq_calculate') {
+  if (step==='dq_calculated' && base.FCalculating===true) return {calculating:true};
+  if (exportBack || step==='dq_ready' || step==='dq_calculate' || step==='dq_calculated') {
     // Before calculation, Studio keeps a placeholder mask on the empty overview.
-    const emptyOverviewMask=base.FReadyFlag===false && !base.FCalculating
+    const idle=base.FReadyFlag===false && !base.FCalculating;
+    const emptyOverviewMask=idle
       && !overlays.dialogs.length && !overlays.menus.length && overlays.blockingMasks.every(mask=>{
         if (!mask.matches('.x-mask:not(.x-mask-msg)') || text(mask) || !scope.contains(mask)) return false;
         const grid=mask.closest('.empty-mask');
@@ -242,9 +244,11 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
       })},state,reportSurface);
     }
     if (step==='dq_ready') return dqClear && !base.FCalculating && {ready:base.FReadyFlag===true};
-    return dqClear && {point:point(control(scope,'btnCalculateQualityStatistics'))};
+    return dqClear && {
+      ready:base.FReadyFlag===true && !base.FCalculating,
+      point:idle?point(control(scope,'btnCalculateQualityStatistics')):null,
+    };
   }
-  if (step==='dq_calculated') return clear && !base.FCalculating && base.FReadyFlag===true;
   if (step==='dq_tab' || step==='dq_tab_active') {
     const tabs={summary:'btnOverview',discrete:'btnDiscreteFields',continuous:'btnContinueFields'};
     const el=control(scope,tabs[arg]), button=native(el);
@@ -450,7 +454,7 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
     await mouse(launch);
     return wait('cards');
   };
-  const ui={read,wait,waitForPreview,mouse,click,mutate,markEffect,boundListing,graph,openViews,
+  const ui={read,wait,poll,waitForPreview,mouse,click,mutate,markEffect,boundListing,graph,openViews,
     effect:()=>changed,clearEffect:()=>{changed=false;},
     async source() {
       await click('report_name',view,{button:'right'});

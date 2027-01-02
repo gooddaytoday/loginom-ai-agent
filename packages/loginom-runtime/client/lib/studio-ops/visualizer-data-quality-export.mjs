@@ -145,7 +145,17 @@ export async function downloadQuality(page,task,ui,alreadyOpen=false) {
     const calculate=await ui.wait('dq_calculate');
     if (!calculate.point) return unavailable;
     await ui.mouse(calculate.point);
-    await ui.wait('dq_calculated');
+    let started=false, retries=0, waits=0;
+    await ui.poll(page,task.deadline-5000,async()=>{
+      const state=await ui.read('dq_calculated');
+      if (state?.ready) return true;
+      started ||= state?.calculating===true;
+      if (started || retries===2 || ++waits<6 || !state?.point) return false;
+      await ui.mouse(state.point);
+      retries++;
+      waits=0;
+      return false;
+    },{intervalMs:250,label:'dq_calculated'});
   }
 
   async function tab(name) {

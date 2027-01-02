@@ -309,6 +309,14 @@ test('CheckedMenu selects XLSX/HTML after calculating a QualityView with an empt
   assert.ok((await f.exportFiles()).every(name=>!name.startsWith('.tmp-')));
 });
 
+test('export retries an ignored calculation click before starting one download',async t=>{
+  const f=await fixture(t,{overviewMask:true,ignoreFirstCalculation:true});
+  await success(f,'export',{format:'xlsx'});
+  assert.deepEqual(f.exportSteps,['calculate','calculate','click:xlsx:summary']);
+  assert.equal(f.downloads(),1);
+  assert.equal(f.atGraph(),true);
+});
+
 test('an empty overview mask permits export to refuse when calculation is disabled',async t=>{
   const f=await fixture(t,{overviewMask:true});
   const result=await f.run({action:'export',format:'xlsx',calculate_if_needed:false});
@@ -976,6 +984,7 @@ async function fixture(t,options={}) {
     }
     el(toolbar,viewTid+';btnCalculateQualityStatistics',()=>{
       exportSteps.push('calculate');
+      if (options.ignoreFirstCalculation && exportSteps.length===1) return;
       base.FReadyFlag=true;
       overviewMask?.remove();
       main.disabled=Boolean(options.exportDisabled);
@@ -1219,6 +1228,10 @@ async function fixture(t,options={}) {
     async waitForTimeout(ms) {
       waitedSteps.push(lastStep);
       if (lastStep==='dq_export_done') return;
+      if (lastStep==='dq_calculated' && options.ignoreFirstCalculation) {
+        clockOffset+=ms;
+        return;
+      }
       if (lastStep==='dq_detail_grid' && options.detailReentry) {
         clockOffset+=ms;
         const flush=flushPreview;
