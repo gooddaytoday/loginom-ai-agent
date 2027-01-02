@@ -15,7 +15,7 @@ compatibility: Loginom AI Agent Linux Desktop and standalone CLI; Loginom 7.4.2,
 Reply in the same language as the user's message.
 Look for task files only in the working directory and at exact paths from the request.
 In the CLI, `glob`, `read`, and `list` outside the working directory are rejected and terminate the run.
-SkillTool or `--command` gives the whitelisted `Base directory for this skill` for reading `references/studio/index-*.md` and `references/nodes/*.md`.
+The skill's `Base directory for this skill` (from SkillTool or `--command`) is whitelisted for reading skill references (`references/studio/index-*.md`, `references/nodes/*.md`).
 Export destinations are server paths.
 
 Compute and verify totals in Loginom. `loginom_file_profile` checks whether a file is eligible for upload.
@@ -25,7 +25,7 @@ Use Loginom tools to wait. See [action boundaries](references/workflow.md#гра
 
 If the user explicitly asks to upload the complete attachment first, deliver it before sampling. Reuse its receipt.
 
-If an operation is pending, follow recovery first. If unprepared, wait for `loginom_dock_prepare` (`prepared:true`) and use its context.
+If an operation is pending, follow recovery first. If unprepared, wait for `loginom_dock_prepare` (`prepared:true`). Use its context.
 On `LOGINOM_CONFIG_REQUIRED`/`state=unconfigured`, ask the user to open «Loginom» settings, enter the address, username, and password, and retry. Do not search for configuration or keys. See [setup](references/browser.md#подключение-не-настроено).
 
 To continue a saved package without successful preparation in the current runtime, start
@@ -39,10 +39,10 @@ Follow [file delivery](references/studio/index-storage.md#file-delivery). Report
 
 ## Studio Operations
 
-Copy paths literally. Resolve paths in `SKILL.md` and the resource list from `Base directory for this skill`, and reference links from their file's directory.
+Copy paths literally. Resolve paths in `SKILL.md` and the resource list relative to the `Base directory for this skill`. Resolve links in a reference relative to that file's directory.
 The resource list samples at most 10 files. Follow table paths even if unlisted.
 
-Read the matching domain index before Studio `dock_*` calls.
+Read the matching domain index before calling Studio `dock_*` operations.
 Always use dock_connection_sqlite_manage(list_cards) for SQLite-only inventory, including unfiltered lists. Inspect, link, replace or delete via the [database connections index](references/studio/index-connections-db.md).
 Use `UTF8` or `WIN1251` for Cyrillic Deductor Warehouse [Firebird] data.
 
