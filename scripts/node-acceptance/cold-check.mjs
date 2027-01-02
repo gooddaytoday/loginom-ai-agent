@@ -485,16 +485,16 @@ page = context.pages()[0]
    const input=contract.input??contract.stages?.at(-1)?.input;
    await verifyColdXmlSourceSetting({load,channel:channelFor(source.ref,'xml-source-setting'),execute,
     prepared,source,input,record});
+   if(expected.xml_export){
+    const node=nodes[0].ref;
+    await verifyColdXmlExportDestination({load,channel:channelFor(node,'xml-export-destination'),execute,
+     prepared,node,destination:contract.destination,record});
+   }
    const xmlExport=await verifyColdXmlFiles({contract,load,prepared,execute,origin,session,config,record,output:args.output});
    const restored=await adapter.activateWorkflow({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},
     {deadline:Date.now()+30000,receipt_id:'cold-return-from-xml-files'});
    if(restored.status!=='SUCCEEDED'||!restored.verified||!restored.cleanup_complete)throw Error('COLD_XML_RETURN');
-   if(expected.xml_export&&xmlExport){
-    const node=nodes[0].ref;
-    await verifyColdXmlExportDestination({load,channel:channelFor(node,'xml-export-destination'),execute,
-     prepared,node,destination:xmlExport.destination,record});
-    state.xmlExport=xmlExport;
-   }
+   if(expected.xml_export&&xmlExport)state.xmlExport=xmlExport;
   }
   if(expected.xml_export&&(!state.xmlExport||coldExportsExecuted!==0))throw Error('COLD_XML_EXPORT_AUDIT_MISSING');
   if(expected.condition_audit||expectedOutputs.some(o=>o.output_node_type==='control.condition')){

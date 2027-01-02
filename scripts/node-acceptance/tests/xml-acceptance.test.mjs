@@ -216,7 +216,7 @@ function exportSettingsFixture(owner, workflow, journal, {active = true, retaine
 }
 
 async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal = [], exportSettings,
-  privateFileOverrides = {}, releaseFails = false, wrongOrigin = false,
+  privateFileOverrides = {}, releaseFails = false, wrongOrigin = false, openCalls = [],
   inputPath = directory + '/source.csv', inputBody = 'id\n1\n', extraDestination, expectedShaOverride, expectedBytesOverride } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'cold-xml-audit-'))
   t.after(() => rmSync(tmp, {recursive: true, force: true}))
@@ -330,6 +330,7 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
       return {Size: ov?.size ?? f.bytes, Time: new Date(ov?.mtimeChanges && count > 0 ? 2000 : 1000)}
     },
     async OpenFile(path) {
+      openCalls.push(path)
       const ov = privateFileOverrides[path]
       const f = files.get(path)
       const raw = Buffer.from(ov?.body ?? f.body, 'utf8')
@@ -412,15 +413,19 @@ async function auditColdXmlExport(t, { savedName, foreignOwner, sidecar, journal
   }
 }
 
-test('cold XML export rejects a changed saved destination while the original XML bytes still match', async t => {
-  await assert.rejects(auditColdXmlExport(t, {savedName: directory + '/output/other.xml'}),
+test('cold XML export rejects a changed saved destination before opening the export file', async t => {
+  const openCalls = []
+  await assert.rejects(auditColdXmlExport(t, {savedName: directory + '/output/other.xml', openCalls}),
     /COLD_XML_EXPORT_DESTINATION_CHANGED/)
+  assert.deepEqual(openCalls, [])
 })
 
-test('cold XML export rejects missing native destination readback after matching the file', async t => {
+test('cold XML export rejects missing native destination readback before opening the export file', async t => {
   const journal = []
-  await assert.rejects(auditColdXmlExport(t, {journal}), /COLD_XML_EXPORT_DESTINATION_UNOBSERVED/)
-  assert.ok(journal.some(entry => entry.phase === 'cold_xml_export_verified'))
+  const openCalls = []
+  await assert.rejects(auditColdXmlExport(t, {journal, openCalls}), /COLD_XML_EXPORT_DESTINATION_UNOBSERVED/)
+  assert.deepEqual(openCalls, [])
+  assert.ok(journal.every(entry => entry.phase !== 'cold_xml_export_verified'))
   assert.ok(journal.every(entry => entry.phase !== 'cold_xml_export_destination_verified'))
 })
 
@@ -437,7 +442,10 @@ test('cold XML export accepts the exact native destination on the reopened expor
     fixture = exportSettingsFixture(owner, workflow, entries, {active: false})})
   assert.equal(result.destination, destination)
   assert.deepEqual(fixture.gestures.map(g => g.verb), ['begin_wizard', 'click'])
-  assert.deepEqual(journal.at(-1), {
+  const destIdx = journal.findIndex(entry => entry.phase === 'cold_xml_export_destination_verified')
+  const fileIdx = journal.findIndex(entry => entry.phase === 'cold_xml_export_verified')
+  assert.ok(destIdx >= 0 && fileIdx > destIdx, 'saved destination must be verified before reading export bytes')
+  assert.deepEqual(journal[destIdx], {
     phase: 'cold_xml_export_destination_verified',
     node: {document_id: 'cold-document', workflow_id: 'workflow', node_id: 'export'},
     destination, settings_applied: false,
