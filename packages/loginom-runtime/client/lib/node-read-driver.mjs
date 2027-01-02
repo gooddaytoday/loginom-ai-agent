@@ -135,11 +135,11 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     need(native.mode===request.mode,'Preserved join mode differs from requested mode');
    }
    driver=createNodeExecutionProcedure(channel,ctx.node,{allowDeactivate:true});await driver.prepare();
-   if(request.target.type==='datamining.neural_net_class')await verifyApplyActivationMode(channel,ctx.node,ctx.workflow_ref);
+   const activationMode=request.target.type==='datamining.neural_net_class'?await verifyApplyActivationMode(channel,ctx.node):undefined;
    const result=await finishConfiguredGraph(channel,driver,mode,ctx.node);
    // finishConfiguredGraph normally follows a committed wizard; here only
    // execution occurred. Do not claim a configuration readback or commit.
-   return {...result,settings_applied:false};
+   return {...result,settings_applied:false,...(activationMode?{activation_mode:activationMode}:{})};
    };
    if(!javascript)return launch();
    need(sourceReceipt?.intent==='preserve','JavaScript reread source admission missing');

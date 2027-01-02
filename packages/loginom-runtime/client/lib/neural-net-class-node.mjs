@@ -21,7 +21,7 @@ export function createNeuralNetClassNodeSupport(config){
   },
   async beforeGraphExecute(options,ctx,configuration,channel){
    if(options.operation.parameters.mode==='apply'){
-    return {activation_mode:await verifyApplyActivationMode(channel,ctx.node,ctx.workflow_ref)};
+    return {activation_mode:await verifyApplyActivationMode(channel,ctx.node)};
    }
    const request={document_id:ctx.document_id,workflow_ref:ctx.workflow_ref};
    const observe=async()=>{

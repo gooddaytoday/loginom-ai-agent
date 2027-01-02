@@ -100,7 +100,7 @@ function snapshot({readActivationMode}={}){
  }[stage];
  return {prepared_node_context:{...node,tid,verified:true,locked:false,surface:stage?'wizard':'graph'},
   wizard:stage?{status:'observed',root_tid:root,root_ref:'wizard',owner_context:owner,stage}:{status:'absent'},
-  ui:{elements:stage?controls:graph,dialogs:confirmation?[{ref:'confirm',title:'Подтвердить',text:closeText}]:activationStage==='dialog'?[{tid:'ConfigureBatchProcModesForm'}]:[],masks:[]},
+  ui:{elements:stage?controls:graph,dialogs:confirmation?[{ref:'confirm',title:'Подтвердить',text:closeText}]:activationStage==='dialog'?[{identity:{anchor_tid:'ConfigureBatchProcModesForm',path:[]}}]:[],masks:[]},
   node_outputs:{verified:true,node_selected:true},node_processes:{verified:true},
   ...(readActivationMode&&activationStage==='dialog'?{node_activation_mode:{verified:true,own_mode:'command_line',is_submodel:false}}:{}),
   ...(logistic?{node_logregression:{verified:true,...logistic}}:{}),
