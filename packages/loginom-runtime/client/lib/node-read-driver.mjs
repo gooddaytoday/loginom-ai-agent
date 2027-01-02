@@ -1,4 +1,6 @@
 import {isDeepStrictEqual} from 'node:util';
+import {verifyNeuralNetClassPredictions} from './neural-net-class-readback.mjs';
+import {verifyApplyActivationMode} from './node-activation-mode.mjs';
 import {resolveCrossTableSchema} from './crosstable-schema.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
@@ -134,10 +136,11 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     need(native.mode===request.mode,'Preserved join mode differs from requested mode');
    }
    driver=createNodeExecutionProcedure(channel,ctx.node,{allowDeactivate:true});await driver.prepare();
+   const activationMode=request.target.type==='datamining.neural_net_class'?await verifyApplyActivationMode(channel,ctx.node):undefined;
    const result=await finishConfiguredGraph(channel,driver,mode,ctx.node);
    // finishConfiguredGraph normally follows a committed wizard; here only
    // execution occurred. Do not claim a configuration readback or commit.
-   return {...result,settings_applied:false};
+   return {...result,settings_applied:false,...(activationMode?{activation_mode:activationMode}:{})};
    };
    if(!javascript)return launch();
    need(sourceReceipt?.intent==='preserve','JavaScript reread source admission missing');
@@ -166,6 +169,23 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     const result=await channel.readOutputPort({port,execution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
     const output=result.output;
     if(sourceExecutionId){
+     if(request.target.type==='datamining.neural_net_class'){
+      if(port!==0||output.execution_id!==sourceExecutionId||output.fresh!==true)
+       throw Object.assign(Error('Released neural classification output execution or port changed'),{code:'NODE_READ_SCHEMA_CHANGED'});
+      const sourceOp=options.nodeHistory?.().find(h=>h.request?.operation_id===request.parameters.source_operation_id);
+      const readback=sourceOp?.outcome?.output?.configuration?.readback;
+      const sameOwner=['document_id','workflow_id','node_id'].every(k=>sourceOp?.outcome?.output?.node?.[k]===request.target.ref[k]);
+      if(!sameOwner||sourceOp?.outcome?.output?.execution?.execution_id!==sourceExecutionId
+       ||readback?.kind!=='neural_net_class'||!Array.isArray(readback.input_fields)||readback.input_fields.length!==2
+       ||typeof readback.target_field!=='string')
+       throw Object.assign(Error('Released neural classification output requires verified source configuration readback'),{code:'NODE_READ_SCHEMA_CHANGED'});
+      try{
+       verifyNeuralNetClassPredictions(output,{input_fields:readback.input_fields,target_field:readback.target_field});
+      }catch(error){
+       throw Object.assign(error,{code:'NODE_READ_SCHEMA_CHANGED'});
+      }
+      ports.push(output);continue;
+     }
      need(port===0&&output.execution_id===sourceExecutionId,'Released table-to-tree output execution or port differs');
      if(output.port_kind!=='tree'||output.tree?.complete!==true||output.sample_complete!==true||!isDeepStrictEqual(output.tree.schema,schema))
       throw Object.assign(Error('Retained table-to-tree schema changed or tree is incomplete'),{code:'NODE_READ_SCHEMA_CHANGED'});

@@ -121,6 +121,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |Train/test partition| `preprocessing.data_partition` / sequential, random, stratified, biased [reference](references/nodes/preprocessing.data_partition.md)|
 |SD/IQR outliers| [`preprocessing.elim_outlier`](references/nodes/preprocessing.elim_outlier.md) / detect, edit|
 |Binary target, factor selection| [`datamining.log_regression`](references/nodes/datamining.log_regression.md) / enter, forward, backward, stepwise, apply|
+|Neural network classification| [`datamining.neural_net_class`](references/nodes/datamining.neural_net_class.md) / manual, apply|
 |Time series lags| [`research.auto_correlation`](references/nodes/research.auto_correlation.md) / time_domain|
 |Pearson correlation of numeric fields| [`research.corr_analysis`](references/nodes/research.corr_analysis.md) / pearson|
 |Factor analysis| [`research.factor_analysis`](references/nodes/research.factor_analysis.md) / pca_fixed, apply|

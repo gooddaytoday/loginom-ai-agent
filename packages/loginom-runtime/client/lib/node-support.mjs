@@ -1,3 +1,5 @@
+import {createNeuralNetClassNodeSupport} from './neural-net-class-node.mjs';
+import {readNeuralNetClassSummary} from './neural-net-class-readback.mjs';
 import {createWarehouseImportNodeSupport} from './imports-warehouse-node.mjs';
 import {createLoopNodeSupport} from './loop-node.mjs';
 import {createSupernodeNodeSupport,createSupernodeOutputNodeSupport} from './supernode-node.mjs';
@@ -94,13 +96,14 @@ export function createCandidateNodeSupport(config) {
  const slidingWindow=createSlidingWindowNodeSupport(config);
  const elimOutlier=createElimOutlierNodeSupport(config);
  const logregression=createLogRegressionNodeSupport(config),correlation=createCorrAnalysisNodeSupport(config),linregression=createLinRegressionNodeSupport(config),clustering=createClusteringNodeSupport(config),crosstable=createCrossTableNodeSupport(config),exports=createTextExportNodeSupport(config),collapse=createCollapseNodeSupport(config),missingValues=createMissingValuesNodeSupport(config),dateTime=createDateTimeNodeSupport(config),duplicates=createDuplicatesNodeSupport(config),replacement=createReplacementNodeSupport(config),union=createUnionNodeSupport(config),join=createJoinNodeSupport(config),filter=createFilterNodeSupport(config),imports=createTextImportNodeSupport(config),calculator=createCalculatorNodeSupport(config),grouping=createGroupingNodeSupport(config),sorting=createSortingNodeSupport(config),reform=createReformNodeSupport(config);
+ const neuralNetClass=createNeuralNetClassNodeSupport(config);
  const sampling=createSamplingNodeSupport(config),partition=createDataPartitionNodeSupport(config);
  const excel=createExcelImportNodeSupport(config),rest=createRestRequestNodeSupport(config);
  const redactor=config.redactor??createRedactor();
  const javascript=config.targetBuild==='7.4.2'&&typeof config.targetOrigin==='string'&&config.targetOrigin.length>0
   ?createJavascriptCodeNodeSupport({targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,redactor}):null;
  const python=createPythonNodeSupport(config);
- const nodeApplyHandlers=new Map([...loop.nodeApplyHandlers,...supernode.nodeApplyHandlers,...supernodeOutput.nodeApplyHandlers,...python.nodeApplyHandlers,...databaseImport.nodeApplyHandlers,...warehouseImport.nodeApplyHandlers,...condition.nodeApplyHandlers,...variablesReplace.nodeApplyHandlers,...variablesColumnUnion.nodeApplyHandlers,...variablesCalculator.nodeApplyHandlers,...dataToVar.nodeApplyHandlers,...variablesToTable.nodeApplyHandlers,...userVariables.nodeApplyHandlers,...quality.nodeApplyHandlers,...colUnion.nodeApplyHandlers,...lgdImport.nodeApplyHandlers,...lgdExport.nodeApplyHandlers,...coarseClasses.nodeApplyHandlers,...factorAnalysis.nodeApplyHandlers,...tableTree.nodeApplyHandlers,...treeJson.nodeApplyHandlers,...assnRules.nodeApplyHandlers,...enrich.nodeApplyHandlers,...ungroup.nodeApplyHandlers,...smoothing.nodeApplyHandlers,...binning.nodeApplyHandlers,...autoCorrelation.nodeApplyHandlers,...excelExport.nodeApplyHandlers,...jsonTree.nodeApplyHandlers,...treeTable.nodeApplyHandlers,...elimOutlier.nodeApplyHandlers,...logregression.nodeApplyHandlers,...correlation.nodeApplyHandlers,...sampling.nodeApplyHandlers,...partition.nodeApplyHandlers,...excel.nodeApplyHandlers,...linregression.nodeApplyHandlers,...clustering.nodeApplyHandlers,...rest.nodeApplyHandlers,...crosstable.nodeApplyHandlers,...exports.nodeApplyHandlers,...collapse.nodeApplyHandlers,...missingValues.nodeApplyHandlers,...dateTime.nodeApplyHandlers,...slidingWindow.nodeApplyHandlers,...duplicates.nodeApplyHandlers,...replacement.nodeApplyHandlers,...imports.nodeApplyHandlers,...calculator.nodeApplyHandlers,...grouping.nodeApplyHandlers,...sorting.nodeApplyHandlers,...reform.nodeApplyHandlers,...filter.nodeApplyHandlers,...join.nodeApplyHandlers,...union.nodeApplyHandlers,...(javascript?.nodeApplyHandlers??[])]);
+ const nodeApplyHandlers=new Map([...neuralNetClass.nodeApplyHandlers,...loop.nodeApplyHandlers,...supernode.nodeApplyHandlers,...supernodeOutput.nodeApplyHandlers,...python.nodeApplyHandlers,...databaseImport.nodeApplyHandlers,...warehouseImport.nodeApplyHandlers,...condition.nodeApplyHandlers,...variablesReplace.nodeApplyHandlers,...variablesColumnUnion.nodeApplyHandlers,...variablesCalculator.nodeApplyHandlers,...dataToVar.nodeApplyHandlers,...variablesToTable.nodeApplyHandlers,...userVariables.nodeApplyHandlers,...quality.nodeApplyHandlers,...colUnion.nodeApplyHandlers,...lgdImport.nodeApplyHandlers,...lgdExport.nodeApplyHandlers,...coarseClasses.nodeApplyHandlers,...factorAnalysis.nodeApplyHandlers,...tableTree.nodeApplyHandlers,...treeJson.nodeApplyHandlers,...assnRules.nodeApplyHandlers,...enrich.nodeApplyHandlers,...ungroup.nodeApplyHandlers,...smoothing.nodeApplyHandlers,...binning.nodeApplyHandlers,...autoCorrelation.nodeApplyHandlers,...excelExport.nodeApplyHandlers,...jsonTree.nodeApplyHandlers,...treeTable.nodeApplyHandlers,...elimOutlier.nodeApplyHandlers,...logregression.nodeApplyHandlers,...correlation.nodeApplyHandlers,...sampling.nodeApplyHandlers,...partition.nodeApplyHandlers,...excel.nodeApplyHandlers,...linregression.nodeApplyHandlers,...clustering.nodeApplyHandlers,...rest.nodeApplyHandlers,...crosstable.nodeApplyHandlers,...exports.nodeApplyHandlers,...collapse.nodeApplyHandlers,...missingValues.nodeApplyHandlers,...dateTime.nodeApplyHandlers,...slidingWindow.nodeApplyHandlers,...duplicates.nodeApplyHandlers,...replacement.nodeApplyHandlers,...imports.nodeApplyHandlers,...calculator.nodeApplyHandlers,...grouping.nodeApplyHandlers,...sorting.nodeApplyHandlers,...reform.nodeApplyHandlers,...filter.nodeApplyHandlers,...join.nodeApplyHandlers,...union.nodeApplyHandlers,...(javascript?.nodeApplyHandlers??[])]);
  // The apply handlers admit these native target ports. Dynamic ports and
  // connection ownership are still verified by the target driver.
  const variables0={variables:[0]},control0={control:true},noVariableInputs={};
@@ -161,6 +164,7 @@ export function createCandidateNodeSupport(config) {
   if(type==='preprocessing.sampling')return sampling.nodeApplyDriverFactory(options);
   if(type==='preprocessing.data_partition')return partition.nodeApplyDriverFactory(options);
   if(type==='preprocessing.elim_outlier')return elimOutlier.nodeApplyDriverFactory(options);
+  if(type==='datamining.neural_net_class')return neuralNetClass.nodeApplyDriverFactory(options);
   if(type==='datamining.log_regression')return logregression.nodeApplyDriverFactory(options);
   if(type==='datamining.lin_regression')return linregression.nodeApplyDriverFactory(options);
   if(type==='research.factor_analysis')return factorAnalysis.nodeApplyDriverFactory(options);
@@ -222,6 +226,10 @@ export function createCandidateNodeSupport(config) {
   },readOutput:async(...args)=>{
    let value=await drivers.readOutput(...args);
    const [read,ctx]=args;
+   const nodeRequest=options.operation.parameters;
+   const neuralNetClassReread=type==='datamining.neural_net_class'&&nodeRequest.mode===NODE_READ_MODE
+    &&nodeRequest.parameters?.execution_policy==='existing'&&typeof nodeRequest.parameters?.source_execution_id==='string';
+   const neuralNetClassRead=type==='datamining.neural_net_class'&&(nodeRequest.mode!==NODE_READ_MODE||neuralNetClassReread);
    const fullImportVerification=await readDeferredImportCounts(options,ctx,config);
    if(fullImportVerification.length)value={...value,full_import_verification:fullImportVerification};
    if(type!=='variables.user'&&read.variable_ports?.length){
@@ -233,7 +241,20 @@ export function createCandidateNodeSupport(config) {
      preparedNodeContext:{document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:ctx.node},
      wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...options.receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
     const variable_ports=[];
-    for(const port of read.variable_ports){const result=await channel.readVariablePort({port,execution});variable_ports.push(result.output);}
+    const sourceOp=neuralNetClassReread?options.nodeHistory?.().find(h=>h.request?.operation_id===nodeRequest.parameters.source_operation_id):null;
+    const readback=neuralNetClassReread?sourceOp?.outcome?.output?.configuration?.readback:null;
+    const sameOwner=!neuralNetClassReread||(['document_id','workflow_id','node_id'].every(k=>sourceOp?.outcome?.output?.node?.[k]===ctx.node[k])
+     &&sourceOp?.outcome?.output?.execution?.execution_id===nodeRequest.parameters.source_execution_id);
+    const predictors=neuralNetClassReread
+     ?(sameOwner&&readback?.kind==='neural_net_class'&&Array.isArray(readback.input_fields)?readback.input_fields:null)
+     :neuralNetClassRead?options.operation.nodeApply.phases.find(p=>p.phase==='configure')?.value?.configuration?.fields
+      .filter(field=>field.usage_type===3).map(field=>field.name):null;
+    if(neuralNetClassRead&&predictors?.length!==2)throw Error('NeuralnetClass: verified native predictor order required');
+    for(const port of read.variable_ports){
+     const result=neuralNetClassRead?await readNeuralNetClassSummary(channel,{execution,predictorNames:predictors})
+      :(await channel.readVariablePort({port,execution})).output;
+     variable_ports.push(result);
+    }
     value={...value,variable_ports,no_output_requested:false};
    }
 
