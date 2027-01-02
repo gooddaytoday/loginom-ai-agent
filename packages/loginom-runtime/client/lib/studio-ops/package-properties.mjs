@@ -154,16 +154,20 @@ export const packagePropertiesOp = {
     } else if (hasField || request.apply !== undefined || request.confirm_locale_change !== undefined) {
       throw Error('PACKAGE_PROPERTIES_READ_FIELDS');
     }
+    const readOnly = writable &&
+      context.studioWorkspace?.metadata?.workspacePreparation?.state?.package_ref?.read_only === true;
     let refusal = null;
     if (writable) {
-      if (request.name !== undefined && !isValidPackageName(request.name)) {
+      if (readOnly) {
+        refusal = 'PACKAGE_PROPERTIES_READ_ONLY';
+      } else if (request.name !== undefined && !isValidPackageName(request.name)) {
         refusal = 'PACKAGE_PROPERTIES_INVALID_NAME';
       } else if (request.version !== undefined && !isValidPackageVersion(request.version)) {
         refusal = 'PACKAGE_PROPERTIES_INVALID_VERSION';
       }
     }
     return prepareStudioScenario(request, context, {
-      writable,
+      writable: writable && !readOnly,
       extraTask: { actionKey, writable, refusal },
     });
   },
@@ -252,7 +256,7 @@ export const packagePropertiesOp = {
       }
       if (
         parameters.apply !== false &&
-        parameters.confirm_locale_change !== false &&
+        (!out.confirmation_prompted || parameters.confirm_locale_change !== false) &&
         (!out.applied || out.cancelled)
       ) {
         throw Error('Package properties apply request cannot report cancelled changes');

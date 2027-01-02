@@ -484,7 +484,6 @@ test('registration, MCP budgets, and admission guards', async () => {
   const ro = createStudioFixture({ readOnly: true });
   const base = { operation_id: 'op-1', document_id: 'doc-1', workflow_id: 'wf-1' };
   assert.equal(op.prepare({ ...base, action: 'read' }, ro.workspaceContext).browserTask.writable, false);
-  assert.throws(() => op.prepare({ ...base, action: 'set', markdown_enabled: false }, ro.workspaceContext));
 
   const rw = createStudioFixture({ readOnly: false });
   assert.throws(() => op.prepare({ ...base, action: 'set' }, rw.workspaceContext), /PACKAGE_PROPERTIES_REQUIRED/);
@@ -498,6 +497,56 @@ test('registration, MCP budgets, and admission guards', async () => {
     await assert.rejects(f.run({ action: 'read', ...fields }), /PACKAGE_PROPERTIES_READ_FIELDS/);
   }
   assert.equal(f.nav.length, 0);
+});
+
+test('set on a prepared read-only package returns a typed refusal before accessing the Studio page', async () => {
+  const ro = createPackagePropertiesFixture({ readOnly: true });
+  let pageEvaluations = 0;
+  ro.page.evaluate = async () => {
+    pageEvaluations++;
+    throw Error('Read-only refusal must not evaluate the Studio page');
+  };
+  for (const [field, value] of [
+    ['markdown_enabled', false],
+    ['name', 'bad name'],
+    ['version', '1.2'],
+  ]) {
+    const request = {
+      operation_id: `read-only-${field}`,
+      document_id: 'doc-1',
+      workflow_id: 'wf-1',
+      action: 'set',
+      [field]: value,
+    };
+    const result = await ro.runtime.runStudioOp(ro.op, request);
+    assert.equal(result.status, 'NOT_APPLIED', field);
+    assert.equal(result.error.code, 'PACKAGE_PROPERTIES_READ_ONLY', field);
+    assert.equal(result.effect_possible, false, field);
+    assert.equal(result.cleanup_complete, true, field);
+    assert.equal(ro.op.prepare(request, ro.workspaceContext).browserTask.refusal, 'PACKAGE_PROPERTIES_READ_ONLY');
+  }
+  assert.equal(pageEvaluations, 0);
+  assert.equal(ro.nav.length, 0);
+});
+
+test('set requires a matching prepared scenario and a known package access mode', () => {
+  const ro = createPackagePropertiesFixture({ readOnly: true });
+  const request = {
+    operation_id: 'read-only-guard',
+    document_id: 'doc-1',
+    workflow_id: 'wf-1',
+    action: 'set',
+    markdown_enabled: false,
+  };
+  for (const override of [{ document_id: 'doc-other' }, { workflow_id: 'wf-other' }]) {
+    assert.throws(
+      () => ro.op.prepare({ ...request, ...override }, ro.workspaceContext),
+      /matching (writable )?prepared Studio scenario/,
+    );
+  }
+  const state = ro.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
+  delete state.package_ref;
+  assert.throws(() => ro.op.prepare(request, ro.workspaceContext), /matching writable prepared Studio scenario/);
 });
 
 test('PKGM-107,110,111,112 pure name and SemVer validators and preflight refusals', async () => {
@@ -1080,9 +1129,23 @@ test('LAB-8447 hardening: toggleCheckbox respects ready(modal) and validateRecei
     { parameters: { document_id: 'doc-1', workflow_id: 'wf-1', action: 'set', version: '1.0.0' }, checkpoint },
     makeReceipt({ applied: false, cancelled: true }, false),
   ));
+  const localeChange = { document_id: 'doc-1', workflow_id: 'wf-1', action: 'set', locale: 'ru_RU' };
+  assert.throws(() => op.validateReceipt(
+    { parameters: { ...localeChange, confirm_locale_change: false }, checkpoint },
+    makeReceipt({ applied: false, cancelled: true }, false),
+  ), /apply request cannot report cancelled changes/);
+  assert.throws(() => op.validateReceipt(
+    { parameters: { ...localeChange, confirm_locale_change: true }, checkpoint },
+    makeReceipt({
+      confirmation_prompted: true,
+      confirmation_text: 'Change locale?',
+      applied: false,
+      cancelled: true,
+    }, false),
+  ), /apply request cannot report cancelled changes/);
   // confirm_locale_change: false with confirmation_prompted: true and applied: true
   assert.throws(() => op.validateReceipt(
-    { parameters: { document_id: 'doc-1', workflow_id: 'wf-1', action: 'set', locale: 'ru_RU', confirm_locale_change: false }, checkpoint },
+    { parameters: { ...localeChange, confirm_locale_change: false }, checkpoint },
     makeReceipt({ confirmation_prompted: true, confirmation_text: 'Change locale?', applied: true, cancelled: false }, true),
   ));
   // confirmation_prompted: true with empty/whitespace text or missing locale param
