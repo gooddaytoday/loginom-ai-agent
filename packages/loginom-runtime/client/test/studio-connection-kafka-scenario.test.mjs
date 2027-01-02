@@ -102,6 +102,28 @@ test('linking validates and drops one Kafka edge, then verifies export readback'
   assert.deepEqual(fixture.links(), ['edge-data', 'edge-kafka']);
 });
 
+test('import linking succeeds when the output data-tid is absent during the drag', async () => {
+  const fixture = scenarioFixture({ existing: false, consumer: 'import', duringDrag: 'missing-output-tid' });
+  const result = await fixture.run('link');
+  assert.equal(fixture.mouseUps(), 1);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.link_id, 'edge-kafka');
+  assert.equal(result.output.address_verified, true);
+  assert.equal(fixture.discarded(), 2);
+  assert.deepEqual(fixture.links(), ['edge-data', 'edge-kafka']);
+});
+
+test('import linking succeeds when a drag image covers the input port', async () => {
+  const fixture = scenarioFixture({ existing: false, consumer: 'import', duringDrag: 'cover-input' });
+  const result = await fixture.run('link');
+  assert.equal(fixture.mouseUps(), 1);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.link_id, 'edge-kafka');
+  assert.equal(result.output.address_verified, true);
+  assert.equal(fixture.discarded(), 2);
+  assert.deepEqual(fixture.links(), ['edge-data', 'edge-kafka']);
+});
+
 test('linking waits for an uninitialized address and samples the field once per poll', async () => {
   const reads = [];
   const fixture = scenarioFixture({
@@ -207,7 +229,27 @@ test('native rejection cancels the link gesture and preserves the data edge', as
   assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
   assert.equal(result.error.code, 'KAFKA_PORT_REJECTED');
   assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(fixture.dragResets(), 1);
+  assert.equal(fixture.mouseUps(), 1);
   assert.deepEqual(fixture.links(), ['edge-data']);
+});
+
+test('import linking cancels the drag when its drop proof is lost', async t => {
+  const cases = ['foreign-marker', 'changed-snapshot', 'changed-parent', 'replaced-port', 'replaced-output-cell', 'unvalidated'];
+  for (const duringDrag of cases) await t.test(duringDrag, async () => {
+    const allowed = duringDrag === 'unvalidated' ? null : true;
+    const fixture = scenarioFixture({ existing: false, consumer: 'import', duringDrag, allowed });
+    const result = await fixture.run('link');
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.error.code, 'KAFKA_SCENARIO_UNCONFIRMED');
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(result.effect_possible, false);
+    assert.equal(fixture.discarded(), 1);
+    assert.equal(fixture.dragResets(), 1);
+    assert.equal(fixture.mouseUps(), 1);
+    assert.deepEqual(fixture.links(), ['edge-data']);
+  });
 });
 
 test('a failed drag cancellation releases the mouse once and reports a possible effect', async () => {
@@ -231,17 +273,19 @@ test('a placeholder output cannot be treated as an available Kafka port', async 
 function scenarioFixture({
   address = 'kafka.example.invalid:9092', emptyAddress = () => 'Нет подключения', existing = true, allowed = true, broken = false,
   cancelDragFails = false, changeGuidOnClose = false, changeAfterClose, changeDuringRead, wizardMask, confirm, closeFault,
+  consumer = 'export', duringDrag,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, globals, document, components, WindowManager } = f;
   const model = controller.FController;
   const prefix = 'MF;TF-1';
   const base = prefix + ';WizrdMCF';
-  const innerTid = base + ';KafkaExportWizard';
+  const innerTid = base + (consumer === 'import' ? ';KafkaImportWizard' : ';KafkaExportWizard');
   const definition = '11111111-1111-4111-8111-111111111111';
   const canvas = f.addElement(document.body, 'div', { tid: prefix + ';ModelForm;cmpDiagram' });
+  canvas.rect = { x: 0, y: 0, width: 400, height: 150 };
   const shapes = new Map(), clicks = new Map();
-  let tick = Date.now(), discarded = 0, mouseUps = 0, selected = null, wizard, menu;
+  let tick = Date.now(), discarded = 0, dragResets = 0, mouseUps = 0, selected = null, wizard, menu;
   let closeAnswers = 0, sourceReads = 0, closeTrialFailed = false;
   const labels = {
     export: { type: 'export' },
@@ -294,6 +338,7 @@ function scenarioFixture({
   const handler = {
     reset() {
       if (cancelDragFails) throw Error('synthetic drag reset failure');
+      dragResets++;
       this.first = null;
     },
   };
@@ -331,15 +376,11 @@ function scenarioFixture({
     const foreign = { 'foreign-mask': 'bg-mask-message', 'foreign-window': 'x-window', 'foreign-menu': 'x-menu' }[wizardMask];
     if (foreign) f.addElement(document.body, 'div', { className: foreign });
     else if (wizardMask) wizard.className += ' ' + wizardMask;
-    const columns = f.addElement(wizard, 'div', { tid: base + ';TuneDataSourceInputPortWizard' });
     controller.Node.data.node = { ParentNode: { ParentNode: workflow } };
     controller.FController = Object.assign(new WizardModelComponentForm(), {
       FModelNode: labels.export, FView: { el: { dom: wizard } },
     });
-    let next;
-    next = button(wizard, base + ';btnNext', () => {
-      next.remove();
-      columns.remove();
+    const showAddress = () => {
       const inner = f.addElement(wizard, 'div', { tid: innerTid });
       const openedAt = tick;
       const getValue = () => {
@@ -349,7 +390,16 @@ function scenarioFixture({
       f.addElement(inner, 'div', { tid: innerTid + ';edtConnection;ValueControl',
         ext: { getValue, readOnly: true, disabled: true } });
       button(inner, innerTid + ';btnConnect', () => assert.fail('Unexpected activation'));
-    });
+    };
+    if (consumer === 'import') showAddress();
+    else {
+      const columns = f.addElement(wizard, 'div', { tid: base + ';TuneDataSourceInputPortWizard' });
+      const next = button(wizard, base + ';btnNext', () => {
+        next.remove();
+        columns.remove();
+        showAddress();
+      });
+    }
     const discard = () => {
       wizard.remove();
       controller.Node.data.node = workflow;
@@ -384,6 +434,9 @@ function scenarioFixture({
       });
     });
   }
+  const output = shapes.get(from.FCell);
+  const outputTid = output.getAttribute('data-tid');
+  let dragImage;
   const page = {
     mouse: {
       async move() {},
@@ -391,13 +444,26 @@ function scenarioFixture({
         graph.isMouseDown = true;
         handler.first = {};
         handler.previous = { cell: from.FCell };
-        handler.marker = { validState: { cell: to.FCell } };
+        handler.marker = { validState: { cell: duringDrag === 'foreign-marker' ? input.FCell : to.FCell } };
+        if (duringDrag === 'changed-snapshot') dataset.FCell.geometry.x++;
+        if (duringDrag === 'changed-parent') from.parent = dataset;
+        if (duringDrag === 'replaced-port') target.FPorts[0].FCollection[0] = { ...to };
+        if (duringDrag === 'replaced-output-cell') from.FCell = { ...from.FCell };
+        if (duringDrag === 'missing-output-tid') delete output.attrs['data-tid'];
+        if (duringDrag === 'cover-input') {
+          dragImage = f.addElement(canvas, 'image');
+          const { x, y, width, height } = shapes.get(to.FCell).rect;
+          dragImage.rect = { x, y, width, height };
+          assert.equal(document.elementFromPoint(x + width / 2, y + height / 2), dragImage);
+        }
       },
       async up() {
         mouseUps++;
         if (handler.first && allowed) links.push(edge('edge-kafka', from, to));
         handler.first = null;
         graph.isMouseDown = false;
+        if (duringDrag === 'missing-output-tid') output.setAttribute('data-tid', outputTid);
+        dragImage?.remove();
       },
       async click(x, y, options) {
         const { rect } = shapes.get(target.FCell);
@@ -429,9 +495,11 @@ function scenarioFixture({
     ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page),
   });
-  return { closeAnswers: () => closeAnswers, discarded: () => discarded, mouseUps: () => mouseUps, links: () => links.map(link => link.FGuid),
+  return {
+    closeAnswers: () => closeAnswers, discarded: () => discarded, dragResets: () => dragResets,
+    mouseUps: () => mouseUps, links: () => links.map(link => link.FGuid),
     run: (action = 'inspect') => runtime.runStudioOp(findStudioOp('dock_connection_kafka_scenario'), {
-      operation_id: 'inspect-export', document_id: 'doc-1', workflow_id: 'wf-1', action, consumer: 'export',
+      operation_id: 'inspect-' + consumer, document_id: 'doc-1', workflow_id: 'wf-1', action, consumer,
       source_node_id: 'reference', target_node_id: 'consumer', connection_id: definition, brokers: 'kafka.example.invalid:9092',
     }),
   };

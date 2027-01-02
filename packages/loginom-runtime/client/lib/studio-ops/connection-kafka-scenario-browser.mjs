@@ -145,7 +145,7 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
   const tid = el => el?.getAttribute('data-tid');
   const menuTag = ';mniSetupNode';
   const need = ui.need;
-  let source, target, from, to, targetModel, original, baselineLink, wizard, closeArm, draggedTo;
+  let source, target, from, to, targetModel, original, baselineLink, wizard, closeArm, dragPorts, draggedTo;
   need(model instanceof app.ModelForm && ui.visible(canvas) && tid(canvas) === prefix + ';ModelForm;cmpDiagram' &&
     model.ReadOnly !== true, 'KAFKA_SCENARIO_UNCONFIRMED');
   const selection = graph.getSelectionCells?.();
@@ -183,6 +183,15 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
   const valid = () => port(source, 'Output_Connection-0') === from &&
     port(target, 'Input_Connection-0') === to &&
     portProof(source, target, from, to, tid(drawing(from)), tid(drawing(to)));
+  const capturePort = (node, port) => ({
+    port, node, cell: port.FCell, nodeCell: node.FCell,
+    id: port.FCell.id, type: port.FType, index: port.FPortIndex,
+  });
+  const portIntact = ({ port, node, cell, nodeCell, id, type, index }) =>
+    port.parent === node && node.FCell === nodeCell && port.FCell === cell && cell.parent === nodeCell &&
+    id != null && id !== '' && cell.id === id &&
+    port.FType === type && port.FSubType === 6 && port.FPortIndex === index &&
+    node.FPorts?.some(group => group.FCollection?.includes(port));
   const incoming = links => links.filter(link => link.FTargetPort === to);
   const connectionId = value => String(value ?? '').replace(/^\{|\}$/g, '').toLowerCase();
   async function readSource() {
@@ -288,7 +297,7 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
     }
     const handler = graph.connectionHandler;
     if (command === 'cancelDrag') {
-      if (from && handler?.previous?.cell === from.FCell) handler.reset();
+      if (dragPorts && handler?.previous?.cell === dragPorts[0].cell) handler.reset();
       return !handler?.first;
     }
     if (!quiet) return null;
@@ -340,16 +349,23 @@ export function bindKafkaScenario(task, runtime, addressProof, portProof) {
       need(same(fresh.snapshot, original), 'KAFKA_SCENARIO_UNCONFIRMED');
       need(valid() && exportReady(fresh.links) && fresh.links.length < 400, 'KAFKA_PORT_UNAVAILABLE');
       need(!incoming(fresh.links).length, 'KAFKA_INPUT_OCCUPIED');
-      const target = point(to), source = point(from);
-      return target && source && { target, source };
+      dragPorts = [capturePort(source, from), capturePort(target, to)];
+      const targetPoint = point(to), sourcePoint = point(from);
+      return targetPoint && sourcePoint && { target: targetPoint, source: sourcePoint };
     }
-    if (!sourceReady(nodes) || !valid() || !same(snapshot, original)) return null;
-    if (command === 'dropReady' && handler?.previous?.cell === from.FCell && handler.first && graph.isMouseDown) {
-      const allowed = diagram.FValidatedConnectionsCache?.FCache?.[from.FCell.id]?.[to.FCell.id];
+    if (command === 'dropReady' && dragPorts && sourceReady(nodes) && same(snapshot, original) &&
+        dragPorts.every(portIntact) && handler?.previous?.cell === from.FCell && handler.first && graph.isMouseDown) {
+      const allowed = diagram.FValidatedConnectionsCache?.FCache?.[dragPorts[0].id]?.[dragPorts[1].id];
       need(allowed !== false, 'KAFKA_PORT_REJECTED');
       const el = drawing(to);
-      const next = canvas.contains(el) && ui.hitPoint(el);
-      if (!next) return null;
+      if (!canvas.contains(el) || !ui.visible(el)) return null;
+      // The drag image can cover the port. The native marker confirms the drop cell.
+      const box = el.getBoundingClientRect();
+      const canvasBox = canvas.getBoundingClientRect();
+      const next = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      if (!(box.width > 0 && box.height > 0 &&
+          next.x >= canvasBox.x && next.x < canvasBox.x + canvasBox.width &&
+          next.y >= canvasBox.y && next.y < canvasBox.y + canvasBox.height)) return null;
       const atSamePoint = draggedTo?.x === next.x && draggedTo?.y === next.y;
       draggedTo = next;
       return { ...next, ready: atSamePoint && allowed === true &&
