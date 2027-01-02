@@ -1,5 +1,17 @@
 [
   {
+    "module": "./connection-kafka-scenario.mjs",
+    "symbol": "connectionKafkaScenarioOp",
+    "tool": "dock_connection_kafka_scenario",
+    "action_key": "connection.kafka.scenario"
+  },
+  {
+    "module": "./connection-kafka.mjs",
+    "symbol": "connectionKafkaOp",
+    "tool": "dock_connection_kafka",
+    "action_key": "connection.kafka"
+  },
+  {
     "module": "./connection-rest-scenario.mjs",
     "symbol": "connectionRestScenarioOp",
     "tool": "dock_connection_rest_scenario",
