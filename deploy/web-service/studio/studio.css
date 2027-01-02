@@ -91,6 +91,7 @@ header {
 }
 
 .toggle:focus-visible,
+.profile:focus-visible,
 .divider:focus-visible::after {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -103,6 +104,16 @@ header {
 
 [data-window="none"] .brand {
   margin-left: 4px;
+}
+
+.profile {
+  border-radius: 4px;
+  color: var(--muted);
+  text-underline-offset: 3px;
+}
+
+.profile:hover {
+  color: var(--text);
 }
 
 .status {

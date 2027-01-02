@@ -53,6 +53,31 @@ divider.addEventListener("keydown", (event) => {
   if (step) setChatWidth(chat.offsetWidth + step)
 })
 
+// --- Место ---
+
+// Портал закрывает место, где долго никто не работает. Сам чат ходит на сервер и без человека, поэтому о работе говорят
+// только щелчки и клавиши, здесь и в рамке чата.
+let worked = 0
+function work() {
+  if (Date.now() - worked < 60_000) return
+  worked = Date.now()
+  void fetch("/account/ping", { method: "POST" }).catch(() => {})
+}
+const frame = chat.querySelector("iframe")
+function listen(target) {
+  for (const type of ["pointerdown", "keydown", "wheel"]) target.addEventListener(type, work, { capture: true, passive: true })
+}
+listen(window)
+frame.addEventListener("load", () => listen(frame.contentWindow))
+
+// Место закрылось или сеанс кончился: чат показал бы ошибку, а окно — «нет связи».
+setInterval(async () => {
+  const response = await fetch("/account/alive").catch(() => undefined)
+  const state = response?.ok ? (await response.json()).state : undefined
+  if (state === "out") location.replace("/account/login")
+  if (state === "paused") location.replace("/account/paused")
+}, 20_000)
+
 // --- Живое окно ---
 
 const notices = {

@@ -1,0 +1,18 @@
+# Места: порты и пароль сервера агента по номеру. Номер называет портал, пароль он не знает.
+# Настоящий файл: /etc/nginx/loginom-agent/places.conf, root:root 0600, вне Git. Подключается вне server.
+# Пароль: printf 'loginom-ai-agent:%s' "$LOGINOM_AI_AGENT_PASSWORD" | base64 -w0
+map $agent_place $agent_web {
+    volatile;
+    2 127.0.0.1:18120;
+    3 127.0.0.1:18130;
+}
+map $agent_place $agent_live {
+    volatile;
+    2 127.0.0.1:18121;
+    3 127.0.0.1:18131;
+}
+map $agent_place $agent_authorization {
+    volatile;
+    2 "Basic REPLACE_WITH_BASE64";
+    3 "Basic REPLACE_WITH_BASE64";
+}

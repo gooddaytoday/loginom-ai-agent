@@ -73,6 +73,47 @@ docker compose run --rm agent loginom status   # так же loginom setup, auth
 docker compose up -d
 ```
 
+## Люди и места
+
+Второй вариант, для нескольких человек: [places.compose.yaml](places.compose.yaml). Портал
+([services/web-portal](../../services/web-portal)) знает людей и номера их мест, nginx по номеру подставляет порт и пароль
+([agent.loginom.ai-places.conf](nginx/agent.loginom.ai-places.conf)), помощник с доступом к Docker запускает и
+останавливает места.
+
+```sh
+# Образ портала, не на сервере
+(cd services/web-portal && bun run build && mkdir -p $BUILD/portal && cp -r dist static $BUILD/portal/)
+docker build -t loginom-web-portal:0.1.0 -f deploy/web-service/portal/Dockerfile $BUILD/portal
+```
+
+В `$LOGINOM_WEB_SECRETS` лежат `portal.env` (`PORTAL_SMTP_URL`, `PORTAL_MAIL_FROM`) и `place-N.env`
+(`LOGINOM_AI_AGENT_PASSWORD`), в `/etc/nginx/loginom-agent/` — `places.conf` с теми же паролями.
+
+```sh
+install -m 644 places-firewall.service /etc/systemd/system/loginom-places-firewall.service
+systemctl enable --now loginom-places-firewall   # до первого места: без правил оно видит порты сервера
+docker compose -f places.compose.yaml up -d portal helper
+```
+
+Новое место: сервис `place-N` по образцу, строки в `places.conf`, номер в `PORTAL_PLACES`. Учётную запись Loginom создают в
+«Администрирование → Пользователи», логин и пароль передают через stdin, в командах их не видно:
+
+```sh
+docker compose -f places.compose.yaml create place-N
+docker compose -f places.compose.yaml run --rm -T place-N loginom setup --headless --stdin-json --format json < place-N.json
+```
+
+Люди:
+
+```sh
+docker exec loginom-web-portal bun admin.js invite "Анна, аналитик"   # код приглашения, показывается один раз
+docker exec loginom-web-portal bun admin.js people
+docker exec loginom-web-portal bun admin.js block anna@example.com    # затем docker stop agent-place-N
+```
+
+Место удалённого человека само никому не достаётся. Сначала его опустошают: том, папка и учётная запись в Loginom. Потом
+`admin.js release N`. Прежний логин Loginom повторно не выдают: новый пользователь получит папку старого.
+
 ## Остановка и откат
 
 ```sh
