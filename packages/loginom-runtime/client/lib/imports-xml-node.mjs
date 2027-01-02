@@ -60,9 +60,9 @@ export function createXmlImportNodeSupport(config) {
     const signature=createHash('sha256').update(JSON.stringify(task)).digest('hex');
     const entry=(phase,value)=>onRecord({operation_id:operation.id,action_key:'node.apply',action_revision:request.contract_revision,
      phase,internal_provenance:'client_node_procedure_v1',step:n,internal_operation_id:id,...value});
-    const action={verb:'xml_import_'+stage,inspect:args.inspect};
+    const action=args.inspect===undefined?{verb:'xml_import_'+stage}:{verb:'xml_import_'+stage,inspect:args.inspect};
     const prepared=await entry('node_step_prepared',{action,signature});
-    need(prepared?.signature===signature&&isDeepStrictEqual(prepared.action,action),'wizard step lacks durable preparation');
+    need(prepared?.signature===signature&&JSON.stringify(prepared.action)===JSON.stringify(action),'wizard step lacks durable preparation');
     const code=xmlWizardCode(task);
     const envelope=`async page=>{const r=await (${code})(page);return {
      status:r.verified?'SUCCEEDED':r.effect_possible?'FAILED':'NOT_APPLIED',action_key:${JSON.stringify(key)},
@@ -81,7 +81,7 @@ export function createXmlImportNodeSupport(config) {
     operation.cleanupConfirmed=result.cleanup_complete===true;
     operation.nodeEffectPossible ||= result.effect_possible===true;
     const completed=await entry('node_step_completed',{outcome:result});
-    need(isDeepStrictEqual(completed?.outcome,result),'wizard step lacks durable result');
+    need(JSON.stringify(completed?.outcome)===JSON.stringify(result),'wizard step lacks durable result');
     need(result.status==='SUCCEEDED'&&result.output?.verified===true,result.error?.message??'wizard step refused');
     return result.output.value;
    };

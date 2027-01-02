@@ -7,6 +7,7 @@ import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 
 import {proveXmlXsdLink} from '../lib/imports-xml-xsd.mjs';
+import {createRedactor} from '../lib/redact.mjs';
 
 const node={document_id:'document',workflow_id:'workflow',node_id:'xml-node'};
 const workflow={workflow_id:'workflow',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_Draft',label:'Draft'}]};
@@ -441,6 +442,58 @@ test('XSD graph witness must bind to the live reference card, including after a 
   return {SourceNode:{Guid:xsd.connection_id}};
  };
  await assert.rejects(prove(),/card binding differs/);
+});
+
+test('XML wizard step accepts null-prototype journal acknowledgements and still rejects mismatches',async()=>{
+ const value=request(),xsd=value.parameters.xml_import.xsd;
+ const redactor=createRedactor();
+ const edge={source:xsd.source_node_id,target:node.node_id,output:'Output_Connection-0',input:'Input_Connection-2',
+  source_port_guid:'xsd-output',target_port_guid:'xml-xsd-input',native_link_guid:'xsd-edge'};
+ const graph={complete:true,document_id:node.document_id,workflow_ref:workflow,foreign_links:[],xsd_connection_link:edge,
+  links:[],variable_links:[],rest_connection_links:[]};
+ const runCase=async tamper=>{
+  const steps=[];
+  const operation={id:value.operation_id,parameters:value,deadline:Date.now()+5000,
+   nodeApply:{request:value,node,phases:[]},nodeTargetAdapter:{observe:async()=>graph}};
+  const driver=preparedDriver(value,{
+   operation,
+   receiptOptions:(id,key,signature)=>({operation_id:id,action_key:key,signature}),
+   onRecord:async event=>{
+    const saved=redactor.redact(event,{preserveJsonText:true});
+    steps.push(saved);
+    if(tamper==='prepared'&&saved.phase==='node_step_prepared')saved.action.verb='tampered';
+    if(tamper==='completed'&&saved.phase==='node_step_completed')saved.outcome.status='FAILED';
+    return saved;
+   },
+   execute:async code=>{
+    if(code.includes('async function readActiveXsdConnection('))return activeXsdState(xsd.connection_id);
+    if(code.includes('async function readLinkedCard('))return xsd.connection_id;
+    const id=code.match(/"operation_id":"([^"]+)"/)?.[1];
+    const key=code.match(/"action_key":"([^"]+)"/)?.[1];
+    if(key==='node.xml_import.source.internal')return {
+     status:'SUCCEEDED',action_key:key,action_revision:'1',operation_id:id,phase:'source',
+     effect_possible:false,cleanup_complete:true,output:{verified:true,effect_possible:false,cleanup_complete:true,
+      value:{source_path:'/inputs/orders.xml'}},error:null,trace:[],
+    };
+    throw Error('stop-after-source');
+   },
+  });
+  const ctx={document_id:node.document_id,workflow_ref:workflow,node,deadline:operation.deadline};
+  await driver.verifySource(value.parameters,ctx);
+  await driver.beforeTarget(ctx);
+  await assert.rejects(driver.configureCalculator(ctx,value.parameters),
+   tamper==='prepared'?/wizard step lacks durable preparation/
+    :tamper==='completed'?/wizard step lacks durable result/
+    :/stop-after-source/);
+  return steps;
+ };
+ const ok=await runCase();
+ const prepared=ok.find(e=>e.phase==='node_step_prepared');
+ const completed=ok.find(e=>e.phase==='node_step_completed');
+ assert.equal(Object.getPrototypeOf(prepared.action),null);
+ assert.equal(Object.getPrototypeOf(completed.outcome),null);
+ await runCase('prepared');
+ await runCase('completed');
 });
 
 test('XML configuration rejects unsupported paths, bindings and output ports in admission',()=>{
