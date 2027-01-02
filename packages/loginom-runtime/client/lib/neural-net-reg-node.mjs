@@ -2,6 +2,7 @@ import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {neuralNetRegParametersSchema} from './node-api.mjs';
 import {resolveLinRegressionRoles} from './linregression-parameters.mjs';
 import {createNodeExecutionProcedure} from './node-execution-procedure.mjs';
+import {verifyApplyActivationMode} from './node-activation-mode.mjs';
 import {selectPreparedGraphNode} from './node-graph-selection.mjs';
 import {neuralNetRegType, requireNeuralNetReg, validateNeuralNetRegParameters} from './neural-net-reg-parameters.mjs';
 import {configureNeuralNetReg} from './neural-net-reg-procedure.mjs';
@@ -104,7 +105,9 @@ export function createNeuralNetRegNodeSupport(config) {
       return {verified:true,cleanup_complete:true,effect_possible:false,fields:configuration.fields};
     },
     async beforeGraphExecute(options, context, configuration, channel) {
-      if (options.operation.nodeApply.request.mode === 'apply') return {};
+      if (options.operation.nodeApply.request.mode === 'apply') {
+        return {activation_mode:await verifyApplyActivationMode(channel, context.node, context.workflow_ref)};
+      }
       const source = await currentInput(options, context);
       await ensureInactiveBeforeTrain(channel, context.node);
       const training = await trainNeuralNetReg(channel, context.node, redactor);
